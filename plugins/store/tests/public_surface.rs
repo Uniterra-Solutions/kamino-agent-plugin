@@ -1,19 +1,214 @@
 //! Dependency-free allowlist test for this crate's frozen public surface.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        .map(|entry| entry.expect("read directory entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Remove line/block comments while preserving code and string/char literals.
+fn strip_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut block_depth = 0usize;
+    let mut in_string = false;
+    let mut in_char = false;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if block_depth > 0 {
+            if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+                block_depth += 1;
+                index += 2;
+            } else if index + 1 < bytes.len() && byte == b'*' && bytes[index + 1] == b'/' {
+                block_depth -= 1;
+                index += 2;
+            } else {
+                if byte == b'\n' {
+                    out.push(b'\n');
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if in_string {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if in_char {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'\'' {
+                in_char = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' {
+            let is_char_literal = (index + 2 < bytes.len() && bytes[index + 2] == b'\'')
+                || (index + 1 < bytes.len()
+                    && bytes[index + 1] == b'\\'
+                    && bytes[index + 2..].iter().take(6).any(|byte| *byte == b'\''));
+            if is_char_literal {
+                in_char = true;
+            }
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+            block_depth = 1;
+            index += 2;
+            continue;
+        }
+        out.push(byte);
+        index += 1;
+    }
+    String::from_utf8(out).expect("comment stripping preserves UTF-8")
+}
+
+fn public_declarations(source_root: &Path, files: &[PathBuf]) -> Vec<(String, String)> {
+    let mut declarations = Vec::new();
+    for file in files {
+        let relative = file
+            .strip_prefix(source_root)
+            .expect("source under src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = fs::read_to_string(file)
+            .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+        for line in strip_comments(&source).lines() {
+            let trimmed = line.trim();
+            if trimmed.split_whitespace().any(|token| token == "pub") {
+                declarations.push((relative.clone(), trimmed.to_string()));
+            }
+        }
+    }
+    declarations.sort();
+    declarations
+}
 
 #[test]
-fn public_surface_and_layer_dependencies_are_allowlisted() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lib = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
-    let public_modules: Vec<&str> = lib
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("pub mod "))
-        .collect();
-    assert_eq!(public_modules, vec!["pub mod task;"]);
+fn public_surface_scans_all_sources_against_frozen_allowlist() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source_root = manifest_dir.join("src");
+    let mut files = Vec::new();
+    rust_sources(&source_root, &mut files);
+    assert!(
+        files.iter().any(|file| file.ends_with("src/lib.rs")),
+        "scanner must include lib.rs"
+    );
+    assert!(
+        files.iter().any(|file| file.ends_with("src/task.rs")),
+        "scanner must include task.rs"
+    );
 
+    let expected: Vec<(String, String)> = [
+        ("lib.rs", "pub mod task;"),
+        ("lib.rs", "pub use task::{"),
+        ("lib.rs", "pub struct LocalStore {"),
+        ("lib.rs", "pub fn new(root: impl Into<PathBuf>) -> Self {"),
+        (
+            "lib.rs",
+            "pub fn at_default_location() -> Result<Self, SafeError> {",
+        ),
+        ("lib.rs", "pub struct StoreReadTask<'a> {"),
+        ("lib.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        ("lib.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        (
+            "lib.rs",
+            "pub fn run(&self, scope: &Scope) -> StoreReadOutcome {",
+        ),
+        ("lib.rs", "pub struct StoreWriteTask<'a> {"),
+        (
+            "lib.rs",
+            "pub fn run(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {",
+        ),
+        ("task.rs", "pub store_write_flow {"),
+        ("task.rs", "pub store_read_flow {"),
+        ("task.rs", "pub struct StoreReadOutcome {"),
+        ("task.rs", "pub terminal: store_read_flow::State,"),
+        (
+            "task.rs",
+            "pub result: kamino_agent_data::contracts::ProcessResult<Binding>,",
+        ),
+        ("task.rs", "pub fn new("),
+        ("task.rs", "pub enum StoreResultClass {"),
+        (
+            "task.rs",
+            "pub fn terminal_state(self) -> store_write_flow::State {",
+        ),
+        (
+            "task.rs",
+            "pub fn from_terminal(state: store_write_flow::State) -> Option<Self> {",
+        ),
+        (
+            "task.rs",
+            "pub fn from_result(result: &StoreWriteResult) -> Self {",
+        ),
+        ("task.rs", "pub struct StoreTaskOutcome {"),
+        ("task.rs", "pub terminal: store_write_flow::State,"),
+        ("task.rs", "pub result_class: StoreResultClass,"),
+        ("task.rs", "pub result: StoreWriteResult,"),
+        (
+            "task.rs",
+            "pub fn new(terminal: store_write_flow::State, result: StoreWriteResult) -> Self {",
+        ),
+    ]
+    .into_iter()
+    .map(|(file, text)| (file.to_string(), text.to_string()))
+    .collect();
+    let mut expected = expected;
+    expected.sort();
+
+    assert_eq!(
+        public_declarations(&source_root, &files),
+        expected,
+        "only the frozen task-machine contract may be public"
+    );
+}
+
+#[test]
+fn layer_dependencies_are_allowlisted() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     let allowed = ["kamino-agent-data", "kamino-agent-kernel"];
     for line in cargo.lines().map(str::trim) {
