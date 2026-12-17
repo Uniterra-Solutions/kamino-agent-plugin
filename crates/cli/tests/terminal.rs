@@ -873,6 +873,7 @@ fn same_report_projects_to_text_and_one_json_document_with_consistent_details() 
         "schemaVersion",
         "command",
         "binding",
+        "scope",
         "target",
         "observedAt",
         "slotRange",
@@ -885,11 +886,16 @@ fn same_report_projects_to_text_and_one_json_document_with_consistent_details() 
     ] {
         assert!(keys.contains(&required), "missing top-level key {required}");
     }
-    assert_eq!(keys.len(), 12, "single declared top-level field set");
+    assert_eq!(keys.len(), 13, "single declared top-level field set");
     assert_eq!(parsed.get("schemaVersion").as_str(), JSON_SCHEMA_VERSION);
     assert_eq!(parsed.get("command").as_str(), "query");
     assert_eq!(parsed.get("status").as_str(), "partial");
     assert_eq!(parsed.get("scopeVersion").as_str(), PAGE_VERSION);
+    assert_eq!(
+        parsed.get("scope").get("configId").as_str(),
+        "config-default"
+    );
+    assert_eq!(parsed.get("scope").get("network").as_str(), "mainnet-beta");
     assert_eq!(
         parsed.get("observedAt").as_str(),
         "2023-11-14T22:13:20.000Z"
@@ -1265,7 +1271,7 @@ fn exact_decimal_and_timestamp_projection_never_floats_or_hides_tiny_values() {
 }
 
 #[test]
-fn binding_commands_project_state_without_mixing_old_positions_or_network_when_absent() {
+fn binding_commands_project_scope_network_and_state_without_old_positions() {
     let wallet_a = wallet(WALLET_A);
     let cases = [
         (
@@ -1297,10 +1303,12 @@ fn binding_commands_project_state_without_mixing_old_positions_or_network_when_a
             None,
         ),
     ];
+    let binding_scope = Scope::new("config-default", Network::Devnet);
     for (command, binding, command_text, state_text, expected_wallet) in cases {
         let mut report = base_report(Completeness::Complete);
         report.command = command;
         report.binding = binding.clone();
+        report.scope = Some(binding_scope.clone());
         report.target = None;
         report.slot_range = None;
         report.coverage.slot_range = None;
@@ -1326,6 +1334,8 @@ fn binding_commands_project_state_without_mixing_old_positions_or_network_when_a
                 assert_eq!(json.get("binding").get("wallet"), &Json::Null);
             }
         }
+        assert_eq!(json.get("scope").get("configId").as_str(), "config-default");
+        assert_eq!(json.get("scope").get("network").as_str(), "devnet");
         assert_eq!(json.get("target"), &Json::Null);
         assert_eq!(json.get("slotRange"), &Json::Null);
         assert!(json.get("positions").as_array().is_empty());
@@ -1338,10 +1348,60 @@ fn binding_commands_project_state_without_mixing_old_positions_or_network_when_a
         .content;
         assert!(text.contains(&format!("Command: {command_text}")));
         assert!(text.contains(&format!("Binding: {state_text}")));
+        assert!(text.contains("Network: devnet\n"));
+        assert!(text.contains("Configuration: config-default\n"));
         assert!(text.contains("Slot range: unavailable"));
         assert!(text.contains("no positions found in the verified scope"));
         assert!(!text.contains("Position ["));
     }
+}
+
+#[test]
+fn target_scope_wins_over_report_scope_without_duplicating_identity_lines() {
+    let mut report = base_report(Completeness::Complete);
+    report.scope = Some(Scope::new("other-config", Network::Devnet));
+    let json = parse_json(
+        &expect_completed(project_output(OutputRequest {
+            report: report.clone(),
+            mode: OutputMode::Json,
+        }))
+        .content,
+    );
+    assert_eq!(json.get("scope").get("configId").as_str(), "config-default");
+    assert_eq!(json.get("scope").get("network").as_str(), "mainnet-beta");
+    assert_eq!(
+        json.get("target").get("scope").get("network").as_str(),
+        "mainnet-beta"
+    );
+
+    let text = expect_completed(project_output(OutputRequest {
+        report,
+        mode: OutputMode::Text,
+    }))
+    .content;
+    assert_eq!(text.matches("Network: mainnet-beta").count(), 1);
+    assert_eq!(text.matches("Configuration: config-default").count(), 1);
+    assert!(!text.contains("devnet"));
+    assert!(!text.contains("other-config"));
+
+    let mut no_scope = base_report(Completeness::Complete);
+    no_scope.scope = None;
+    no_scope.target = None;
+    let no_scope_json = parse_json(
+        &expect_completed(project_output(OutputRequest {
+            report: no_scope.clone(),
+            mode: OutputMode::Json,
+        }))
+        .content,
+    );
+    assert_eq!(no_scope_json.get("scope"), &Json::Null);
+    let no_scope_text = expect_completed(project_output(OutputRequest {
+        report: no_scope,
+        mode: OutputMode::Text,
+    }))
+    .content;
+    assert!(!no_scope_text.contains("Network:"));
+    assert!(!no_scope_text.contains("Configuration:"));
 }
 
 #[test]

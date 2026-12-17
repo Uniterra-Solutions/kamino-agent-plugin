@@ -213,6 +213,17 @@ fn format_slot_range(range: Option<SlotRange>) -> String {
 // Text projection
 // ---------------------------------------------------------------------------
 
+/// Scope identity to project: the frozen target scope wins when a target is
+/// present; otherwise the report-level scope carries the identity for binding
+/// and error reports that have no target.
+fn effective_scope(report: &Report) -> Option<&Scope> {
+    report
+        .target
+        .as_ref()
+        .map(|target| &target.scope)
+        .or(report.scope.as_ref())
+}
+
 /// Render one report as text. Status wording only claims "no positions" for a
 /// complete report with zero positions.
 pub fn render_report_text(report: &Report) -> String {
@@ -233,12 +244,11 @@ pub fn render_report_text(report: &Report) -> String {
         Some(wallet) => push_line(&mut out, &format!("Wallet: {wallet}")),
         None => push_line(&mut out, "Wallet: none"),
     }
+    if let Some(scope) = effective_scope(report) {
+        push_line(&mut out, &format!("Network: {}", scope.network));
+        push_line(&mut out, &format!("Configuration: {}", scope.config_id.0));
+    }
     if let Some(target) = &report.target {
-        push_line(&mut out, &format!("Network: {}", target.scope.network));
-        push_line(
-            &mut out,
-            &format!("Configuration: {}", target.scope.config_id.0),
-        );
         push_line(
             &mut out,
             &format!(
@@ -665,10 +675,14 @@ fn json_slot_range(range: Option<SlotRange>) -> String {
 /// Render one report as a single JSON document with the declared top-level
 /// keys and exact decimal strings.
 pub fn render_report_json(report: &Report) -> String {
-    let top = json_object(&[
+    json_object(&[
         ("schemaVersion", json_string(report.schema_version.as_str())),
         ("command", json_string(&command_label(report.command))),
         ("binding", render_binding_json(&report.binding)),
+        (
+            "scope",
+            json_opt(effective_scope(report), render_scope_json),
+        ),
         (
             "target",
             json_opt(report.target.as_ref(), render_target_json),
@@ -693,8 +707,7 @@ pub fn render_report_json(report: &Report) -> String {
             "issues",
             json_array(report.issues.iter().map(render_issue_json).collect()),
         ),
-    ]);
-    top
+    ])
 }
 
 fn render_binding_json(binding: &Binding) -> String {
