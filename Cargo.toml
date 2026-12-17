@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cli", "crates/components", "crates/data", "crates/kernel", "crates/plugins"]
+members = ["crates/kernel", "crates/data", "crates/components", "crates/plugins", "crates/host"]
 exclude = ["vendor", "vendor/klend"]
 resolver = "3"
 

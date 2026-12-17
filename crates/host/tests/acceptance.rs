@@ -13,15 +13,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kamino_agent_cli::host::{
-    FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostStatus,
-    HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
-};
-use kamino_agent_components::binding::{BindingDecision, BindingIntent, PendingRebind};
+use kamino_agent_components::binding_task::{BindingTaskInput, BindingTaskOutcome};
 use kamino_agent_components::contracts::*;
 use kamino_agent_components::query::{
     QueryPlan, may_claim_no_positions, requires_retry, seal_dataset,
 };
+use kamino_agent_components::query_task::{QueryTaskInput, QueryTaskOutcome};
 use kamino_agent_components::reconcile::{
     field_requirement, map_field, reconcile, unmapped_fields, validate_field_catalog,
 };
@@ -31,6 +28,10 @@ use kamino_agent_data::positions::{
     field_catalog, source_map, value_semantics, versions,
 };
 use kamino_agent_data::shapes::*;
+use kamino_agent_host::{
+    FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostStatus,
+    HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
+};
 use kamino_agent_plugins::klend::{
     AccountResponse, KlendAccountSource, RawRpcAccount, SCALE_SF, ScanPage,
 };
@@ -1206,6 +1207,26 @@ struct RacingTasks {
 }
 
 impl HostTasks for RacingTasks {
+    fn binding_task(
+        &mut self,
+        task: TaskDescriptor,
+        input: BindingTaskInput,
+    ) -> BindingTaskOutcome {
+        self.inner.binding_task(task, input)
+    }
+
+    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
+        self.inner.query_task(task, input)
+    }
+
+    fn query_task_intruder(
+        &mut self,
+        task: TaskDescriptor,
+        reply: kamino_agent_components::query::QueryReply,
+    ) -> SafeError {
+        self.inner.query_task_intruder(task, reply)
+    }
+
     fn validate_address(
         &mut self,
         task: TaskDescriptor,
@@ -1270,23 +1291,6 @@ impl HostTasks for RacingTasks {
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput> {
         self.inner.project_output(task, input)
-    }
-
-    fn decide_binding(
-        &mut self,
-        scope: Scope,
-        intent: BindingIntent,
-        read_result: ProcessResult<Binding>,
-    ) -> BindingDecision {
-        self.inner.decide_binding(scope, intent, read_result)
-    }
-
-    fn answer_confirmation(
-        &mut self,
-        pending: &PendingRebind,
-        result: ProcessResult<ConfirmationOutcome>,
-    ) -> BindingDecision {
-        self.inner.answer_confirmation(pending, result)
     }
 }
 
@@ -2265,6 +2269,26 @@ impl SwitchingTasks {
 }
 
 impl HostTasks for SwitchingTasks {
+    fn binding_task(
+        &mut self,
+        task: TaskDescriptor,
+        input: BindingTaskInput,
+    ) -> BindingTaskOutcome {
+        self.inner.binding_task(task, input)
+    }
+
+    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
+        self.inner.query_task(task, input)
+    }
+
+    fn query_task_intruder(
+        &mut self,
+        task: TaskDescriptor,
+        reply: kamino_agent_components::query::QueryReply,
+    ) -> SafeError {
+        self.inner.query_task_intruder(task, reply)
+    }
+
     fn validate_address(
         &mut self,
         task: TaskDescriptor,
@@ -2321,23 +2345,6 @@ impl HostTasks for SwitchingTasks {
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput> {
         self.inner.project_output(task, input)
-    }
-
-    fn decide_binding(
-        &mut self,
-        scope: Scope,
-        intent: BindingIntent,
-        read_result: ProcessResult<Binding>,
-    ) -> BindingDecision {
-        self.inner.decide_binding(scope, intent, read_result)
-    }
-
-    fn answer_confirmation(
-        &mut self,
-        pending: &PendingRebind,
-        result: ProcessResult<ConfirmationOutcome>,
-    ) -> BindingDecision {
-        self.inner.answer_confirmation(pending, result)
     }
 }
 
