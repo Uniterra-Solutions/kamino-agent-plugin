@@ -18,15 +18,15 @@ use super::wire::{
     self, ParsedResponse, ParsedSection, TranslateContext, WireFailure, portfolio_source,
 };
 
-pub const DEFAULT_MAX_PAGES: usize = 64;
+const DEFAULT_MAX_PAGES: usize = 64;
 const DEFAULT_BASE_URL: &str = "https://api.kamino.finance/v1/portfolio";
 
 /// Plugin configuration. Only a network with a trusted source mapping is
 /// accepted; unsupported networks are reported and never mapped to mainnet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortfolioConfig {
-    pub base_url: String,
-    pub max_pages: usize,
+    base_url: String,
+    max_pages: usize,
 }
 
 impl Default for PortfolioConfig {
@@ -63,14 +63,14 @@ impl PortfolioConfig {
 /// budget, lacks a continuation cursor, or repeats a cursor. `None` means the
 /// page was the final page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PageContinuation {
+pub(crate) enum PageContinuation {
     Continue(String),
     StopLimitReached,
     StopMissingCursor,
     StopDuplicateCursor,
 }
 
-pub fn decide_page_continuation(
+pub(crate) fn decide_page_continuation(
     has_next_page: bool,
     pages_loaded: usize,
     max_pages: usize,

@@ -23,6 +23,48 @@
 //! ```
 //!
 //! ```compile_fail
+//! use kamino_agent_plugin_portfolio::reader::{PageContinuation, decide_page_continuation};
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::wire::parse_response;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::json::parse;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::http::HttpRequest;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::normalize_token;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::task::classify_portfolio_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::task::aggregate_portfolio_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::DEFAULT_MAX_PAGES;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_portfolio::PortfolioConfig;
+//! let _ = PortfolioConfig { base_url: String::new(), max_pages: 1 };
+//! ```
+//!
+//! ```compile_fail
+//! let config = kamino_agent_plugin_portfolio::PortfolioConfig::new("https://example.test");
+//! let _ = config.max_pages;
+//! ```
+//!
+//! ```compile_fail
 //! use kamino_agent_plugin_portfolio::collect_portfolio;
 //! ```
 
