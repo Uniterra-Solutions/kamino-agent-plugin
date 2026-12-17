@@ -430,22 +430,21 @@ fn missing_sections_and_unknown_products_preserve_known_information() {
 
 #[test]
 fn pagination_is_internal_and_preserves_every_page_and_duplicates() {
-    let page1 = format!(
-        r#"{{
+    let page1 = r#"{
           "section":"lending","indexed":true,"appliedSlot":1000,"minSlot":1000,
           "hasNextPage":true,"nextCursor":"page-2",
           "records":[
-            {{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+            {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
               "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
               "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"10"}},
-            {{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+              "decimals":9,"amount":"10"},
+            {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
               "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
               "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"10"}}
+              "decimals":9,"amount":"10"}
           ]
-        }}"#
-    );
+        }"#
+    .to_string();
     let page2 = r#"{
       "section":"lending","indexed":true,"appliedSlot":1001,"minSlot":1000,
       "hasNextPage":false,
@@ -870,21 +869,20 @@ fn conflicting_duplicate_observations_are_both_preserved() {
 
 #[test]
 fn wrong_wallet_records_are_not_attributed_and_missing_keys_keep_row() {
-    let body = format!(
-        r#"{{
+    let body = r#"{
           "section":"lending","indexed":true,"appliedSlot":77,"minSlot":77,
           "records":[
-            {{"obligation":"skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV",
+            {"obligation":"skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV",
               "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
               "wallet":"CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz",
               "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"99"}},
-            {{"market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+              "decimals":9,"amount":"99"},
+            {"market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
               "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"7"}}
+              "decimals":9,"amount":"7"}
           ]
-        }}"#
-    );
+        }"#
+    .to_string();
     let req = request(&[PortfolioSection::Lending]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
 
@@ -912,16 +910,15 @@ fn wrong_wallet_records_are_not_attributed_and_missing_keys_keep_row() {
 
 #[test]
 fn response_wallet_mismatch_rejects_the_whole_response() {
-    let body = format!(
-        r#"{{
+    let body = r#"{
           "wallet":"CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz",
-          "sections":[{{"section":"lending","indexed":true,"appliedSlot":1,"minSlot":1,
-            "records":[{{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+          "sections":[{"section":"lending","indexed":true,"appliedSlot":1,"minSlot":1,
+            "records":[{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
               "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
               "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"10"}}]}}]
-        }}"#
-    );
+              "decimals":9,"amount":"10"}]}]
+        }"#
+    .to_string();
     let req = request(&[PortfolioSection::Lending]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
     assert!(evidence.observations.is_empty());
