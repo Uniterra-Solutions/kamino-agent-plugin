@@ -221,7 +221,7 @@ struct AccountFingerprint {
 #[derive(Debug, Clone)]
 enum ReserveState {
     Loaded {
-        reserve: super::layout::DecodedReserve,
+        reserve: Box<super::layout::DecodedReserve>,
         data_slot: Option<Slot>,
     },
     Failed(ReserveFailure),
@@ -731,7 +731,10 @@ impl KlendReader<'_> {
                         Ok(reserve) => {
                             let data_slot = effective_data_slot(raw.slot, reserve.last_update_slot);
                             self.record_slot(data_slot);
-                            ReserveState::Loaded { reserve, data_slot }
+                            ReserveState::Loaded {
+                                reserve: Box::new(reserve),
+                                data_slot,
+                            }
                         }
                         Err(error) => ReserveState::Failed(ReserveFailure {
                             code: decode_error_code(&error),
