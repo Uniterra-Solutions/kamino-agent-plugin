@@ -10,6 +10,8 @@
 mod lifecycle;
 pub mod machine;
 mod tasks;
+#[cfg(test)]
+mod tests;
 
 pub use lifecycle::HostLifecycle;
 pub use tasks::RealTaskRunner;
@@ -41,8 +43,8 @@ pub const DEFAULT_CONFIG_ID: &str = "default";
 /// Host configuration fixed for one invocation family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
-    pub page_version: PageVersion,
-    pub query_plan: QueryPlan,
+    page_version: PageVersion,
+    query_plan: QueryPlan,
 }
 
 impl HostConfig {
