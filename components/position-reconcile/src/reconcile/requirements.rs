@@ -6,7 +6,7 @@ use kamino_agent_data::shapes::{FieldId, SourceOrigin};
 
 /// Extract the typed field requirement for one page-contract field.
 #[allow(dead_code)]
-pub(crate) fn field_requirement_from_contract(contract: &FieldContract) -> FieldRequirement {
+pub(super) fn field_requirement_from_contract(contract: &FieldContract) -> FieldRequirement {
     let source = match contract.source.kind.as_str() {
         "portfolio_api" => SourceOrigin::PortfolioApi,
         "klend_program" => SourceOrigin::KlendProgram,
