@@ -18,13 +18,16 @@ pub use tasks::RealTaskRunner;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::terminal::TerminalIo;
+use kamino_agent_components::results::process_result_error;
 use kamino_agent_core::binding::{BindingDecision, BindingIntent, PendingRebind};
 use kamino_agent_core::contracts::*;
-use kamino_agent_core::data::*;
 use kamino_agent_core::query::{
     QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTerminal, ReplyDisposition,
     StartOutcome, start_query,
 };
+use kamino_agent_data::contracts::*;
+use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use kamino_agent_data::shapes::*;
 
 /// Canonical KLend program id used for direct obligation scans.
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -374,7 +377,7 @@ impl<'a> Host<'a> {
         let candidate = match self.io.read_address() {
             ProcessResult::Completed(candidate) => candidate,
             other => {
-                let error = other.error().cloned().unwrap_or_else(|| {
+                let error = process_result_error(&other).cloned().unwrap_or_else(|| {
                     SafeError::new(
                         SafeErrorCode::InvalidInput,
                         "public address input is required",
@@ -396,7 +399,7 @@ impl<'a> Host<'a> {
         let wallet = match validated {
             ProcessResult::Completed(wallet) => wallet,
             other => {
-                let error = other.error().cloned().unwrap_or_else(|| {
+                let error = process_result_error(&other).cloned().unwrap_or_else(|| {
                     contract_violation("address validation task returned no terminal answer")
                 });
                 let report = self.binding_report(
@@ -432,7 +435,7 @@ impl<'a> Host<'a> {
         let (binding, status, issues) = match read_result {
             ProcessResult::Completed(binding) => (binding, Completeness::Complete, Vec::new()),
             other => {
-                let error = other.error().cloned().unwrap_or_else(|| {
+                let error = process_result_error(&other).cloned().unwrap_or_else(|| {
                     contract_violation("binding read task returned no terminal answer")
                 });
                 (
@@ -702,7 +705,7 @@ impl<'a> Host<'a> {
         let rendered = match output {
             ProcessResult::Completed(rendered) => rendered,
             other => {
-                if let Some(error) = other.error().cloned() {
+                if let Some(error) = process_result_error(&other).cloned() {
                     state.contract_errors.push(error);
                 }
                 state.release_all();
@@ -717,7 +720,7 @@ impl<'a> Host<'a> {
                 HostOutcome::from_state(state, HostStatus::Reported)
             }
             other => {
-                if let Some(error) = other.error().cloned() {
+                if let Some(error) = process_result_error(&other).cloned() {
                     state.contract_errors.push(error);
                 }
                 state.release_all();

@@ -4,8 +4,8 @@
 //! reserve accounts through this trait; every terminal stop reason is explicit
 //! so callers can return partial results together with unexamined scope.
 
-use kamino_agent_core::contracts::StopReason;
-use kamino_agent_core::data::{AccountId, Slot};
+use kamino_agent_data::contracts::StopReason;
+use kamino_agent_data::shapes::{AccountId, Slot};
 
 /// One raw account returned by an account source.
 #[derive(Debug, Clone, PartialEq, Eq)]

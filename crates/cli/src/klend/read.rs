@@ -9,10 +9,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_core::contracts::{
+use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason, UnexaminedScope,
 };
-use kamino_agent_core::data::{
+use kamino_agent_data::shapes::{
     AccountEvidence, AccountId, AffectedItem, AssetLine, Direction, EquityKind, ExactDecimal,
     FieldId, Issue, IssueCode, MarketId, MintId, MissingReason, Observation, ObservationValue,
     PositionKey, Slot, SlotRange, SourceOrigin, SourceRef, Timestamp, Unit,

@@ -9,17 +9,20 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{
-    AddressCandidate, BindingChange, CONFIG_VERSION, ConditionalWriteProposal, ConfirmationOutcome,
-    ProcessResult, QueryTargetRequest, RebindConfirmation,
+use kamino_agent_components::address::validate_address_candidate;
+use kamino_agent_components::binding::binding_is_bound;
+use kamino_agent_data::contracts::{
+    AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult,
+    QueryTargetRequest, RebindConfirmation,
 };
-use crate::data::*;
+use kamino_agent_data::positions::CONFIG_VERSION;
+use kamino_agent_data::shapes::*;
 
 /// Read-only purpose notice attached to every binding view. Binding stores a
 /// public query target only: it proves neither ownership nor signing authority.
 pub const READ_ONLY_PURPOSE: &str = "read-only: this public address is used only as a query target; binding does not prove ownership or grant signing authority";
 
-crate::machine! {
+kamino_agent_kernel::machine! {
     /// Binding task stages shared with the Host table.
     pub binding_flow {
         initial: CheckInput;
@@ -53,7 +56,7 @@ crate::machine! {
 /// Validate external address text through the single public-address
 /// constructor. Rejection text is fixed and never repeats the candidate.
 pub fn validate_public_address(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {
-    match candidate.validate() {
+    match validate_address_candidate(&candidate) {
         Ok(wallet) => ProcessResult::Completed(wallet),
         Err(error) => ProcessResult::Refused(SafeError::new(
             SafeErrorCode::InvalidInput,
@@ -149,7 +152,7 @@ pub fn decide_binding(
     match intent {
         BindingIntent::View => BindingDecision::Current(binding),
         BindingIntent::Unbind => {
-            if binding.is_bound() {
+            if binding_is_bound(&binding) {
                 BindingDecision::SubmitProposal(ConditionalWriteProposal {
                     scope,
                     expected_revision: binding.revision,

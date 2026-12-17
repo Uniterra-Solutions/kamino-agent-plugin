@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use kamino_agent_core::data::WalletAddress;
+use kamino_agent_data::shapes::WalletAddress;
 
 use super::fixed::ScaledFactor;
 

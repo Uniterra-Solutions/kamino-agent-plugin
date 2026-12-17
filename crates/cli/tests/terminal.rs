@@ -14,11 +14,11 @@ use kamino_agent_cli::terminal::{
     parse_confirmation_answer, parse_network_input, project_output, prompt_for_address,
     prompt_for_network, prompt_for_rebind_confirmation, write_rendered_output,
 };
-use kamino_agent_core::contracts::{
-    ConfirmationOutcome, JSON_SCHEMA_VERSION, OutputMode, OutputRequest, PAGE_VERSION,
-    ProcessResult, RebindConfirmation,
+use kamino_agent_data::contracts::{
+    ConfirmationOutcome, OutputMode, OutputRequest, ProcessResult, RebindConfirmation,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use kamino_agent_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

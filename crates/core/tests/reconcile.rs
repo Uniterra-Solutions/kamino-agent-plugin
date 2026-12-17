@@ -3,16 +3,16 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_core::contracts::positions::{FieldContract, field_catalog, source_map};
-use kamino_agent_core::contracts::{
-    FieldRequirementStatus, ProcessResult, ReconciledPositions, field_catalog as cached_catalog,
-};
-use kamino_agent_core::data::*;
 use kamino_agent_core::reconcile::{
     field_requirement, group_for_kind, group_for_section, is_field_mapped, map_field, reconcile,
     reconcile_task, unit_matches_catalog, unmapped_field_issues, unmapped_fields,
     validate_field_catalog, validate_field_contract,
 };
+use kamino_agent_data::contracts::{FieldRequirementStatus, ProcessResult, ReconciledPositions};
+use kamino_agent_data::positions::{
+    FieldContract, field_catalog, field_catalog as cached_catalog, source_map,
+};
+use kamino_agent_data::shapes::*;
 use serde_json::Value;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -30,7 +30,7 @@ fn target_for(wallet: &WalletAddress, network: Network) -> QueryTarget {
         wallet: wallet.clone(),
         binding_revision: Revision(1),
         read_started_at: Timestamp::from_millis(OBSERVED_AT),
-        page_version: PageVersion::new(kamino_agent_core::contracts::PAGE_VERSION),
+        page_version: PageVersion::new(kamino_agent_data::positions::PAGE_VERSION),
     }
 }
 

@@ -6,8 +6,8 @@
 //! into numeric zero.
 
 use kamino_agent_core::binding::READ_ONLY_PURPOSE;
-use kamino_agent_core::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
-use kamino_agent_core::data::*;
+use kamino_agent_data::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
+use kamino_agent_data::shapes::*;
 
 const MILLIS_PER_SECOND: i64 = 1_000;
 const MILLIS_PER_DAY: i64 = 86_400_000;

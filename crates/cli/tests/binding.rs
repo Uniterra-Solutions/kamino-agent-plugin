@@ -11,15 +11,17 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kamino_agent_cli::store::{LocalStore, default_config_root, resolve_config_root};
+use kamino_agent_components::binding::binding_is_unbound;
 use kamino_agent_core::binding::{
     BindingDecision, BindingIntent, PendingRebind, READ_ONLY_PURPOSE, answer_confirmation,
     binding_flow, create_query_target, decide_binding, encode_binding_config, parse_public_address,
 };
-use kamino_agent_core::contracts::{
-    AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, PAGE_VERSION,
-    ProcessResult, QueryTargetRequest, RebindConfirmation, StoreWriteResult, WriteConflict,
+use kamino_agent_data::contracts::{
+    AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult,
+    QueryTargetRequest, RebindConfirmation, StoreWriteResult, WriteConflict,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::positions::PAGE_VERSION;
+use kamino_agent_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -175,7 +177,7 @@ fn binding_persists_across_reopen_and_isolates_scopes() {
             }
             other => panic!("invalid input {bad:?} must be rejected, got {other:?}"),
         }
-        assert!(store.read_binding(&scope).unwrap().is_unbound());
+        assert!(binding_is_unbound(&store.read_binding(&scope).unwrap()));
     }
 
     let proposal = expect_proposal(start_bind(&store, &scope, WALLET_A));
@@ -199,18 +201,14 @@ fn binding_persists_across_reopen_and_isolates_scopes() {
     assert!(READ_ONLY_PURPOSE.contains("does not prove ownership"));
 
     // Other networks and other configuration identities stay empty.
-    assert!(
-        reopened
-            .read_binding(&scope_for(Network::Devnet))
-            .unwrap()
-            .is_unbound()
-    );
-    assert!(
-        reopened
+    assert!(binding_is_unbound(
+        &reopened.read_binding(&scope_for(Network::Devnet)).unwrap(),
+    ));
+    assert!(binding_is_unbound(
+        &reopened
             .read_binding(&Scope::new("other-config", Network::MainnetBeta))
-            .unwrap()
-            .is_unbound()
-    );
+            .unwrap(),
+    ));
 
     #[cfg(unix)]
     {
@@ -429,7 +427,7 @@ fn unbind_then_rebind_uses_tombstone_and_freezes_query_target() {
     let cleared = store.read_binding(&scope).unwrap();
     assert_eq!(cleared, Binding::cleared(Revision(2)));
     assert!(cleared.wallet().is_none());
-    assert!(cleared.is_unbound());
+    assert!(binding_is_unbound(&cleared));
 
     // Tombstone keeps the revision but not the removed address.
     let tombstone = fs::read_to_string(store.binding_file_path(&scope)).unwrap();

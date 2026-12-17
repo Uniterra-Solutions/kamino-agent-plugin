@@ -20,9 +20,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contracts::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
-use crate::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
-use crate::data::*;
+use kamino_agent_components::requirements::field_requirement_from_contract;
+use kamino_agent_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
+use kamino_agent_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
+use kamino_agent_data::shapes::*;
 
 /// Reconcile attributed observations into unique position records and display
 /// groups.
@@ -276,7 +277,7 @@ pub fn is_field_mapped(field: &FieldId) -> bool {
 
 /// Typed field requirement extracted from the page contract.
 pub fn field_requirement(field: &FieldId) -> Option<FieldRequirement> {
-    map_field(field).map(FieldRequirement::from_contract)
+    map_field(field).map(field_requirement_from_contract)
 }
 
 /// Display group for an equity kind per `contracts/positions/source-map.json`.

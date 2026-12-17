@@ -14,8 +14,10 @@ use kamino_agent_cli::store::LocalStore;
 use kamino_agent_cli::terminal::project_output;
 use kamino_agent_core::binding::{BindingDecision, BindingIntent, PendingRebind};
 use kamino_agent_core::contracts::*;
-use kamino_agent_core::data::*;
 use kamino_agent_core::query::{QueryPlan, QueryReply};
+use kamino_agent_data::contracts::*;
+use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use kamino_agent_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

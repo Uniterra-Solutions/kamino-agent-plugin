@@ -4,7 +4,7 @@
 //! decoding are combined with an offline/simulated RPC source to return account
 //! facts, reserve conversions and unresolved gaps as [`ExternalEvidence`].
 //!
-//! [`ExternalEvidence`]: kamino_agent_core::contracts::ExternalEvidence
+//! [`ExternalEvidence`]: kamino_agent_data::contracts::ExternalEvidence
 
 pub mod fixed;
 pub mod layout;

@@ -7,10 +7,12 @@ use kamino_agent_cli::klend::{
     certificate_to_token_amount, collateral_to_liquidity_atoms, collect_klend_evidence,
     decode_obligation, decode_reserve, liquidity_sf, render_atoms,
 };
-use kamino_agent_core::contracts::{
-    EvidenceOutcome, ExternalEvidence, KlendReadRequest, PAGE_VERSION, StopReason,
+use kamino_agent_components::values::exact_decimal_is_negative;
+use kamino_agent_data::contracts::{
+    EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason,
 };
-use kamino_agent_core::data::{
+use kamino_agent_data::positions::PAGE_VERSION;
+use kamino_agent_data::shapes::{
     AccountId, Direction, ExactDecimal, MissingReason, Network, Observation, ObservationValue,
     PageVersion, PositionSubject, QueryTarget, RequestId, Revision, Scope, Slot, Timestamp, Unit,
     WalletAddress,
@@ -533,7 +535,7 @@ fn subject_obligation(observation: &Observation) -> Option<&str> {
     }
 }
 
-fn has_issue(evidence: &ExternalEvidence, code: kamino_agent_core::data::IssueCode) -> bool {
+fn has_issue(evidence: &ExternalEvidence, code: kamino_agent_data::shapes::IssueCode) -> bool {
     evidence.issues.iter().any(|issue| issue.code == code)
 }
 
@@ -660,7 +662,7 @@ fn hand_calculated_vectors_match_exact_fixed_point_results() {
     // Missing/zero separation and negative ratio text stay distinct.
     assert_eq!(render_atoms(0, 6).as_str(), "0");
     assert!(
-        ExactDecimal::parse("-0.0446").unwrap().is_negative(),
+        exact_decimal_is_negative(&ExactDecimal::parse("-0.0446").unwrap()),
         "negative ratio text remains negative"
     );
     let semantics = by_id("missing_and_true_zero");
@@ -937,7 +939,7 @@ fn synthetic_wallet_fixture_enumerates_cross_market_accounts_without_duplicates(
     );
     assert_eq!(
         evidence.slot_range,
-        Some(kamino_agent_core::data::SlotRange::new(
+        Some(kamino_agent_data::shapes::SlotRange::new(
             Some(Slot(1000)),
             Some(Slot(1000))
         ))
@@ -1196,7 +1198,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     assert_eq!(evidence.accounts.len(), 1);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::DecodeFailure
+        kamino_agent_data::shapes::IssueCode::DecodeFailure
     ));
     assert!(
         evidence
@@ -1221,7 +1223,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     assert!(evidence.observations.is_empty());
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::DecodeFailure
+        kamino_agent_data::shapes::IssueCode::DecodeFailure
     ));
     assert!(!evidence.unexamined.is_empty());
 
@@ -1233,7 +1235,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     assert!(evidence.accounts.is_empty());
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::OwnerMismatch
+        kamino_agent_data::shapes::IssueCode::OwnerMismatch
     ));
 
     // Missing reserve converter: account fact remains, amount is Missing not zero.
@@ -1245,7 +1247,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     assert_eq!(evidence.accounts.len(), 1);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::MissingConverter
+        kamino_agent_data::shapes::IssueCode::MissingConverter
     ));
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint);
     assert!(
@@ -1269,7 +1271,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     let evidence = simple_scenario(&base_ob, vec![wrong_owner_reserve], vec![]);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::OwnerMismatch
+        kamino_agent_data::shapes::IssueCode::OwnerMismatch
     ));
     let missing_deposit = evidence
         .observations
@@ -1285,7 +1287,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     let evidence = simple_scenario(&base_ob, vec![wrong_market_reserve], vec![]);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::OwnerMismatch
+        kamino_agent_data::shapes::IssueCode::OwnerMismatch
     ));
     assert!(!evidence.accounts[0].market_verified);
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
@@ -1297,7 +1299,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     let evidence = simple_scenario(&base_ob, vec![unsupported_reserve], vec![]);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::LayoutUnsupported
+        kamino_agent_data::shapes::IssueCode::LayoutUnsupported
     ));
     let missing_deposit = evidence
         .observations
@@ -1317,7 +1319,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
     );
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::Timeout
+        kamino_agent_data::shapes::IssueCode::Timeout
     ));
     let missing_deposit = evidence
         .observations
@@ -1389,7 +1391,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     );
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::InterestRegression
+        kamino_agent_data::shapes::IssueCode::InterestRegression
     ));
     let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
     assert_missing_not_zero(borrow);
@@ -1413,7 +1415,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     );
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::RateUnavailable
+        kamino_agent_data::shapes::IssueCode::RateUnavailable
     ));
     let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
     assert_missing_not_zero(borrow);
@@ -1440,7 +1442,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     let evidence = simple_scenario(&obligation_spec, vec![reserve_spec], vec![]);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::Overflow
+        kamino_agent_data::shapes::IssueCode::Overflow
     ));
     let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
     assert_missing_not_zero(borrow);
@@ -1471,7 +1473,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     );
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::StaleData
+        kamino_agent_data::shapes::IssueCode::StaleData
     ));
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
     assert_missing_not_zero(deposit);
@@ -1518,7 +1520,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     );
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::StaleData
+        kamino_agent_data::shapes::IssueCode::StaleData
     ));
     let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
     assert_eq!(
@@ -1548,7 +1550,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     let evidence = simple_scenario(&zero_supply_ob, vec![zero_supply_reserve], vec![]);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::ConflictingObservation
+        kamino_agent_data::shapes::IssueCode::ConflictingObservation
     ));
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
     assert_missing_not_zero(deposit);
@@ -1561,7 +1563,7 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     let evidence = simple_scenario(&zero_supply_ob, vec![fee_overflow_reserve], vec![]);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::ConflictingObservation
+        kamino_agent_data::shapes::IssueCode::ConflictingObservation
     ));
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
     assert_missing_not_zero(deposit);
@@ -1598,7 +1600,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     assert!(!evidence.unexamined.is_empty());
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::SourceFailed
+        kamino_agent_data::shapes::IssueCode::SourceFailed
     ));
 
     // Full timeout.
@@ -1607,7 +1609,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     assert_eq!(evidence.outcome, EvidenceOutcome::TimedOut);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::Timeout
+        kamino_agent_data::shapes::IssueCode::Timeout
     ));
 
     // Rejected source.
@@ -1616,7 +1618,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     assert_eq!(evidence.outcome, EvidenceOutcome::Rejected);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::SourceRejected
+        kamino_agent_data::shapes::IssueCode::SourceRejected
     ));
 
     // Interrupted pagination keeps the already-read account and facts.
@@ -1639,7 +1641,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     assert_eq!(evidence.accounts.len(), 1);
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::PaginationInterrupted
+        kamino_agent_data::shapes::IssueCode::PaginationInterrupted
     ));
     assert!(!evidence.unexamined.is_empty());
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
@@ -1666,7 +1668,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     );
     assert!(has_issue(
         &evidence,
-        kamino_agent_core::data::IssueCode::DuplicateCursor
+        kamino_agent_data::shapes::IssueCode::DuplicateCursor
     ));
     assert_eq!(evidence.accounts.len(), 1);
     assert!(!evidence.unexamined.is_empty());
