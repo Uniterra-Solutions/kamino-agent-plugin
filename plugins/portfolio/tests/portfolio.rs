@@ -11,7 +11,6 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
-    collect_portfolio,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -946,7 +945,9 @@ fn collect_portfolio_free_function_matches_client_and_keeps_duplicate_conflicts(
     let (transport, _) = fake(move |_| Ok(HttpResponse::ok(body.clone())));
     let config = PortfolioConfig::new("https://portfolio.test/v1");
     let req = request(&[PortfolioSection::Multiply]);
-    let evidence = collect_portfolio(&transport, &config, &req, Timestamp::from_millis(READ_AT));
+    let evidence = PortfolioTask::new(&transport, config)
+        .run(&req, Timestamp::from_millis(READ_AT))
+        .evidence;
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     let section = &evidence.sections[0];
     assert_eq!(

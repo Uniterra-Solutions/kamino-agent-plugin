@@ -222,14 +222,17 @@ pub struct ScaledFactor {
 }
 
 impl ScaledFactor {
+    #[allow(dead_code)]
     pub const fn scale_exponent_default() -> u8 {
         SCALE_EXPONENT
     }
 
+    #[cfg(test)]
     pub fn one() -> Self {
         Self::from_u128_sf(SCALE_SF)
     }
 
+    #[cfg(test)]
     pub fn from_u128_sf(value: u128) -> Self {
         Self {
             value: WideUint::from_u128(value),
@@ -244,6 +247,7 @@ impl ScaledFactor {
         }
     }
 
+    #[cfg(test)]
     pub fn from_parts(value: WideUint, scale_exponent: u8) -> Self {
         Self {
             value,

@@ -174,7 +174,7 @@ impl OutputWriteOutcome {
     }
 }
 
-pub fn advance_confirmation(
+pub(crate) fn advance_confirmation(
     state: confirmation_input_flow::State,
     event: confirmation_input_flow::Event,
 ) -> confirmation_input_flow::State {
@@ -186,7 +186,7 @@ pub fn advance_confirmation(
     })
 }
 
-pub fn advance_address(
+pub(crate) fn advance_address(
     state: address_input_flow::State,
     event: address_input_flow::Event,
 ) -> address_input_flow::State {
@@ -198,7 +198,7 @@ pub fn advance_address(
     })
 }
 
-pub fn advance_projection(
+pub(crate) fn advance_projection(
     state: output_projection_flow::State,
     event: output_projection_flow::Event,
 ) -> output_projection_flow::State {
@@ -210,7 +210,7 @@ pub fn advance_projection(
     })
 }
 
-pub fn advance_write(
+pub(crate) fn advance_write(
     state: output_write_flow::State,
     event: output_write_flow::Event,
 ) -> output_write_flow::State {

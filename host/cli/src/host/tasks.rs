@@ -21,8 +21,9 @@ use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
-use kamino_agent_plugin_terminal::input::{ConfirmationInputTask, StdioTerminal};
-use kamino_agent_plugin_terminal::{OutputProjectionTask, TerminalIo};
+use kamino_agent_plugin_terminal::{
+    ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
+};
 
 use super::HostTasks;
 

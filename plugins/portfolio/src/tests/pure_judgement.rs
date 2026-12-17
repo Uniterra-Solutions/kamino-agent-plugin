@@ -2,11 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
-use kamino_agent_plugin_portfolio::{
-    PageContinuation, PortfolioResultClass, aggregate_portfolio_outcome,
-    classify_portfolio_outcome, decide_page_continuation, portfolio_read_flow,
+use crate::reader::{PageContinuation, decide_page_continuation};
+use crate::task::{
+    PortfolioResultClass, aggregate_portfolio_outcome, classify_portfolio_outcome,
+    portfolio_read_flow,
 };
+use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
 
 const ALL_STOPS: [StopReason; 7] = [
     StopReason::PaginationInterrupted,

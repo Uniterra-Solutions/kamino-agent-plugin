@@ -160,11 +160,15 @@ impl<T: TerminalIo> TerminalHostIo<T> {
 
 impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
     fn read_address(&mut self) -> ProcessResult<AddressCandidate> {
-        terminal::read_address_candidate(&mut self.terminal).result
+        terminal::AddressInputTask::new(&mut self.terminal)
+            .run()
+            .result
     }
 
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
-        terminal::write_rendered_output_task(&mut self.terminal, rendered).result
+        terminal::OutputWriteTask::new(&mut self.terminal)
+            .run(rendered)
+            .result
     }
 }
 
@@ -701,8 +705,14 @@ impl<'a> Host<'a> {
     ) -> ProcessResult<RenderedOutput> {
         let task = ProjectOutputTask::descriptor();
         run.task_order.push(task.kind);
-        self.tasks
-            .project_output(task, OutputRequest { report, mode })
+        self.tasks.project_output(
+            task,
+            OutputRequest {
+                report,
+                mode,
+                read_only_purpose: kamino_agent_data::contracts::READ_ONLY_PURPOSE.to_string(),
+            },
+        )
     }
 }
 

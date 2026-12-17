@@ -88,8 +88,21 @@ pub struct ReconcileSession {
     trace: Vec<ReconcileEdge>,
 }
 
+/// Reconciliation task handle invoked by the Host by value. The dataset is
+/// the declared input and the completed result carries the reconciled
+/// positions answer.
+pub struct ReconcileTask;
+
+impl ReconcileTask {
+    pub fn run(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
+        let mut session = ReconcileSession::new(dataset);
+        session.run_to_terminal();
+        session.into_result()
+    }
+}
+
 /// Start a reconciliation session for one frozen dataset.
-pub fn start_reconcile(dataset: Dataset) -> ReconcileSession {
+pub(crate) fn start_reconcile(dataset: Dataset) -> ReconcileSession {
     ReconcileSession {
         stage: super::reconcile_flow::State::Receive,
         dataset,
@@ -102,6 +115,11 @@ pub fn start_reconcile(dataset: Dataset) -> ReconcileSession {
 }
 
 impl ReconcileSession {
+    /// Create a reconciliation session for one frozen dataset.
+    pub fn new(dataset: Dataset) -> Self {
+        start_reconcile(dataset)
+    }
+
     pub fn stage(&self) -> super::reconcile_flow::State {
         self.stage
     }

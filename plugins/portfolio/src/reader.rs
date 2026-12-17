@@ -126,26 +126,6 @@ impl<'a> PortfolioTask<'a> {
     }
 }
 
-/// Task-shaped entry point used by the host adapter.
-pub fn run_portfolio_task(
-    transport: &dyn HttpTransport,
-    config: &PortfolioConfig,
-    request: &PortfolioReadRequest,
-    read_at: Timestamp,
-) -> PortfolioTaskOutcome {
-    PortfolioTask::new(transport, config.clone()).run(request, read_at)
-}
-
-/// Convenience entry point used by plugin tests and fixtures.
-pub fn collect_portfolio(
-    transport: &dyn HttpTransport,
-    config: &PortfolioConfig,
-    request: &PortfolioReadRequest,
-    read_at: Timestamp,
-) -> ExternalEvidence {
-    run_portfolio_task(transport, config, request, read_at).evidence
-}
-
 struct Reader<'a> {
     transport: &'a dyn HttpTransport,
     config: &'a PortfolioConfig,

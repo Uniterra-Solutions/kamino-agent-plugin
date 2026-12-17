@@ -5,7 +5,6 @@
 //! (applied/conflict/not submitted/uncertain), error issue mapping and report
 //! construction. The Host tests only script the outcome classes below.
 
-use kamino_agent_component_task_contract::results::issue_from_safe_error;
 use kamino_agent_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
 };
@@ -478,36 +477,42 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
 }
 
 #[test]
-fn every_safe_error_code_maps_to_a_stable_issue_row() {
-    use SafeErrorCode::*;
-    let cases = [
-        (InvalidInput, IssueCode::InvalidInput, false),
-        (SensitiveInput, IssueCode::InvalidInput, false),
-        (NotConfirmed, IssueCode::InvalidInput, false),
-        (SettingUnreadable, IssueCode::SettingUnreadable, false),
-        (
-            SettingInvalidVersion,
-            IssueCode::SettingInvalidVersion,
-            false,
-        ),
-        (SettingCorrupt, IssueCode::SettingCorrupt, false),
-        (Unbound, IssueCode::Unbound, false),
-        (WriteConflict, IssueCode::WriteConflict, true),
-        (WriteNotSubmitted, IssueCode::WriteNotSubmitted, true),
-        (WriteUncertain, IssueCode::WriteUncertain, false),
-        (UnsupportedSource, IssueCode::UnsupportedNetwork, false),
-        (SourceFailed, IssueCode::SourceFailed, true),
-        (TimedOut, IssueCode::Timeout, true),
-        (PendingVerification, IssueCode::PendingVerification, false),
-        (ContractViolation, IssueCode::ContractViolation, false),
-        (OutputFailed, IssueCode::ContractViolation, false),
+fn address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_without_echo() {
+    use kamino_agent_component_wallet_binding::AddressValidationTask;
+
+    for valid in [WALLET_A, WALLET_B, WALLET_C] {
+        let result = AddressValidationTask::run(AddressCandidate::from_input(valid.to_string()));
+        match result {
+            ProcessResult::Completed(wallet) => assert_eq!(wallet.as_str(), valid),
+            other => panic!("expected completed validation, got {other:?}"),
+        }
+    }
+    let invalid_samples = [
+        "",
+        " ",
+        "1",
+        "1111",
+        "0OIl",
+        "not base58!",
+        "[11,22,33,44,55,66,77,88]",
+        "1GMkH3brNXiNNs1tiFZHu4yZSRrzJwxi5wB9bHFtMinfCXNnR1adh8Vo8NTheK4evneedH4qmvjeqcBBNAefgS",
+        &format!(" {WALLET_A}"),
+        &format!("{WALLET_A} "),
     ];
-    for (code, issue_code, retryable) in cases {
-        let issue = issue_from_safe_error(&SafeError::new(code, "safe message"));
-        assert_eq!(issue.code, issue_code);
-        assert_eq!(issue.retryable, retryable);
-        assert_eq!(issue.reason, "safe message");
-        assert!(!issue.next_step.is_empty());
-        assert_eq!(issue.affected, vec![AffectedItem::All]);
+    for raw in invalid_samples {
+        let result = AddressValidationTask::run(AddressCandidate::from_input(raw.to_string()));
+        match result {
+            ProcessResult::Refused(error) => {
+                assert_eq!(error.code, SafeErrorCode::InvalidInput);
+                assert_eq!(
+                    error.message,
+                    "invalid public address: provide a Solana Base58 public address (32 bytes), never a secret key"
+                );
+                if !raw.is_empty() && raw != " " {
+                    assert!(!error.message.contains(raw));
+                }
+            }
+            other => panic!("expected refused validation for {raw:?}, got {other:?}"),
+        }
     }
 }

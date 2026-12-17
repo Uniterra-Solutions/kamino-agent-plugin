@@ -323,11 +323,17 @@ data! {
     }
 }
 
+/// Read-only purpose notice rendered with every text projection. The notice
+/// is declared data passed by the Host through the output task input; no
+/// component implementation constant is imported by plugins.
+pub const READ_ONLY_PURPOSE: &str = "read-only: this public address is used only as a query target; binding does not prove ownership or grant signing authority";
+
 data! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct OutputRequest {
         pub report: Report,
         pub mode: OutputMode,
+        pub read_only_purpose: String,
     }
 }
 

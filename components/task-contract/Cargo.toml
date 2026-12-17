@@ -10,7 +10,4 @@ kamino-agent-kernel.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
-kamino-agent-component-position-reconcile.workspace = true
-kamino-agent-component-positions-query.workspace = true
-kamino-agent-component-wallet-binding.workspace = true
 serde_json.workspace = true

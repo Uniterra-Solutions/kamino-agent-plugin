@@ -5,7 +5,8 @@ use kamino_agent_data::positions::FieldContract;
 use kamino_agent_data::shapes::{FieldId, SourceOrigin};
 
 /// Extract the typed field requirement for one page-contract field.
-pub fn field_requirement_from_contract(contract: &FieldContract) -> FieldRequirement {
+#[allow(dead_code)]
+pub(crate) fn field_requirement_from_contract(contract: &FieldContract) -> FieldRequirement {
     let source = match contract.source.kind.as_str() {
         "portfolio_api" => SourceOrigin::PortfolioApi,
         "klend_program" => SourceOrigin::KlendProgram,
@@ -62,5 +63,24 @@ mod tests {
         assert_eq!(requirement.source, SourceOrigin::LocalSettings);
         assert_eq!(requirement.verification, FieldRequirementStatus::Verified);
         assert!(!requirement.requires_metrics);
+    }
+
+    #[test]
+    fn every_catalog_row_maps_to_a_typed_requirement() {
+        let catalog = load_field_catalog().unwrap();
+        let mut ok_pending = 0usize;
+        let mut ok_verified = 0usize;
+        for field in &catalog.fields {
+            let requirement = field_requirement_from_contract(field);
+            assert!(!requirement.applies_when.trim().is_empty());
+            assert!(!requirement.unit.trim().is_empty());
+            assert!(!requirement.source_time.trim().is_empty());
+            match requirement.verification {
+                FieldRequirementStatus::Verified => ok_verified += 1,
+                FieldRequirementStatus::PendingVerification => ok_pending += 1,
+            }
+        }
+        assert!(ok_verified > 0);
+        assert!(ok_pending > 0);
     }
 }

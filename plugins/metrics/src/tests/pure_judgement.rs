@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 
+use crate::ratio_as_percent;
+use crate::task::{
+    MetricsResultClass, aggregate_metrics_outcome, classify_metrics_outcome,
+    evidence_outcome as metrics_evidence_outcome, metrics_read_flow,
+};
 use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
 use kamino_agent_data::shapes::ExactDecimal;
-use kamino_agent_plugin_metrics::{
-    MetricsResultClass, aggregate_metrics_outcome, classify_metrics_outcome,
-    metrics_evidence_outcome, metrics_read_flow, ratio_as_percent,
-};
 
 const ALL_STOPS: [StopReason; 7] = [
     StopReason::PaginationInterrupted,
@@ -74,6 +75,16 @@ fn metrics_outcome_aggregation_and_classes_are_exhaustive() {
 
 #[test]
 fn ratio_as_percent_golden_table_and_decimal_properties() {
+    let semantics = kamino_agent_data::positions::value_semantics();
+    assert_eq!(semantics.rate_display.example_input, "-0.0446");
+    assert_eq!(semantics.rate_display.example_output, "-4.46%");
+    assert!(semantics.rate_display.never_derive_earned_amount_from_apy);
+    let example = ExactDecimal::parse(semantics.rate_display.example_input.clone()).unwrap();
+    assert_eq!(
+        ratio_as_percent(&example),
+        semantics.rate_display.example_output
+    );
+
     for (input, expected) in [
         ("0", "0%"),
         ("-0", "-0%"),

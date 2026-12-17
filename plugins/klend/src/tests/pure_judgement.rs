@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
-use kamino_agent_plugin_klend::fixed::{
+use crate::fixed::{
     FixedPointError, SCALE_SF, ScaledFactor, accrue_borrow_sf, liquidity_sf, render_atoms,
 };
-use kamino_agent_plugin_klend::{KlendResultClass, classify_klend_outcome, klend_read_flow};
+use crate::task::{KlendResultClass, classify_klend_outcome, klend_read_flow};
+use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
 
 const ALL_STOPS: [StopReason; 7] = [
     StopReason::PaginationInterrupted,

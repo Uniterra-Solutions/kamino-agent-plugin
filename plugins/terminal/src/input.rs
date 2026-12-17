@@ -1,17 +1,17 @@
-//! Terminal input: prompts, line reading and safe validation of external input.
+//! Terminal input: prompts, line reading and safe redaction of external input.
 //!
-//! Every external address goes through the shared public-address constructor in
-//! the components crate. Rejected input is never echoed in a prompt, an error or an
-//! output stream; secret-like arrays, long keys, illegal characters and wrong
-//! lengths all take the same fixed rejection reason.
+//! Address validation belongs to the binding component's validation task; this
+//! plugin returns only the raw text wrapped in the redacting candidate shape.
+//! Raw input is never echoed in a prompt, an error or an output stream.
 
 use std::io::{self, Write};
 
-use kamino_agent_component_wallet_binding::binding::parse_public_address;
 use kamino_agent_data::contracts::{
     AddressCandidate, ConfirmationOutcome, ProcessResult, RebindConfirmation,
 };
-use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, WalletAddress};
+#[cfg(test)]
+use kamino_agent_data::shapes::Network;
+use kamino_agent_data::shapes::{SafeError, SafeErrorCode};
 
 use super::task::{
     AddressInputOutcome, ConfirmationInputOutcome, address_input_flow, advance_address,
@@ -20,6 +20,7 @@ use super::task::{
 
 pub const ADDRESS_PROMPT: &str =
     "Public Solana address (read-only query target; never enter a seed or secret key): ";
+#[cfg(test)]
 pub const NETWORK_PROMPT: &str = "Network (mainnet-beta, devnet, testnet): ";
 
 pub const INPUT_READ_FAILED: &str = "terminal input could not be read";
@@ -88,16 +89,12 @@ fn strip_line_ending(raw: &str) -> &str {
         .unwrap_or(raw)
 }
 
-/// Validate one raw public-address input. The fixed rejection text never
-/// repeats any part of the candidate.
-pub fn parse_address_input(raw: &str) -> ProcessResult<WalletAddress> {
-    parse_public_address(strip_line_ending(raw).to_string())
-}
-
 /// Read one raw address candidate through the address input task machine.
 /// The candidate stays wrapped in its redacting shape; rejected input is
 /// never echoed.
-pub fn read_address_candidate(io: &mut impl TerminalIo) -> AddressInputOutcome<AddressCandidate> {
+fn read_address_candidate(
+    io: &mut (impl TerminalIo + ?Sized),
+) -> AddressInputOutcome<AddressCandidate> {
     let mut flow = advance_address(
         address_input_flow::State::Accepted,
         address_input_flow::Event::Begin,
@@ -133,48 +130,25 @@ pub fn read_address_candidate(io: &mut impl TerminalIo) -> AddressInputOutcome<A
     }
 }
 
-/// Prompt for and read one public address. EOF is a fixed refusal and read or
-/// prompt failures are fixed errors; none of them carries raw input.
-pub fn prompt_for_address(io: &mut impl TerminalIo) -> ProcessResult<WalletAddress> {
-    let mut flow = advance_address(
-        address_input_flow::State::Accepted,
-        address_input_flow::Event::Begin,
-    );
-    if let Err(error) = io.write_prompt(ADDRESS_PROMPT) {
-        flow = advance_address(flow, address_input_flow::Event::PromptFailed);
-        return AddressInputOutcome::new(flow, ProcessResult::Failed(error)).result;
+/// Address input task wrapper over terminal streams. The task returns the
+/// redacted raw candidate; the binding component validates it.
+pub struct AddressInputTask<'a> {
+    io: &'a mut dyn TerminalIo,
+}
+
+impl<'a> AddressInputTask<'a> {
+    pub fn new(io: &'a mut dyn TerminalIo) -> Self {
+        Self { io }
     }
-    flow = advance_address(flow, address_input_flow::Event::PromptWritten);
-    let outcome = match io.read_line() {
-        Ok(Some(line)) => {
-            flow = advance_address(flow, address_input_flow::Event::LineRead);
-            let result = parse_address_input(&line);
-            let event = match &result {
-                ProcessResult::Completed(_) => address_input_flow::Event::InputAccepted,
-                ProcessResult::Refused(_) => address_input_flow::Event::InputRejected,
-                ProcessResult::Unavailable(_) => address_input_flow::Event::InputUnavailable,
-                ProcessResult::Failed(_) => address_input_flow::Event::ReadFailed,
-            };
-            flow = advance_address(flow, event);
-            result
-        }
-        Ok(None) => {
-            flow = advance_address(flow, address_input_flow::Event::EndOfInput);
-            ProcessResult::Refused(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                NO_ADDRESS_PROVIDED,
-            ))
-        }
-        Err(error) => {
-            flow = advance_address(flow, address_input_flow::Event::ReadFailed);
-            ProcessResult::Failed(error)
-        }
-    };
-    AddressInputOutcome::new(flow, outcome).result
+
+    pub fn run(&mut self) -> AddressInputOutcome<AddressCandidate> {
+        read_address_candidate(self.io)
+    }
 }
 
 /// Validate a network name through the shared parser. Unsupported names are
 /// refused with the fixed parser reason and never echoed.
+#[cfg(test)]
 pub fn parse_network_input(raw: &str) -> ProcessResult<Network> {
     match strip_line_ending(raw).trim().parse::<Network>() {
         Ok(network) => ProcessResult::Completed(network),
@@ -183,6 +157,7 @@ pub fn parse_network_input(raw: &str) -> ProcessResult<Network> {
 }
 
 /// Prompt for and read a network name.
+#[cfg(test)]
 pub fn prompt_for_network(io: &mut impl TerminalIo) -> ProcessResult<Network> {
     if let Err(error) = io.write_prompt(NETWORK_PROMPT) {
         return ProcessResult::Failed(error);
@@ -281,6 +256,7 @@ fn prompt_for_rebind_confirmation_outcome(
 /// Prompt with the verified old and new full addresses and the scope, then
 /// read an explicit confirmation answer. Only validated addresses are placed
 /// in the prompt.
+#[cfg(test)]
 pub fn prompt_for_rebind_confirmation(
     io: &mut impl TerminalIo,
     confirmation: &RebindConfirmation,

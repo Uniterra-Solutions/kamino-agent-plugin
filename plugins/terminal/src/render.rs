@@ -5,7 +5,6 @@
 //! ratio display multiplies by 100 exactly once, and missing values never turn
 //! into numeric zero.
 
-use kamino_agent_component_wallet_binding::binding::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
 use kamino_agent_data::shapes::*;
 
@@ -27,7 +26,7 @@ impl OutputProjectionTask {
         let content = match mode {
             OutputMode::Text => {
                 flow = advance_projection(flow, output_projection_flow::Event::RenderText);
-                render_report_text(&request.report)
+                render_report_text(&request.report, &request.read_only_purpose)
             }
             OutputMode::Json => {
                 flow = advance_projection(flow, output_projection_flow::Event::RenderJson);
@@ -43,6 +42,7 @@ impl OutputProjectionTask {
 
 /// Project one sealed report into the requested mode. The report is the only
 /// input; the returned content is pure and does not touch any I/O stream.
+#[cfg(test)]
 pub fn project_output(request: OutputRequest) -> ProcessResult<RenderedOutput> {
     OutputProjectionTask::run(request).result
 }
@@ -250,7 +250,7 @@ fn effective_scope(report: &Report) -> Option<&Scope> {
 
 /// Render one report as text. Status wording only claims "no positions" for a
 /// complete report with zero positions.
-pub fn render_report_text(report: &Report) -> String {
+pub fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
     let mut out = String::new();
     push_line(
         &mut out,
@@ -305,7 +305,7 @@ pub fn render_report_text(report: &Report) -> String {
         &mut out,
         &format!("Scope version: {}", report.scope_version.as_str()),
     );
-    push_line(&mut out, &format!("Read-only: {READ_ONLY_PURPOSE}"));
+    push_line(&mut out, &format!("Read-only: {read_only_purpose}"));
     push_line(
         &mut out,
         &format!("Status: {}", status_label(report.status)),

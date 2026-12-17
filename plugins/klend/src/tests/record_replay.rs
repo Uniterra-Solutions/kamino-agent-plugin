@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::layout::{
+    OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
+};
+use crate::read::KlendTask;
+use crate::rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+use crate::task::klend_read_flow;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_klend::layout::{
-    OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
-};
-use kamino_agent_plugin_klend::{
-    AccountResponse, KlendAccountSource, KlendTask, RawRpcAccount, ScanPage, klend_read_flow,
-};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const MARKET: &str = "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq";

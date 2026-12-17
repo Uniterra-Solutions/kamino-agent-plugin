@@ -42,6 +42,7 @@ pub fn assess_dataset(dataset: &Dataset) -> CoverageAssessment {
 
 /// Only a complete report with zero records and no unresolved gaps may say
 /// the wallet has no positions.
+#[cfg(test)]
 pub fn may_claim_no_positions(report: &Report) -> bool {
     report.status == Completeness::Complete
         && report.positions.is_empty()
@@ -51,13 +52,14 @@ pub fn may_claim_no_positions(report: &Report) -> bool {
 }
 
 /// Whether the report carries at least one retryable gap.
+#[cfg(test)]
 pub fn requires_retry(report: &Report) -> bool {
     report.issues.iter().any(|issue| issue.retryable)
 }
 
 /// Build a gap for a terminal external evidence outcome when the source did
 /// not already provide a more specific issue.
-pub(crate) fn issue_for_evidence_outcome(
+pub fn issue_for_evidence_outcome(
     evidence: &ExternalEvidence,
     subject_key: Option<&PositionKey>,
 ) -> Option<Issue> {
@@ -175,7 +177,7 @@ pub(crate) fn issue_for_evidence_outcome(
 
 /// Map a missing observation reason to a gap. `NotApplicable` is not a gap:
 /// it is the proven statement that the source does not define the field.
-pub(crate) fn issue_for_missing_value(
+pub fn issue_for_missing_value(
     key: &PositionKey,
     field: &FieldId,
     value: &ObservationValue,
@@ -272,7 +274,7 @@ pub(crate) fn issue_for_missing_value(
     }
 }
 
-pub(crate) fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
+pub fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
     candidate.affected.sort_by_key(issue_affected_sort_key);
     candidate.affected.dedup();
     if let Some(existing) = issues.iter_mut().find(|issue| {
@@ -322,7 +324,7 @@ fn position_subject_sort_key(subject: &PositionSubject) -> String {
     format!("{subject:?}")
 }
 
-pub(crate) fn combine_slot_ranges(
+pub fn combine_slot_ranges(
     current: Option<SlotRange>,
     slots: impl IntoIterator<Item = Option<Slot>>,
 ) -> Option<SlotRange> {
@@ -345,7 +347,7 @@ pub(crate) fn combine_slot_ranges(
     }
 }
 
-pub(crate) fn combine_slot_range_with_range(
+pub fn combine_slot_range_with_range(
     current: Option<SlotRange>,
     other: Option<SlotRange>,
 ) -> Option<SlotRange> {

@@ -4,28 +4,18 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use kamino_agent_component_position_reconcile::requirements::field_requirement_from_contract;
-use kamino_agent_component_positions_query::query::query_flow;
 use kamino_agent_component_task_contract::contracts::{
     CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ConfirmRebindTask,
     CreateQueryTargetTask, ProjectOutputTask, ReadBindingTask, ReconcilePositionsTask,
     SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, ValidateAddressTask,
     WriteAuthority,
 };
-use kamino_agent_component_task_contract::results::{process_result_class, process_result_error};
-use kamino_agent_component_task_contract::values::{
-    exact_decimal_is_negative, exact_decimal_is_zero,
-};
-use kamino_agent_component_wallet_binding::address::validate_address_candidate;
-use kamino_agent_component_wallet_binding::binding::binding_flow;
-use kamino_agent_component_wallet_binding::binding::{binding_is_bound, binding_is_unbound};
 use kamino_agent_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
-    EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequirementStatus, KlendReadRequest,
-    MetricsReadRequest, ObservationPeriod, OutputMode, OutputRequest, PortfolioReadRequest,
-    PricingBasis, ProcessResult, ProcessResultClass, QueryTargetRequest, RebindConfirmation,
-    ReconciledPositions, RenderedOutput, SealRequest, StoreWriteResult, UnexaminedScope,
-    WriteConflict,
+    EvidenceOutcome, ExternalEvidence, FieldAnswer, KlendReadRequest, MetricsReadRequest,
+    ObservationPeriod, OutputMode, OutputRequest, PortfolioReadRequest, PricingBasis,
+    ProcessResult, QueryTargetRequest, RebindConfirmation, ReconciledPositions, RenderedOutput,
+    SealRequest, StoreWriteResult, UnexaminedScope, WriteConflict,
 };
 use kamino_agent_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION,
@@ -137,9 +127,6 @@ fn kernel_positive_machines_are_valid_and_step() {
     );
     assert_eq!(sample_flow::State::Start.name(), "Start");
     assert_eq!(sample_flow::Event::Begin.name(), "Begin");
-
-    assert_eq!(validate_machine(&binding_flow::SPEC), Ok(()));
-    assert_eq!(validate_machine(&query_flow::SPEC), Ok(()));
 }
 
 #[test]
@@ -368,12 +355,6 @@ fn wallet_address_positive_and_negative_samples() {
             assert!(!error.to_string().contains(bad));
         }
     }
-    assert!(
-        validate_address_candidate(&AddressCandidate::from_input(
-            simulated_secret_array.to_string(),
-        ))
-        .is_err()
-    );
     assert_eq!(
         format!(
             "{:?}",
@@ -392,13 +373,13 @@ fn exact_decimal_and_resolution_types() {
     for bad in ["", "+1", "1e-9", ".5", "1.", "1.2.3", "-", " 1"] {
         assert!(ExactDecimal::parse(bad).is_err(), "{bad} should fail");
     }
-    assert!(exact_decimal_is_negative(
-        &ExactDecimal::parse("-0.0446").unwrap()
-    ));
-    assert!(!exact_decimal_is_negative(
-        &ExactDecimal::parse("0").unwrap()
-    ));
-    assert!(exact_decimal_is_zero(&ExactDecimal::parse("0").unwrap()));
+    assert!(
+        ExactDecimal::parse("-0.0446")
+            .unwrap()
+            .as_str()
+            .starts_with('-')
+    );
+    assert!(!ExactDecimal::parse("0").unwrap().as_str().starts_with('-'));
     assert_eq!(Revision::INITIAL.next(), Revision(1));
     assert_eq!(
         Network::from_str("mainnet-beta").unwrap(),
@@ -427,11 +408,11 @@ fn positive_data_samples_and_report_roundtrip() {
     };
     let binding = Binding::bound(Revision(2), wallet.clone());
     assert_eq!(binding.wallet(), Some(&wallet));
-    assert!(binding_is_bound(&binding));
+    assert_eq!(binding.state, BindingState::Bound(wallet.clone()));
     let unbound = Binding::unbound(Revision(0));
-    assert!(binding_is_unbound(&unbound));
+    assert_eq!(unbound.state, BindingState::Unbound);
     let cleared = Binding::cleared(Revision(3));
-    assert!(binding_is_unbound(&cleared));
+    assert_eq!(cleared.state, BindingState::Cleared);
 
     let key = sample_key(wallet.clone());
     assert_eq!(key.network, Network::MainnetBeta);
@@ -563,16 +544,11 @@ fn positive_data_samples_and_report_roundtrip() {
     assert!(json["groups"].is_array());
     assert!(json["issues"].is_array());
 
-    assert_eq!(
-        process_result_class(&ProcessResult::Completed(7u64)),
-        ProcessResultClass::Completed
-    );
     let refusal: ProcessResult<u64> = ProcessResult::Refused(SafeError::new(
         SafeErrorCode::InvalidInput,
         "invalid public address",
     ));
-    assert_eq!(process_result_class(&refusal), ProcessResultClass::Refused);
-    assert!(process_result_error(&refusal).is_some());
+    assert!(matches!(refusal, ProcessResult::Refused(_)));
     assert_eq!(
         SafeError::new(SafeErrorCode::Unbound, "bind a public address first").to_string(),
         "bind a public address first"
@@ -782,6 +758,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         },
     };
     let output_request = OutputRequest {
+        read_only_purpose: kamino_agent_data::contracts::READ_ONLY_PURPOSE.to_string(),
         report: Report {
             schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
             command: CommandKind::Query,
@@ -1003,22 +980,20 @@ fn page_field_catalog_has_applicability_units_sources_and_explicit_pending() {
         assert!(!pending.impact.trim().is_empty());
     }
 
-    // Every catalog field yields a requirement with applicability, unit source
-    // and verification status.
-    let mut ok_pending = 0usize;
-    let mut ok_verified = 0usize;
-    for field in &catalog.fields {
-        let requirement = field_requirement_from_contract(field);
-        assert!(!requirement.applies_when.trim().is_empty());
-        assert!(!requirement.unit.trim().is_empty());
-        assert!(!requirement.source_time.trim().is_empty());
-        match requirement.verification {
-            FieldRequirementStatus::Verified => ok_verified += 1,
-            FieldRequirementStatus::PendingVerification => ok_pending += 1,
-        }
-    }
-    assert!(ok_verified > 0);
-    assert!(ok_pending > 0);
+    assert!(
+        catalog
+            .fields
+            .iter()
+            .any(|field| field.verification.status == "pending"),
+        "pending fields must remain explicit"
+    );
+    assert!(
+        catalog
+            .fields
+            .iter()
+            .any(|field| field.verification.status == "verified"),
+        "verified fields must remain explicit"
+    );
 }
 
 #[test]
@@ -1323,9 +1298,12 @@ fn hand_calculated_vectors_match_expected_exact_decimals() {
     let negative = by_id("negative_pnl_ratio");
     assert_eq!(negative["inputs"]["ratio"], "-0.0446");
     assert_eq!(negative["expected_display"], "-4.46%");
-    assert!(exact_decimal_is_negative(
-        &ExactDecimal::parse("-0.0446").unwrap()
-    ));
+    assert!(
+        ExactDecimal::parse("-0.0446")
+            .unwrap()
+            .as_str()
+            .starts_with('-')
+    );
 
     let identity = by_id("same_name_different_mint");
     assert_ne!(identity["inputs"]["mint_a"], identity["inputs"]["mint_b"]);
@@ -1410,87 +1388,6 @@ fn fault_table_covers_required_cases_and_invariants() {
     assert_eq!(by_id["stream_held"]["expected_status"], "partial");
     assert_eq!(by_id["different_slots"]["expected_status"], "complete");
     assert!(by_id["different_slots"]["retry_hint"] == false);
-}
-
-#[test]
-fn expected_event_sequences_drive_declared_machines() {
-    let value = fixture("expected-event-sequences.json");
-
-    fn state_by_name(name: &str) -> binding_flow::State {
-        binding_flow::State::ALL
-            .iter()
-            .copied()
-            .find(|s| s.name() == name)
-            .unwrap_or_else(|| panic!("unknown binding state {name}"))
-    }
-    fn event_by_name(name: &str) -> binding_flow::Event {
-        binding_flow::Event::ALL
-            .iter()
-            .copied()
-            .find(|e| e.name() == name)
-            .unwrap_or_else(|| panic!("unknown binding event {name}"))
-    }
-
-    let binding = &value["binding_flow"];
-    assert_eq!(binding["initial"], binding_flow::SPEC.initial);
-    let sequences = binding["sequences"].as_array().unwrap();
-    assert!(sequences.len() >= 7);
-    for sequence in sequences {
-        for step in sequence["steps"].as_array().unwrap() {
-            let from = state_by_name(step[0].as_str().unwrap());
-            let event = event_by_name(step[1].as_str().unwrap());
-            let expected = state_by_name(step[2].as_str().unwrap());
-            assert_eq!(
-                from.step(event),
-                Some(expected),
-                "binding sequence {} failed at {:?}",
-                sequence["id"],
-                step
-            );
-        }
-    }
-
-    fn q_state_by_name(name: &str) -> query_flow::State {
-        query_flow::State::ALL
-            .iter()
-            .copied()
-            .find(|s| s.name() == name)
-            .unwrap_or_else(|| panic!("unknown query state {name}"))
-    }
-    fn q_event_by_name(name: &str) -> query_flow::Event {
-        query_flow::Event::ALL
-            .iter()
-            .copied()
-            .find(|e| e.name() == name)
-            .unwrap_or_else(|| panic!("unknown query event {name}"))
-    }
-    let query = &value["query_flow"];
-    assert_eq!(query["initial"], query_flow::SPEC.initial);
-    let q_sequences = query["sequences"].as_array().unwrap();
-    assert!(q_sequences.len() >= 6);
-    for sequence in q_sequences {
-        for step in sequence["steps"].as_array().unwrap() {
-            let from = q_state_by_name(step[0].as_str().unwrap());
-            let event = q_event_by_name(step[1].as_str().unwrap());
-            let expected = q_state_by_name(step[2].as_str().unwrap());
-            assert_eq!(
-                from.step(event),
-                Some(expected),
-                "query sequence {} failed at {:?}",
-                sequence["id"],
-                step
-            );
-        }
-    }
-
-    let routes = value["host_routes"].as_array().unwrap();
-    assert_eq!(routes.len(), 5);
-    assert!(routes.iter().any(|route| {
-        route["target"]
-            .as_str()
-            .unwrap()
-            .contains("conditional_store_task")
-    }));
 }
 
 #[test]

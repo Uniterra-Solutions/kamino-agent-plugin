@@ -14,7 +14,6 @@ use crate::query::{
     seal_dataset,
 };
 use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_component_wallet_binding::binding::create_query_target;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 
@@ -148,6 +147,7 @@ pub enum QueryTerminal {
 }
 
 impl QueryTerminal {
+    #[cfg(test)]
     pub fn state_name(&self) -> &'static str {
         match self {
             QueryTerminal::Complete(_) => "CompleteReport",
@@ -157,6 +157,7 @@ impl QueryTerminal {
         }
     }
 
+    #[cfg(test)]
     pub fn report(&self) -> Option<&Report> {
         match self {
             QueryTerminal::Complete(report)
@@ -191,6 +192,26 @@ fn acquire_answer(state: query_flow::State, error: SafeError) -> StartOutcome {
         query_flow::State::SettingError => StartOutcome::SettingError(error),
         other => unreachable!("acquire target transition landed in {other:?}"),
     }
+}
+
+/// Freeze a verified binding into an immutable query target. An unbound or
+/// cleared binding yields no target and no query request. This pure decision
+/// lives in the query component that consumes the target.
+fn create_query_target(request: QueryTargetRequest) -> ProcessResult<QueryTarget> {
+    let Some(wallet) = request.binding.wallet() else {
+        return ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::Unbound,
+            "bind a public address first",
+        ));
+    };
+    ProcessResult::Completed(QueryTarget {
+        request_id: request.request_id,
+        scope: request.scope,
+        wallet: wallet.clone(),
+        binding_revision: request.binding.revision,
+        read_started_at: request.read_started_at,
+        page_version: request.page_version,
+    })
 }
 
 /// Start the query task from an injected binding read result.
@@ -287,6 +308,7 @@ impl QuerySession {
         &self.target
     }
 
+    #[cfg(test)]
     pub fn stage(&self) -> query_flow::State {
         self.stage
     }
@@ -295,10 +317,12 @@ impl QuerySession {
         self.terminal.as_ref()
     }
 
+    #[cfg(test)]
     pub fn report(&self) -> Option<&Report> {
         self.report.as_ref()
     }
 
+    #[cfg(test)]
     pub fn reports_emitted(&self) -> usize {
         self.reports_emitted
     }
@@ -307,12 +331,9 @@ impl QuerySession {
         &self.contract_errors
     }
 
+    #[cfg(test)]
     pub fn trace(&self) -> &[QueryEdge] {
         &self.trace
-    }
-
-    pub fn pending_dispatches(&self) -> Vec<QueryDispatch> {
-        self.pending_dispatches.iter().cloned().collect()
     }
 
     /// Drain newly dispatched tasks for the Host to execute.

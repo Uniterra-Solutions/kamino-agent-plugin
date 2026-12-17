@@ -25,6 +25,11 @@ fn scope() -> Scope {
 // Store replay: identical recorded interaction in two fresh temp directories
 // ---------------------------------------------------------------------------
 
+fn setting_path(root: &std::path::Path, scope: &Scope) -> std::path::PathBuf {
+    root.join(scope.config_id.0.as_str())
+        .join(format!("{}.json", scope.network.as_str()))
+}
+
 struct TempDir {
     path: std::path::PathBuf,
 }
@@ -86,7 +91,7 @@ fn store_replays_recorded_interaction_in_fresh_temporary_stores() {
         outcomes.push(cleared.result);
         (
             outcomes,
-            std::fs::read(store.binding_file_path(&scope())).unwrap(),
+            std::fs::read(setting_path(&dir.path, &scope())).unwrap(),
         )
     };
     let (first_outcomes, first_bytes) = run(&first);

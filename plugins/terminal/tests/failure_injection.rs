@@ -1,12 +1,12 @@
 //! Failure injection for the terminal plugin.
 
+use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_terminal::input::ConfirmationInputTask;
 use kamino_agent_plugin_terminal::{
-    OutputProjectionTask, TerminalIo, output_projection_flow, output_write_flow,
-    read_address_candidate, write_rendered_output_task,
+    AddressInputTask, ConfirmationInputTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
+    output_projection_flow, output_write_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -59,7 +59,7 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
         fail_output: false,
         line: None,
     };
-    let outcome = read_address_candidate(&mut prompt_failure);
+    let outcome = AddressInputTask::new(&mut prompt_failure).run();
     assert_eq!(outcome.terminal.name(), "Failed");
     assert!(matches!(outcome.result, ProcessResult::Failed(_)));
 
@@ -69,7 +69,7 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
         fail_output: false,
         line: None,
     };
-    let outcome = read_address_candidate(&mut read_failure);
+    let outcome = AddressInputTask::new(&mut read_failure).run();
     assert_eq!(outcome.terminal.name(), "Failed");
 
     let mut eof = FailingIo {
@@ -78,7 +78,7 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
         fail_output: false,
         line: None,
     };
-    let outcome = read_address_candidate(&mut eof);
+    let outcome = AddressInputTask::new(&mut eof).run();
     assert_eq!(outcome.terminal.name(), "Refused");
 
     let mut confirmation = FailingIo {
@@ -104,7 +104,7 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
         fail_output: true,
         line: None,
     };
-    let outcome = write_rendered_output_task(&mut output_failure, &rendered);
+    let outcome = OutputWriteTask::new(&mut output_failure).run(&rendered);
     assert_eq!(outcome.terminal, output_write_flow::State::Failed);
     assert!(matches!(outcome.result, ProcessResult::Failed(_)));
 
@@ -131,6 +131,7 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
             issues: Vec::new(),
         },
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     assert_eq!(
         projection.terminal,

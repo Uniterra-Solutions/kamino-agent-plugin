@@ -5,28 +5,25 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+use crate::input::{
+    ADDRESS_PROMPT, INPUT_READ_FAILED, NETWORK_PROMPT, NO_ADDRESS_PROVIDED, OUTPUT_WRITE_FAILED,
+    PROMPT_WRITE_FAILED, parse_confirmation_answer, parse_network_input, prompt_for_network,
+    prompt_for_rebind_confirmation,
+};
+use crate::render::{format_timestamp, multiply_decimal_by_100, project_output};
+use crate::{AddressInputTask, OutputWriteTask, TerminalIo};
+use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::{
     ConfirmationOutcome, OutputMode, OutputRequest, ProcessResult, RebindConfirmation,
 };
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_terminal::input::{
-    ADDRESS_PROMPT, INPUT_READ_FAILED, NETWORK_PROMPT, NO_ADDRESS_PROVIDED, OUTPUT_WRITE_FAILED,
-    PROMPT_WRITE_FAILED,
-};
-use kamino_agent_plugin_terminal::{
-    TerminalIo, format_timestamp, multiply_decimal_by_100, parse_address_input,
-    parse_confirmation_answer, parse_network_input, project_output, prompt_for_address,
-    prompt_for_network, prompt_for_rebind_confirmation, write_rendered_output,
-};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
 const SECRET_ARRAY: &str = "[11,22,33,44,55,66,77,88]";
 const LONG_KEY: &str =
     "1GMkH3brNXiNNs1tiFZHu4yZSRrzJwxi5wB9bHFtMinfCXNnR1adh8Vo8NTheK4evneedH4qmvjeqcBBNAefgS";
-const FIXED_ADDRESS_ERROR: &str =
-    "invalid public address: provide a Solana Base58 public address (32 bytes), never a secret key";
 
 // ---------------------------------------------------------------------------
 // In-memory terminal double
@@ -697,58 +694,42 @@ fn parse_json(text: &str) -> Json {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn address_input_accepts_exact_32_byte_base58_and_rejects_secret_or_invalid_without_echo() {
-    for valid in [WALLET_A, WALLET_B] {
-        let parsed = expect_completed(parse_address_input(valid));
-        assert_eq!(parsed.as_str(), valid);
-        let with_newline = expect_completed(parse_address_input(&format!("{valid}\n")));
-        assert_eq!(with_newline.as_str(), valid);
-        let with_crlf = expect_completed(parse_address_input(&format!("{valid}\r\n")));
-        assert_eq!(with_crlf.as_str(), valid);
-    }
-
-    let invalid_samples = [
-        "",
-        " ",
-        "1",
-        "1111",
-        "0OIl",
-        "not base58!",
-        "not base58!",
-        SECRET_ARRAY,
-        LONG_KEY,
-        &format!(" {WALLET_A}"),
-        &format!("{WALLET_A} "),
-        "[1,2,3]",
-        "{\"secret\":\"value\"}",
-    ];
-    for raw in invalid_samples {
+fn address_input_returns_redacted_candidate_without_echo() {
+    for raw in [WALLET_A, WALLET_B, "1", "0OIl", SECRET_ARRAY, LONG_KEY] {
         let mut io = MemoryIo::with_line(raw);
-        let error = expect_refused(prompt_for_address(&mut io));
-        assert_eq!(error.code, SafeErrorCode::InvalidInput);
-        assert_eq!(error.message, FIXED_ADDRESS_ERROR);
-        assert_no_raw(&error.message, raw);
-        assert_no_raw(&format!("{error:?}"), raw);
+        let outcome = AddressInputTask::new(&mut io).run();
+        assert_eq!(
+            outcome.terminal,
+            crate::address_input_flow::State::AddressAccepted
+        );
+        match outcome.result {
+            ProcessResult::Completed(candidate) => {
+                assert_eq!(candidate.raw_input(), raw);
+                assert_eq!(format!("{candidate:?}"), "AddressCandidate(<redacted>)");
+                assert_eq!(format!("{candidate}"), "<redacted address input>");
+            }
+            other => panic!("expected raw candidate, got {other:?}"),
+        }
         assert_eq!(io.prompts, vec![ADDRESS_PROMPT.to_string()]);
         assert_no_raw(&io.prompts[0], raw);
         assert!(io.outputs.is_empty());
-        assert_eq!(io.lines.len(), 0, "one line consumed per prompt");
     }
 
     let mut eof_io = MemoryIo::new();
-    let eof_error = expect_refused(prompt_for_address(&mut eof_io));
+    let eof = AddressInputTask::new(&mut eof_io).run();
+    let eof_error = expect_refused(eof.result);
     assert_eq!(eof_error.code, SafeErrorCode::InvalidInput);
     assert_eq!(eof_error.message, NO_ADDRESS_PROVIDED);
 
     let mut failed_io = MemoryIo::new();
     failed_io.fail_read = true;
-    let read_error = expect_failed(prompt_for_address(&mut failed_io));
+    let read_error = expect_failed(AddressInputTask::new(&mut failed_io).run().result);
     assert_eq!(read_error.code, SafeErrorCode::InvalidInput);
     assert_eq!(read_error.message, INPUT_READ_FAILED);
 
     let mut prompt_failed_io = MemoryIo::with_line(WALLET_A);
     prompt_failed_io.fail_prompt = true;
-    let prompt_error = expect_failed(prompt_for_address(&mut prompt_failed_io));
+    let prompt_error = expect_failed(AddressInputTask::new(&mut prompt_failed_io).run().result);
     assert_eq!(prompt_error.code, SafeErrorCode::OutputFailed);
     assert_eq!(prompt_error.message, PROMPT_WRITE_FAILED);
     assert_eq!(
@@ -863,6 +844,7 @@ fn same_report_projects_to_text_and_one_json_document_with_consistent_details() 
     let request = OutputRequest {
         report: report.clone(),
         mode: OutputMode::Json,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     };
     let rendered_json = expect_completed(project_output(request));
     assert_eq!(rendered_json.mode, OutputMode::Json);
@@ -1019,6 +1001,7 @@ fn same_report_projects_to_text_and_one_json_document_with_consistent_details() 
     let rendered_text = expect_completed(project_output(OutputRequest {
         report: report.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }));
     assert_eq!(rendered_text.mode, OutputMode::Text);
     let text = rendered_text.content;
@@ -1061,6 +1044,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
     let complete_text = expect_completed(project_output(OutputRequest {
         report: complete_empty.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert!(complete_text.contains("no positions found in the verified scope"));
@@ -1069,6 +1053,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
         &expect_completed(project_output(OutputRequest {
             report: complete_empty,
             mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content,
     );
@@ -1082,6 +1067,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
     let partial_text = expect_completed(project_output(OutputRequest {
         report: partial.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert!(!partial_text.contains("no positions found"));
@@ -1094,6 +1080,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
         &expect_completed(project_output(OutputRequest {
             report: partial,
             mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content,
     );
@@ -1111,6 +1098,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
     let partial_empty_text = expect_completed(project_output(OutputRequest {
         report: partial_empty,
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert!(!partial_empty_text.contains("no positions found"));
@@ -1130,6 +1118,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
     let error_text = expect_completed(project_output(OutputRequest {
         report: error_report.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert!(!error_text.contains("no positions found"));
@@ -1142,6 +1131,7 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
         &expect_completed(project_output(OutputRequest {
             report: error_report,
             mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content,
     );
@@ -1193,6 +1183,7 @@ fn stream_held_warning_and_slot_evidence_agree_between_text_and_json() {
     let json_text = expect_completed(project_output(OutputRequest {
         report: report.clone(),
         mode: OutputMode::Json,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     let parsed = parse_json(&json_text);
@@ -1217,6 +1208,7 @@ fn stream_held_warning_and_slot_evidence_agree_between_text_and_json() {
     let text = expect_completed(project_output(OutputRequest {
         report,
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     for expected in [
@@ -1256,6 +1248,7 @@ fn exact_decimal_and_timestamp_projection_never_floats_or_hides_tiny_values() {
     let text = expect_completed(project_output(OutputRequest {
         report: report.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert!(text.contains("Slot range: 42\n"));
@@ -1263,6 +1256,7 @@ fn exact_decimal_and_timestamp_projection_never_floats_or_hides_tiny_values() {
         &expect_completed(project_output(OutputRequest {
             report,
             mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content,
     );
@@ -1317,6 +1311,7 @@ fn binding_commands_project_scope_network_and_state_without_old_positions() {
             &expect_completed(project_output(OutputRequest {
                 report: report.clone(),
                 mode: OutputMode::Json,
+                read_only_purpose: READ_ONLY_PURPOSE.to_string(),
             }))
             .content,
         );
@@ -1344,6 +1339,7 @@ fn binding_commands_project_scope_network_and_state_without_old_positions() {
         let text = expect_completed(project_output(OutputRequest {
             report,
             mode: OutputMode::Text,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content;
         assert!(text.contains(&format!("Command: {command_text}")));
@@ -1364,6 +1360,7 @@ fn target_scope_wins_over_report_scope_without_duplicating_identity_lines() {
         &expect_completed(project_output(OutputRequest {
             report: report.clone(),
             mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content,
     );
@@ -1377,6 +1374,7 @@ fn target_scope_wins_over_report_scope_without_duplicating_identity_lines() {
     let text = expect_completed(project_output(OutputRequest {
         report,
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert_eq!(text.matches("Network: mainnet-beta").count(), 1);
@@ -1391,6 +1389,7 @@ fn target_scope_wins_over_report_scope_without_duplicating_identity_lines() {
         &expect_completed(project_output(OutputRequest {
             report: no_scope.clone(),
             mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
         }))
         .content,
     );
@@ -1398,6 +1397,7 @@ fn target_scope_wins_over_report_scope_without_duplicating_identity_lines() {
     let no_scope_text = expect_completed(project_output(OutputRequest {
         report: no_scope,
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }))
     .content;
     assert!(!no_scope_text.contains("Network:"));
@@ -1407,15 +1407,16 @@ fn target_scope_wins_over_report_scope_without_duplicating_identity_lines() {
 #[test]
 fn prompts_stay_isolated_from_single_json_stdout_and_output_errors_are_fixed() {
     let mut io = MemoryIo::with_line(WALLET_A);
-    let parsed_address = expect_completed(prompt_for_address(&mut io));
-    assert_eq!(parsed_address.as_str(), WALLET_A);
+    let candidate = expect_completed(AddressInputTask::new(&mut io).run().result);
+    assert_eq!(candidate.raw_input(), WALLET_A);
 
     let report = rich_report();
     let rendered = expect_completed(project_output(OutputRequest {
         report,
         mode: OutputMode::Json,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     }));
-    expect_completed(write_rendered_output(&mut io, &rendered));
+    expect_completed(OutputWriteTask::new(&mut io).run(&rendered).result);
 
     assert_eq!(io.prompts.len(), 1);
     assert_eq!(io.prompts[0], ADDRESS_PROMPT);
@@ -1428,7 +1429,7 @@ fn prompts_stay_isolated_from_single_json_stdout_and_output_errors_are_fixed() {
 
     let mut failing = MemoryIo::new();
     failing.fail_output = true;
-    let error = expect_failed(write_rendered_output(&mut failing, &rendered));
+    let error = expect_failed(OutputWriteTask::new(&mut failing).run(&rendered).result);
     assert_eq!(error.code, SafeErrorCode::OutputFailed);
     assert_eq!(error.message, OUTPUT_WRITE_FAILED);
     assert_no_raw(&error.message, SECRET_ARRAY);

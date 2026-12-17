@@ -1,11 +1,10 @@
 //! Record-and-replay tests for the terminal plugin.
 
+use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_terminal::{
-    OutputProjectionTask, TerminalIo, parse_address_input, read_address_candidate,
-};
+use kamino_agent_plugin_terminal::{AddressInputTask, OutputProjectionTask, TerminalIo};
 
 const NOW: i64 = 1_700_000_000_000;
 
@@ -54,18 +53,22 @@ fn terminal_replays_recorded_report_projection_and_redacts_rejected_input() {
     let first_text = OutputProjectionTask::run(OutputRequest {
         report: report.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     let first_json = OutputProjectionTask::run(OutputRequest {
         report: report.clone(),
         mode: OutputMode::Json,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     let replay_text = OutputProjectionTask::run(OutputRequest {
         report: report.clone(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     let replay_json = OutputProjectionTask::run(OutputRequest {
         report,
         mode: OutputMode::Json,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     assert_eq!(first_text.terminal.name(), "TextRendered");
     assert_eq!(first_json.terminal.name(), "JsonRendered");
@@ -83,18 +86,10 @@ fn terminal_replays_recorded_report_projection_and_redacts_rejected_input() {
     assert!(rendered_json.starts_with('{') && rendered_json.ends_with('}'));
     assert!(rendered_json.contains("\"schemaVersion\""));
 
-    // A recorded rejected input line is never echoed anywhere in the result.
-    let raw = "[11,22,33,44,55,66,77,88]";
-    let rejected = parse_address_input(raw);
-    match rejected {
-        ProcessResult::Refused(error) => {
-            assert!(!error.message.contains("11,22"));
-            assert!(!format!("{error:?}").contains("11,22"));
-        }
-        other => panic!("expected refusal, got {other:?}"),
-    }
+    // A recorded rejected input line is returned only as a redacted candidate
+    // and is never echoed anywhere in the result.
     let mut io = RejectingTerminal;
-    let outcome = read_address_candidate(&mut io);
+    let outcome = AddressInputTask::new(&mut io).run();
     assert_eq!(outcome.terminal.name(), "AddressAccepted");
     assert_eq!(
         format!("{:?}", outcome.result),

@@ -1,10 +1,9 @@
 //! Exhaustive and property-based tests for store pure judgement.
 
+use crate::encode_path_component;
+use crate::task::{ConditionalWritePlan, plan_conditional_write};
 use kamino_agent_data::contracts::{BindingChange, ConditionalWriteProposal, WriteConflict};
 use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_store::{
-    ConditionalWritePlan, encode_path_component, plan_conditional_write,
-};
 
 // ---------------------------------------------------------------------------
 // Store pure judgement

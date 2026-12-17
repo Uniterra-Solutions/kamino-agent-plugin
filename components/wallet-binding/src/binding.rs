@@ -10,14 +10,11 @@
 //! Every binding decision advances through the declared [`binding_flow`] table
 //! and no destination state is computed outside that table.
 
-use serde::{Deserialize, Serialize};
-
 use crate::address::validate_address_candidate;
 use kamino_agent_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult,
-    QueryTargetRequest, RebindConfirmation,
+    RebindConfirmation,
 };
-use kamino_agent_data::positions::CONFIG_VERSION;
 use kamino_agent_data::shapes::*;
 
 /// Whether the binding currently holds a verified public address.
@@ -26,13 +23,10 @@ pub fn binding_is_bound(binding: &Binding) -> bool {
 }
 
 /// Whether the binding is unbound or explicitly cleared.
+#[cfg(test)]
 pub fn binding_is_unbound(binding: &Binding) -> bool {
     !binding_is_bound(binding)
 }
-
-/// Read-only purpose notice attached to every binding view. Binding stores a
-/// public query target only: it proves neither ownership nor signing authority.
-pub const READ_ONLY_PURPOSE: &str = "read-only: this public address is used only as a query target; binding does not prove ownership or grant signing authority";
 
 kamino_agent_kernel::machine! {
     /// Binding task stages shared with the Host table.
@@ -155,6 +149,7 @@ pub fn validate_public_address(candidate: AddressCandidate) -> ProcessResult<Wal
 }
 
 /// Single entry point for raw external address input.
+#[cfg(test)]
 pub fn parse_public_address(raw: String) -> ProcessResult<WalletAddress> {
     validate_public_address(AddressCandidate::from_input(raw))
 }
@@ -188,6 +183,7 @@ impl PendingRebind {
 
     /// Cancellation, no answer and non-interactive unconfirmed all keep the
     /// current value and produce no write proposal.
+    #[cfg(test)]
     pub fn answer(&self, outcome: ConfirmationOutcome) -> BindingDecision {
         let event = match outcome {
             ConfirmationOutcome::Confirmed => binding_flow::Event::Confirmed,
@@ -210,6 +206,7 @@ pub enum BindingDecision {
 
 impl BindingDecision {
     /// Declared stage/terminal state corresponding to this answer.
+    #[cfg(test)]
     pub fn machine_state(&self) -> binding_flow::State {
         match self {
             BindingDecision::Rejected(_) => binding_flow::State::Rejected,
@@ -333,82 +330,6 @@ pub fn answer_confirmation(
         ProcessResult::Failed(_) => binding_flow::Event::ConfirmationFailed,
     };
     confirmation_decision(pending, event)
-}
-
-/// Freeze a verified binding into an immutable query target. An unbound or
-/// cleared binding yields no target and no query request.
-pub fn create_query_target(request: QueryTargetRequest) -> ProcessResult<QueryTarget> {
-    let Some(wallet) = request.binding.wallet() else {
-        return ProcessResult::Refused(SafeError::new(
-            SafeErrorCode::Unbound,
-            "bind a public address first",
-        ));
-    };
-    ProcessResult::Completed(QueryTarget {
-        request_id: request.request_id,
-        scope: request.scope,
-        wallet: wallet.clone(),
-        binding_revision: request.binding.revision,
-        read_started_at: request.read_started_at,
-        page_version: request.page_version,
-    })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct StoredBindingSetting {
-    config_version: String,
-    scope: Scope,
-    binding: Binding,
-}
-
-/// Why stored binding bytes could not be adopted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigDecodeError {
-    /// A version other than the supported config version was present.
-    InvalidVersion,
-    /// Bytes were not a valid setting for this scope.
-    Corrupt,
-}
-
-/// Decode a versioned local setting for one scope. Unknown versions and corrupt
-/// content are reported explicitly and never fall back to unbound.
-pub fn decode_binding_config(scope: &Scope, bytes: &[u8]) -> Result<Binding, ConfigDecodeError> {
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| ConfigDecodeError::Corrupt)?;
-    let version = value
-        .get("config_version")
-        .and_then(|value| value.as_str())
-        .ok_or(ConfigDecodeError::Corrupt)?;
-    if version != CONFIG_VERSION {
-        return Err(ConfigDecodeError::InvalidVersion);
-    }
-    let stored: StoredBindingSetting =
-        serde_json::from_value(value).map_err(|_| ConfigDecodeError::Corrupt)?;
-    if stored.config_version != CONFIG_VERSION {
-        return Err(ConfigDecodeError::InvalidVersion);
-    }
-    if stored.scope != *scope {
-        return Err(ConfigDecodeError::Corrupt);
-    }
-    Ok(stored.binding)
-}
-
-/// Encode a versioned local setting for one scope. Only validated boundary
-/// values are serialized; raw address input never reaches this function.
-pub fn encode_binding_config(scope: &Scope, binding: &Binding) -> Result<Vec<u8>, SafeError> {
-    let stored = StoredBindingSetting {
-        config_version: CONFIG_VERSION.to_string(),
-        scope: scope.clone(),
-        binding: binding.clone(),
-    };
-    let mut bytes = serde_json::to_vec_pretty(&stored).map_err(|_| {
-        SafeError::new(
-            SafeErrorCode::ContractViolation,
-            "local binding setting could not be encoded",
-        )
-    })?;
-    bytes.push(b'\n');
-    Ok(bytes)
 }
 
 #[cfg(test)]
