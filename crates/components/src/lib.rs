@@ -24,6 +24,12 @@ pub mod requirements;
 /// Abstract task declarations and write authority.
 pub mod contracts;
 
+/// Host-facing binding task session and outcome classes.
+pub mod binding_task;
+
+/// Host-facing query task session and outcome classes.
+pub mod query_task;
+
 /// Query task state machine, coverage reduction and scripted session.
 pub mod query;
 

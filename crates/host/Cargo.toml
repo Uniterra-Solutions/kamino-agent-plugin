@@ -1,5 +1,5 @@
 [package]
-name = "kamino-agent-cli"
+name = "kamino-agent-host"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -11,4 +11,6 @@ path = "src/main.rs"
 [dependencies]
 kamino-agent-components.workspace = true
 kamino-agent-data.workspace = true
+kamino-agent-kernel.workspace = true
 kamino-agent-plugins.workspace = true
+

@@ -10,6 +10,8 @@
 
 use std::marker::PhantomData;
 
+use crate::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use crate::query_task::{QueryTaskInput, QueryTaskOutcome};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_kernel::data;
@@ -45,6 +47,8 @@ data! {
         ReconcilePositions,
         SealReport,
         ProjectOutput,
+        BindingTask,
+        QueryTask,
     }
 }
 
@@ -173,6 +177,28 @@ impl TaskContract for ProjectOutputTask {
     type Input = OutputRequest;
     type Output = ProcessResult<RenderedOutput>;
     const KIND: TaskKind = TaskKind::ProjectOutput;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Component binding task machine invoked by the Host by value. The Host
+/// passes declared inputs and receives only the component outcome class; all
+/// binding decisions, proposal checks and report mapping stay in the component
+/// table.
+pub struct BindingTask;
+impl TaskContract for BindingTask {
+    type Input = BindingTaskInput;
+    type Output = BindingTaskOutcome;
+    const KIND: TaskKind = TaskKind::BindingTask;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Component query task machine invoked by the Host by value. Target freezing,
+/// reply correlation, sealing and error reports stay in the component table.
+pub struct QueryTask;
+impl TaskContract for QueryTask {
+    type Input = QueryTaskInput;
+    type Output = QueryTaskOutcome;
+    const KIND: TaskKind = TaskKind::QueryTask;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 

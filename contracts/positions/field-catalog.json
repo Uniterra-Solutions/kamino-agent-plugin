@@ -13,7 +13,7 @@
       "unit": "Identifier",
       "source": {
         "kind": "local_settings",
-        "endpoint": "crates/cli/src/store (task T2)",
+        "endpoint": "crates/plugins/src/store",
         "locator": "local binding config"
       },
       "source_time": "binding revision at query start",
@@ -38,7 +38,7 @@
       "unit": "Identifier",
       "source": {
         "kind": "local_settings",
-        "endpoint": "crates/cli/src/store (task T2)",
+        "endpoint": "crates/plugins/src/store",
         "locator": "local binding config"
       },
       "source_time": "setting revision at query start",
@@ -63,7 +63,7 @@
       "unit": "Timestamp",
       "source": {
         "kind": "host_clock",
-        "endpoint": "crates/cli/src/host (task T9)",
+        "endpoint": "crates/host/src/host",
         "locator": "host supplied read time"
       },
       "source_time": "host clock millis",

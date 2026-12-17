@@ -1,12 +1,12 @@
 use std::process::ExitCode;
 use std::str::FromStr;
 
-use kamino_agent_cli::host::{
+use kamino_agent_data::contracts::OutputMode;
+use kamino_agent_data::shapes::{Completeness, Network, RequestId, Scope};
+use kamino_agent_host::{
     DEFAULT_CONFIG_ID, Host, HostClock, HostCommand, HostConfig, HostRequest, RealTaskRunner,
     SystemClock, TerminalHostIo,
 };
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::shapes::{Completeness, Network, RequestId, Scope};
 use kamino_agent_plugins::store::LocalStore;
 use kamino_agent_plugins::terminal::StdioTerminal;
 
@@ -109,7 +109,7 @@ fn run() -> Result<ExitCode, &'static str> {
     };
 
     let code = match outcome.status {
-        kamino_agent_cli::host::HostStatus::Reported => match outcome.report {
+        kamino_agent_host::HostStatus::Reported => match outcome.report {
             Some(report) if report.status == Completeness::Error => 1,
             _ => 0,
         },

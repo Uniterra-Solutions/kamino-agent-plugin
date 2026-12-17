@@ -5,11 +5,13 @@
 //! only dispatches declared tasks by value and never reads files, sockets or
 //! the hidden clock.
 
-use kamino_agent_components::binding::{
-    BindingDecision, BindingIntent, PendingRebind, answer_confirmation, decide_binding,
-    validate_public_address,
+use kamino_agent_components::binding_task::{
+    AddressValidationTask, BindingTaskInput, BindingTaskOutcome, BindingTaskSession,
 };
 use kamino_agent_components::contracts::*;
+use kamino_agent_components::query_task::{
+    QueryReply, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
+};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 
@@ -32,6 +34,8 @@ pub struct RealTaskRunner {
     klend_source: Box<dyn KlendAccountSource>,
     metrics_source: Box<dyn MetricsSource>,
     terminal: Box<dyn TerminalIo>,
+    binding_session: BindingTaskSession,
+    query_session: QueryTaskSession,
 }
 
 impl RealTaskRunner {
@@ -46,6 +50,8 @@ impl RealTaskRunner {
             klend_source: Box::new(OfflineKlendSource),
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
+            binding_session: BindingTaskSession::new(),
+            query_session: QueryTaskSession::new(),
         }
     }
 
@@ -65,17 +71,41 @@ impl RealTaskRunner {
             klend_source,
             metrics_source,
             terminal,
+            binding_session: BindingTaskSession::new(),
+            query_session: QueryTaskSession::new(),
         }
     }
 }
 
 impl HostTasks for RealTaskRunner {
+    fn binding_task(
+        &mut self,
+        _task: TaskDescriptor,
+        input: BindingTaskInput,
+    ) -> BindingTaskOutcome {
+        self.binding_session.advance(input)
+    }
+
+    fn query_task(&mut self, _task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
+        self.query_session.advance(input)
+    }
+
+    fn query_task_intruder(&mut self, _task: TaskDescriptor, reply: QueryReply) -> SafeError {
+        match self
+            .query_session
+            .advance(QueryTaskInput::ObserveIntruder(reply))
+        {
+            QueryTaskOutcome::IntruderIgnored(error) => error,
+            _ => unreachable!("observe-intruder input only yields an ignored contract error"),
+        }
+    }
+
     fn validate_address(
         &mut self,
         _task: TaskDescriptor,
         input: AddressCandidate,
     ) -> ProcessResult<WalletAddress> {
-        validate_public_address(input)
+        AddressValidationTask::run(input)
     }
 
     fn read_binding(&mut self, _task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
@@ -147,23 +177,6 @@ impl HostTasks for RealTaskRunner {
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput> {
         OutputProjectionTask::run(input).result
-    }
-
-    fn decide_binding(
-        &mut self,
-        scope: Scope,
-        intent: BindingIntent,
-        read_result: ProcessResult<Binding>,
-    ) -> BindingDecision {
-        decide_binding(scope, intent, read_result)
-    }
-
-    fn answer_confirmation(
-        &mut self,
-        pending: &PendingRebind,
-        result: ProcessResult<ConfirmationOutcome>,
-    ) -> BindingDecision {
-        answer_confirmation(pending, result)
     }
 }
 

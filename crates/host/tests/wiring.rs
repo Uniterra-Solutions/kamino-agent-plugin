@@ -1,0 +1,1367 @@
+//! Host-position wiring tests with scripted task-machine test doubles.
+//!
+//! Every lower layer (component binding/query task machines and plugin read,
+//! store, collect and output tasks) is replaced by a scripted machine that
+//! hands out declared outcome classes in any order: success, failure,
+//! undecidable, delayed and out-of-order. Assertions cover only which event
+//! went to which machine, in what order, with what values, and lifecycle
+//! acquisition/reverse-order release. Local business results are never
+//! asserted here; they are covered by component and plugin tests.
+
+mod support;
+
+use std::collections::VecDeque;
+
+use kamino_agent_components::binding_task::{
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
+};
+use kamino_agent_components::contracts::*;
+use kamino_agent_components::query_task::{
+    QueryDispatch, QueryPlan, QueryReply, QueryTaskInput, QueryTaskOutcome, QueryTaskReport,
+};
+use kamino_agent_data::contracts::*;
+use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use kamino_agent_data::shapes::*;
+use kamino_agent_host::host::machine::{
+    host_binding_flow, host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
+};
+use kamino_agent_host::{
+    FixedClock, Host, HostCommand, HostConfig, HostIo, HostLifecycle, HostOutcome, HostRequest,
+    HostStatus, HostTasks, KLEND_PROGRAM_ID,
+};
+use kamino_agent_kernel::{MachineSpec, validate_machine};
+
+const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
+const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
+const WALLET_C: &str = "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz";
+const NOW: i64 = 1_700_000_000_000;
+
+fn wallet(text: &str) -> WalletAddress {
+    WalletAddress::parse(text).unwrap()
+}
+
+fn scope() -> Scope {
+    Scope::new("config-default", Network::MainnetBeta)
+}
+
+fn request(command: HostCommand, mode: OutputMode) -> HostRequest {
+    HostRequest {
+        request_id: RequestId("req-wiring".to_string()),
+        scope: scope(),
+        command,
+        mode,
+    }
+}
+
+fn sample_report(command: CommandKind) -> Report {
+    Report {
+        schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
+        command,
+        binding: Binding::unbound(Revision::INITIAL),
+        scope: Some(scope()),
+        target: None,
+        observed_at: Timestamp::from_millis(NOW),
+        slot_range: None,
+        scope_version: PageVersion::new(PAGE_VERSION),
+        status: Completeness::Complete,
+        coverage: Coverage {
+            sections: Vec::new(),
+            accounts: Vec::new(),
+            conflicts: Vec::new(),
+            slot_range: None,
+        },
+        groups: Vec::new(),
+        positions: Vec::new(),
+        issues: Vec::new(),
+    }
+}
+
+fn target() -> QueryTarget {
+    QueryTarget {
+        request_id: RequestId("req-wiring".to_string()),
+        scope: scope(),
+        wallet: wallet(WALLET_A),
+        binding_revision: Revision(1),
+        read_started_at: Timestamp::from_millis(NOW),
+        page_version: PageVersion::new(PAGE_VERSION),
+    }
+}
+
+fn evidence(target: &QueryTarget, origin: SourceOrigin) -> ExternalEvidence {
+    ExternalEvidence {
+        target: target.clone(),
+        source: SourceRef {
+            origin,
+            locator: "scripted".to_string(),
+        },
+        outcome: EvidenceOutcome::Complete,
+        observations: Vec::new(),
+        sections: Vec::new(),
+        accounts: Vec::new(),
+        issues: Vec::new(),
+        unexamined: Vec::new(),
+        observed_at: target.read_started_at,
+        slot_range: None,
+    }
+}
+
+fn process_class<T>(result: &ProcessResult<T>) -> &'static str {
+    match result {
+        ProcessResult::Completed(_) => "Completed",
+        ProcessResult::Refused(_) => "Refused",
+        ProcessResult::Unavailable(_) => "Unavailable",
+        ProcessResult::Failed(_) => "Failed",
+    }
+}
+
+fn store_class(result: &StoreWriteResult) -> &'static str {
+    match result {
+        StoreWriteResult::Applied(_) => "Applied",
+        StoreWriteResult::Conflict(_) => "Conflict",
+        StoreWriteResult::NotSubmitted(_) => "NotSubmitted",
+        StoreWriteResult::Uncertain(_) => "Uncertain",
+    }
+}
+
+struct ScriptedTasks {
+    calls: Vec<(TaskKind, WriteAuthority)>,
+    binding_inputs: Vec<String>,
+    query_inputs: Vec<String>,
+    candidate_debug: Vec<String>,
+    read_scopes: Vec<Scope>,
+    confirmations: Vec<RebindConfirmation>,
+    proposals: Vec<ConditionalWriteProposal>,
+    portfolio_requests: Vec<PortfolioReadRequest>,
+    klend_requests: Vec<KlendReadRequest>,
+    metrics_requests: Vec<MetricsReadRequest>,
+    output_reports: Vec<Report>,
+    output_modes: Vec<OutputMode>,
+    query_starts: Vec<String>,
+    query_plans: Vec<QueryPlan>,
+    query_replies: Vec<QueryReply>,
+    intruder_replies: Vec<QueryReply>,
+    binding_outcomes: VecDeque<BindingTaskOutcome>,
+    query_outcomes: VecDeque<QueryTaskOutcome>,
+    intruder_errors: VecDeque<SafeError>,
+    validate_results: VecDeque<ProcessResult<WalletAddress>>,
+    read_results: VecDeque<ProcessResult<Binding>>,
+    confirm_results: VecDeque<ProcessResult<ConfirmationOutcome>>,
+    store_results: VecDeque<StoreWriteResult>,
+    portfolio_evidence: VecDeque<ExternalEvidence>,
+    klend_evidence: VecDeque<ExternalEvidence>,
+    metrics_evidence: VecDeque<ExternalEvidence>,
+    output_results: VecDeque<ProcessResult<RenderedOutput>>,
+    intruders: VecDeque<QueryReply>,
+}
+
+impl ScriptedTasks {
+    fn new() -> Self {
+        Self {
+            calls: Vec::new(),
+            binding_inputs: Vec::new(),
+            query_inputs: Vec::new(),
+            candidate_debug: Vec::new(),
+            read_scopes: Vec::new(),
+            confirmations: Vec::new(),
+            proposals: Vec::new(),
+            portfolio_requests: Vec::new(),
+            klend_requests: Vec::new(),
+            metrics_requests: Vec::new(),
+            output_reports: Vec::new(),
+            output_modes: Vec::new(),
+            query_starts: Vec::new(),
+            query_plans: Vec::new(),
+            query_replies: Vec::new(),
+            intruder_replies: Vec::new(),
+            binding_outcomes: VecDeque::new(),
+            query_outcomes: VecDeque::new(),
+            intruder_errors: VecDeque::new(),
+            validate_results: VecDeque::new(),
+            read_results: VecDeque::new(),
+            confirm_results: VecDeque::new(),
+            store_results: VecDeque::new(),
+            portfolio_evidence: VecDeque::new(),
+            klend_evidence: VecDeque::new(),
+            metrics_evidence: VecDeque::new(),
+            output_results: VecDeque::new(),
+            intruders: VecDeque::new(),
+        }
+    }
+
+    fn kinds(&self) -> Vec<TaskKind> {
+        self.calls.iter().map(|(kind, _)| *kind).collect()
+    }
+
+    fn store_call_count(&self) -> usize {
+        self.calls
+            .iter()
+            .filter(|(kind, _)| *kind == TaskKind::StoreBinding)
+            .count()
+    }
+
+    fn record(&mut self, task: TaskDescriptor) {
+        self.calls.push((task.kind, task.authority));
+    }
+}
+
+impl HostTasks for ScriptedTasks {
+    fn binding_task(
+        &mut self,
+        task: TaskDescriptor,
+        input: BindingTaskInput,
+    ) -> BindingTaskOutcome {
+        assert_eq!(task, BindingTask::descriptor());
+        self.record(task);
+        let label = match &input {
+            BindingTaskInput::Start(start) => format!("Start:{:?}", start.request),
+            BindingTaskInput::AddressInput(result) => {
+                format!("AddressInput:{}", process_class(result))
+            }
+            BindingTaskInput::Validation(result) => {
+                format!("Validation:{}", process_class(result))
+            }
+            BindingTaskInput::Read(result) => format!("Read:{}", process_class(result)),
+            BindingTaskInput::Confirmation(result) => {
+                format!("Confirmation:{}", process_class(result))
+            }
+            BindingTaskInput::Store(result) => format!("Store:{}", store_class(result)),
+            BindingTaskInput::Reread(result) => format!("Reread:{}", process_class(result)),
+        };
+        self.binding_inputs.push(label);
+        self.binding_outcomes
+            .pop_front()
+            .expect("unexpected binding task call: script an outcome")
+    }
+
+    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
+        assert_eq!(task, QueryTask::descriptor());
+        self.record(task);
+        let label = match &input {
+            QueryTaskInput::Start { start, plan } => {
+                self.query_starts.push(format!(
+                    "{:?}:{}:{}:{}",
+                    start.scope,
+                    start.request_id.0,
+                    start.read_started_at.as_millis(),
+                    start.page_version.0
+                ));
+                self.query_plans.push(plan.clone());
+                "Start"
+            }
+            QueryTaskInput::Next => "Next",
+            QueryTaskInput::AcceptReply(reply) => {
+                self.query_replies.push(reply.clone());
+                "AcceptReply"
+            }
+            QueryTaskInput::Cancel => "Cancel",
+            QueryTaskInput::RejectDispatch(_) => "RejectDispatch",
+            QueryTaskInput::ObserveIntruder(_) => "ObserveIntruder",
+        };
+        self.query_inputs.push(label.to_string());
+        self.query_outcomes
+            .pop_front()
+            .expect("unexpected query task call: script an outcome")
+    }
+
+    fn query_task_intruder(&mut self, task: TaskDescriptor, reply: QueryReply) -> SafeError {
+        assert_eq!(task, QueryTask::descriptor());
+        self.record(task);
+        self.intruder_replies.push(reply);
+        self.intruder_errors.pop_front().unwrap_or_else(|| {
+            SafeError::new(
+                SafeErrorCode::ContractViolation,
+                "scripted intruder contract error",
+            )
+        })
+    }
+
+    fn validate_address(
+        &mut self,
+        task: TaskDescriptor,
+        input: AddressCandidate,
+    ) -> ProcessResult<WalletAddress> {
+        assert_eq!(task, ValidateAddressTask::descriptor());
+        self.record(task);
+        self.candidate_debug.push(format!("{input:?}"));
+        self.validate_results
+            .pop_front()
+            .unwrap_or(ProcessResult::Completed(wallet(WALLET_A)))
+    }
+
+    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
+        assert_eq!(task, ReadBindingTask::descriptor());
+        self.record(task);
+        self.read_scopes.push(input);
+        self.read_results
+            .pop_front()
+            .unwrap_or(ProcessResult::Completed(Binding::unbound(
+                Revision::INITIAL,
+            )))
+    }
+
+    fn confirm_rebind(
+        &mut self,
+        task: TaskDescriptor,
+        input: RebindConfirmation,
+    ) -> ProcessResult<ConfirmationOutcome> {
+        assert_eq!(task, ConfirmRebindTask::descriptor());
+        self.record(task);
+        self.confirmations.push(input);
+        self.confirm_results
+            .pop_front()
+            .unwrap_or(ProcessResult::Completed(ConfirmationOutcome::Unconfirmed))
+    }
+
+    fn store_binding(
+        &mut self,
+        task: TaskDescriptor,
+        input: ConditionalWriteProposal,
+    ) -> StoreWriteResult {
+        assert_eq!(task, StoreBindingTask::descriptor());
+        self.record(task);
+        self.proposals.push(input);
+        self.store_results
+            .pop_front()
+            .expect("unexpected store task invocation: script a store result")
+    }
+
+    fn collect_portfolio(
+        &mut self,
+        task: TaskDescriptor,
+        input: PortfolioReadRequest,
+    ) -> ExternalEvidence {
+        assert_eq!(task, CollectPortfolioTask::descriptor());
+        self.record(task);
+        let target = input.target.clone();
+        self.portfolio_requests.push(input);
+        self.portfolio_evidence
+            .pop_front()
+            .unwrap_or_else(|| evidence(&target, SourceOrigin::PortfolioApi))
+    }
+
+    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
+        assert_eq!(task, CollectKlendTask::descriptor());
+        self.record(task);
+        let target = input.target.clone();
+        self.klend_requests.push(input);
+        self.klend_evidence
+            .pop_front()
+            .unwrap_or_else(|| evidence(&target, SourceOrigin::KlendProgram))
+    }
+
+    fn collect_metrics(
+        &mut self,
+        task: TaskDescriptor,
+        input: MetricsReadRequest,
+    ) -> ExternalEvidence {
+        assert_eq!(task, CollectMetricsTask::descriptor());
+        self.record(task);
+        let target = input.target.clone();
+        self.metrics_requests.push(input);
+        self.metrics_evidence
+            .pop_front()
+            .unwrap_or_else(|| evidence(&target, SourceOrigin::MetricsApi))
+    }
+
+    fn project_output(
+        &mut self,
+        task: TaskDescriptor,
+        input: OutputRequest,
+    ) -> ProcessResult<RenderedOutput> {
+        assert_eq!(task, ProjectOutputTask::descriptor());
+        self.record(task);
+        self.output_modes.push(input.mode);
+        self.output_reports.push(input.report);
+        self.output_results.pop_front().unwrap_or_else(|| {
+            ProcessResult::Completed(RenderedOutput {
+                mode: input.mode,
+                content: "scripted-output".to_string(),
+            })
+        })
+    }
+
+    fn take_intruding_replies(&mut self) -> Vec<QueryReply> {
+        self.intruders.drain(..).collect()
+    }
+}
+
+struct ScriptedIo {
+    address: VecDeque<ProcessResult<AddressCandidate>>,
+    outputs: Vec<RenderedOutput>,
+    write_results: VecDeque<ProcessResult<()>>,
+    cancel_checks: VecDeque<bool>,
+}
+
+impl ScriptedIo {
+    fn new() -> Self {
+        Self {
+            address: VecDeque::new(),
+            outputs: Vec::new(),
+            write_results: VecDeque::new(),
+            cancel_checks: VecDeque::new(),
+        }
+    }
+}
+
+impl HostIo for ScriptedIo {
+    fn read_address(&mut self) -> ProcessResult<AddressCandidate> {
+        self.address.pop_front().unwrap_or_else(|| {
+            ProcessResult::Refused(SafeError::new(
+                SafeErrorCode::InvalidInput,
+                "no public address was provided",
+            ))
+        })
+    }
+
+    fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
+        self.outputs.push(rendered.clone());
+        self.write_results
+            .pop_front()
+            .unwrap_or(ProcessResult::Completed(()))
+    }
+
+    fn cancel_requested(&mut self) -> bool {
+        self.cancel_checks.pop_front().unwrap_or(false)
+    }
+}
+
+struct Harness {
+    tasks: ScriptedTasks,
+    io: ScriptedIo,
+    clock: FixedClock,
+    config: HostConfig,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self {
+            tasks: ScriptedTasks::new(),
+            io: ScriptedIo::new(),
+            clock: FixedClock::new(Timestamp::from_millis(NOW)),
+            config: HostConfig::standard(),
+        }
+    }
+
+    fn run(&mut self, request: HostRequest) -> HostOutcome {
+        let mut host = Host::new(
+            &mut self.tasks,
+            &self.clock,
+            &mut self.io,
+            self.config.clone(),
+        );
+        host.run(request)
+    }
+}
+
+fn assert_single_write_authority(tasks: &ScriptedTasks) {
+    let writers: Vec<_> = tasks
+        .calls
+        .iter()
+        .filter(|(_, authority)| *authority == WriteAuthority::HostExclusiveSharedWrite)
+        .collect();
+    assert!(
+        writers
+            .iter()
+            .all(|(kind, _)| *kind == TaskKind::StoreBinding),
+        "only the store task may hold shared write authority: {writers:?}"
+    );
+    for (kind, authority) in &tasks.calls {
+        if *kind == TaskKind::StoreBinding {
+            assert_eq!(*authority, WriteAuthority::HostExclusiveSharedWrite);
+        } else {
+            assert_ne!(*authority, WriteAuthority::HostExclusiveSharedWrite);
+        }
+    }
+    assert_eq!(
+        writers.len(),
+        tasks.store_call_count(),
+        "write authority must match store invocations"
+    );
+}
+
+fn report_outcome(
+    command: CommandKind,
+    contract_errors: Vec<SafeError>,
+    store_write: Option<StoreWriteResult>,
+) -> BindingTaskOutcome {
+    BindingTaskOutcome::ReportReady(BindingTaskReport {
+        report: sample_report(command),
+        contract_errors,
+        store_write,
+    })
+}
+
+#[test]
+fn host_binding_routes_tasks_in_order_passes_values_and_releases_reverse() {
+    let mut h = Harness::new();
+    h.io.address
+        .push_back(ProcessResult::Completed(AddressCandidate::from_input(
+            WALLET_A.to_string(),
+        )));
+    h.tasks
+        .validate_results
+        .push_back(ProcessResult::Completed(wallet(WALLET_A)));
+    let read_result = ProcessResult::Completed(Binding::bound(Revision(2), wallet(WALLET_B)));
+    h.tasks.read_results.push_back(read_result);
+    let proposal = ConditionalWriteProposal {
+        scope: scope(),
+        expected_revision: Revision(INITIAL_REVISION),
+        change: BindingChange::Set(wallet(WALLET_A)),
+    };
+    h.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::AddressInputRequired,
+        BindingTaskOutcome::AddressValidationRequired(AddressCandidate::from_input(
+            WALLET_A.to_string(),
+        )),
+        BindingTaskOutcome::BindingReadRequired,
+        BindingTaskOutcome::StoreRequired(proposal.clone()),
+    ]);
+    let store_result = StoreWriteResult::Applied(Revision(1));
+    h.tasks.store_results.push_back(store_result.clone());
+    let contract_error = SafeError::new(SafeErrorCode::ContractViolation, "scripted-error");
+    h.tasks.binding_outcomes.push_back(report_outcome(
+        CommandKind::Bind,
+        vec![contract_error.clone()],
+        Some(store_result.clone()),
+    ));
+    let rendered = RenderedOutput {
+        mode: OutputMode::Json,
+        content: "scripted-report".to_string(),
+    };
+    h.tasks
+        .output_results
+        .push_back(ProcessResult::Completed(rendered.clone()));
+
+    let outcome = h.run(request(HostCommand::Bind, OutputMode::Json));
+
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        h.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::BindingTask,
+            TaskKind::ValidateAddress,
+            TaskKind::BindingTask,
+            TaskKind::ReadBinding,
+            TaskKind::BindingTask,
+            TaskKind::StoreBinding,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(outcome.task_order, h.tasks.kinds());
+    assert_eq!(
+        h.tasks.binding_inputs,
+        vec![
+            "Start:Bind",
+            "AddressInput:Completed",
+            "Validation:Completed",
+            "Read:Completed",
+            "Store:Applied",
+        ]
+    );
+    assert_eq!(
+        h.tasks.candidate_debug,
+        vec!["AddressCandidate(<redacted>)"]
+    );
+    assert_eq!(h.tasks.read_scopes, vec![scope()]);
+    assert_eq!(h.tasks.proposals, vec![proposal]);
+    assert_eq!(
+        h.tasks.output_reports,
+        vec![sample_report(CommandKind::Bind)]
+    );
+    assert_eq!(h.tasks.output_modes, vec![OutputMode::Json]);
+    assert_eq!(h.io.outputs, vec![rendered]);
+    assert_eq!(outcome.report, Some(sample_report(CommandKind::Bind)));
+    assert_eq!(outcome.store_write, Some(store_result));
+    assert_eq!(outcome.contract_errors, vec![contract_error]);
+    assert!(outcome.output_written);
+    assert_single_write_authority(&h.tasks);
+    assert_eq!(
+        outcome.acquired_resources,
+        vec!["binding-task", "setting-write", "output-task"]
+    );
+    assert_eq!(
+        outcome.released_resources,
+        vec!["setting-write", "output-task", "binding-task"]
+    );
+}
+
+#[test]
+fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
+    // View scripted directly to report ready after one read task.
+    let mut view = Harness::new();
+    let read_result = ProcessResult::Completed(Binding::bound(Revision(1), wallet(WALLET_A)));
+    view.tasks.read_results.push_back(read_result);
+    view.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::BindingReadRequired,
+        report_outcome(CommandKind::ViewBinding, Vec::new(), None),
+    ]);
+    let outcome = view.run(request(HostCommand::View, OutputMode::Text));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        view.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::ReadBinding,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(
+        view.tasks.binding_inputs,
+        vec!["Start:View", "Read:Completed"]
+    );
+    assert_eq!(view.tasks.read_scopes, vec![scope()]);
+    assert_eq!(view.tasks.candidate_debug, Vec::<String>::new());
+    assert_eq!(view.tasks.store_call_count(), 0);
+    assert_eq!(view.tasks.output_modes, vec![OutputMode::Text]);
+    assert_single_write_authority(&view.tasks);
+
+    // Unbind scripted to store then report; checks value passing and release.
+    let mut unbind = Harness::new();
+    unbind
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::bound(
+            Revision(1),
+            wallet(WALLET_A),
+        )));
+    let clear = ConditionalWriteProposal {
+        scope: scope(),
+        expected_revision: Revision(1),
+        change: BindingChange::Clear,
+    };
+    unbind.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::BindingReadRequired,
+        BindingTaskOutcome::StoreRequired(clear.clone()),
+    ]);
+    unbind
+        .tasks
+        .store_results
+        .push_back(StoreWriteResult::Applied(Revision(2)));
+    unbind
+        .tasks
+        .binding_outcomes
+        .push_back(report_outcome(CommandKind::Unbind, Vec::new(), None));
+    let outcome = unbind.run(request(HostCommand::Unbind, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(unbind.tasks.proposals, vec![clear]);
+    assert_eq!(
+        unbind.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::ReadBinding,
+            TaskKind::BindingTask,
+            TaskKind::StoreBinding,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(
+        unbind.tasks.binding_inputs,
+        vec!["Start:Unbind", "Read:Completed", "Store:Applied"]
+    );
+    assert_eq!(
+        outcome.released_resources,
+        vec!["setting-write", "output-task", "binding-task"]
+    );
+    assert_single_write_authority(&unbind.tasks);
+}
+
+#[test]
+fn host_binding_handles_failure_undecidable_delayed_and_out_of_order_outcomes() {
+    // Address input refusal: component machine still decides the report; the
+    // Host just passes the result class and runs output.
+    let mut refused = Harness::new();
+    refused
+        .io
+        .address
+        .push_back(ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "no public address was provided",
+        )));
+    refused.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::AddressInputRequired,
+        report_outcome(CommandKind::Bind, Vec::new(), None),
+    ]);
+    let outcome = refused.run(request(HostCommand::Bind, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        refused.tasks.binding_inputs,
+        vec!["Start:Bind", "AddressInput:Refused"]
+    );
+    assert_eq!(
+        refused.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput
+        ]
+    );
+    assert_eq!(
+        outcome.released_resources,
+        vec!["output-task", "binding-task"]
+    );
+
+    // Out-of-order validation directly from Start, with an undecidable
+    // (Unavailable) validation answer. No address read or read-binding task is
+    // dispatched by the Host without the component asking for it.
+    let mut direct_validate = Harness::new();
+    direct_validate.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::AddressValidationRequired(AddressCandidate::from_input(
+            WALLET_A.to_string(),
+        )),
+        report_outcome(CommandKind::Bind, Vec::new(), None),
+    ]);
+    direct_validate
+        .tasks
+        .validate_results
+        .push_back(ProcessResult::Unavailable(SafeError::new(
+            SafeErrorCode::SourceFailed,
+            "undecidable",
+        )));
+    let outcome = direct_validate.run(request(HostCommand::Bind, OutputMode::Text));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        direct_validate.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::ValidateAddress,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(
+        direct_validate.tasks.binding_inputs,
+        vec!["Start:Bind", "Validation:Unavailable"]
+    );
+    assert_eq!(
+        direct_validate.tasks.candidate_debug,
+        vec!["AddressCandidate(<redacted>)"]
+    );
+    assert_eq!(direct_validate.tasks.read_scopes, Vec::new());
+
+    // Out-of-order confirmation directly from Start with a failed input task.
+    let mut direct_confirm = Harness::new();
+    let confirmation = RebindConfirmation {
+        scope: scope(),
+        current: wallet(WALLET_A),
+        proposed: wallet(WALLET_B),
+    };
+    direct_confirm.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::ConfirmationRequired(confirmation.clone()),
+        report_outcome(CommandKind::Rebind, Vec::new(), None),
+    ]);
+    direct_confirm
+        .tasks
+        .confirm_results
+        .push_back(ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "terminal confirmation failed",
+        )));
+    let outcome = direct_confirm.run(request(HostCommand::Bind, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(direct_confirm.tasks.confirmations, vec![confirmation]);
+    assert_eq!(
+        direct_confirm.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::ConfirmRebind,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(
+        direct_confirm.tasks.binding_inputs,
+        vec!["Start:Bind", "Confirmation:Failed"]
+    );
+    assert_eq!(direct_confirm.tasks.validate_results.len(), 0);
+    assert_eq!(direct_confirm.tasks.read_scopes, Vec::new());
+
+    // Out-of-order store directly from Start, conflict triggers a reread, and
+    // a delayed report still releases the write and output resources in reverse.
+    let mut delayed = Harness::new();
+    let proposal = ConditionalWriteProposal {
+        scope: scope(),
+        expected_revision: Revision(1),
+        change: BindingChange::Set(wallet(WALLET_B)),
+    };
+    let conflict = StoreWriteResult::Conflict(WriteConflict {
+        expected: Revision(1),
+        actual: Revision(2),
+    });
+    delayed.tasks.binding_outcomes.extend([
+        BindingTaskOutcome::StoreRequired(proposal.clone()),
+        BindingTaskOutcome::BindingRereadRequired,
+        report_outcome(CommandKind::Rebind, Vec::new(), Some(conflict.clone())),
+    ]);
+    delayed.tasks.store_results.push_back(conflict);
+    delayed
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::bound(
+            Revision(2),
+            wallet(WALLET_C),
+        )));
+    let outcome = delayed.run(request(HostCommand::Bind, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(delayed.tasks.proposals, vec![proposal]);
+    assert_eq!(delayed.tasks.read_scopes, vec![scope()]);
+    assert_eq!(
+        delayed.tasks.binding_inputs,
+        vec!["Start:Bind", "Store:Conflict", "Reread:Completed"]
+    );
+    assert_eq!(
+        delayed.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::StoreBinding,
+            TaskKind::BindingTask,
+            TaskKind::ReadBinding,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(
+        outcome.store_write,
+        Some(StoreWriteResult::Conflict(WriteConflict {
+            expected: Revision(1),
+            actual: Revision(2),
+        }))
+    );
+    assert_eq!(
+        outcome.released_resources,
+        vec!["setting-write", "output-task", "binding-task"]
+    );
+    assert_single_write_authority(&delayed.tasks);
+}
+
+#[test]
+fn host_output_failure_paths_release_resources_in_reverse_order() {
+    // Projection task failure releases output-task and binding-task, records
+    // the safe task error and does not write output.
+    let mut projection_fail = Harness::new();
+    projection_fail
+        .tasks
+        .binding_outcomes
+        .push_back(report_outcome(CommandKind::Bind, Vec::new(), None));
+    let projection_error = SafeError::new(SafeErrorCode::OutputFailed, "projection failed");
+    projection_fail
+        .tasks
+        .output_results
+        .push_back(ProcessResult::Failed(projection_error.clone()));
+    let outcome = projection_fail.run(request(HostCommand::Bind, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert_eq!(outcome.contract_errors, vec![projection_error]);
+    assert!(!outcome.output_written);
+    assert!(outcome.rendered.is_none());
+    assert!(projection_fail.io.outputs.is_empty());
+    assert_eq!(
+        outcome.acquired_resources,
+        vec!["binding-task", "output-task"]
+    );
+    assert_eq!(
+        outcome.released_resources,
+        vec!["output-task", "binding-task"]
+    );
+    assert_eq!(
+        projection_fail.tasks.kinds(),
+        vec![TaskKind::BindingTask, TaskKind::ProjectOutput]
+    );
+
+    // Output write failure releases in reverse without retrying projection.
+    let mut write_fail = Harness::new();
+    write_fail.tasks.binding_outcomes.push_back(report_outcome(
+        CommandKind::Bind,
+        Vec::new(),
+        None,
+    ));
+    let rendered = RenderedOutput {
+        mode: OutputMode::Text,
+        content: "scripted".to_string(),
+    };
+    write_fail
+        .tasks
+        .output_results
+        .push_back(ProcessResult::Completed(rendered.clone()));
+    let write_error = SafeError::new(SafeErrorCode::OutputFailed, "write failed");
+    write_fail
+        .io
+        .write_results
+        .push_back(ProcessResult::Failed(write_error.clone()));
+    let outcome = write_fail.run(request(HostCommand::Bind, OutputMode::Text));
+    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert_eq!(outcome.rendered, Some(rendered));
+    assert!(!outcome.output_written);
+    assert_eq!(outcome.contract_errors, vec![write_error]);
+    assert_eq!(
+        outcome.released_resources,
+        vec!["output-task", "binding-task"]
+    );
+    assert_eq!(
+        write_fail.tasks.kinds(),
+        vec![TaskKind::BindingTask, TaskKind::ProjectOutput]
+    );
+}
+
+#[test]
+fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
+    let mut h = Harness::new();
+    let binding_result = ProcessResult::Completed(Binding::bound(Revision(3), wallet(WALLET_B)));
+    h.tasks.read_results.push_back(binding_result.clone());
+    let frozen = target();
+    let portfolio_request = PortfolioReadRequest {
+        target: frozen.clone(),
+        sections: vec![PortfolioSection::Lending, PortfolioSection::Earn],
+    };
+    let klend_request = KlendReadRequest {
+        target: frozen.clone(),
+        program_id: AccountId::new(KLEND_PROGRAM_ID),
+    };
+    let portfolio_evidence = evidence(&frozen, SourceOrigin::PortfolioApi);
+    let klend_evidence = evidence(&frozen, SourceOrigin::KlendProgram);
+    h.tasks
+        .portfolio_evidence
+        .push_back(portfolio_evidence.clone());
+    h.tasks.klend_evidence.push_back(klend_evidence.clone());
+    h.tasks.query_outcomes.extend([
+        QueryTaskOutcome::Started,
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Portfolio(portfolio_request.clone())),
+        QueryTaskOutcome::ReplyAccepted,
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Klend(klend_request.clone())),
+        QueryTaskOutcome::ReplyAccepted,
+    ]);
+    let contract_error = SafeError::new(SafeErrorCode::ContractViolation, "query-scripted");
+    let report_errors = vec![contract_error.clone()];
+    let query_report = sample_report(CommandKind::Query);
+    h.tasks
+        .query_outcomes
+        .push_back(QueryTaskOutcome::ReportReady(QueryTaskReport {
+            report: query_report.clone(),
+            contract_errors: report_errors.clone(),
+        }));
+
+    let outcome = h.run(request(HostCommand::Query, OutputMode::Json));
+
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        h.tasks.kinds(),
+        vec![
+            TaskKind::ReadBinding,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
+            TaskKind::CollectPortfolio,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
+            TaskKind::CollectKlend,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(outcome.task_order, h.tasks.kinds());
+    assert_eq!(
+        h.tasks.query_inputs,
+        vec![
+            "Start",
+            "Next",
+            "AcceptReply",
+            "Next",
+            "AcceptReply",
+            "Next"
+        ]
+    );
+    assert_eq!(h.tasks.read_scopes, vec![scope()]);
+    assert_eq!(h.tasks.query_starts.len(), 1);
+    assert_eq!(h.tasks.query_plans, vec![h.config.query_plan.clone()]);
+    assert_eq!(h.tasks.portfolio_requests, vec![portfolio_request]);
+    assert_eq!(h.tasks.klend_requests, vec![klend_request]);
+    assert_eq!(
+        h.tasks.query_replies,
+        vec![
+            QueryReply {
+                kind: TaskKind::CollectPortfolio,
+                evidence: portfolio_evidence,
+                subject_key: None,
+            },
+            QueryReply {
+                kind: TaskKind::CollectKlend,
+                evidence: klend_evidence,
+                subject_key: None,
+            },
+        ]
+    );
+    assert_eq!(h.tasks.output_reports, vec![query_report.clone()]);
+    assert_eq!(outcome.report, Some(query_report));
+    assert_eq!(outcome.contract_errors, report_errors);
+    assert_eq!(
+        outcome.acquired_resources,
+        vec![
+            "query-task",
+            "external:collect_portfolio",
+            "external:collect_klend",
+            "output-task",
+        ]
+    );
+    assert_eq!(
+        outcome.released_resources,
+        vec![
+            "external:collect_portfolio",
+            "external:collect_klend",
+            "output-task",
+            "query-task",
+        ]
+    );
+    assert_single_write_authority(&h.tasks);
+}
+
+#[test]
+fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
+    // Error report ready immediately from the component: no collect task runs,
+    // but the report is still projected/written and resources released.
+    let mut report_only = Harness::new();
+    report_only
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::SettingUnreadable,
+            "unreadable",
+        )));
+    report_only
+        .tasks
+        .query_outcomes
+        .push_back(QueryTaskOutcome::ReportReady(QueryTaskReport {
+            report: sample_report(CommandKind::Query),
+            contract_errors: Vec::new(),
+        }));
+    let outcome = report_only.run(request(HostCommand::Query, OutputMode::Text));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        report_only.tasks.kinds(),
+        vec![
+            TaskKind::ReadBinding,
+            TaskKind::QueryTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(report_only.tasks.query_inputs, vec!["Start"]);
+    assert_eq!(
+        outcome.released_resources,
+        vec!["output-task", "query-task"]
+    );
+
+    // Cancellation between task steps terminates without output and releases
+    // the query-task resource once.
+    let mut cancelled = Harness::new();
+    cancelled
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::bound(
+            Revision(1),
+            wallet(WALLET_A),
+        )));
+    let cancel_error = SafeError::new(SafeErrorCode::ContractViolation, "session-error");
+    cancelled.tasks.query_outcomes.extend([
+        QueryTaskOutcome::Started,
+        QueryTaskOutcome::Cancelled {
+            contract_errors: vec![cancel_error.clone()],
+        },
+    ]);
+    cancelled.io.cancel_checks.push_back(true);
+    let outcome = cancelled.run(request(HostCommand::Query, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Cancelled);
+    assert!(outcome.report.is_none());
+    assert!(outcome.rendered.is_none());
+    assert!(!outcome.output_written);
+    assert_eq!(outcome.contract_errors, vec![cancel_error]);
+    assert_eq!(
+        cancelled.tasks.kinds(),
+        vec![
+            TaskKind::ReadBinding,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
+        ]
+    );
+    assert_eq!(cancelled.tasks.query_inputs, vec!["Start", "Cancel"]);
+    assert_eq!(outcome.acquired_resources, vec!["query-task"]);
+    assert_eq!(outcome.released_resources, vec!["query-task"]);
+    assert!(cancelled.io.outputs.is_empty());
+
+    // Out-of-order dispatch directly from Start plus a delayed intruder result:
+    // the intruder is handed to the query task machine and its safe error is
+    // recorded while the query still completes.
+    let mut intruder = Harness::new();
+    intruder
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::bound(
+            Revision(1),
+            wallet(WALLET_A),
+        )));
+    let frozen = target();
+    let portfolio_request = PortfolioReadRequest {
+        target: frozen.clone(),
+        sections: vec![PortfolioSection::Lending],
+    };
+    intruder.tasks.query_outcomes.extend([
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Portfolio(portfolio_request.clone())),
+        QueryTaskOutcome::ReplyAccepted,
+        QueryTaskOutcome::ReportReady(QueryTaskReport {
+            report: sample_report(CommandKind::Query),
+            contract_errors: Vec::new(),
+        }),
+    ]);
+    let intruder_reply = QueryReply {
+        kind: TaskKind::ProjectOutput,
+        evidence: evidence(&frozen, SourceOrigin::PortfolioApi),
+        subject_key: None,
+    };
+    intruder.tasks.intruders.push_back(intruder_reply.clone());
+    let intruder_error = SafeError::new(
+        SafeErrorCode::ContractViolation,
+        "external result type is not a dispatched query task and was ignored",
+    );
+    intruder
+        .tasks
+        .intruder_errors
+        .push_back(intruder_error.clone());
+    let outcome = intruder.run(request(HostCommand::Query, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        intruder.tasks.query_inputs,
+        vec!["Start", "AcceptReply", "Next"]
+    );
+    assert_eq!(intruder.tasks.portfolio_requests, vec![portfolio_request]);
+    assert_eq!(intruder.tasks.intruder_replies, vec![intruder_reply]);
+    assert_eq!(outcome.contract_errors, vec![intruder_error]);
+}
+
+fn assert_closed_flow(
+    spec: &MachineSpec,
+    walk: support::WalkReport,
+    states: impl IntoIterator<Item = String>,
+    declared: impl IntoIterator<Item = (String, String, String)>,
+) {
+    assert_eq!(validate_machine(spec), Ok(()));
+    let expected_states: std::collections::BTreeSet<String> = states.into_iter().collect();
+    assert_eq!(walk.reachable_states, expected_states);
+    let expected_edges: std::collections::BTreeSet<(String, String, String)> =
+        declared.into_iter().collect();
+    assert_eq!(walk.reachable_edges, expected_edges);
+    for (state, _) in &walk.ignored_cells {
+        assert!(
+            spec.terminal.contains(&state.as_str()),
+            "non-terminal state {state} ignored an event in {}",
+            spec.name
+        );
+    }
+    assert!(walk.paths > 0);
+}
+
+macro_rules! walk_flow {
+    ($flow:ident, $depth:expr) => {{
+        let spec: &MachineSpec = &$flow::SPEC;
+        let find_state = |name: &str| {
+            $flow::State::ALL
+                .iter()
+                .copied()
+                .find(|state| state.name() == name)
+                .unwrap_or_else(|| panic!("unknown state {name}"))
+        };
+        let find_event = |name: &str| {
+            $flow::Event::ALL
+                .iter()
+                .copied()
+                .find(|event| event.name() == name)
+                .unwrap_or_else(|| panic!("unknown event {name}"))
+        };
+        let declared: Vec<($flow::State, $flow::Event, $flow::State)> = spec
+            .transitions
+            .iter()
+            .map(|transition| {
+                (
+                    find_state(transition.from),
+                    find_event(transition.event),
+                    find_state(transition.target),
+                )
+            })
+            .collect();
+        let edges: Vec<(String, String, String)> = declared
+            .iter()
+            .map(|(from, event, to)| {
+                (
+                    from.name().to_string(),
+                    event.name().to_string(),
+                    to.name().to_string(),
+                )
+            })
+            .collect();
+        let walk = support::walk_machine(
+            find_state(spec.initial),
+            $flow::State::ALL,
+            spec.terminal,
+            $flow::Event::ALL,
+            &declared,
+            |state| state.name(),
+            |event| event.name(),
+            |state, event| state.step(event),
+            $depth,
+        );
+        (spec, walk, edges)
+    }};
+}
+
+#[test]
+fn host_declared_machines_are_bounded_exhaustively_closed() {
+    // Command routing.
+    {
+        let (spec, walk, edges) = walk_flow!(host_command_flow, 1);
+        assert_closed_flow(
+            spec,
+            walk,
+            host_command_flow::State::ALL
+                .iter()
+                .map(|s| s.name().to_string()),
+            edges,
+        );
+    }
+    // Binding task advancement: every outcome event maps to its action state
+    // and the terminal state has no outgoing edge.
+    {
+        let (spec, walk, edges) = walk_flow!(host_binding_flow, 2);
+        assert_closed_flow(
+            spec,
+            walk,
+            host_binding_flow::State::ALL
+                .iter()
+                .map(|s| s.name().to_string()),
+            edges,
+        );
+    }
+    // Query task advancement: freeze target, dispatch, replies, seal, report
+    // and cancel are closed.
+    {
+        let (spec, walk, edges) = walk_flow!(host_query_flow, 2);
+        assert_closed_flow(
+            spec,
+            walk,
+            host_query_flow::State::ALL
+                .iter()
+                .map(|s| s.name().to_string()),
+            edges,
+        );
+    }
+    // Output task and termination/failure.
+    {
+        let (spec, walk, edges) = walk_flow!(host_output_flow, 2);
+        assert_closed_flow(
+            spec,
+            walk,
+            host_output_flow::State::ALL
+                .iter()
+                .map(|s| s.name().to_string()),
+            edges,
+        );
+    }
+    // Lifecycle acquisition/release/failure drain.
+    {
+        let (spec, walk, edges) = walk_flow!(host_lifecycle_flow, 3);
+        assert_closed_flow(
+            spec,
+            walk,
+            host_lifecycle_flow::State::ALL
+                .iter()
+                .map(|s| s.name().to_string()),
+            edges,
+        );
+    }
+
+    // Every host machine avoids scheduling/time/retry/backoff states and events.
+    let forbidden = [
+        "wait",
+        "waiting",
+        "retry",
+        "retrying",
+        "backoff",
+        "sleep",
+        "timeout",
+        "timed",
+        "poll",
+        "delay",
+        "delayed",
+        "deadline",
+        "schedule",
+        "scheduled",
+        "interval",
+    ];
+    for spec in [
+        &host_command_flow::SPEC,
+        &host_binding_flow::SPEC,
+        &host_query_flow::SPEC,
+        &host_output_flow::SPEC,
+        &host_lifecycle_flow::SPEC,
+    ] {
+        for name in spec
+            .states
+            .iter()
+            .chain(spec.events.iter())
+            .chain(std::iter::once(&spec.name))
+        {
+            let lower = name.to_ascii_lowercase();
+            for token in forbidden {
+                assert!(
+                    !lower.contains(token),
+                    "host machine {} declares scheduling/time name {name}",
+                    spec.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn host_lifecycle_releases_in_reverse_on_start_failure_interrupt_and_shutdown_failure() {
+    let mut failed_start = HostLifecycle::new();
+    failed_start.acquire("first");
+    failed_start.acquire("second");
+    failed_start.acquire("third");
+    assert_eq!(failed_start.acquired(), ["first", "second", "third"]);
+    assert!(failed_start.fail_start());
+    assert_eq!(failed_start.released(), ["third", "second", "first"]);
+    assert_eq!(failed_start.active_len(), 0);
+    assert!(!failed_start.failed());
+    assert_eq!(failed_start.state().name(), "Released");
+
+    let mut interrupted = HostLifecycle::new();
+    interrupted.acquire("first");
+    interrupted.acquire("second");
+    assert!(interrupted.interrupt());
+    assert_eq!(interrupted.released(), ["second", "first"]);
+    assert_eq!(interrupted.active_len(), 0);
+    assert_eq!(interrupted.state().name(), "Released");
+
+    let mut shutdown_failure = HostLifecycle::new();
+    shutdown_failure.acquire("first");
+    shutdown_failure.acquire("second");
+    shutdown_failure.acquire("third");
+    assert!(!shutdown_failure.shutdown_with_failure(Some(1)));
+    assert_eq!(shutdown_failure.released(), ["third", "second", "first"]);
+    assert_eq!(shutdown_failure.active_len(), 0);
+    assert!(shutdown_failure.failed());
+    assert_eq!(shutdown_failure.state().name(), "Failed");
+
+    let mut normal = HostLifecycle::new();
+    normal.acquire("first");
+    normal.acquire("second");
+    assert!(normal.shutdown());
+    assert_eq!(normal.released(), ["second", "first"]);
+    assert_eq!(normal.state().name(), "Released");
+
+    let mut nothing = HostLifecycle::new();
+    assert!(nothing.shutdown());
+    assert_eq!(nothing.state().name(), "Released");
+    assert!(nothing.released().is_empty());
+}
+
+const INITIAL_REVISION: u64 = 0;
