@@ -12,7 +12,8 @@
 pub mod binding;
 pub mod contracts;
 pub mod data;
-pub mod kernel;
+pub use kamino_agent_kernel as kernel;
+pub use kamino_agent_kernel::{data, machine};
 pub mod query;
 pub mod reconcile;
 

@@ -2,8 +2,8 @@
 //!
 //! This layer holds identifiers, slots, timestamps, directions, shares, asset
 //! types, observations, evidence, coverage, reports and safe error/result
-//! classifications. It contains no I/O, no global singletons, no external SDK
-//! types and no private intermediate fields.
+//! classifications. It contains no I/O, no global singletons and no external
+//! SDK types; private fields are narrowed by this layer's constructors.
 
 use std::fmt;
 use std::str::FromStr;
@@ -11,23 +11,25 @@ use std::str::FromStr;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::kernel::BoundaryValue;
-
-/// A validated Solana Base58 public address (exactly 32 decoded bytes).
-///
-/// Construction never echoes the rejected input. Simulated secret-key arrays,
-/// long keys, illegal characters and wrong lengths all produce the same fixed
-/// [`AddressError::InvalidPublicAddress`] reason.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WalletAddress {
-    bytes: [u8; 32],
-    canonical: String,
+crate::data! {
+    /// A validated Solana Base58 public address (exactly 32 decoded bytes).
+    ///
+    /// Construction never echoes the rejected input. Simulated secret-key arrays,
+    /// long keys, illegal characters and wrong lengths all produce the same fixed
+    /// [`AddressError::InvalidPublicAddress`] reason.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct WalletAddress {
+        bytes: [u8; 32],
+        canonical: String,
+    }
 }
 
-/// Fixed rejection for any invalid public-address input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AddressError {
-    InvalidPublicAddress,
+crate::data! {
+    /// Fixed rejection for any invalid public-address input.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum AddressError {
+        InvalidPublicAddress,
+    }
 }
 
 impl fmt::Display for AddressError {
@@ -82,8 +84,6 @@ impl WalletAddress {
         &self.canonical
     }
 }
-
-impl BoundaryValue for WalletAddress {}
 
 impl fmt::Display for WalletAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -226,12 +226,12 @@ impl FieldId {
     }
 }
 
-/// Monotonic revision token guarding every binding write and delete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Revision(pub u64);
-
-impl BoundaryValue for Revision {}
+crate::data! {
+    /// Monotonic revision token guarding every binding write and delete.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct Revision(pub u64);
+}
 
 impl Revision {
     pub const INITIAL: Revision = Revision(0);
@@ -251,12 +251,12 @@ impl fmt::Display for Revision {
     }
 }
 
-/// Slot number reported by a source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Slot(pub u64);
-
-impl BoundaryValue for Slot {}
+crate::data! {
+    /// Slot number reported by a source.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct Slot(pub u64);
+}
 
 impl Slot {
     pub const fn get(self) -> u64 {
@@ -264,12 +264,12 @@ impl Slot {
     }
 }
 
-/// Milliseconds since the Unix epoch, supplied by the host clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Timestamp(pub i64);
-
-impl BoundaryValue for Timestamp {}
+crate::data! {
+    /// Milliseconds since the Unix epoch, supplied by the host clock.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct Timestamp(pub i64);
+}
 
 impl Timestamp {
     pub const fn from_millis(unix_millis: i64) -> Self {
@@ -281,15 +281,15 @@ impl Timestamp {
     }
 }
 
-/// Validated exact decimal text: optional `-`, digits, optional fractional part.
-///
-/// No exponent, no leading `+`, no whitespace. Negative zero is represented as
-/// `-0` only when the source produced it and remains distinct in text from `0`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ExactDecimal(pub String);
-
-impl BoundaryValue for ExactDecimal {}
+crate::data! {
+    /// Validated exact decimal text: optional `-`, digits, optional fractional part.
+    ///
+    /// No exponent, no leading `+`, no whitespace. Negative zero is represented as
+    /// `-0` only when the source produced it and remains distinct in text from `0`.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct ExactDecimal(pub String);
+}
 
 impl ExactDecimal {
     pub fn parse(value: impl Into<String>) -> Result<Self, SafeError> {
@@ -347,12 +347,12 @@ impl fmt::Display for ExactDecimal {
     }
 }
 
-/// Version tag of a contract or output format.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct FormatVersion(pub String);
-
-impl BoundaryValue for FormatVersion {}
+crate::data! {
+    /// Version tag of a contract or output format.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct FormatVersion(pub String);
+}
 
 impl FormatVersion {
     pub fn new(value: impl Into<String>) -> Self {
@@ -364,12 +364,12 @@ impl FormatVersion {
     }
 }
 
-/// Page/field catalog version used to freeze a query and a report.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct PageVersion(pub String);
-
-impl BoundaryValue for PageVersion {}
+crate::data! {
+    /// Page/field catalog version used to freeze a query and a report.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct PageVersion(pub String);
+}
 
 impl PageVersion {
     pub fn new(value: impl Into<String>) -> Self {
@@ -381,14 +381,14 @@ impl PageVersion {
     }
 }
 
-/// Scope of a local setting: one config file identity and one network.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Scope {
-    pub config_id: ConfigId,
-    pub network: Network,
+crate::data! {
+    /// Scope of a local setting: one config file identity and one network.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct Scope {
+        pub config_id: ConfigId,
+        pub network: Network,
+    }
 }
-
-impl BoundaryValue for Scope {}
 
 impl Scope {
     pub fn new(config_id: impl Into<String>, network: Network) -> Self {
@@ -399,24 +399,24 @@ impl Scope {
     }
 }
 
-/// The single verified public address stored for a scope, or an explicit
-/// cleared marker that preserves a revision without keeping the address.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Binding {
-    pub revision: Revision,
-    pub state: BindingState,
+crate::data! {
+    /// The single verified public address stored for a scope, or an explicit
+    /// cleared marker that preserves a revision without keeping the address.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Binding {
+        pub revision: Revision,
+        pub state: BindingState,
+    }
 }
 
-impl BoundaryValue for Binding {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BindingState {
-    Unbound,
-    Bound(WalletAddress),
-    Cleared,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum BindingState {
+        Unbound,
+        Bound(WalletAddress),
+        Cleared,
+    }
 }
-
-impl BoundaryValue for BindingState {}
 
 impl Binding {
     pub fn unbound(revision: Revision) -> Self {
@@ -456,27 +456,27 @@ impl Binding {
     }
 }
 
-/// Frozen identity of one query. Changing local settings cannot change it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueryTarget {
-    pub request_id: RequestId,
-    pub scope: Scope,
-    pub wallet: WalletAddress,
-    pub binding_revision: Revision,
-    pub read_started_at: Timestamp,
-    pub page_version: PageVersion,
+crate::data! {
+    /// Frozen identity of one query. Changing local settings cannot change it.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct QueryTarget {
+        pub request_id: RequestId,
+        pub scope: Scope,
+        pub wallet: WalletAddress,
+        pub binding_revision: Revision,
+        pub read_started_at: Timestamp,
+        pub page_version: PageVersion,
+    }
 }
 
-impl BoundaryValue for QueryTarget {}
-
-/// Inclusive-or-open range of slots represented by a report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlotRange {
-    pub min: Option<Slot>,
-    pub max: Option<Slot>,
+crate::data! {
+    /// Inclusive-or-open range of slots represented by a report.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SlotRange {
+        pub min: Option<Slot>,
+        pub max: Option<Slot>,
+    }
 }
-
-impl BoundaryValue for SlotRange {}
 
 impl SlotRange {
     pub fn new(min: Option<Slot>, max: Option<Slot>) -> Self {
@@ -488,21 +488,21 @@ impl SlotRange {
     }
 }
 
-/// Product sections returned by the portfolio source plus withdrawal tickets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PortfolioSection {
-    Lending,
-    Multiply,
-    Leverage,
-    Earn,
-    PrivateCredit,
-    Liquidity,
-    Staking,
-    WithdrawTickets,
+crate::data! {
+    /// Product sections returned by the portfolio source plus withdrawal tickets.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PortfolioSection {
+        Lending,
+        Multiply,
+        Leverage,
+        Earn,
+        PrivateCredit,
+        Liquidity,
+        Staking,
+        WithdrawTickets,
+    }
 }
-
-impl BoundaryValue for PortfolioSection {}
 
 impl PortfolioSection {
     pub const ALL: &'static [PortfolioSection] = &[
@@ -530,39 +530,39 @@ impl PortfolioSection {
     }
 }
 
-/// Economic kind of an equity key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EquityKind {
-    Lending,
-    Multiply,
-    Leverage,
-    Earn,
-    PrivateCredit,
-    Liquidity,
-    Staking,
-    WithdrawTicket,
-    Unknown,
+crate::data! {
+    /// Economic kind of an equity key.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EquityKind {
+        Lending,
+        Multiply,
+        Leverage,
+        Earn,
+        PrivateCredit,
+        Liquidity,
+        Staking,
+        WithdrawTicket,
+        Unknown,
+    }
 }
 
-impl BoundaryValue for EquityKind {}
-
-/// Direction or asset role of an observation line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    Deposit,
-    Borrow,
-    Share,
-    TokenA,
-    TokenB,
-    Staked,
-    Unstaked,
-    Reward,
-    Ticket,
+crate::data! {
+    /// Direction or asset role of an observation line.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Direction {
+        Deposit,
+        Borrow,
+        Share,
+        TokenA,
+        TokenB,
+        Staked,
+        Unstaked,
+        Reward,
+        Ticket,
+    }
 }
-
-impl BoundaryValue for Direction {}
 
 impl Direction {
     pub const fn as_str(self) -> &'static str {
@@ -580,79 +580,79 @@ impl Direction {
     }
 }
 
-/// Identity of the account/product behind a position key.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum PositionSubject {
-    Obligation(ObligationLocator),
-    Vault(VaultLocator),
-    Strategy(StrategyLocator),
-    Stake(StakeLocator),
-    WithdrawTicket(TicketLocator),
-    UnknownProduct(UnknownProductLocator),
+crate::data! {
+    /// Identity of the account/product behind a position key.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum PositionSubject {
+        Obligation(ObligationLocator),
+        Vault(VaultLocator),
+        Strategy(StrategyLocator),
+        Stake(StakeLocator),
+        WithdrawTicket(TicketLocator),
+        UnknownProduct(UnknownProductLocator),
+    }
 }
 
-impl BoundaryValue for PositionSubject {}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ObligationLocator {
-    pub market: MarketId,
-    pub obligation: AccountId,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct ObligationLocator {
+        pub market: MarketId,
+        pub obligation: AccountId,
+    }
 }
 
-impl BoundaryValue for ObligationLocator {}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct VaultLocator {
-    pub vault: AccountId,
-    pub product_label: Option<String>,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct VaultLocator {
+        pub vault: AccountId,
+        pub product_label: Option<String>,
+    }
 }
 
-impl BoundaryValue for VaultLocator {}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct StrategyLocator {
-    pub strategy: AccountId,
-    pub share_mint: MintId,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct StrategyLocator {
+        pub strategy: AccountId,
+        pub share_mint: MintId,
+    }
 }
 
-impl BoundaryValue for StrategyLocator {}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct StakeLocator {
-    pub farm: AccountId,
-    pub mint: MintId,
-    pub sub_account: Option<AccountId>,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct StakeLocator {
+        pub farm: AccountId,
+        pub mint: MintId,
+        pub sub_account: Option<AccountId>,
+    }
 }
 
-impl BoundaryValue for StakeLocator {}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct TicketLocator {
-    pub ticket: AccountId,
-    pub reserve: Option<AccountId>,
-    pub vault: Option<AccountId>,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct TicketLocator {
+        pub ticket: AccountId,
+        pub reserve: Option<AccountId>,
+        pub vault: Option<AccountId>,
+    }
 }
 
-impl BoundaryValue for TicketLocator {}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct UnknownProductLocator {
-    pub product_name: String,
-    pub product_id: AccountId,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct UnknownProductLocator {
+        pub product_name: String,
+        pub product_id: AccountId,
+    }
 }
 
-impl BoundaryValue for UnknownProductLocator {}
-
-/// Equity key prefixed by network, queried address and equity kind.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PositionKey {
-    pub network: Network,
-    pub wallet: WalletAddress,
-    pub kind: EquityKind,
-    pub subject: PositionSubject,
+crate::data! {
+    /// Equity key prefixed by network, queried address and equity kind.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct PositionKey {
+        pub network: Network,
+        pub wallet: WalletAddress,
+        pub kind: EquityKind,
+        pub subject: PositionSubject,
+    }
 }
-
-impl BoundaryValue for PositionKey {}
 
 impl PositionKey {
     pub fn obligation(
@@ -674,389 +674,389 @@ impl PositionKey {
     }
 }
 
-/// Asset-side detail within a position; deposits and borrows are never netted.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct AssetLine {
-    pub direction: Direction,
-    pub reserve: Option<AccountId>,
-    pub mint: MintId,
+crate::data! {
+    /// Asset-side detail within a position; deposits and borrows are never netted.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct AssetLine {
+        pub direction: Direction,
+        pub reserve: Option<AccountId>,
+        pub mint: MintId,
+    }
 }
 
-impl BoundaryValue for AssetLine {}
-
-/// Unit attached to an observed value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Unit {
-    /// Display in target-token decimal units with the mint's decimals.
-    TokenAmount(u8),
-    Usd,
-    /// Raw decimal ratio; display multiplies by 100 exactly once.
-    Ratio,
-    Percent,
-    Count,
-    Boolean,
-    Text,
-    Identifier,
-    Slot,
-    Timestamp,
-    UnixMilliseconds,
+crate::data! {
+    /// Unit attached to an observed value.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Unit {
+        /// Display in target-token decimal units with the mint's decimals.
+        TokenAmount(u8),
+        Usd,
+        /// Raw decimal ratio; display multiplies by 100 exactly once.
+        Ratio,
+        Percent,
+        Count,
+        Boolean,
+        Text,
+        Identifier,
+        Slot,
+        Timestamp,
+        UnixMilliseconds,
+    }
 }
 
-impl BoundaryValue for Unit {}
-
-/// Why a value is missing. Never folded into numeric zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MissingReason {
-    SourceNull,
-    FieldAbsent,
-    NotApplicable,
-    Unavailable,
-    PendingVerification,
-    Stale,
-    PriceUnavailable,
-    RateUnavailable,
-    StreamHeld,
-    Unsupported,
-    UnknownPeriod,
-    NotComputed,
-    TruncatedHistory,
+crate::data! {
+    /// Why a value is missing. Never folded into numeric zero.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MissingReason {
+        SourceNull,
+        FieldAbsent,
+        NotApplicable,
+        Unavailable,
+        PendingVerification,
+        Stale,
+        PriceUnavailable,
+        RateUnavailable,
+        StreamHeld,
+        Unsupported,
+        UnknownPeriod,
+        NotComputed,
+        TruncatedHistory,
+    }
 }
 
-impl BoundaryValue for MissingReason {}
-
-/// Value carried by an observation; null, missing and zero stay distinct.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ObservationValue {
-    Decimal(ExactDecimal),
-    Boolean(bool),
-    Text(String),
-    Null,
-    Missing(MissingReason),
+crate::data! {
+    /// Value carried by an observation; null, missing and zero stay distinct.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ObservationValue {
+        Decimal(ExactDecimal),
+        Boolean(bool),
+        Text(String),
+        Null,
+        Missing(MissingReason),
+    }
 }
 
-impl BoundaryValue for ObservationValue {}
-
-/// Origin category of an observation or evidence item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceOrigin {
-    PortfolioApi,
-    KlendProgram,
-    MetricsApi,
-    LocalSettings,
-    HostClock,
-    EvidenceReduction,
-    Contract,
+crate::data! {
+    /// Origin category of an observation or evidence item.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SourceOrigin {
+        PortfolioApi,
+        KlendProgram,
+        MetricsApi,
+        LocalSettings,
+        HostClock,
+        EvidenceReduction,
+        Contract,
+    }
 }
 
-impl BoundaryValue for SourceOrigin {}
-
-/// Source of an observation; `locator` is a safe public locator or fixture id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceRef {
-    pub origin: SourceOrigin,
-    pub locator: String,
+crate::data! {
+    /// Source of an observation; `locator` is a safe public locator or fixture id.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SourceRef {
+        pub origin: SourceOrigin,
+        pub locator: String,
+    }
 }
 
-impl BoundaryValue for SourceRef {}
-
-/// One typed fact with field, value, unit, source, read time, data time and slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Observation {
-    pub key: PositionKey,
-    pub line: Option<AssetLine>,
-    pub field: FieldId,
-    pub value: ObservationValue,
-    pub unit: Unit,
-    pub source: SourceRef,
-    pub observed_at: Timestamp,
-    pub data_time: Option<Timestamp>,
-    pub slot: Option<Slot>,
+crate::data! {
+    /// One typed fact with field, value, unit, source, read time, data time and slot.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Observation {
+        pub key: PositionKey,
+        pub line: Option<AssetLine>,
+        pub field: FieldId,
+        pub value: ObservationValue,
+        pub unit: Unit,
+        pub source: SourceRef,
+        pub observed_at: Timestamp,
+        pub data_time: Option<Timestamp>,
+        pub slot: Option<Slot>,
+    }
 }
 
-impl BoundaryValue for Observation {}
-
-/// Evidence for one portfolio section or withdrawal-ticket stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SectionEvidence {
-    pub section: PortfolioSection,
-    pub indexed: Option<bool>,
-    pub applied_slot: Option<Slot>,
-    pub min_slot: Option<Slot>,
-    pub read_at: Timestamp,
-    pub price_updated_at: Option<Timestamp>,
-    pub equity_updated_at: Option<Timestamp>,
-    pub stream_held: bool,
-    pub outcome: SectionOutcome,
-    pub issue: Option<Issue>,
+crate::data! {
+    /// Evidence for one portfolio section or withdrawal-ticket stream.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SectionEvidence {
+        pub section: PortfolioSection,
+        pub indexed: Option<bool>,
+        pub applied_slot: Option<Slot>,
+        pub min_slot: Option<Slot>,
+        pub read_at: Timestamp,
+        pub price_updated_at: Option<Timestamp>,
+        pub equity_updated_at: Option<Timestamp>,
+        pub stream_held: bool,
+        pub outcome: SectionOutcome,
+        pub issue: Option<Issue>,
+    }
 }
 
-impl BoundaryValue for SectionEvidence {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SectionOutcome {
-    Responded,
-    Failed,
-    Missing,
-    Unsupported,
+crate::data! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SectionOutcome {
+        Responded,
+        Failed,
+        Missing,
+        Unsupported,
+    }
 }
 
-impl BoundaryValue for SectionOutcome {}
-
-/// Verification flags for a directly discovered KLend obligation account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountEvidence {
-    pub obligation: AccountId,
-    pub market: MarketId,
-    pub program_owner: AccountId,
-    pub wallet_owner: AccountId,
-    pub layout: String,
-    pub program_owner_verified: bool,
-    pub wallet_owner_verified: bool,
-    pub market_verified: bool,
-    pub layout_supported: bool,
-    pub slot: Option<Slot>,
-    pub observed_at: Timestamp,
-    pub source: SourceRef,
+crate::data! {
+    /// Verification flags for a directly discovered KLend obligation account.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AccountEvidence {
+        pub obligation: AccountId,
+        pub market: MarketId,
+        pub program_owner: AccountId,
+        pub wallet_owner: AccountId,
+        pub layout: String,
+        pub program_owner_verified: bool,
+        pub wallet_owner_verified: bool,
+        pub market_verified: bool,
+        pub layout_supported: bool,
+        pub slot: Option<Slot>,
+        pub observed_at: Timestamp,
+        pub source: SourceRef,
+    }
 }
 
-impl BoundaryValue for AccountEvidence {}
-
-/// Stable codes for every documented gap class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IssueCode {
-    MissingSection,
-    UnknownProduct,
-    IndexedFalseUnproven,
-    AppliedSlotUnknown,
-    SyncLag,
-    StreamHeld,
-    RateUnavailable,
-    PriceUnavailable,
-    StaleData,
-    PaginationInterrupted,
-    DecodeFailure,
-    OwnerMismatch,
-    LayoutUnsupported,
-    MissingConverter,
-    InterestRegression,
-    Overflow,
-    ConflictingObservation,
-    MissingUniqueKey,
-    PnlTruncated,
-    PeriodUnknown,
-    UnsupportedNetwork,
-    Timeout,
-    LimitReached,
-    DuplicateCursor,
-    SourceRejected,
-    SourceFailed,
-    Unbound,
-    SettingUnreadable,
-    SettingInvalidVersion,
-    SettingCorrupt,
-    WriteConflict,
-    WriteNotSubmitted,
-    WriteUncertain,
-    PendingVerification,
-    UnmappedField,
-    InvalidInput,
-    ContractViolation,
-    WithdrawTicketUnlinked,
-    WithdrawTicketExpired,
+crate::data! {
+    /// Stable codes for every documented gap class.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IssueCode {
+        MissingSection,
+        UnknownProduct,
+        IndexedFalseUnproven,
+        AppliedSlotUnknown,
+        SyncLag,
+        StreamHeld,
+        RateUnavailable,
+        PriceUnavailable,
+        StaleData,
+        PaginationInterrupted,
+        DecodeFailure,
+        OwnerMismatch,
+        LayoutUnsupported,
+        MissingConverter,
+        InterestRegression,
+        Overflow,
+        ConflictingObservation,
+        MissingUniqueKey,
+        PnlTruncated,
+        PeriodUnknown,
+        UnsupportedNetwork,
+        Timeout,
+        LimitReached,
+        DuplicateCursor,
+        SourceRejected,
+        SourceFailed,
+        Unbound,
+        SettingUnreadable,
+        SettingInvalidVersion,
+        SettingCorrupt,
+        WriteConflict,
+        WriteNotSubmitted,
+        WriteUncertain,
+        PendingVerification,
+        UnmappedField,
+        InvalidInput,
+        ContractViolation,
+        WithdrawTicketUnlinked,
+        WithdrawTicketExpired,
+    }
 }
 
-impl BoundaryValue for IssueCode {}
-
-/// What an issue affects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AffectedItem {
-    All,
-    Section(PortfolioSection),
-    Account(AccountId),
-    Field(FieldId),
-    Position(PositionKey),
+crate::data! {
+    /// What an issue affects.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum AffectedItem {
+        All,
+        Section(PortfolioSection),
+        Account(AccountId),
+        Field(FieldId),
+        Position(PositionKey),
+    }
 }
 
-impl BoundaryValue for AffectedItem {}
-
-/// A gap with affected scope, reason, next step and retryability.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Issue {
-    pub code: IssueCode,
-    pub affected: Vec<AffectedItem>,
-    pub reason: String,
-    pub next_step: String,
-    pub retryable: bool,
+crate::data! {
+    /// A gap with affected scope, reason, next step and retryability.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Issue {
+        pub code: IssueCode,
+        pub affected: Vec<AffectedItem>,
+        pub reason: String,
+        pub next_step: String,
+        pub retryable: bool,
+    }
 }
-
-impl BoundaryValue for Issue {}
 
 /// Alias used by reconciliation when referring to a gap.
 pub type Gap = Issue;
 
-/// Two observations for the same key/field that disagree; both are preserved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConflictingObservation {
-    pub key: PositionKey,
-    pub field: FieldId,
-    pub first: Observation,
-    pub second: Observation,
-    pub reason: String,
+crate::data! {
+    /// Two observations for the same key/field that disagree; both are preserved.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ConflictingObservation {
+        pub key: PositionKey,
+        pub field: FieldId,
+        pub first: Observation,
+        pub second: Observation,
+        pub reason: String,
+    }
 }
 
-impl BoundaryValue for ConflictingObservation {}
-
-/// Everything collected before sealing a report, with evidence preserved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dataset {
-    pub target: QueryTarget,
-    pub observations: Vec<Observation>,
-    pub conflicts: Vec<ConflictingObservation>,
-    pub sections: Vec<SectionEvidence>,
-    pub accounts: Vec<AccountEvidence>,
-    pub issues: Vec<Issue>,
-    pub slot_range: Option<SlotRange>,
-    pub observed_at: Timestamp,
+crate::data! {
+    /// Everything collected before sealing a report, with evidence preserved.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Dataset {
+        pub target: QueryTarget,
+        pub observations: Vec<Observation>,
+        pub conflicts: Vec<ConflictingObservation>,
+        pub sections: Vec<SectionEvidence>,
+        pub accounts: Vec<AccountEvidence>,
+        pub issues: Vec<Issue>,
+        pub slot_range: Option<SlotRange>,
+        pub observed_at: Timestamp,
+    }
 }
 
-impl BoundaryValue for Dataset {}
-
-/// Coverage evidence without a second cached completeness flag.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Coverage {
-    pub sections: Vec<SectionEvidence>,
-    pub accounts: Vec<AccountEvidence>,
-    pub conflicts: Vec<ConflictingObservation>,
-    pub slot_range: Option<SlotRange>,
+crate::data! {
+    /// Coverage evidence without a second cached completeness flag.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Coverage {
+        pub sections: Vec<SectionEvidence>,
+        pub accounts: Vec<AccountEvidence>,
+        pub conflicts: Vec<ConflictingObservation>,
+        pub slot_range: Option<SlotRange>,
+    }
 }
 
-impl BoundaryValue for Coverage {}
-
-/// Complete, partial or error; only `Complete` with zero records may say
-/// "no positions".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Completeness {
-    Complete,
-    Partial,
-    Error,
+crate::data! {
+    /// Complete, partial or error; only `Complete` with zero records may say
+    /// "no positions".
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Completeness {
+        Complete,
+        Partial,
+        Error,
+    }
 }
 
-impl BoundaryValue for Completeness {}
-
-/// Page grouping displayed by the positions page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PageGroup {
-    Borrowing,
-    Multiply,
-    Leverage,
-    Earn,
-    PrivateCredit,
-    Liquidity,
-    Staking,
-    WithdrawTickets,
-    Supplemental,
+crate::data! {
+    /// Page grouping displayed by the positions page.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PageGroup {
+        Borrowing,
+        Multiply,
+        Leverage,
+        Earn,
+        PrivateCredit,
+        Liquidity,
+        Staking,
+        WithdrawTickets,
+        Supplemental,
+    }
 }
 
-impl BoundaryValue for PageGroup {}
-
-/// One reconciled position record with all its observations and issues.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PositionRecord {
-    pub key: PositionKey,
-    pub group: PageGroup,
-    pub observations: Vec<Observation>,
-    pub issues: Vec<Issue>,
+crate::data! {
+    /// One reconciled position record with all its observations and issues.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PositionRecord {
+        pub key: PositionKey,
+        pub group: PageGroup,
+        pub observations: Vec<Observation>,
+        pub issues: Vec<Issue>,
+    }
 }
 
-impl BoundaryValue for PositionRecord {}
-
-/// Display group with optional count (only computed for complete groups).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PositionGroup {
-    pub group: PageGroup,
-    pub label: String,
-    pub position_count: Option<u64>,
-    pub records: Vec<PositionRecord>,
+crate::data! {
+    /// Display group with optional count (only computed for complete groups).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PositionGroup {
+        pub group: PageGroup,
+        pub label: String,
+        pub position_count: Option<u64>,
+        pub records: Vec<PositionRecord>,
+    }
 }
 
-impl BoundaryValue for PositionGroup {}
-
-/// Command kind reported in text and JSON projections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandKind {
-    Bind,
-    Rebind,
-    Unbind,
-    ViewBinding,
-    Query,
+crate::data! {
+    /// Command kind reported in text and JSON projections.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CommandKind {
+        Bind,
+        Rebind,
+        Unbind,
+        ViewBinding,
+        Query,
+    }
 }
 
-impl BoundaryValue for CommandKind {}
-
-/// The single report produced once at sealing and shared by text and JSON.
-///
-/// `scope` carries the config identity and network the report was produced
-/// for, so binding and error reports with no `target` can still state their
-/// network. Query reports may keep it equal to `target.scope`; binding reports
-/// set `Some(scope)` when the scope is known.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Report {
-    pub schema_version: FormatVersion,
-    pub command: CommandKind,
-    pub binding: Binding,
-    pub scope: Option<Scope>,
-    pub target: Option<QueryTarget>,
-    pub observed_at: Timestamp,
-    pub slot_range: Option<SlotRange>,
-    pub scope_version: PageVersion,
-    pub status: Completeness,
-    pub coverage: Coverage,
-    pub groups: Vec<PositionGroup>,
-    pub positions: Vec<PositionRecord>,
-    pub issues: Vec<Issue>,
+crate::data! {
+    /// The single report produced once at sealing and shared by text and JSON.
+    ///
+    /// `scope` carries the config identity and network the report was produced
+    /// for, so binding and error reports with no `target` can still state their
+    /// network. Query reports may keep it equal to `target.scope`; binding reports
+    /// set `Some(scope)` when the scope is known.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Report {
+        pub schema_version: FormatVersion,
+        pub command: CommandKind,
+        pub binding: Binding,
+        pub scope: Option<Scope>,
+        pub target: Option<QueryTarget>,
+        pub observed_at: Timestamp,
+        pub slot_range: Option<SlotRange>,
+        pub scope_version: PageVersion,
+        pub status: Completeness,
+        pub coverage: Coverage,
+        pub groups: Vec<PositionGroup>,
+        pub positions: Vec<PositionRecord>,
+        pub issues: Vec<Issue>,
+    }
 }
 
-impl BoundaryValue for Report {}
-
-/// Classification of safe errors shown to the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SafeErrorCode {
-    InvalidInput,
-    SensitiveInput,
-    SettingUnreadable,
-    SettingInvalidVersion,
-    SettingCorrupt,
-    Unbound,
-    NotConfirmed,
-    WriteConflict,
-    WriteNotSubmitted,
-    WriteUncertain,
-    ContractViolation,
-    UnsupportedSource,
-    SourceFailed,
-    TimedOut,
-    OutputFailed,
-    PendingVerification,
+crate::data! {
+    /// Classification of safe errors shown to the user.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SafeErrorCode {
+        InvalidInput,
+        SensitiveInput,
+        SettingUnreadable,
+        SettingInvalidVersion,
+        SettingCorrupt,
+        Unbound,
+        NotConfirmed,
+        WriteConflict,
+        WriteNotSubmitted,
+        WriteUncertain,
+        ContractViolation,
+        UnsupportedSource,
+        SourceFailed,
+        TimedOut,
+        OutputFailed,
+        PendingVerification,
+    }
 }
 
-impl BoundaryValue for SafeErrorCode {}
-
-/// Stable error with fixed safe text; never carries raw user input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SafeError {
-    pub code: SafeErrorCode,
-    pub message: String,
+crate::data! {
+    /// Stable error with fixed safe text; never carries raw user input.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SafeError {
+        pub code: SafeErrorCode,
+        pub message: String,
+    }
 }
-
-impl BoundaryValue for SafeError {}
 
 impl SafeError {
     pub fn new(code: SafeErrorCode, message: impl Into<String>) -> Self {

@@ -1,16 +1,151 @@
-//! Kernel declarations shared by every boundary in this workspace.
+//! Form-only kernel declarations shared by every layer in this workspace.
 //!
 //! The kernel deliberately contains no product names, concrete state sets,
-//! amount rules or network identifiers. It provides two declarative forms:
+//! domain rules or identifiers. It provides two declarative forms:
 //!
 //! * [`machine!`] declares a table-driven task machine. From one declaration it
 //!   derives the state/event enums, a `step` transition function, a
 //!   [`MachineSpec`] descriptor and compile-time validation for missing cells,
-//!   unreachable states, duplicate targets and type mismatches.
-//! * [`data!`] declares a boundary data shape. Every field must be public, the
-//!   shape has no behaviour, and every field type must implement the sealed
-//!   [`BoundaryValue`] marker. References, runtime closures and floating point
-//!   types are intentionally rejected on the boundary.
+//!   unreachable states, duplicate cells/targets and type mismatches.
+//! * [`data!`] declares a boundary data shape. Every field has a type whose
+//!   boundary support is checked through the sealed [`BoundaryValue`] marker;
+//!   field visibility is recorded truthfully in the generated [`DataSpec`].
+//!   Named structs (public or private fields), tuple structs, unit structs,
+//!   enums with unit/tuple/struct variants and generic declarations with
+//!   where-clauses are supported. References, runtime closures and floating
+//!   point types are intentionally rejected on the boundary.
+//!
+//! The kernel validates form only. Business invariants belong in the declaring
+//! layer's single constructor, not in either macro.
+//!
+//! # Rejection examples
+//!
+//! Missing transition cell:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::machine;
+//!
+//! machine! {
+//!     pub missing_cell_flow {
+//!         initial: Start;
+//!         states { Start, Next }
+//!         terminal { Done }
+//!         events { Go, Stop }
+//!         open {}
+//!         transitions {
+//!             Start { Go => Next }
+//!             Next { Stop => Done }
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! Unreachable state:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::machine;
+//!
+//! machine! {
+//!     pub unreachable_flow {
+//!         initial: Start;
+//!         states { Start, Orphan }
+//!         terminal { Done, Orphan }
+//!         events { Go }
+//!         open { Start }
+//!         transitions {
+//!             Start { Go => Done }
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! Duplicate transition cell:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::machine;
+//!
+//! machine! {
+//!     pub duplicate_flow {
+//!         initial: Start;
+//!         states { Start }
+//!         terminal { Done }
+//!         events { Go }
+//!         open {}
+//!         transitions {
+//!             Start {
+//!                 Go => Done,
+//!                 Go => Done,
+//!             }
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! Unsupported boundary type:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::data;
+//!
+//! data! {
+//!     pub struct BadBoundary {
+//!         pub value: f64,
+//!     }
+//! }
+//! ```
+//!
+//! A hand-written shape is not accepted by the checker:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::BoundaryData;
+//!
+//! struct HandWritten {
+//!     pub id: u64,
+//! }
+//!
+//! fn require_boundary_data<T: BoundaryData>() {}
+//!
+//! fn main() {
+//!     require_boundary_data::<HandWritten>();
+//! }
+//! ```
+//!
+//! A field without a type cannot be declared:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::data;
+//!
+//! data! {
+//!     pub struct MissingType {
+//!         pub id,
+//!     }
+//! }
+//! ```
+//!
+//! A private field cannot be constructed outside its declaring layer:
+//!
+//! ```compile_fail
+//! use kamino_agent_kernel::data;
+//!
+//! mod inner {
+//!     use kamino_agent_kernel::data;
+//!
+//!     data! {
+//!         pub struct Guarded {
+//!             hidden: u64,
+//!         }
+//!     }
+//!
+//!     impl Guarded {
+//!         pub fn new(value: u64) -> Self {
+//!             Self { hidden: value }
+//!         }
+//!     }
+//! }
+//!
+//! fn main() {
+//!     let _ = inner::Guarded { hidden: 1 };
+//! }
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -25,8 +160,8 @@ pub enum KernelError {
     UnreachableState { state: String },
     /// The same `(state, event)` cell is answered more than once.
     DuplicateTarget { state: String, event: String },
-    /// A declaration used an unknown name, a private field or an unsupported
-    /// boundary type.
+    /// A declaration used an unknown name, an unsupported boundary type or a
+    /// duplicate field.
     TypeMismatch { subject: String, detail: String },
 }
 
@@ -384,7 +519,7 @@ pub fn validate_machine(spec: &MachineSpec) -> Result<(), KernelError> {
     Ok(())
 }
 
-/// Visibility required on every boundary data field.
+/// Visibility recorded for a boundary data field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldVisibility {
     Public,
@@ -414,15 +549,17 @@ pub struct DataSpec {
     pub fields: &'static [DataFieldSpec],
 }
 
-/// Validate a [`DataSpec`]: fields must be public and use supported types.
+/// Validate a [`DataSpec`]: fields must have unique names and supported types.
+///
+/// Both public and private fields are legal boundary declarations; private
+/// fields are narrowed by their declaring layer's single constructor. The
+/// visibility recorded in the spec is checked for membership in the declared
+/// visibility set but is not rejected for being private.
 pub fn validate_data(spec: &DataSpec) -> Result<(), KernelError> {
     let mut names = BTreeSet::new();
     for field in spec.fields {
-        if field.visibility != FieldVisibility::Public {
-            return Err(KernelError::TypeMismatch {
-                subject: spec.name.to_string(),
-                detail: format!("field {} is not public", field.name),
-            });
+        match field.visibility {
+            FieldVisibility::Public | FieldVisibility::Private => {}
         }
         if field.type_kind != FieldTypeKind::Supported {
             return Err(KernelError::TypeMismatch {
@@ -604,7 +741,7 @@ macro_rules! machine {
 
             pub const NAME: &str = stringify!($name);
 
-            pub const SPEC: $crate::kernel::MachineSpec = $crate::kernel::MachineSpec {
+            pub const SPEC: $crate::MachineSpec = $crate::MachineSpec {
                 name: stringify!($name),
                 initial: stringify!($initial),
                 states: &[
@@ -614,7 +751,7 @@ macro_rules! machine {
                 terminal: &[$(stringify!($terminal),)*],
                 events: &[$(stringify!($event),)*],
                 transitions: &[
-                    $( $( $crate::kernel::Transition {
+                    $( $( $crate::Transition {
                         from: stringify!($from),
                         event: stringify!($on),
                         target: stringify!($to),
@@ -624,7 +761,7 @@ macro_rules! machine {
             };
 
             const _: () = {
-                if !$crate::kernel::validate_machine_const(&SPEC) {
+                if !$crate::validate_machine_const(&SPEC) {
                     panic!("machine declaration failed kernel validation");
                 }
             };
@@ -632,43 +769,107 @@ macro_rules! machine {
     };
 }
 
+/// Classify a rendered field-visibility token list for a generated [`DataSpec`].
+#[doc(hidden)]
+pub const fn field_visibility(source: &str) -> FieldVisibility {
+    if str_eq(source, "pub") {
+        FieldVisibility::Public
+    } else {
+        FieldVisibility::Private
+    }
+}
+
+/// Build the tuple-struct field list for a generated [`DataSpec`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __kernel_tuple_field_specs {
+    (
+        [$idx:literal $(, $rest_idx:literal)*];
+        [$($out:tt)*];
+        [ ( $fv:vis $ty:ty ) $(, $($rest_fields:tt)*)? ]
+    ) => {
+        $crate::__kernel_tuple_field_specs! {
+            [$($rest_idx),*];
+            [
+                $($out)*
+                $crate::DataFieldSpec {
+                    name: stringify!($idx),
+                    visibility: $crate::field_visibility(stringify!($fv)),
+                    type_name: stringify!($ty),
+                    type_kind: $crate::FieldTypeKind::Supported,
+                },
+            ];
+            [ $($($rest_fields)*)? ]
+        }
+    };
+    (
+        [$($idx:literal),*];
+        [$($out:tt)*];
+        []
+    ) => {
+        &[ $($out)* ]
+    };
+}
+
 /// Declare a boundary data shape.
 ///
-/// Struct fields must be written as `pub name: Type`; leaving out `pub` fails
-/// to parse. Types are checked against the [`BoundaryValue`] marker so
+/// Named structs may use public or private fields; visibility is preserved in
+/// the declaration and recorded in the generated [`DataSpec`]. Tuple structs,
+/// unit structs and enums with unit, tuple and struct variants are supported,
+/// including generic parameters and simple where-clauses. Attributes and doc
+/// comments pass through to the declared item.
+///
+/// Every field type is checked against the [`BoundaryValue`] marker so
 /// references, runtime closures and floating point values cannot cross a
-/// boundary. Enum variants may carry unit or tuple payloads.
+/// boundary. The macro generates no business rules; private fields are
+/// narrowed by the declaring layer's own constructor.
 #[macro_export]
 macro_rules! data {
+    // Named struct, public or private fields, optional generics and where-clause.
     (
         $(#[$meta:meta])*
-        $vis:vis struct $name:ident {
+        $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?
+        $(where
+            $(
+                $wgen:ident : $wfirst:ident $(:: $wfirst_more:ident)*
+                $(+ $wextra:ident $(:: $wextra_more:ident)*)*
+            ),+ $(,)?
+        )?
+        {
             $(
                 $(#[$field_meta:meta])*
-                pub $field:ident : $ty:ty
+                $field_vis:vis $field:ident : $ty:ty
             ),* $(,)?
         }
     ) => {
         $(#[$meta])*
-        $vis struct $name {
+        $vis struct $name $(<$($gen),+>)?
+        $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {
             $(
                 $(#[$field_meta])*
-                pub $field: $ty,
+                $field_vis $field: $ty,
             )*
         }
 
-        impl $crate::kernel::BoundaryValue for $name {}
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryValue
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {}
 
-        impl $crate::kernel::BoundaryData for $name {
-            const DATA_SPEC: $crate::kernel::DataSpec = $crate::kernel::DataSpec {
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryData
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {
+            const DATA_SPEC: $crate::DataSpec = $crate::DataSpec {
                 name: stringify!($name),
                 fields: &[
                     $(
-                        $crate::kernel::DataFieldSpec {
+                        $crate::DataFieldSpec {
                             name: stringify!($field),
-                            visibility: $crate::kernel::FieldVisibility::Public,
+                            visibility: $crate::field_visibility(stringify!($field_vis)),
                             type_name: stringify!($ty),
-                            type_kind: $crate::kernel::FieldTypeKind::Supported,
+                            type_kind: $crate::FieldTypeKind::Supported,
                         },
                     )*
                 ],
@@ -677,74 +878,174 @@ macro_rules! data {
 
         const _: () = {
             #[allow(dead_code)]
-            fn check_boundary_types() {
-                fn assert_boundary<T: $crate::kernel::BoundaryValue>() {}
+            fn check_boundary_types $(<$($gen: $crate::BoundaryValue),+>)? ()
+                $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+            {
+                fn assert_boundary<T: $crate::BoundaryValue>() {}
                 $( assert_boundary::<$ty>(); )*
             }
         };
     };
 
+    // Tuple struct, public or private fields, optional generics and where-clause.
     (
         $(#[$meta:meta])*
-        $vis:vis struct $name:ident ( pub $ty:ty );
+        $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?
+        $(where
+            $(
+                $wgen:ident : $wfirst:ident $(:: $wfirst_more:ident)*
+                $(+ $wextra:ident $(:: $wextra_more:ident)*)*
+            ),+ $(,)?
+        )?
+        (
+            $(
+                $(#[$field_meta:meta])*
+                $field_vis:vis $ty:ty
+            ),* $(,)?
+        );
     ) => {
         $(#[$meta])*
-        $vis struct $name(pub $ty);
+        $vis struct $name $(<$($gen),+>)?
+        $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        (
+            $(
+                $(#[$field_meta])*
+                $field_vis $ty
+            ),*
+        );
 
-        impl $crate::kernel::BoundaryValue for $name {}
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryValue
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {}
 
-        impl $crate::kernel::BoundaryData for $name {
-            const DATA_SPEC: $crate::kernel::DataSpec = $crate::kernel::DataSpec {
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryData
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {
+            const DATA_SPEC: $crate::DataSpec = $crate::DataSpec {
                 name: stringify!($name),
-                fields: &[
-                    $crate::kernel::DataFieldSpec {
-                        name: "0",
-                        visibility: $crate::kernel::FieldVisibility::Public,
-                        type_name: stringify!($ty),
-                        type_kind: $crate::kernel::FieldTypeKind::Supported,
-                    },
-                ],
+                fields: $crate::__kernel_tuple_field_specs! {
+                    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+                    [];
+                    [ $( ( $field_vis $ty ) ),* ]
+                },
             };
         }
 
         const _: () = {
             #[allow(dead_code)]
-            fn check_boundary_types() {
-                fn assert_boundary<T: $crate::kernel::BoundaryValue>() {}
-                assert_boundary::<$ty>();
+            fn check_boundary_types $(<$($gen: $crate::BoundaryValue),+>)? ()
+                $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+            {
+                fn assert_boundary<T: $crate::BoundaryValue>() {}
+                $( assert_boundary::<$ty>(); )*
             }
         };
     };
 
+    // Unit struct.
     (
         $(#[$meta:meta])*
-        $vis:vis enum $name:ident {
+        $vis:vis struct $name:ident $(<$($gen:ident),+ $(,)?>)?
+        $(where
+            $(
+                $wgen:ident : $wfirst:ident $(:: $wfirst_more:ident)*
+                $(+ $wextra:ident $(:: $wextra_more:ident)*)*
+            ),+ $(,)?
+        )?
+        ;
+    ) => {
+        $(#[$meta])*
+        $vis struct $name $(<$($gen),+>)?
+        $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?;
+
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryValue
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {}
+
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryData
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {
+            const DATA_SPEC: $crate::DataSpec = $crate::DataSpec {
+                name: stringify!($name),
+                fields: &[],
+            };
+        }
+    };
+
+    // Enum with unit, tuple and struct variants, optional generics/where-clause.
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident $(<$($gen:ident),+ $(,)?>)?
+        $(where
+            $(
+                $wgen:ident : $wfirst:ident $(:: $wfirst_more:ident)*
+                $(+ $wextra:ident $(:: $wextra_more:ident)*)*
+            ),+ $(,)?
+        )?
+        {
             $(
                 $(#[$variant_meta:meta])*
-                $variant:ident $( ( $($ty:ty),+ $(,)? ) )?
+                $variant:ident
+                $( (
+                    $(
+                        $(#[$tuple_meta:meta])*
+                        $tuple_ty:ty
+                    ),* $(,)?
+                ) )?
+                $( {
+                    $(
+                        $(#[$named_meta:meta])*
+                        $named_field:ident : $named_ty:ty
+                    ),* $(,)?
+                } )?
             ),* $(,)?
         }
     ) => {
         $(#[$meta])*
-        $vis enum $name {
+        $vis enum $name $(<$($gen),+>)?
+        $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {
             $(
                 $(#[$variant_meta])*
-                $variant $( ( $($ty),+ ) )?
+                $variant
+                $( (
+                    $(
+                        $(#[$tuple_meta])*
+                        $tuple_ty
+                    ),*
+                ) )?
+                $( {
+                    $(
+                        $(#[$named_meta])*
+                        $named_field: $named_ty
+                    ),*
+                } )?
             ),*
         }
 
-        impl $crate::kernel::BoundaryValue for $name {}
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryValue
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {}
 
-        impl $crate::kernel::BoundaryData for $name {
-            const DATA_SPEC: $crate::kernel::DataSpec = $crate::kernel::DataSpec {
+        impl $(<$($gen: $crate::BoundaryValue),+>)? $crate::BoundaryData
+            for $name $(<$($gen),+>)?
+            $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+        {
+            const DATA_SPEC: $crate::DataSpec = $crate::DataSpec {
                 name: stringify!($name),
                 fields: &[
                     $(
-                        $crate::kernel::DataFieldSpec {
+                        $crate::DataFieldSpec {
                             name: stringify!($variant),
-                            visibility: $crate::kernel::FieldVisibility::Public,
+                            visibility: $crate::FieldVisibility::Public,
                             type_name: "variant",
-                            type_kind: $crate::kernel::FieldTypeKind::Supported,
+                            type_kind: $crate::FieldTypeKind::Supported,
                         },
                     )*
                 ],
@@ -753,11 +1054,16 @@ macro_rules! data {
 
         const _: () = {
             #[allow(dead_code)]
-            fn check_boundary_types() {
-                fn assert_boundary<T: $crate::kernel::BoundaryValue>() {}
+            fn check_boundary_types $(<$($gen: $crate::BoundaryValue),+>)? ()
+                $(where $($wgen: $wfirst $(:: $wfirst_more)* $(+ $wextra $(:: $wextra_more)*)*),+)?
+            {
+                fn assert_boundary<T: $crate::BoundaryValue>() {}
                 $(
                     $(
-                        $( assert_boundary::<$ty>(); )+
+                        $( assert_boundary::<$tuple_ty>(); )*
+                    )?
+                    $(
+                        $( assert_boundary::<$named_ty>(); )*
                     )?
                 )*
             }
