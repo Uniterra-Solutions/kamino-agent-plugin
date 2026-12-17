@@ -18,8 +18,8 @@ pub(crate) enum Json {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JsonError {
-    pub offset: usize,
-    pub message: &'static str,
+    offset: usize,
+    message: &'static str,
 }
 
 impl fmt::Display for JsonError {

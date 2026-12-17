@@ -44,32 +44,32 @@ impl WireFailure {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedSection {
-    pub indexed: Option<bool>,
-    pub applied_slot: Option<Slot>,
-    pub min_slot: Option<Slot>,
-    pub price_updated_at: Option<Timestamp>,
-    pub equity_updated_at: Option<Timestamp>,
-    pub stream_held: bool,
-    pub has_next_page: bool,
-    pub next_cursor: Option<String>,
-    pub records: Vec<Json>,
-    pub explicit_failure: Option<WireFailure>,
-    pub price_available: Option<bool>,
-    pub rate_available: Option<bool>,
+    pub(crate) indexed: Option<bool>,
+    pub(crate) applied_slot: Option<Slot>,
+    pub(crate) min_slot: Option<Slot>,
+    pub(crate) price_updated_at: Option<Timestamp>,
+    pub(crate) equity_updated_at: Option<Timestamp>,
+    pub(crate) stream_held: bool,
+    pub(crate) has_next_page: bool,
+    pub(crate) next_cursor: Option<String>,
+    pub(crate) records: Vec<Json>,
+    pub(crate) explicit_failure: Option<WireFailure>,
+    pub(crate) price_available: Option<bool>,
+    pub(crate) rate_available: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct UnknownProductEntry {
-    pub name: Option<String>,
-    pub id: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedResponse {
-    pub section: Option<ParsedSection>,
-    pub wallet: Option<String>,
-    pub unknown_products: Vec<UnknownProductEntry>,
-    pub unknown_sections: Vec<(String, Vec<Json>)>,
+    pub(crate) section: Option<ParsedSection>,
+    pub(crate) wallet: Option<String>,
+    pub(crate) unknown_products: Vec<UnknownProductEntry>,
+    pub(crate) unknown_sections: Vec<(String, Vec<Json>)>,
 }
 
 pub(crate) fn parse_response(
@@ -304,20 +304,20 @@ fn extract_unknown_products(root: &Json) -> Vec<UnknownProductEntry> {
 }
 
 pub(crate) struct TranslateContext<'a> {
-    pub target: &'a QueryTarget,
-    pub section: PortfolioSection,
-    pub read_at: Timestamp,
-    pub slot: Option<Slot>,
-    pub data_time: Option<Timestamp>,
-    pub source: &'a SourceRef,
-    pub row_index: usize,
-    pub price_available: bool,
-    pub rate_available: bool,
+    pub(crate) target: &'a QueryTarget,
+    pub(crate) section: PortfolioSection,
+    pub(crate) read_at: Timestamp,
+    pub(crate) slot: Option<Slot>,
+    pub(crate) data_time: Option<Timestamp>,
+    pub(crate) source: &'a SourceRef,
+    pub(crate) row_index: usize,
+    pub(crate) price_available: bool,
+    pub(crate) rate_available: bool,
 }
 
 pub(crate) struct RecordTranslation {
-    pub observations: Vec<Observation>,
-    pub issues: Vec<Issue>,
+    pub(crate) observations: Vec<Observation>,
+    pub(crate) issues: Vec<Issue>,
 }
 
 pub(crate) fn translate_record(ctx: &TranslateContext<'_>, record: &Json) -> RecordTranslation {
