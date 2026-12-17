@@ -20,12 +20,15 @@
 
 use std::collections::BTreeSet;
 
-use crate::requirements::field_requirement_from_contract;
 use kamino_agent_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
 use kamino_agent_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
 use kamino_agent_data::shapes::*;
+use requirements::field_requirement_from_contract;
 
+mod requirements;
 mod session;
+#[cfg(test)]
+mod tests;
 
 pub use session::{ReconcileEdge, ReconcileSession, ReconcileTask, ReconcileTerminal};
 
@@ -62,7 +65,7 @@ kamino_agent_kernel::machine! {
 /// Reconcile attributed observations into unique position records and display
 /// groups.
 #[allow(dead_code)]
-pub(crate) fn reconcile(dataset: &Dataset) -> ReconciledPositions {
+fn reconcile(dataset: &Dataset) -> ReconciledPositions {
     match reconcile_task(dataset.clone()) {
         ProcessResult::Completed(result) => result,
         ProcessResult::Refused(_) | ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {
@@ -75,7 +78,7 @@ pub(crate) fn reconcile(dataset: &Dataset) -> ReconciledPositions {
 /// is driven through the declared [`reconcile_flow`] machine and always ends
 /// in a completed result carrying either clean records or explicit gaps.
 #[allow(dead_code)]
-pub(crate) fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
+fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
     let mut session = ReconcileSession::new(dataset);
     session.run_to_terminal();
     session.into_result()
@@ -83,24 +86,24 @@ pub(crate) fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositi
 
 /// Map a field id to its embedded page contract entry.
 #[allow(dead_code)]
-pub(crate) fn map_field(field: &FieldId) -> Option<&'static FieldContract> {
+fn map_field(field: &FieldId) -> Option<&'static FieldContract> {
     field_catalog().get(field.as_str())
 }
 
 /// Whether a field id is present in the page field catalog.
 #[allow(dead_code)]
-pub(crate) fn is_field_mapped(field: &FieldId) -> bool {
+fn is_field_mapped(field: &FieldId) -> bool {
     map_field(field).is_some()
 }
 
 /// Typed field requirement extracted from the page contract.
 #[allow(dead_code)]
-pub(crate) fn field_requirement(field: &FieldId) -> Option<FieldRequirement> {
+fn field_requirement(field: &FieldId) -> Option<FieldRequirement> {
     map_field(field).map(field_requirement_from_contract)
 }
 
 /// Display group for an equity kind per `contracts/positions/source-map.json`.
-pub(crate) fn group_for_kind(kind: EquityKind) -> PageGroup {
+fn group_for_kind(kind: EquityKind) -> PageGroup {
     match kind {
         EquityKind::Lending => PageGroup::Borrowing,
         EquityKind::Multiply => PageGroup::Multiply,
@@ -115,7 +118,7 @@ pub(crate) fn group_for_kind(kind: EquityKind) -> PageGroup {
 }
 
 /// Display group for a portfolio section read from the embedded source map.
-pub(crate) fn group_for_section(section: PortfolioSection) -> PageGroup {
+fn group_for_section(section: PortfolioSection) -> PageGroup {
     let map = source_map();
     if let Some(entry) = map
         .sections
@@ -138,7 +141,7 @@ pub(crate) fn group_for_section(section: PortfolioSection) -> PageGroup {
 }
 
 /// Stable display label for a page group.
-pub(crate) const fn group_label(group: PageGroup) -> &'static str {
+const fn group_label(group: PageGroup) -> &'static str {
     match group {
         PageGroup::Borrowing => "Borrowing",
         PageGroup::Multiply => "Multiply",
@@ -153,7 +156,7 @@ pub(crate) const fn group_label(group: PageGroup) -> &'static str {
 }
 
 /// Whether an observed unit is compatible with a catalog unit string.
-pub(crate) fn unit_matches_catalog(unit: &Unit, catalog_unit: &str) -> bool {
+fn unit_matches_catalog(unit: &Unit, catalog_unit: &str) -> bool {
     match catalog_unit {
         "TokenAmount(decimals)" => matches!(unit, Unit::TokenAmount(_)),
         "Usd" => matches!(unit, Unit::Usd),
@@ -174,7 +177,7 @@ pub(crate) fn unit_matches_catalog(unit: &Unit, catalog_unit: &str) -> bool {
 
 /// Field ids observed in the dataset that are absent from the page catalog.
 #[allow(dead_code)]
-pub(crate) fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
+fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
     let catalog = field_catalog();
     let mut fields = BTreeSet::new();
     for observation in dataset
@@ -191,7 +194,7 @@ pub(crate) fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
 
 /// Issues for dataset observations whose field is absent from the page catalog.
 #[allow(dead_code)]
-pub(crate) fn unmapped_field_issues(dataset: &Dataset) -> Vec<Issue> {
+fn unmapped_field_issues(dataset: &Dataset) -> Vec<Issue> {
     let catalog = field_catalog();
     let mut issues = Vec::new();
     for observation in dataset
@@ -212,7 +215,7 @@ pub(crate) fn unmapped_field_issues(dataset: &Dataset) -> Vec<Issue> {
 /// portfolio section without a mapped display group, yields a gap instead of
 /// being silently treated as covered.
 #[allow(dead_code)]
-pub(crate) fn validate_field_catalog() -> Vec<Issue> {
+fn validate_field_catalog() -> Vec<Issue> {
     let catalog = field_catalog();
     let map = source_map();
     let mut issues = Vec::new();
@@ -284,10 +287,9 @@ pub(crate) fn validate_field_catalog() -> Vec<Issue> {
 }
 
 /// Validate one field contract entry against the declared units, groups and
-/// source kinds. Exposed so tests can mutate a contract row and observe the
-/// gap.
+/// source kinds. Unit tests mutate a contract row and observe the gap.
 #[allow(dead_code)]
-pub(crate) fn validate_field_contract(field: &FieldContract) -> Vec<Issue> {
+fn validate_field_contract(field: &FieldContract) -> Vec<Issue> {
     let mut issues = Vec::new();
     let affected = vec![AffectedItem::Field(FieldId::new(field.id.clone()))];
 

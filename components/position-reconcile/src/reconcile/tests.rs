@@ -3,10 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use crate::reconcile::{
-    field_requirement, group_for_kind, group_for_section, is_field_mapped, map_field, reconcile,
-    reconcile_task, unit_matches_catalog, unmapped_field_issues, unmapped_fields,
-    validate_field_catalog, validate_field_contract,
+use super::{
+    breaks_group_count, field_requirement, group_for_key, group_for_kind, group_for_section,
+    group_label, has_unique_key, is_field_mapped, is_underlying_borrow, kind_label, map_field,
+    missing_reason_issue_code, page_group_from_str, reconcile, reconcile_task, sections_for_group,
+    unit_matches_catalog, unmapped_field_issues, unmapped_fields, validate_field_catalog,
+    validate_field_contract,
 };
 use kamino_agent_data::contracts::{FieldRequirementStatus, ProcessResult, ReconciledPositions};
 use kamino_agent_data::positions::{
@@ -1500,4 +1502,472 @@ fn attribution_excludes_other_wallets_and_networks_and_group_counts_need_proof()
 
 fn borrowed_records_count(result: &ReconciledPositions) -> usize {
     result.records.len()
+}
+
+#[test]
+fn unit_matches_catalog_is_exhaustively_tabled() {
+    let units = [
+        Unit::TokenAmount(0),
+        Unit::TokenAmount(9),
+        Unit::Usd,
+        Unit::Ratio,
+        Unit::Percent,
+        Unit::Count,
+        Unit::Boolean,
+        Unit::Text,
+        Unit::Identifier,
+        Unit::Slot,
+        Unit::Timestamp,
+        Unit::UnixMilliseconds,
+    ];
+    let catalog_units = [
+        "TokenAmount(decimals)",
+        "Usd",
+        "Ratio",
+        "Percent",
+        "Count",
+        "Boolean",
+        "Text",
+        "Identifier",
+        "Slot",
+        "Timestamp",
+        "UnixMilliseconds",
+        "PendingVerification",
+    ];
+    for unit in &units {
+        for catalog in catalog_units {
+            let expected = matches!(
+                (unit, catalog),
+                (Unit::TokenAmount(_), "TokenAmount(decimals)")
+                    | (Unit::Usd, "Usd")
+                    | (Unit::Ratio, "Ratio")
+                    | (Unit::Percent, "Percent")
+                    | (Unit::Count, "Count")
+                    | (Unit::Boolean, "Boolean")
+                    | (Unit::Text, "Text")
+                    | (Unit::Identifier, "Identifier")
+                    | (Unit::Slot, "Slot")
+                    | (Unit::Timestamp, "Timestamp")
+                    | (Unit::UnixMilliseconds, "UnixMilliseconds")
+                    | (_, "PendingVerification")
+            );
+            assert_eq!(
+                unit_matches_catalog(unit, catalog),
+                expected,
+                "{unit:?} vs catalog unit {catalog}"
+            );
+        }
+        assert!(!unit_matches_catalog(unit, "UnknownUnit"));
+    }
+    for field in &field_catalog().fields {
+        assert!(
+            catalog_units.contains(&field.unit.as_str()),
+            "catalog field {} uses a unit outside the exhaustive table: {}",
+            field.id,
+            field.unit
+        );
+    }
+}
+
+#[test]
+fn page_groups_sections_and_labels_are_exhaustively_mapped() {
+    let kinds = [
+        (
+            EquityKind::Lending,
+            PageGroup::Borrowing,
+            "Borrowing",
+            "lending",
+        ),
+        (
+            EquityKind::Multiply,
+            PageGroup::Multiply,
+            "Multiply",
+            "multiply",
+        ),
+        (
+            EquityKind::Leverage,
+            PageGroup::Leverage,
+            "Leverage",
+            "leverage",
+        ),
+        (EquityKind::Earn, PageGroup::Earn, "Earn", "earn"),
+        (
+            EquityKind::PrivateCredit,
+            PageGroup::PrivateCredit,
+            "PrivateCredit",
+            "private_credit",
+        ),
+        (
+            EquityKind::Liquidity,
+            PageGroup::Liquidity,
+            "Liquidity",
+            "liquidity",
+        ),
+        (
+            EquityKind::Staking,
+            PageGroup::Staking,
+            "Staking",
+            "staking",
+        ),
+        (
+            EquityKind::WithdrawTicket,
+            PageGroup::WithdrawTickets,
+            "WithdrawTickets",
+            "withdraw_ticket",
+        ),
+        (
+            EquityKind::Unknown,
+            PageGroup::Supplemental,
+            "Supplemental",
+            "unknown",
+        ),
+    ];
+    let groups = [
+        PageGroup::Borrowing,
+        PageGroup::Multiply,
+        PageGroup::Leverage,
+        PageGroup::Earn,
+        PageGroup::PrivateCredit,
+        PageGroup::Liquidity,
+        PageGroup::Staking,
+        PageGroup::WithdrawTickets,
+        PageGroup::Supplemental,
+    ];
+    for (kind, group, label, raw_kind) in kinds {
+        assert_eq!(group_for_kind(kind), group);
+        assert_eq!(group_label(group), label);
+        assert_eq!(kind_label(kind), raw_kind);
+    }
+    for group in groups {
+        let label = group_label(group);
+        assert_eq!(page_group_from_str(label), Some(group));
+        let sections = sections_for_group(group);
+        if group == PageGroup::Supplemental {
+            assert!(sections.is_empty());
+        } else {
+            assert!(
+                !sections.is_empty(),
+                "{group:?} must own a portfolio section"
+            );
+        }
+        for section in sections {
+            assert_eq!(group_for_section(section), group);
+        }
+    }
+    assert_eq!(
+        page_group_from_str("Private Credit"),
+        Some(PageGroup::PrivateCredit)
+    );
+    assert_eq!(
+        page_group_from_str("Withdraw Ticket"),
+        Some(PageGroup::WithdrawTickets)
+    );
+    assert_eq!(page_group_from_str("NotAGroup"), None);
+
+    let mut covered = Vec::new();
+    for group in groups {
+        for section in sections_for_group(group) {
+            assert!(
+                !covered.contains(&section),
+                "section {section:?} mapped to multiple groups"
+            );
+            covered.push(section);
+        }
+    }
+    assert_eq!(covered.len(), PortfolioSection::ALL.len());
+
+    let wallet = address(WALLET_A);
+    let known = obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-1");
+    assert_eq!(group_for_key(&known), PageGroup::Borrowing);
+    let unknown = PositionKey {
+        network: Network::MainnetBeta,
+        wallet,
+        kind: EquityKind::Unknown,
+        subject: PositionSubject::UnknownProduct(UnknownProductLocator {
+            product_name: "Unknown".to_string(),
+            product_id: AccountId::new("unknown-1"),
+        }),
+    };
+    assert_eq!(group_for_key(&unknown), PageGroup::Supplemental);
+}
+
+#[test]
+fn missing_reasons_and_issue_group_breaks_are_exhaustively_tabled() {
+    let reasons = [
+        (MissingReason::SourceNull, None),
+        (MissingReason::FieldAbsent, None),
+        (MissingReason::NotApplicable, None),
+        (MissingReason::Unavailable, None),
+        (
+            MissingReason::PendingVerification,
+            Some(IssueCode::PendingVerification),
+        ),
+        (MissingReason::Stale, Some(IssueCode::StaleData)),
+        (
+            MissingReason::PriceUnavailable,
+            Some(IssueCode::PriceUnavailable),
+        ),
+        (
+            MissingReason::RateUnavailable,
+            Some(IssueCode::RateUnavailable),
+        ),
+        (MissingReason::StreamHeld, Some(IssueCode::StreamHeld)),
+        (MissingReason::Unsupported, None),
+        (MissingReason::UnknownPeriod, Some(IssueCode::PeriodUnknown)),
+        (MissingReason::NotComputed, None),
+        (
+            MissingReason::TruncatedHistory,
+            Some(IssueCode::PnlTruncated),
+        ),
+    ];
+    let wallet = address(WALLET_A);
+    let key = obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-1");
+    let line = asset_line(
+        Direction::Deposit,
+        "reserve-1",
+        "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+    );
+    for (reason, expected) in reasons {
+        assert_eq!(missing_reason_issue_code(reason), expected);
+        let mut missing = observation(
+            key.clone(),
+            Some(line.clone()),
+            "borrowing.deposit_quantity",
+            "0",
+            Unit::TokenAmount(9),
+            SourceOrigin::KlendProgram,
+            "klend:missing",
+            100,
+        );
+        missing.value = ObservationValue::Missing(reason);
+        let mut dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+        dataset.observations = vec![missing];
+        let result = reconcile(&dataset);
+        match expected {
+            Some(code) => assert!(
+                result.issues.iter().any(|issue| issue.code == code),
+                "missing reason {reason:?} must surface {code:?}"
+            ),
+            None => assert!(
+                result.issues.is_empty(),
+                "missing reason {reason:?} must not invent an issue: {:?}",
+                result.issues
+            ),
+        }
+    }
+
+    let breaking = [
+        IssueCode::MissingSection,
+        IssueCode::IndexedFalseUnproven,
+        IssueCode::AppliedSlotUnknown,
+        IssueCode::SyncLag,
+        IssueCode::StreamHeld,
+        IssueCode::PaginationInterrupted,
+        IssueCode::DecodeFailure,
+        IssueCode::OwnerMismatch,
+        IssueCode::LayoutUnsupported,
+        IssueCode::MissingConverter,
+        IssueCode::InterestRegression,
+        IssueCode::Overflow,
+        IssueCode::MissingUniqueKey,
+        IssueCode::UnsupportedNetwork,
+        IssueCode::Timeout,
+        IssueCode::LimitReached,
+        IssueCode::DuplicateCursor,
+        IssueCode::SourceRejected,
+        IssueCode::SourceFailed,
+    ];
+    let non_breaking = [
+        IssueCode::UnknownProduct,
+        IssueCode::RateUnavailable,
+        IssueCode::PriceUnavailable,
+        IssueCode::StaleData,
+        IssueCode::ConflictingObservation,
+        IssueCode::PnlTruncated,
+        IssueCode::PeriodUnknown,
+        IssueCode::Unbound,
+        IssueCode::SettingUnreadable,
+        IssueCode::SettingInvalidVersion,
+        IssueCode::SettingCorrupt,
+        IssueCode::WriteConflict,
+        IssueCode::WriteNotSubmitted,
+        IssueCode::WriteUncertain,
+        IssueCode::PendingVerification,
+        IssueCode::UnmappedField,
+        IssueCode::InvalidInput,
+        IssueCode::ContractViolation,
+        IssueCode::WithdrawTicketUnlinked,
+        IssueCode::WithdrawTicketExpired,
+    ];
+    for code in breaking {
+        assert!(
+            breaks_group_count(code),
+            "{code:?} must break a group count"
+        );
+    }
+    for code in non_breaking {
+        assert!(
+            !breaks_group_count(code),
+            "{code:?} must preserve a group count"
+        );
+    }
+}
+
+#[test]
+fn unique_key_and_underlying_borrow_rules_are_exhaustively_tabled() {
+    let wallet = address(WALLET_A);
+    let valid_keys = [
+        obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-1"),
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Earn,
+            subject: PositionSubject::Vault(VaultLocator {
+                vault: AccountId::new("vault-1"),
+                product_label: None,
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Liquidity,
+            subject: PositionSubject::Strategy(StrategyLocator {
+                strategy: AccountId::new("strategy-1"),
+                share_mint: MintId("mint-1".to_string()),
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Staking,
+            subject: PositionSubject::Stake(StakeLocator {
+                farm: AccountId::new("farm-1"),
+                mint: MintId("mint-1".to_string()),
+                sub_account: None,
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::WithdrawTicket,
+            subject: PositionSubject::WithdrawTicket(TicketLocator {
+                ticket: AccountId::new("ticket-1"),
+                reserve: None,
+                vault: None,
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Unknown,
+            subject: PositionSubject::UnknownProduct(UnknownProductLocator {
+                product_name: "Unknown".to_string(),
+                product_id: AccountId::new("product-1"),
+            }),
+        },
+    ];
+    assert!(valid_keys.iter().all(has_unique_key));
+
+    let blank_keys = [
+        obligation_key(&wallet, EquityKind::Lending, "market-1", "  "),
+        obligation_key(&wallet, EquityKind::Lending, "", "obligation-1"),
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Earn,
+            subject: PositionSubject::Vault(VaultLocator {
+                vault: AccountId::new(""),
+                product_label: None,
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Liquidity,
+            subject: PositionSubject::Strategy(StrategyLocator {
+                strategy: AccountId::new("strategy-1"),
+                share_mint: MintId(" ".to_string()),
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Staking,
+            subject: PositionSubject::Stake(StakeLocator {
+                farm: AccountId::new("farm-1"),
+                mint: MintId(String::new()),
+                sub_account: None,
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::WithdrawTicket,
+            subject: PositionSubject::WithdrawTicket(TicketLocator {
+                ticket: AccountId::new(""),
+                reserve: None,
+                vault: None,
+            }),
+        },
+        PositionKey {
+            network: Network::MainnetBeta,
+            wallet: wallet.clone(),
+            kind: EquityKind::Unknown,
+            subject: PositionSubject::UnknownProduct(UnknownProductLocator {
+                product_name: "Unknown".to_string(),
+                product_id: AccountId::new(""),
+            }),
+        },
+    ];
+    assert!(blank_keys.iter().all(|key| !has_unique_key(key)));
+
+    let base_observation = observation(
+        valid_keys[0].clone(),
+        Some(asset_line(
+            Direction::Borrow,
+            "reserve-1",
+            "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+        )),
+        "borrowing.deposit_quantity",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:row0",
+        100,
+    );
+    let vault_borrow = Observation {
+        key: valid_keys[1].clone(),
+        ..base_observation.clone()
+    };
+    let strategy_borrow = Observation {
+        key: valid_keys[2].clone(),
+        ..base_observation.clone()
+    };
+    let vault_deposit = Observation {
+        key: valid_keys[1].clone(),
+        line: Some(asset_line(
+            Direction::Deposit,
+            "reserve-1",
+            "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+        )),
+        field: FieldId::new("earn.balance_token"),
+        ..base_observation.clone()
+    };
+    let vault_borrow_field = Observation {
+        key: valid_keys[1].clone(),
+        line: Some(asset_line(
+            Direction::Deposit,
+            "reserve-1",
+            "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+        )),
+        field: FieldId::new("borrowing.borrow_quantity"),
+        ..base_observation.clone()
+    };
+    let obligation_borrow = base_observation.clone();
+
+    assert!(is_underlying_borrow(&vault_borrow));
+    assert!(is_underlying_borrow(&strategy_borrow));
+    assert!(is_underlying_borrow(&vault_borrow_field));
+    assert!(!is_underlying_borrow(&vault_deposit));
+    assert!(!is_underlying_borrow(&obligation_borrow));
 }

@@ -102,7 +102,7 @@ impl ReconcileTask {
 }
 
 /// Start a reconciliation session for one frozen dataset.
-pub(crate) fn start_reconcile(dataset: Dataset) -> ReconcileSession {
+fn start_reconcile(dataset: Dataset) -> ReconcileSession {
     ReconcileSession {
         stage: super::reconcile_flow::State::Receive,
         dataset,
