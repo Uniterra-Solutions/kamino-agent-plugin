@@ -18,13 +18,13 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::shapes::*;
 
 /// Whether the binding currently holds a verified public address.
-pub fn binding_is_bound(binding: &Binding) -> bool {
+pub(crate) fn binding_is_bound(binding: &Binding) -> bool {
     matches!(binding.state, BindingState::Bound(_))
 }
 
 /// Whether the binding is unbound or explicitly cleared.
 #[cfg(test)]
-pub fn binding_is_unbound(binding: &Binding) -> bool {
+fn binding_is_unbound(binding: &Binding) -> bool {
     !binding_is_bound(binding)
 }
 
@@ -126,7 +126,7 @@ fn finish_binding(state: binding_flow::State, payload: DecisionPayload) -> Bindi
 
 /// Validate external address text through the single public-address
 /// constructor. Rejection text is fixed and never repeats the candidate.
-pub fn validate_public_address(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {
+pub(crate) fn validate_public_address(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {
     match validate_address_candidate(&candidate) {
         Ok(wallet) => match advance(
             binding_flow::State::CheckInput,
@@ -150,13 +150,13 @@ pub fn validate_public_address(candidate: AddressCandidate) -> ProcessResult<Wal
 
 /// Single entry point for raw external address input.
 #[cfg(test)]
-pub fn parse_public_address(raw: String) -> ProcessResult<WalletAddress> {
+pub(crate) fn parse_public_address(raw: String) -> ProcessResult<WalletAddress> {
     validate_public_address(AddressCandidate::from_input(raw))
 }
 
 /// What the caller asked the binding task to do after input validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BindingIntent {
+pub(crate) enum BindingIntent {
     View,
     Bind(WalletAddress),
     Unbind,
@@ -166,14 +166,14 @@ pub enum BindingIntent {
 /// retained so a stale confirmation can only produce a proposal that the store
 /// will reject as a conflict if a newer write landed in the meantime.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingRebind {
-    pub confirmation: RebindConfirmation,
-    pub expected_revision: Revision,
+pub(crate) struct PendingRebind {
+    pub(crate) confirmation: RebindConfirmation,
+    pub(crate) expected_revision: Revision,
 }
 
 impl PendingRebind {
     /// Proposal produced only after explicit confirmation.
-    pub fn proposal(&self) -> ConditionalWriteProposal {
+    fn proposal(&self) -> ConditionalWriteProposal {
         ConditionalWriteProposal {
             scope: self.confirmation.scope.clone(),
             expected_revision: self.expected_revision,
@@ -184,7 +184,7 @@ impl PendingRebind {
     /// Cancellation, no answer and non-interactive unconfirmed all keep the
     /// current value and produce no write proposal.
     #[cfg(test)]
-    pub fn answer(&self, outcome: ConfirmationOutcome) -> BindingDecision {
+    pub(crate) fn answer(&self, outcome: ConfirmationOutcome) -> BindingDecision {
         let event = match outcome {
             ConfirmationOutcome::Confirmed => binding_flow::Event::Confirmed,
             ConfirmationOutcome::Cancelled => binding_flow::Event::Cancelled,
@@ -196,7 +196,7 @@ impl PendingRebind {
 
 /// Terminal answer of the binding component for one invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BindingDecision {
+pub(crate) enum BindingDecision {
     Rejected(SafeError),
     SettingError(SafeError),
     Current(Binding),
@@ -207,7 +207,7 @@ pub enum BindingDecision {
 impl BindingDecision {
     /// Declared stage/terminal state corresponding to this answer.
     #[cfg(test)]
-    pub fn machine_state(&self) -> binding_flow::State {
+    pub(crate) fn machine_state(&self) -> binding_flow::State {
         match self {
             BindingDecision::Rejected(_) => binding_flow::State::Rejected,
             BindingDecision::SettingError(_) => binding_flow::State::SettingError,
@@ -220,7 +220,7 @@ impl BindingDecision {
 
 /// Decide the next step from the injected read result. A failed read is a
 /// setting error, never an unbound setting.
-pub fn decide_binding(
+pub(crate) fn decide_binding(
     scope: Scope,
     intent: BindingIntent,
     read_result: ProcessResult<Binding>,
@@ -315,7 +315,7 @@ fn confirmation_decision(pending: &PendingRebind, event: binding_flow::Event) ->
 /// Consume the confirmation task result. Only a completed explicit
 /// `Confirmed` answer yields a proposal; every other answer keeps the old
 /// value.
-pub fn answer_confirmation(
+pub(crate) fn answer_confirmation(
     pending: &PendingRebind,
     result: ProcessResult<ConfirmationOutcome>,
 ) -> BindingDecision {
@@ -351,5 +351,36 @@ mod tests {
         assert!(!binding_is_bound(&unbound));
         assert!(binding_is_unbound(&cleared));
         assert!(!binding_is_bound(&cleared));
+    }
+
+    #[test]
+    fn public_address_validation_maps_success_and_rejection_classes() {
+        let valid = AddressCandidate::from_input(WALLET_A.to_string());
+        match validate_public_address(valid) {
+            ProcessResult::Completed(wallet) => assert_eq!(wallet.as_str(), WALLET_A),
+            other => panic!("valid candidate must complete, got {other:?}"),
+        }
+
+        for raw in ["", " ", "0OIl", "[1,2,3,4]"] {
+            let candidate = AddressCandidate::from_input(raw.to_string());
+            match validate_public_address(candidate) {
+                ProcessResult::Refused(error) => {
+                    assert_eq!(
+                        error.code,
+                        kamino_agent_data::shapes::SafeErrorCode::InvalidInput
+                    );
+                }
+                other => panic!("invalid candidate must be refused, got {other:?}"),
+            }
+            match parse_public_address(raw.to_string()) {
+                ProcessResult::Refused(error) => {
+                    assert_eq!(
+                        error.code,
+                        kamino_agent_data::shapes::SafeErrorCode::InvalidInput
+                    );
+                }
+                other => panic!("invalid raw input must be refused, got {other:?}"),
+            }
+        }
     }
 }

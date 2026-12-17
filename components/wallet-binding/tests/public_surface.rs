@@ -1,21 +1,137 @@
 //! Dependency-free allowlist test for this crate's frozen public surface.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Every plain `pub` declaration allowed in this crate. `pub(crate)` and
+/// private items stay internal and are deliberately absent.
+const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
+    // Crate root: only the task machine module and its declared re-exports.
+    "pub mod binding_task;",
+    "pub use binding_task::{",
+    // Task machine dependency edge stayed private at the module root and is
+    // re-exported only as the declared task machine.
+    "pub use crate::binding::binding_flow;",
+    "pub binding_flow {",
+    // Declared task inputs, answers, reports and host-facing session.
+    "pub enum BindingTaskRequest {",
+    "pub struct BindingTaskStart {",
+    "pub scope: Scope,",
+    "pub request: BindingTaskRequest,",
+    "pub observed_at: Timestamp,",
+    "pub page_version: PageVersion,",
+    "pub enum BindingTaskInput {",
+    "pub struct BindingTaskReport {",
+    "pub report: Report,",
+    "pub contract_errors: Vec<SafeError>,",
+    "pub store_write: Option<StoreWriteResult>,",
+    "pub enum BindingTaskOutcome {",
+    "pub struct BindingTaskSession {",
+    "pub fn new() -> Self {",
+    "pub fn advance(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {",
+    // Declared address validation task and binding task contract handle.
+    "pub struct AddressValidationTask;",
+    "pub fn run(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {",
+    "pub struct BindingTask;",
+];
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+    {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn public_lines(root: &Path) -> Vec<(String, usize, String)> {
+    let mut files = Vec::new();
+    collect_rs(root, &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for path in files {
+        let relative = path
+            .strip_prefix(root)
+            .expect("source under crate root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(&path).expect("read rust source");
+        for (index, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            // Only plain `pub` is part of the outward surface; `pub(crate)`
+            // and private declarations remain crate-internal.
+            if trimmed.starts_with("pub ") {
+                found.push((relative.clone(), index + 1, trimmed.to_string()));
+            }
+        }
+    }
+    found
+}
 
 #[test]
 fn public_surface_and_layer_dependencies_are_allowlisted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let allowed: BTreeSet<&str> = ALLOWED_PUBLIC_ITEMS.iter().copied().collect();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (path, line, text) in public_lines(root) {
+        assert!(
+            allowed.contains(text.as_str()),
+            "unexpected public item at {path}:{line}: {text}"
+        );
+        *counts.entry(text).or_insert(0) += 1;
+    }
+    for item in &allowed {
+        assert_eq!(
+            counts.get(*item).copied().unwrap_or(0),
+            1,
+            "frozen public item missing or duplicated: {item}"
+        );
+    }
+
+    // The crate root re-exports exactly the frozen task machine and task
+    // session/handle/answer types.
     let lib = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
-    let public_modules: Vec<&str> = lib
-        .lines()
+    assert_eq!(
+        lib.lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("pub mod "))
+            .collect::<Vec<_>>(),
+        vec!["pub mod binding_task;"]
+    );
+    let export_block = lib
+        .split_once("pub use binding_task::{")
+        .expect("crate root re-exports binding_task")
+        .1
+        .split_once("};")
+        .expect("closed binding_task re-export block")
+        .0;
+    let mut exports: Vec<&str> = export_block
+        .split(',')
         .map(str::trim)
-        .filter(|line| line.starts_with("pub mod "))
+        .filter(|name| !name.is_empty())
         .collect();
-    assert_eq!(public_modules, vec!["pub mod binding_task;"]);
+    exports.sort_unstable();
+    assert_eq!(
+        exports,
+        vec![
+            "AddressValidationTask",
+            "BindingTask",
+            "BindingTaskInput",
+            "BindingTaskOutcome",
+            "BindingTaskReport",
+            "BindingTaskRequest",
+            "BindingTaskSession",
+            "BindingTaskStart",
+            "binding_flow",
+        ]
+    );
 
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = [
+    let allowed_dependencies = [
         "kamino-agent-component-task-contract",
         "kamino-agent-data",
         "kamino-agent-kernel",
@@ -25,7 +141,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             continue;
         }
         assert!(
-            allowed
+            allowed_dependencies
                 .iter()
                 .any(|allowed| line.starts_with(&format!("{allowed}.workspace"))),
             "forbidden dependency edge: {line}"

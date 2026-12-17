@@ -5,7 +5,7 @@ use kamino_agent_data::shapes::{AddressError, WalletAddress};
 
 /// Validate raw external address text through the single public-address
 /// constructor. Rejection text is fixed and never echoes the candidate.
-pub fn validate_address_candidate(
+pub(crate) fn validate_address_candidate(
     candidate: &AddressCandidate,
 ) -> Result<WalletAddress, AddressError> {
     WalletAddress::parse(candidate.raw_input())
