@@ -1,5 +1,5 @@
 [workspace]
-members = ["kernel/*", "data/*", "components/*", "plugins/*", "host/*"]
+members = ["crates/kernel/*", "crates/data/*", "crates/components/*", "crates/plugins/*", "crates/host/*"]
 exclude = ["vendor", "vendor/klend"]
 resolver = "3"
 
@@ -9,17 +9,17 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-kamino-agent-component-position-reconcile = { path = "components/position-reconcile" }
-kamino-agent-component-positions-query = { path = "components/positions-query" }
-kamino-agent-component-task-contract = { path = "components/task-contract" }
-kamino-agent-component-wallet-binding = { path = "components/wallet-binding" }
-kamino-agent-data = { path = "data/shared" }
-kamino-agent-kernel = { path = "kernel/form" }
-kamino-agent-plugin-klend = { path = "plugins/klend" }
-kamino-agent-plugin-metrics = { path = "plugins/metrics" }
-kamino-agent-plugin-portfolio = { path = "plugins/portfolio" }
-kamino-agent-plugin-store = { path = "plugins/store" }
-kamino-agent-plugin-terminal = { path = "plugins/terminal" }
+kamino-agent-component-position-reconcile = { path = "crates/components/position-reconcile" }
+kamino-agent-component-positions-query = { path = "crates/components/positions-query" }
+kamino-agent-component-task-contract = { path = "crates/components/task-contract" }
+kamino-agent-component-wallet-binding = { path = "crates/components/wallet-binding" }
+kamino-agent-data = { path = "crates/data/shared" }
+kamino-agent-kernel = { path = "crates/kernel/form" }
+kamino-agent-plugin-klend = { path = "crates/plugins/klend" }
+kamino-agent-plugin-metrics = { path = "crates/plugins/metrics" }
+kamino-agent-plugin-portfolio = { path = "crates/plugins/portfolio" }
+kamino-agent-plugin-store = { path = "crates/plugins/store" }
+kamino-agent-plugin-terminal = { path = "crates/plugins/terminal" }
 bs58 = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
