@@ -10,12 +10,14 @@
 mod seal;
 mod session;
 
-pub use seal::{assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal_dataset};
+pub(crate) use seal::{
+    assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal_dataset,
+};
 #[cfg(test)]
-pub use seal::{may_claim_no_positions, requires_retry};
-pub use session::{
-    QueryDispatch, QueryPlan, QueryReply, QuerySession, QueryStart, QueryTerminal,
-    ReplyDisposition, StartOutcome, start_query,
+pub(crate) use seal::{may_claim_no_positions, requires_retry};
+pub use session::{QueryDispatch, QueryPlan, QueryReply, QueryStart};
+pub(crate) use session::{
+    QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query,
 };
 
 kamino_agent_kernel::machine! {

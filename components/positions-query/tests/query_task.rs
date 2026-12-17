@@ -414,3 +414,293 @@ fn query_terminal_cancelled_session_maps_to_cancelled_outcome() {
     let cancelled = session.advance(QueryTaskInput::Cancel);
     assert!(matches!(cancelled, QueryTaskOutcome::Cancelled { .. }));
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicBindingCase {
+    Bound,
+    Cleared,
+    SettingFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicCancelPhase {
+    None,
+    AfterStart,
+    AfterMetricsDispatch,
+}
+
+fn outcome_name(outcome: &QueryTaskOutcome) -> &'static str {
+    match outcome {
+        QueryTaskOutcome::Started => "Started",
+        QueryTaskOutcome::DispatchRequired(_) => "DispatchRequired",
+        QueryTaskOutcome::ReplyAccepted => "ReplyAccepted",
+        QueryTaskOutcome::ReportReady(_) => "ReportReady",
+        QueryTaskOutcome::Cancelled { .. } => "Cancelled",
+        QueryTaskOutcome::IntruderIgnored(_) => "IntruderIgnored",
+    }
+}
+
+#[test]
+fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets() {
+    use std::collections::BTreeSet;
+
+    let required_key = PositionKey::obligation(
+        Network::MainnetBeta,
+        wallet(WALLET_A),
+        EquityKind::Lending,
+        "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+        "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+    );
+    let mut seen_outcomes = BTreeSet::new();
+    let mut seen_statuses = BTreeSet::new();
+    let mut seen_terminals = BTreeSet::new();
+    let mut cases = 0usize;
+
+    for binding_case in [
+        PublicBindingCase::Bound,
+        PublicBindingCase::Cleared,
+        PublicBindingCase::SettingFailed,
+    ] {
+        for plan_required in [false, true] {
+            for portfolio_first in [false, true] {
+                for cancel_phase in [
+                    PublicCancelPhase::None,
+                    PublicCancelPhase::AfterStart,
+                    PublicCancelPhase::AfterMetricsDispatch,
+                ] {
+                    for metrics_complete in [false, true] {
+                        cases += 1;
+                        let mut session = QueryTaskSession::new();
+                        let binding_result = match binding_case {
+                            PublicBindingCase::Bound => ProcessResult::Completed(Binding::bound(
+                                Revision(1),
+                                wallet(WALLET_A),
+                            )),
+                            PublicBindingCase::Cleared => {
+                                ProcessResult::Completed(Binding::cleared(Revision(2)))
+                            }
+                            PublicBindingCase::SettingFailed => ProcessResult::Failed(
+                                SafeError::new(SafeErrorCode::SettingCorrupt, "corrupt"),
+                            ),
+                        };
+                        let required_fields = if plan_required {
+                            vec![FieldId::new("borrowing.deposit_usd")]
+                        } else {
+                            Vec::new()
+                        };
+                        let start = session.advance(start_input(
+                            binding_result,
+                            plan(required_fields.clone(), ObservationPeriod::AllTime),
+                        ));
+                        seen_outcomes.insert(outcome_name(&start));
+
+                        if binding_case != PublicBindingCase::Bound {
+                            let QueryTaskOutcome::ReportReady(report) = start else {
+                                panic!("unbound or failed setting must produce a report");
+                            };
+                            assert_eq!(report.report.status, Completeness::Error);
+                            assert_eq!(report.report.target, None);
+                            assert!(report.contract_errors.is_empty());
+                            seen_statuses.insert("Error");
+                            seen_outcomes.insert("ReportReady");
+                            continue;
+                        }
+
+                        assert!(matches!(start, QueryTaskOutcome::Started));
+                        if cancel_phase == PublicCancelPhase::AfterStart {
+                            let cancelled = session.advance(QueryTaskInput::Cancel);
+                            seen_outcomes.insert(outcome_name(&cancelled));
+                            assert!(matches!(
+                                cancelled,
+                                QueryTaskOutcome::Cancelled { ref contract_errors }
+                                    if contract_errors.is_empty()
+                            ));
+                            continue;
+                        }
+
+                        let (portfolio_dispatch, klend_dispatch) = collect_dispatches(&mut session);
+                        let target = portfolio_dispatch.target().clone();
+                        assert_eq!(klend_dispatch.target(), &target);
+                        assert_eq!(target.wallet, wallet(WALLET_A));
+
+                        let intruder =
+                            session.advance(QueryTaskInput::ObserveIntruder(QueryReply {
+                                kind: TaskKind::CollectPortfolio,
+                                evidence: evidence(
+                                    &target,
+                                    SourceOrigin::PortfolioApi,
+                                    Vec::new(),
+                                    Vec::new(),
+                                ),
+                                subject_key: None,
+                            }));
+                        seen_outcomes.insert(outcome_name(&intruder));
+                        assert!(matches!(
+                            intruder,
+                            QueryTaskOutcome::IntruderIgnored(error)
+                                if error.code == SafeErrorCode::ContractViolation
+                        ));
+
+                        let portfolio_reply = QueryReply {
+                            kind: TaskKind::CollectPortfolio,
+                            evidence: evidence(
+                                &target,
+                                SourceOrigin::PortfolioApi,
+                                vec![Observation {
+                                    key: required_key.clone(),
+                                    line: None,
+                                    field: FieldId::new("borrowing.deposit_quantity"),
+                                    value: ObservationValue::Decimal(
+                                        ExactDecimal::parse("10").unwrap(),
+                                    ),
+                                    unit: Unit::TokenAmount(9),
+                                    source: SourceRef {
+                                        origin: SourceOrigin::PortfolioApi,
+                                        locator: "scripted".to_string(),
+                                    },
+                                    observed_at: target.read_started_at,
+                                    data_time: Some(target.read_started_at),
+                                    slot: Some(Slot(2000)),
+                                }],
+                                complete_sections(2000),
+                            ),
+                            subject_key: None,
+                        };
+                        let klend_reply = QueryReply {
+                            kind: TaskKind::CollectKlend,
+                            evidence: evidence(
+                                &target,
+                                SourceOrigin::KlendProgram,
+                                Vec::new(),
+                                Vec::new(),
+                            ),
+                            subject_key: None,
+                        };
+                        let replies = if portfolio_first {
+                            [portfolio_reply, klend_reply]
+                        } else {
+                            [klend_reply, portfolio_reply]
+                        };
+                        for reply in replies {
+                            let outcome = session.advance(QueryTaskInput::AcceptReply(reply));
+                            seen_outcomes.insert(outcome_name(&outcome));
+                            assert!(matches!(outcome, QueryTaskOutcome::ReplyAccepted));
+                        }
+
+                        if plan_required {
+                            let metrics_dispatch = dispatch(session.advance(QueryTaskInput::Next));
+                            seen_outcomes.insert("DispatchRequired");
+                            let QueryDispatch::Metrics { key, request } = &metrics_dispatch else {
+                                panic!("expected metrics dispatch");
+                            };
+                            assert_eq!(key, &required_key);
+                            assert_eq!(request.requests[0].fields, required_fields);
+                            if cancel_phase == PublicCancelPhase::AfterMetricsDispatch {
+                                let cancelled = session.advance(QueryTaskInput::Cancel);
+                                seen_outcomes.insert(outcome_name(&cancelled));
+                                assert!(matches!(
+                                    cancelled,
+                                    QueryTaskOutcome::Cancelled { ref contract_errors }
+                                        if contract_errors.is_empty()
+                                ));
+                                continue;
+                            }
+                            let observations = if metrics_complete {
+                                vec![Observation {
+                                    key: required_key.clone(),
+                                    line: None,
+                                    field: FieldId::new("borrowing.deposit_usd"),
+                                    value: ObservationValue::Decimal(
+                                        ExactDecimal::parse("100").unwrap(),
+                                    ),
+                                    unit: Unit::Usd,
+                                    source: SourceRef {
+                                        origin: SourceOrigin::MetricsApi,
+                                        locator: "scripted".to_string(),
+                                    },
+                                    observed_at: target.read_started_at,
+                                    data_time: Some(target.read_started_at),
+                                    slot: Some(Slot(2000)),
+                                }]
+                            } else {
+                                Vec::new()
+                            };
+                            let outcome =
+                                session.advance(QueryTaskInput::AcceptReply(QueryReply {
+                                    kind: TaskKind::CollectMetrics,
+                                    evidence: evidence(
+                                        &target,
+                                        SourceOrigin::MetricsApi,
+                                        observations,
+                                        Vec::new(),
+                                    ),
+                                    subject_key: Some(required_key.clone()),
+                                }));
+                            seen_outcomes.insert(outcome_name(&outcome));
+                            assert!(matches!(outcome, QueryTaskOutcome::ReplyAccepted));
+                        }
+
+                        let ready = session.advance(QueryTaskInput::Next);
+                        seen_outcomes.insert(outcome_name(&ready));
+                        let QueryTaskOutcome::ReportReady(report) = ready else {
+                            panic!("expected report ready, got {ready:?}");
+                        };
+                        let status = match report.report.status {
+                            Completeness::Complete => "Complete",
+                            Completeness::Partial => "Partial",
+                            Completeness::Error => "Error",
+                        };
+                        seen_statuses.insert(status);
+                        if plan_required && !metrics_complete {
+                            assert_eq!(report.report.status, Completeness::Partial);
+                            assert!(
+                                report
+                                    .report
+                                    .issues
+                                    .iter()
+                                    .any(|issue| issue.code == IssueCode::UnmappedField)
+                            );
+                        } else {
+                            assert_eq!(report.report.status, Completeness::Complete);
+                            assert!(report.report.issues.is_empty());
+                        }
+                        assert_eq!(report.report.target.as_ref(), Some(&target));
+                        assert_eq!(
+                            report.report.binding,
+                            Binding::bound(Revision(1), wallet(WALLET_A))
+                        );
+                        for record in &report.report.positions {
+                            assert_eq!(record.key.wallet, wallet(WALLET_A));
+                            assert_eq!(record.key.network, Network::MainnetBeta);
+                        }
+                        assert!(report.contract_errors.is_empty());
+                        let terminal = session.advance(QueryTaskInput::Cancel);
+                        assert!(
+                            matches!(terminal, QueryTaskOutcome::Cancelled { .. })
+                                || matches!(terminal, QueryTaskOutcome::ReportReady(_))
+                        );
+                        seen_terminals.insert("sealed");
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        seen_outcomes,
+        BTreeSet::from([
+            "Started",
+            "DispatchRequired",
+            "ReplyAccepted",
+            "ReportReady",
+            "Cancelled",
+            "IntruderIgnored",
+        ])
+    );
+    assert_eq!(
+        seen_statuses,
+        BTreeSet::from(["Complete", "Partial", "Error"])
+    );
+    assert!(seen_terminals.contains("sealed"));
+    assert!(cases >= 72);
+}

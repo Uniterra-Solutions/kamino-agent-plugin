@@ -121,7 +121,7 @@ impl QueryReply {
 
 /// Effect of one injected reply on the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplyDisposition {
+pub(crate) enum ReplyDisposition {
     Accepted,
     IgnoredWrongType,
     IgnoredStaleTarget,
@@ -131,15 +131,15 @@ pub enum ReplyDisposition {
 
 /// One declared edge traversed by the query flow machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct QueryEdge {
-    pub from: query_flow::State,
-    pub event: query_flow::Event,
-    pub to: query_flow::State,
+pub(crate) struct QueryEdge {
+    pub(crate) from: query_flow::State,
+    pub(crate) event: query_flow::Event,
+    pub(crate) to: query_flow::State,
 }
 
 /// Terminal outcome of a started query session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QueryTerminal {
+pub(crate) enum QueryTerminal {
     Complete(Report),
     Partial(Report),
     Error(Report),
@@ -148,7 +148,7 @@ pub enum QueryTerminal {
 
 impl QueryTerminal {
     #[cfg(test)]
-    pub fn state_name(&self) -> &'static str {
+    pub(crate) fn state_name(&self) -> &'static str {
         match self {
             QueryTerminal::Complete(_) => "CompleteReport",
             QueryTerminal::Partial(_) => "PartialReport",
@@ -158,7 +158,7 @@ impl QueryTerminal {
     }
 
     #[cfg(test)]
-    pub fn report(&self) -> Option<&Report> {
+    pub(crate) fn report(&self) -> Option<&Report> {
         match self {
             QueryTerminal::Complete(report)
             | QueryTerminal::Partial(report)
@@ -170,7 +170,7 @@ impl QueryTerminal {
 
 /// Outcome of starting a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StartOutcome {
+pub(crate) enum StartOutcome {
     /// No binding target exists: prompt to bind first, dispatch zero queries.
     Unbound(SafeError),
     /// Reading local settings failed: report a setting error, dispatch zero
@@ -215,7 +215,7 @@ fn create_query_target(request: QueryTargetRequest) -> ProcessResult<QueryTarget
 }
 
 /// Start the query task from an injected binding read result.
-pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
+pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     let binding = match start.binding_result {
         ProcessResult::Completed(binding) => binding,
         ProcessResult::Refused(error)
@@ -284,7 +284,7 @@ pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
 
 /// One running query session driven by injected external results.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QuerySession {
+pub(crate) struct QuerySession {
     stage: query_flow::State,
     target: QueryTarget,
     frozen_binding: Binding,
@@ -304,46 +304,46 @@ pub struct QuerySession {
 
 impl QuerySession {
     /// Frozen identity of this query. Settings changes cannot alter it.
-    pub fn target(&self) -> &QueryTarget {
+    pub(crate) fn target(&self) -> &QueryTarget {
         &self.target
     }
 
     #[cfg(test)]
-    pub fn stage(&self) -> query_flow::State {
+    pub(crate) fn stage(&self) -> query_flow::State {
         self.stage
     }
 
-    pub fn terminal(&self) -> Option<&QueryTerminal> {
+    pub(crate) fn terminal(&self) -> Option<&QueryTerminal> {
         self.terminal.as_ref()
     }
 
     #[cfg(test)]
-    pub fn report(&self) -> Option<&Report> {
+    pub(crate) fn report(&self) -> Option<&Report> {
         self.report.as_ref()
     }
 
     #[cfg(test)]
-    pub fn reports_emitted(&self) -> usize {
+    pub(crate) fn reports_emitted(&self) -> usize {
         self.reports_emitted
     }
 
-    pub fn contract_errors(&self) -> &[SafeError] {
+    pub(crate) fn contract_errors(&self) -> &[SafeError] {
         &self.contract_errors
     }
 
     #[cfg(test)]
-    pub fn trace(&self) -> &[QueryEdge] {
+    pub(crate) fn trace(&self) -> &[QueryEdge] {
         &self.trace
     }
 
     /// Drain newly dispatched tasks for the Host to execute.
-    pub fn take_dispatches(&mut self) -> Vec<QueryDispatch> {
+    pub(crate) fn take_dispatches(&mut self) -> Vec<QueryDispatch> {
         self.pending_dispatches.drain(..).collect()
     }
 
     /// Cancel an active query: no report is sealed and later replies are
     /// ignored. Returns false if the session already terminated.
-    pub fn cancel(&mut self) -> bool {
+    pub(crate) fn cancel(&mut self) -> bool {
         if self.terminal.is_some() {
             return false;
         }
@@ -365,7 +365,7 @@ impl QuerySession {
 
     /// Consume one external reply. Only expected, correlated, non-duplicate
     /// replies for the current stage advance the session.
-    pub fn accept_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
+    pub(crate) fn accept_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
         if self.terminal.is_some() {
             self.record_contract_error("reply arrived after the query reached a terminal state");
             return ReplyDisposition::IgnoredTerminal;
