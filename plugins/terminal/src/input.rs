@@ -18,15 +18,15 @@ use super::task::{
     advance_confirmation, confirmation_input_flow,
 };
 
-pub const ADDRESS_PROMPT: &str =
+const ADDRESS_PROMPT: &str =
     "Public Solana address (read-only query target; never enter a seed or secret key): ";
 #[cfg(test)]
-pub const NETWORK_PROMPT: &str = "Network (mainnet-beta, devnet, testnet): ";
+const NETWORK_PROMPT: &str = "Network (mainnet-beta, devnet, testnet): ";
 
-pub const INPUT_READ_FAILED: &str = "terminal input could not be read";
-pub const PROMPT_WRITE_FAILED: &str = "terminal prompt could not be written";
-pub const OUTPUT_WRITE_FAILED: &str = "terminal output could not be written";
-pub const NO_ADDRESS_PROVIDED: &str = "no public address was provided";
+const INPUT_READ_FAILED: &str = "terminal input could not be read";
+const PROMPT_WRITE_FAILED: &str = "terminal prompt could not be written";
+const OUTPUT_WRITE_FAILED: &str = "terminal output could not be written";
+const NO_ADDRESS_PROVIDED: &str = "no public address was provided";
 
 /// Terminal streams split so interactive prompts never mix with command output.
 ///
@@ -149,7 +149,7 @@ impl<'a> AddressInputTask<'a> {
 /// Validate a network name through the shared parser. Unsupported names are
 /// refused with the fixed parser reason and never echoed.
 #[cfg(test)]
-pub fn parse_network_input(raw: &str) -> ProcessResult<Network> {
+fn parse_network_input(raw: &str) -> ProcessResult<Network> {
     match strip_line_ending(raw).trim().parse::<Network>() {
         Ok(network) => ProcessResult::Completed(network),
         Err(error) => ProcessResult::Refused(error),
@@ -158,7 +158,7 @@ pub fn parse_network_input(raw: &str) -> ProcessResult<Network> {
 
 /// Prompt for and read a network name.
 #[cfg(test)]
-pub fn prompt_for_network(io: &mut impl TerminalIo) -> ProcessResult<Network> {
+fn prompt_for_network(io: &mut impl TerminalIo) -> ProcessResult<Network> {
     if let Err(error) = io.write_prompt(NETWORK_PROMPT) {
         return ProcessResult::Failed(error);
     }
@@ -175,7 +175,7 @@ pub fn prompt_for_network(io: &mut impl TerminalIo) -> ProcessResult<Network> {
 /// Map one raw confirmation answer to an explicit outcome. Only an explicit
 /// affirmative is a confirmation; every other answer, including silence, keeps
 /// the current binding. The raw answer is never included in any result.
-pub fn parse_confirmation_answer(raw: &str) -> ConfirmationOutcome {
+fn parse_confirmation_answer(raw: &str) -> ConfirmationOutcome {
     let answer = strip_line_ending(raw).trim();
     if answer.eq_ignore_ascii_case("yes") || answer.eq_ignore_ascii_case("y") {
         ConfirmationOutcome::Confirmed
@@ -257,9 +257,12 @@ fn prompt_for_rebind_confirmation_outcome(
 /// read an explicit confirmation answer. Only validated addresses are placed
 /// in the prompt.
 #[cfg(test)]
-pub fn prompt_for_rebind_confirmation(
+fn prompt_for_rebind_confirmation(
     io: &mut impl TerminalIo,
     confirmation: &RebindConfirmation,
 ) -> ProcessResult<ConfirmationOutcome> {
     prompt_for_rebind_confirmation_outcome(io, confirmation).result
 }
+
+#[cfg(test)]
+mod tests;
