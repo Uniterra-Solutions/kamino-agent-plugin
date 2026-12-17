@@ -9,15 +9,15 @@
 use std::collections::BTreeSet;
 
 #[derive(Debug, Default)]
-pub struct WalkReport {
-    pub reachable_states: BTreeSet<String>,
-    pub reachable_edges: BTreeSet<(String, String, String)>,
-    pub ignored_cells: BTreeSet<(String, String)>,
-    pub paths: usize,
+pub(crate) struct WalkReport {
+    pub(crate) reachable_states: BTreeSet<String>,
+    pub(crate) reachable_edges: BTreeSet<(String, String, String)>,
+    pub(crate) ignored_cells: BTreeSet<(String, String)>,
+    pub(crate) paths: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn walk_machine<S, E>(
+pub(crate) fn walk_machine<S, E>(
     initial: S,
     states: &[S],
     terminal_names: &[&str],
