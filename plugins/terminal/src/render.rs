@@ -43,7 +43,7 @@ impl OutputProjectionTask {
 /// Project one sealed report into the requested mode. The report is the only
 /// input; the returned content is pure and does not touch any I/O stream.
 #[cfg(test)]
-pub fn project_output(request: OutputRequest) -> ProcessResult<RenderedOutput> {
+fn project_output(request: OutputRequest) -> ProcessResult<RenderedOutput> {
     OutputProjectionTask::run(request).result
 }
 
@@ -123,7 +123,7 @@ fn unit_label(unit: &Unit) -> String {
 }
 
 /// Format an exact decimal as UTC ISO-8601 with millisecond precision.
-pub fn format_timestamp(timestamp: Timestamp) -> String {
+fn format_timestamp(timestamp: Timestamp) -> String {
     let millis = timestamp.as_millis();
     let days = millis.div_euclid(MILLIS_PER_DAY);
     let millis_of_day = millis.rem_euclid(MILLIS_PER_DAY);
@@ -160,7 +160,7 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 }
 
 /// Multiply an exact decimal string by 100 without floating point.
-pub fn multiply_decimal_by_100(raw: &str) -> String {
+fn multiply_decimal_by_100(raw: &str) -> String {
     let (negative, body) = match raw.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, raw),
@@ -250,7 +250,7 @@ fn effective_scope(report: &Report) -> Option<&Scope> {
 
 /// Render one report as text. Status wording only claims "no positions" for a
 /// complete report with zero positions.
-pub fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
+fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
     let mut out = String::new();
     push_line(
         &mut out,
@@ -698,7 +698,7 @@ fn json_slot_range(range: Option<SlotRange>) -> String {
 
 /// Render one report as a single JSON document with the declared top-level
 /// keys and exact decimal strings.
-pub fn render_report_json(report: &Report) -> String {
+fn render_report_json(report: &Report) -> String {
     json_object(&[
         ("schemaVersion", json_string(report.schema_version.as_str())),
         ("command", json_string(&command_label(report.command))),
@@ -1071,3 +1071,6 @@ fn render_group_json(group: &PositionGroup) -> String {
         ),
     ])
 }
+
+#[cfg(test)]
+mod tests;

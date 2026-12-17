@@ -124,7 +124,7 @@ pub struct ConfirmationInputOutcome {
 }
 
 impl ConfirmationInputOutcome {
-    pub fn new(
+    pub(crate) fn new(
         terminal: confirmation_input_flow::State,
         result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,
     ) -> Self {
@@ -140,7 +140,7 @@ pub struct AddressInputOutcome<T> {
 }
 
 impl<T> AddressInputOutcome<T> {
-    pub fn new(terminal: address_input_flow::State, result: ProcessResult<T>) -> Self {
+    pub(crate) fn new(terminal: address_input_flow::State, result: ProcessResult<T>) -> Self {
         Self { terminal, result }
     }
 }
@@ -153,7 +153,7 @@ pub struct OutputProjectionOutcome {
 }
 
 impl OutputProjectionOutcome {
-    pub fn new(
+    pub(crate) fn new(
         terminal: output_projection_flow::State,
         result: ProcessResult<RenderedOutput>,
     ) -> Self {
@@ -169,7 +169,7 @@ pub struct OutputWriteOutcome {
 }
 
 impl OutputWriteOutcome {
-    pub fn new(terminal: output_write_flow::State, result: ProcessResult<()>) -> Self {
+    pub(crate) fn new(terminal: output_write_flow::State, result: ProcessResult<()>) -> Self {
         Self { terminal, result }
     }
 }

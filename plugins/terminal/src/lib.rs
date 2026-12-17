@@ -17,18 +17,72 @@
 //! ```
 //!
 //! ```compile_fail
+//! use kamino_agent_plugin_terminal::input::parse_confirmation_answer;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::input::ADDRESS_PROMPT;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::render::render_report_json;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::render::OutputProjectionTask;
+//! ```
+//!
+//! ```compile_fail
 //! use kamino_agent_plugin_terminal::format_timestamp;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::multiply_decimal_by_100;
 //! ```
 //!
 //! ```compile_fail
 //! use kamino_agent_plugin_terminal::render_report_text;
 //! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::render_report_json;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::parse_confirmation_answer;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::ADDRESS_PROMPT;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::task::advance_address;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::AddressInputOutcome;
+//!
+//! fn main() {
+//!     let _ = AddressInputOutcome::new(unreachable!(), unreachable!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::task::advance_write;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::OutputWriteTask;
+//! use kamino_agent_plugin_terminal::TerminalIo;
+//!
+//! fn build(io: &mut dyn TerminalIo) {
+//!     let _ = OutputWriteTask { io };
+//! }
+//! ```
 
 mod input;
 mod render;
-
-#[cfg(test)]
-mod tests;
 
 /// Terminal task state machines and answer classes.
 pub mod task;
