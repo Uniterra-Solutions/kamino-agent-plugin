@@ -5,7 +5,7 @@
 //! unavailable, undetermined/missing) stays in the typed answers while the
 //! task machine reports only process state and result class.
 
-use kamino_agent_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
+use kamino_agent_data::contracts::ExternalEvidence;
 
 use super::MetricsCollection;
 
@@ -97,70 +97,6 @@ impl MetricsResultClass {
             metrics_read_flow::State::Failed => Some(Self::Failed),
             _ => None,
         }
-    }
-}
-
-/// Pure aggregation of per-field stop reasons and usable facts into the
-/// evidence outcome, preserving the existing rules.
-pub(crate) fn aggregate_metrics_outcome(
-    first_stop: Option<StopReason>,
-    usable_fact: bool,
-) -> EvidenceOutcome {
-    match first_stop {
-        None => EvidenceOutcome::Complete,
-        Some(stop) if usable_fact => EvidenceOutcome::Partial(stop),
-        Some(stop) => evidence_outcome(stop),
-    }
-}
-
-pub(crate) fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
-    match stop {
-        StopReason::Timeout => EvidenceOutcome::TimedOut,
-        StopReason::Rejected => EvidenceOutcome::Rejected,
-        StopReason::LimitReached => EvidenceOutcome::LimitReached,
-        StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
-        StopReason::Unsupported => EvidenceOutcome::Unsupported,
-        StopReason::PaginationInterrupted | StopReason::SourceFailed => EvidenceOutcome::Failed,
-    }
-}
-
-/// Pure classification from shared evidence outcome to terminal class/event.
-pub(crate) fn classify_metrics_outcome(
-    outcome: EvidenceOutcome,
-) -> (MetricsResultClass, metrics_read_flow::Event) {
-    match outcome {
-        EvidenceOutcome::Complete => (
-            MetricsResultClass::CompleteAnswers,
-            metrics_read_flow::Event::ReachComplete,
-        ),
-        EvidenceOutcome::Partial(_) => (
-            MetricsResultClass::PartialAnswers,
-            metrics_read_flow::Event::ReachPartial,
-        ),
-        EvidenceOutcome::Unsupported => (
-            MetricsResultClass::Unsupported,
-            metrics_read_flow::Event::ReachUnsupported,
-        ),
-        EvidenceOutcome::Rejected => (
-            MetricsResultClass::Refused,
-            metrics_read_flow::Event::ReachRefused,
-        ),
-        EvidenceOutcome::TimedOut => (
-            MetricsResultClass::UnavailableTimeout,
-            metrics_read_flow::Event::ReachTimeout,
-        ),
-        EvidenceOutcome::LimitReached => (
-            MetricsResultClass::StoppedByBudget,
-            metrics_read_flow::Event::ReachBudget,
-        ),
-        EvidenceOutcome::DuplicateCursor => (
-            MetricsResultClass::StoppedDuplicateCursor,
-            metrics_read_flow::Event::ReachDuplicateCursor,
-        ),
-        EvidenceOutcome::Failed => (
-            MetricsResultClass::Failed,
-            metrics_read_flow::Event::ReachFailed,
-        ),
     }
 }
 

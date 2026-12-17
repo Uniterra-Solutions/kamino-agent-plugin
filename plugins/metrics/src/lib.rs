@@ -17,18 +17,146 @@
 //! ```
 //!
 //! ```compile_fail
+//! use kamino_agent_plugin_metrics::collect_metrics_task;
+//! ```
+//!
+//! ```compile_fail
 //! use kamino_agent_plugin_metrics::ratio_as_percent;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::aggregate_metrics_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::evidence_outcome;
 //! ```
 //!
 //! ```compile_fail
 //! use kamino_agent_plugin_metrics::classify_metrics_outcome;
 //! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::task::aggregate_metrics_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::task::evidence_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::task::classify_metrics_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::advance_state;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::process_field;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::process_fact;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::process_missing_reason;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::parse_catalog_unit;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::unit_matches_catalog;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::unit_for_catalog;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::currency_matches_unit;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::request_pricing_compatible;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::field_requires_period;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::section_for_field;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::field_issue;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::pending_issue;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::unexamined_field;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::synthesized_missing_observation;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::apply_pending;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::slot_range_of;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::Processed;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::CatalogUnit;
+//! ```
+//!
+//! Private modules cannot be reached from outside the crate:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::tests;
+//! ```
+//!
+//! Private fields cannot be constructed or mutated from outside the crate:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::MetricTable;
+//!
+//! fn main() {
+//!     let _ = MetricTable {
+//!         facts: Default::default(),
+//!         failures: Default::default(),
+//!         not_provided: Default::default(),
+//!     };
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::{MetricsReadTask, MetricsSource};
+//!
+//! fn main(source: &dyn MetricsSource) {
+//!     let _ = MetricsReadTask { source };
+//! }
+//! ```
 
 use std::collections::BTreeMap;
 
 use kamino_agent_data::contracts::{
-    Currency, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest, ObservationPeriod,
-    PricingBasis, StopReason, UnexaminedScope,
+    Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
+    ObservationPeriod, PricingBasis, StopReason, UnexaminedScope,
 };
 use kamino_agent_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
 use kamino_agent_data::shapes::*;
@@ -40,7 +168,6 @@ pub mod task;
 mod tests;
 
 pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};
-use task::{aggregate_metrics_outcome, classify_metrics_outcome};
 
 /// Quality attached to one metric fact by the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,7 +324,7 @@ fn advance_state(
 }
 
 /// Run one metrics read task through its declared state machine.
-pub(crate) fn collect_metrics_task(
+fn collect_metrics_task(
     request: MetricsReadRequest,
     source: &dyn MetricsSource,
 ) -> MetricsTaskOutcome {
@@ -312,11 +439,72 @@ pub(crate) fn collect_metrics_task(
     MetricsTaskOutcome::new(flow, MetricsCollection { answers, evidence })
 }
 
+/// Pure aggregation of per-field stop reasons and usable facts into the
+/// evidence outcome, preserving the existing rules.
+fn aggregate_metrics_outcome(first_stop: Option<StopReason>, usable_fact: bool) -> EvidenceOutcome {
+    match first_stop {
+        None => EvidenceOutcome::Complete,
+        Some(stop) if usable_fact => EvidenceOutcome::Partial(stop),
+        Some(stop) => evidence_outcome(stop),
+    }
+}
+
+fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
+    match stop {
+        StopReason::Timeout => EvidenceOutcome::TimedOut,
+        StopReason::Rejected => EvidenceOutcome::Rejected,
+        StopReason::LimitReached => EvidenceOutcome::LimitReached,
+        StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
+        StopReason::Unsupported => EvidenceOutcome::Unsupported,
+        StopReason::PaginationInterrupted | StopReason::SourceFailed => EvidenceOutcome::Failed,
+    }
+}
+
+/// Pure classification from shared evidence outcome to terminal class/event.
+fn classify_metrics_outcome(
+    outcome: EvidenceOutcome,
+) -> (MetricsResultClass, metrics_read_flow::Event) {
+    match outcome {
+        EvidenceOutcome::Complete => (
+            MetricsResultClass::CompleteAnswers,
+            metrics_read_flow::Event::ReachComplete,
+        ),
+        EvidenceOutcome::Partial(_) => (
+            MetricsResultClass::PartialAnswers,
+            metrics_read_flow::Event::ReachPartial,
+        ),
+        EvidenceOutcome::Unsupported => (
+            MetricsResultClass::Unsupported,
+            metrics_read_flow::Event::ReachUnsupported,
+        ),
+        EvidenceOutcome::Rejected => (
+            MetricsResultClass::Refused,
+            metrics_read_flow::Event::ReachRefused,
+        ),
+        EvidenceOutcome::TimedOut => (
+            MetricsResultClass::UnavailableTimeout,
+            metrics_read_flow::Event::ReachTimeout,
+        ),
+        EvidenceOutcome::LimitReached => (
+            MetricsResultClass::StoppedByBudget,
+            metrics_read_flow::Event::ReachBudget,
+        ),
+        EvidenceOutcome::DuplicateCursor => (
+            MetricsResultClass::StoppedDuplicateCursor,
+            metrics_read_flow::Event::ReachDuplicateCursor,
+        ),
+        EvidenceOutcome::Failed => (
+            MetricsResultClass::Failed,
+            metrics_read_flow::Event::ReachFailed,
+        ),
+    }
+}
+
 /// Display a raw decimal ratio as a percentage by multiplying by 100 exactly once.
 ///
 /// The stored [`ExactDecimal`] is never modified and no floating point is used.
 #[cfg(test)]
-pub(crate) fn ratio_as_percent(ratio: &ExactDecimal) -> String {
+fn ratio_as_percent(ratio: &ExactDecimal) -> String {
     let text = ratio.as_str();
     let (negative, body) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
