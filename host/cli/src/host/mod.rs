@@ -1,0 +1,781 @@
+//! Table-driven Host wiring for the read-only CLI.
+//!
+//! The Host owns the per-invocation identity, clock inlet, exclusive store
+//! write authorization and lifecycle resource stack. It injects declared task
+//! inputs by value and only advances through the declared `machine!` tables in
+//! [`machine`]. Business decisions stay in the component task machines; every
+//! branch here is classified as wiring (choosing the declared event or passing
+//! values) or a lifecycle/contract guard documented beside the code.
+
+mod lifecycle;
+pub mod machine;
+mod tasks;
+
+pub use lifecycle::HostLifecycle;
+pub use tasks::RealTaskRunner;
+
+use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query_flow};
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use kamino_agent_component_positions_query::query_task::{
+    QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
+    QueryTaskReport,
+};
+use kamino_agent_component_task_contract::contracts::*;
+use kamino_agent_component_wallet_binding::binding_task::{
+    BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
+    BindingTaskStart,
+};
+use kamino_agent_data::contracts::*;
+use kamino_agent_data::positions::PAGE_VERSION;
+use kamino_agent_data::shapes::*;
+use kamino_agent_plugin_terminal as terminal;
+use kamino_agent_plugin_terminal::TerminalIo;
+
+/// Canonical KLend program id used for direct obligation scans.
+pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
+/// Default local configuration identity.
+pub const DEFAULT_CONFIG_ID: &str = "default";
+
+/// Host configuration fixed for one invocation family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostConfig {
+    pub page_version: PageVersion,
+    pub query_plan: QueryPlan,
+}
+
+impl HostConfig {
+    /// Standard configuration: full Positions page contract and all portfolio
+    /// sections plus a direct KLend account scan.
+    pub fn standard() -> Self {
+        Self {
+            page_version: PageVersion::new(PAGE_VERSION),
+            query_plan: QueryPlan {
+                portfolio_sections: PortfolioSection::ALL.to_vec(),
+                klend_program_id: AccountId::new(KLEND_PROGRAM_ID),
+                required_metrics_fields: Vec::new(),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::Unknown,
+                },
+            },
+        }
+    }
+
+    pub fn with_query_plan(mut self, query_plan: QueryPlan) -> Self {
+        self.query_plan = query_plan;
+        self
+    }
+
+    pub fn with_page_version(mut self, page_version: PageVersion) -> Self {
+        self.page_version = page_version;
+        self
+    }
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self::standard()
+    }
+}
+
+/// Read-only CLI command. Binding and query commands are mutually exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostCommand {
+    Bind,
+    View,
+    Unbind,
+    Query,
+}
+
+/// One invocation request; binding and query never run together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostRequest {
+    pub request_id: RequestId,
+    pub scope: Scope,
+    pub command: HostCommand,
+    pub mode: OutputMode,
+}
+
+/// Host-provided clock read: the single inlet for "now".
+pub trait HostClock {
+    fn now(&self) -> Timestamp;
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemClock;
+
+impl HostClock for SystemClock {
+    fn now(&self) -> Timestamp {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        Timestamp::from_millis(millis)
+    }
+}
+
+/// Controlled clock for offline tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedClock {
+    timestamp: Timestamp,
+}
+
+impl FixedClock {
+    pub fn new(timestamp: Timestamp) -> Self {
+        Self { timestamp }
+    }
+}
+
+impl HostClock for FixedClock {
+    fn now(&self) -> Timestamp {
+        self.timestamp
+    }
+}
+
+/// Host-provided external input and output sink. Rejected input never echoes.
+pub trait HostIo {
+    /// Read one raw public-address input wrapped in a redacting candidate.
+    fn read_address(&mut self) -> ProcessResult<AddressCandidate>;
+    /// Write one rendered document (prompts are on a separate stream).
+    fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()>;
+    /// Cooperative cancellation signal checked between trusted task steps.
+    fn cancel_requested(&mut self) -> bool {
+        false
+    }
+}
+
+/// Production terminal adapter for Host external input and output. Prompts go
+/// to the terminal prompt stream; only the rendered report goes to output.
+pub struct TerminalHostIo<T: TerminalIo> {
+    terminal: T,
+}
+
+impl<T: TerminalIo> TerminalHostIo<T> {
+    pub fn new(terminal: T) -> Self {
+        Self { terminal }
+    }
+}
+
+impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
+    fn read_address(&mut self) -> ProcessResult<AddressCandidate> {
+        terminal::read_address_candidate(&mut self.terminal).result
+    }
+
+    fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
+        terminal::write_rendered_output_task(&mut self.terminal, rendered).result
+    }
+}
+
+/// Abstract lower-layer task runner injected into the Host. Every method
+/// receives the declared task descriptor by value; component task calls pass
+/// declared inputs and return only outcome classes, and plugin task calls
+/// return shared boundary shapes. The Host never reaches into pure functions.
+pub trait HostTasks {
+    /// Advance the component binding task machine by one declared input.
+    fn binding_task(&mut self, task: TaskDescriptor, input: BindingTaskInput)
+    -> BindingTaskOutcome;
+
+    /// Advance the component query task machine by one declared input.
+    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
+
+    /// Record one external result that arrived outside a Host dispatch.
+    fn query_task_intruder(&mut self, task: TaskDescriptor, reply: QueryReply) -> SafeError;
+
+    fn validate_address(
+        &mut self,
+        task: TaskDescriptor,
+        input: AddressCandidate,
+    ) -> ProcessResult<WalletAddress>;
+    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding>;
+    fn confirm_rebind(
+        &mut self,
+        task: TaskDescriptor,
+        input: RebindConfirmation,
+    ) -> ProcessResult<ConfirmationOutcome>;
+    fn store_binding(
+        &mut self,
+        task: TaskDescriptor,
+        input: ConditionalWriteProposal,
+    ) -> StoreWriteResult;
+    fn collect_portfolio(
+        &mut self,
+        task: TaskDescriptor,
+        input: PortfolioReadRequest,
+    ) -> ExternalEvidence;
+    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence;
+    fn collect_metrics(
+        &mut self,
+        task: TaskDescriptor,
+        input: MetricsReadRequest,
+    ) -> ExternalEvidence;
+    fn project_output(
+        &mut self,
+        task: TaskDescriptor,
+        input: OutputRequest,
+    ) -> ProcessResult<RenderedOutput>;
+
+    /// External results that arrived outside a Host dispatch. The default is
+    /// empty; a double can inject late, duplicate or wrong-typed results.
+    fn take_intruding_replies(&mut self) -> Vec<QueryReply> {
+        Vec::new()
+    }
+}
+
+/// Terminal status of one Host invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostStatus {
+    /// Report was projected and written successfully.
+    Reported,
+    /// Output projection or write failed; no retry is attempted.
+    OutputFailed,
+    /// Query or binding flow was cancelled; no report was sealed.
+    Cancelled,
+}
+
+/// Observable Host result for tests and callers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostOutcome {
+    pub status: HostStatus,
+    pub report: Option<Report>,
+    pub rendered: Option<RenderedOutput>,
+    pub output_written: bool,
+    pub contract_errors: Vec<SafeError>,
+    pub task_order: Vec<TaskKind>,
+    pub acquired_resources: Vec<String>,
+    pub released_resources: Vec<String>,
+    pub store_write: Option<StoreWriteResult>,
+}
+
+impl HostOutcome {
+    fn from_run(run: &HostRun, status: HostStatus) -> Self {
+        Self {
+            status,
+            report: run.report.clone(),
+            rendered: run.rendered.clone(),
+            output_written: run.output_written,
+            contract_errors: run.contract_errors.clone(),
+            task_order: run.task_order.clone(),
+            acquired_resources: run.lifecycle.acquired().to_vec(),
+            released_resources: run.lifecycle.released().to_vec(),
+            store_write: run.store_write.clone(),
+        }
+    }
+}
+
+/// Per-invocation Host state: identity, clock value, lifecycle resource stack,
+/// task order, safe contract error list and final output values.
+struct HostRun {
+    now: Timestamp,
+    lifecycle: HostLifecycle,
+    task_order: Vec<TaskKind>,
+    contract_errors: Vec<SafeError>,
+    store_write: Option<StoreWriteResult>,
+    report: Option<Report>,
+    rendered: Option<RenderedOutput>,
+    output_written: bool,
+}
+
+impl HostRun {
+    fn new(now: Timestamp) -> Self {
+        Self {
+            now,
+            lifecycle: HostLifecycle::new(),
+            task_order: Vec::new(),
+            contract_errors: Vec::new(),
+            store_write: None,
+            report: None,
+            rendered: None,
+            output_written: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct BindingPending {
+    candidate: Option<AddressCandidate>,
+    confirmation: Option<RebindConfirmation>,
+    proposal: Option<ConditionalWriteProposal>,
+    report: Option<BindingTaskReport>,
+}
+
+struct QueryPending {
+    binding_result: Option<ProcessResult<Binding>>,
+    dispatch: Option<QueryDispatch>,
+    report: Option<QueryTaskReport>,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum QueryFlowOutcome {
+    Report(QueryTaskReport),
+    Cancelled,
+}
+
+/// The table-driven Host actor.
+pub struct Host<'a> {
+    tasks: &'a mut dyn HostTasks,
+    clock: &'a dyn HostClock,
+    io: &'a mut dyn HostIo,
+    config: HostConfig,
+}
+
+impl<'a> Host<'a> {
+    pub fn new(
+        tasks: &'a mut dyn HostTasks,
+        clock: &'a dyn HostClock,
+        io: &'a mut dyn HostIo,
+        config: HostConfig,
+    ) -> Self {
+        Self {
+            tasks,
+            clock,
+            io,
+            config,
+        }
+    }
+
+    /// Run exactly one exclusive command and end after output success/failure.
+    pub fn run(&mut self, request: HostRequest) -> HostOutcome {
+        let now = self.clock.now();
+        let mut run = HostRun::new(now);
+        let route = route_command(request.command);
+        match route {
+            host_command_flow::State::BindRoute
+            | host_command_flow::State::ViewRoute
+            | host_command_flow::State::UnbindRoute => {
+                let binding_request = match route {
+                    host_command_flow::State::BindRoute => BindingTaskRequest::Bind,
+                    host_command_flow::State::ViewRoute => BindingTaskRequest::View,
+                    host_command_flow::State::UnbindRoute => BindingTaskRequest::Unbind,
+                    _ => unreachable!("binding route is exhaustive"),
+                };
+                run.lifecycle.acquire("binding-task");
+                let report = self.run_binding_flow(&request, &mut run, binding_request);
+                run.report = Some(report.report);
+                run.contract_errors.extend(report.contract_errors);
+                run.store_write = report.store_write;
+            }
+            host_command_flow::State::QueryRoute => {
+                run.lifecycle.acquire("query-task");
+                match self.run_query_flow(&request, &mut run) {
+                    QueryFlowOutcome::Cancelled => {
+                        run.lifecycle.shutdown();
+                        return HostOutcome::from_run(&run, HostStatus::Cancelled);
+                    }
+                    QueryFlowOutcome::Report(report) => {
+                        run.report = Some(report.report);
+                        run.contract_errors.extend(report.contract_errors);
+                    }
+                }
+            }
+            host_command_flow::State::Received => {
+                unreachable!("route command always leaves Received")
+            }
+        }
+        let status = self.run_output_flow(&request, &mut run);
+        run.lifecycle.shutdown();
+        let host_status = match status {
+            host_output_flow::State::Reported => HostStatus::Reported,
+            host_output_flow::State::OutputFailed => HostStatus::OutputFailed,
+            _ => unreachable!("output flow only ends in a terminal state"),
+        };
+        HostOutcome::from_run(&run, host_status)
+    }
+
+    fn run_binding_flow(
+        &mut self,
+        request: &HostRequest,
+        run: &mut HostRun,
+        binding_request: BindingTaskRequest,
+    ) -> BindingTaskReport {
+        let mut state = host_binding_flow::State::Start;
+        let mut pending = BindingPending::default();
+        loop {
+            let outcome = match state {
+                host_binding_flow::State::Start => {
+                    let start = BindingTaskStart {
+                        scope: request.scope.clone(),
+                        request: binding_request,
+                        observed_at: run.now,
+                        page_version: self.config.page_version.clone(),
+                    };
+                    self.call_binding_task(run, BindingTaskInput::Start(start))
+                }
+                host_binding_flow::State::Input => {
+                    let result = self.io.read_address();
+                    self.call_binding_task(run, BindingTaskInput::AddressInput(result))
+                }
+                host_binding_flow::State::Validate => {
+                    let candidate = pending
+                        .candidate
+                        .take()
+                        .expect("binding flow validated a candidate after it was supplied");
+                    let result = self.call_validate(candidate, run);
+                    self.call_binding_task(run, BindingTaskInput::Validation(result))
+                }
+                host_binding_flow::State::Read => {
+                    let result = self.call_read_binding(&request.scope, run);
+                    self.call_binding_task(run, BindingTaskInput::Read(result))
+                }
+                host_binding_flow::State::Confirm => {
+                    let confirmation = pending
+                        .confirmation
+                        .clone()
+                        .expect("binding flow confirmed after confirmation was requested");
+                    let result = self.call_confirm_rebind(&confirmation, run);
+                    self.call_binding_task(run, BindingTaskInput::Confirmation(result))
+                }
+                host_binding_flow::State::Store => {
+                    let proposal = pending
+                        .proposal
+                        .take()
+                        .expect("binding flow stored after proposal was requested");
+                    run.lifecycle.acquire("setting-write");
+                    let result = self.call_store_binding(proposal, run);
+                    run.lifecycle.release_one();
+                    self.call_binding_task(run, BindingTaskInput::Store(result))
+                }
+                host_binding_flow::State::Reread => {
+                    let result = self.call_read_binding(&request.scope, run);
+                    self.call_binding_task(run, BindingTaskInput::Reread(result))
+                }
+                host_binding_flow::State::BindingReportReady => {
+                    unreachable!("binding flow loop stops before its terminal state")
+                }
+            };
+            let event = binding_outcome_event(outcome, &mut pending);
+            state = state
+                .step(event)
+                .expect("host_binding_flow declares every outcome cell");
+            // Wiring: the Host flow loop ends only at its declared terminal state.
+            if state == host_binding_flow::State::BindingReportReady {
+                return pending
+                    .report
+                    .take()
+                    .expect("binding report was supplied with the terminal event");
+            }
+        }
+    }
+
+    fn run_query_flow(&mut self, request: &HostRequest, run: &mut HostRun) -> QueryFlowOutcome {
+        let mut state = host_query_flow::State::ReadBinding;
+        let mut pending = QueryPending {
+            binding_result: None,
+            dispatch: None,
+            report: None,
+        };
+        loop {
+            let event = match state {
+                host_query_flow::State::ReadBinding => {
+                    let result = self.call_read_binding(&request.scope, run);
+                    pending.binding_result = Some(result);
+                    host_query_flow::Event::BindingReadSettled
+                }
+                host_query_flow::State::AcquireTarget => {
+                    let binding_result = pending
+                        .binding_result
+                        .take()
+                        .expect("query flow read binding before freezing a target");
+                    let start = QueryStart {
+                        scope: request.scope.clone(),
+                        request_id: request.request_id.clone(),
+                        page_version: self.config.page_version.clone(),
+                        read_started_at: run.now,
+                        binding_result,
+                    };
+                    let outcome = self.call_query_task(
+                        run,
+                        QueryTaskInput::Start {
+                            start,
+                            plan: self.config.query_plan.clone(),
+                        },
+                    );
+                    query_outcome_event(outcome, &mut pending, run)
+                }
+                host_query_flow::State::QueryLoop => {
+                    // Wiring: the external interruption inlet selects the
+                    // declared Cancel input event instead of the Next event.
+                    if self.io.cancel_requested() {
+                        let outcome = self.call_query_task(run, QueryTaskInput::Cancel);
+                        query_outcome_event(outcome, &mut pending, run)
+                    } else {
+                        for intruder in self.tasks.take_intruding_replies() {
+                            let error = self.call_query_intruder(run, intruder);
+                            run.contract_errors.push(error);
+                        }
+                        let outcome = self.call_query_task(run, QueryTaskInput::Next);
+                        query_outcome_event(outcome, &mut pending, run)
+                    }
+                }
+                host_query_flow::State::QueryDispatch => {
+                    let dispatch = pending
+                        .dispatch
+                        .take()
+                        .expect("query flow dispatches a task supplied by the query machine");
+                    let reply = self.collect_dispatch(&dispatch, run);
+                    let outcome = self.call_query_task(run, QueryTaskInput::AcceptReply(reply));
+                    query_outcome_event(outcome, &mut pending, run)
+                }
+                host_query_flow::State::QueryReportReady => {
+                    return QueryFlowOutcome::Report(
+                        pending
+                            .report
+                            .take()
+                            .expect("query report was supplied with the terminal event"),
+                    );
+                }
+                host_query_flow::State::QueryCancelled => return QueryFlowOutcome::Cancelled,
+            };
+            state = state
+                .step(event)
+                .expect("host_query_flow declares every outcome cell");
+        }
+    }
+
+    fn run_output_flow(
+        &mut self,
+        request: &HostRequest,
+        run: &mut HostRun,
+    ) -> host_output_flow::State {
+        let mut state = host_output_flow::State::Projection;
+        let mut rendered: Option<RenderedOutput> = None;
+        loop {
+            let event = match state {
+                host_output_flow::State::Projection => {
+                    run.lifecycle.acquire("output-task");
+                    let report = run
+                        .report
+                        .clone()
+                        .expect("report was produced before output projection");
+                    let result = self.call_project_output(report, request.mode, run);
+                    match result {
+                        ProcessResult::Completed(output) => {
+                            rendered = Some(output);
+                            host_output_flow::Event::ProjectionCompleted
+                        }
+                        ProcessResult::Refused(error)
+                        | ProcessResult::Unavailable(error)
+                        | ProcessResult::Failed(error) => {
+                            run.contract_errors.push(error);
+                            host_output_flow::Event::ProjectionFailed
+                        }
+                    }
+                }
+                host_output_flow::State::WritingOutput => {
+                    let output = rendered
+                        .clone()
+                        .expect("output projection produced a rendered document");
+                    run.rendered = Some(output.clone());
+                    let result = self.io.write_output(&output);
+                    match result {
+                        ProcessResult::Completed(()) => {
+                            run.output_written = true;
+                            host_output_flow::Event::WriteCompleted
+                        }
+                        ProcessResult::Refused(error)
+                        | ProcessResult::Unavailable(error)
+                        | ProcessResult::Failed(error) => {
+                            run.contract_errors.push(error);
+                            host_output_flow::Event::WriteFailed
+                        }
+                    }
+                }
+                host_output_flow::State::Reported | host_output_flow::State::OutputFailed => {
+                    return state;
+                }
+            };
+            state = state
+                .step(event)
+                .expect("host_output_flow declares every outcome cell");
+        }
+    }
+
+    fn call_binding_task(
+        &mut self,
+        run: &mut HostRun,
+        input: BindingTaskInput,
+    ) -> BindingTaskOutcome {
+        let task = BindingTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.binding_task(task, input)
+    }
+
+    fn call_query_task(&mut self, run: &mut HostRun, input: QueryTaskInput) -> QueryTaskOutcome {
+        let task = QueryTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.query_task(task, input)
+    }
+
+    fn call_query_intruder(&mut self, run: &mut HostRun, reply: QueryReply) -> SafeError {
+        let task = QueryTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.query_task_intruder(task, reply)
+    }
+
+    fn call_validate(
+        &mut self,
+        candidate: AddressCandidate,
+        run: &mut HostRun,
+    ) -> ProcessResult<WalletAddress> {
+        let task = ValidateAddressTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.validate_address(task, candidate)
+    }
+
+    fn call_read_binding(&mut self, scope: &Scope, run: &mut HostRun) -> ProcessResult<Binding> {
+        let task = ReadBindingTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.read_binding(task, scope.clone())
+    }
+
+    fn call_confirm_rebind(
+        &mut self,
+        confirmation: &RebindConfirmation,
+        run: &mut HostRun,
+    ) -> ProcessResult<ConfirmationOutcome> {
+        let task = ConfirmRebindTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.confirm_rebind(task, confirmation.clone())
+    }
+
+    fn call_store_binding(
+        &mut self,
+        proposal: ConditionalWriteProposal,
+        run: &mut HostRun,
+    ) -> StoreWriteResult {
+        let task = StoreBindingTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks.store_binding(task, proposal)
+    }
+
+    /// Wiring assembly: dispatch the declared collect task for the query
+    /// machine's dispatch payload. Task declarations are read-only; the only
+    /// shared-write task is StoreBindingTask used above.
+    fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> QueryReply {
+        match dispatch {
+            QueryDispatch::Portfolio(request) => {
+                let task = CollectPortfolioTask::descriptor();
+                run.task_order.push(task.kind);
+                run.lifecycle.acquire("external:collect_portfolio");
+                let evidence = self.tasks.collect_portfolio(task, request.clone());
+                run.lifecycle.release_one();
+                QueryReply {
+                    kind: TaskKind::CollectPortfolio,
+                    evidence,
+                    subject_key: None,
+                }
+            }
+            QueryDispatch::Klend(request) => {
+                let task = CollectKlendTask::descriptor();
+                run.task_order.push(task.kind);
+                run.lifecycle.acquire("external:collect_klend");
+                let evidence = self.tasks.collect_klend(task, request.clone());
+                run.lifecycle.release_one();
+                QueryReply {
+                    kind: TaskKind::CollectKlend,
+                    evidence,
+                    subject_key: None,
+                }
+            }
+            QueryDispatch::Metrics { key, request } => {
+                let task = CollectMetricsTask::descriptor();
+                run.task_order.push(task.kind);
+                run.lifecycle.acquire("external:collect_metrics");
+                let evidence = self.tasks.collect_metrics(task, request.clone());
+                run.lifecycle.release_one();
+                QueryReply {
+                    kind: TaskKind::CollectMetrics,
+                    evidence,
+                    subject_key: Some(key.clone()),
+                }
+            }
+        }
+    }
+
+    fn call_project_output(
+        &mut self,
+        report: Report,
+        mode: OutputMode,
+        run: &mut HostRun,
+    ) -> ProcessResult<RenderedOutput> {
+        let task = ProjectOutputTask::descriptor();
+        run.task_order.push(task.kind);
+        self.tasks
+            .project_output(task, OutputRequest { report, mode })
+    }
+}
+
+/// Wiring: map the one host command to its declared routing event and read the
+/// command table. No business judgement is made here.
+fn route_command(command: HostCommand) -> host_command_flow::State {
+    let event = match command {
+        HostCommand::Bind => host_command_flow::Event::BindCommand,
+        HostCommand::View => host_command_flow::Event::ViewCommand,
+        HostCommand::Unbind => host_command_flow::Event::UnbindCommand,
+        HostCommand::Query => host_command_flow::Event::QueryCommand,
+    };
+    host_command_flow::State::Received
+        .step(event)
+        .expect("host_command_flow declares every command cell")
+}
+
+/// Wiring: carry payload values from the binding outcome class to the next
+/// declared Host event. No binding rule is evaluated here.
+fn binding_outcome_event(
+    outcome: BindingTaskOutcome,
+    pending: &mut BindingPending,
+) -> host_binding_flow::Event {
+    match outcome {
+        BindingTaskOutcome::AddressInputRequired => host_binding_flow::Event::AddressInputRequired,
+        BindingTaskOutcome::AddressValidationRequired(candidate) => {
+            pending.candidate = Some(candidate);
+            host_binding_flow::Event::AddressValidationRequired
+        }
+        BindingTaskOutcome::BindingReadRequired => host_binding_flow::Event::BindingReadRequired,
+        BindingTaskOutcome::ConfirmationRequired(confirmation) => {
+            pending.confirmation = Some(confirmation);
+            host_binding_flow::Event::ConfirmationRequired
+        }
+        BindingTaskOutcome::StoreRequired(proposal) => {
+            pending.proposal = Some(proposal);
+            host_binding_flow::Event::StoreRequired
+        }
+        BindingTaskOutcome::BindingRereadRequired => {
+            host_binding_flow::Event::BindingRereadRequired
+        }
+        BindingTaskOutcome::ReportReady(report) => {
+            pending.report = Some(report);
+            host_binding_flow::Event::ReportReady
+        }
+    }
+}
+
+/// Wiring: carry payload values from the query outcome class to the next
+/// declared Host event. No query rule is evaluated here.
+fn query_outcome_event(
+    outcome: QueryTaskOutcome,
+    pending: &mut QueryPending,
+    run: &mut HostRun,
+) -> host_query_flow::Event {
+    match outcome {
+        QueryTaskOutcome::Started => host_query_flow::Event::TargetFrozen,
+        QueryTaskOutcome::DispatchRequired(dispatch) => {
+            pending.dispatch = Some(dispatch);
+            host_query_flow::Event::DispatchRequired
+        }
+        QueryTaskOutcome::ReplyAccepted => host_query_flow::Event::ReplyAccepted,
+        QueryTaskOutcome::ReportReady(report) => {
+            pending.report = Some(report);
+            host_query_flow::Event::ReportReady
+        }
+        QueryTaskOutcome::Cancelled { contract_errors } => {
+            run.contract_errors.extend(contract_errors);
+            host_query_flow::Event::Cancelled
+        }
+        QueryTaskOutcome::IntruderIgnored(error) => {
+            run.contract_errors.push(error);
+            host_query_flow::Event::IntruderIgnored
+        }
+    }
+}

@@ -1,15 +1,24 @@
 # Kamino Agent Plugin
 
-Rust 工作區依五層責任拆分為五個 crate：`kernel`、`data`、`components`、`plugins`、`host`。`host` 提供 `kamino-agent` 執行檔；CLI 啟動時會印出名稱與版本，讀寫唯讀查詢設定，無需簽名或送交易。產品需求見 [plans/](plans/README.md)。
+Rust 工作區依五層責任拆分為 12 個 crate，路徑採 `<layer>/<crate>` 配置：`kernel`、`data`、`components`、`plugins`、`host`。`host` 提供 `kamino-agent` 執行檔；CLI 啟動時會印出名稱與版本，讀寫唯讀查詢設定，無需簽名或送交易。產品需求見 [plans/](plans/README.md)。
 
-| 路徑 | 層與用途 |
+| 路徑 | 套件與用途 |
 | --- | --- |
-| [crates/kernel](crates/kernel) | `kamino-agent-kernel` 形式層：`machine!` 宣告式狀態機與 `data!` 邊界資料巨集，只檢查形式，沒有具體業務名詞或狀態集 |
-| [crates/data](crates/data) | `kamino-agent-data` 資料層：跨邊界資料形狀、契約形狀與內嵌契約載入；使用 `data!` 宣告，不持有判斷方法 |
-| [crates/components](crates/components) | `kamino-agent-components` 元件層：綁定、查詢、核對與位址驗證等本質業務規則，以及 `binding_flow`、`query_flow`、`reconcile_flow` 與 host-facing 任務狀態機；不依賴或命名任何插件 |
-| [crates/plugins](crates/plugins) | `kamino-agent-plugins` 插件層：portfolio、KLend、metrics、store、terminal 的 I/O 邊界、純判斷函式與各自的 `machine!` 任務狀態機；不依賴 host 或其他插件 |
-| [crates/host](crates/host) | `kamino-agent-host` 主體層：表驅動 Host 行動者、唯一外部時鐘入口、獨占共用設定寫入授權、逆序資源生命週期、插件組裝 adapter，以及 `kamino-agent` 執行檔 |
+| [kernel/form](kernel/form) | `kamino-agent-kernel` 形式層：`machine!` 宣告式狀態機與 `data!` 邊界資料巨集，只檢查形式，沒有具體業務名詞或狀態集 |
+| [data/shared](data/shared) | `kamino-agent-data` 資料層：跨邊界資料形狀、契約形狀與內嵌契約載入；使用 `data!` 宣告，不持有判斷方法 |
+| [components/task-contract](components/task-contract) | `kamino-agent-component-task-contract` 元件層共用契約：抽象任務宣告與寫入授權、流程結果分類與純值判斷 |
+| [components/wallet-binding](components/wallet-binding) | `kamino-agent-component-wallet-binding` 元件層：位址驗證、綁定決策與 host-facing binding 任務狀態機 |
+| [components/positions-query](components/positions-query) | `kamino-agent-component-positions-query` 元件層：查詢任務狀態機、覆蓋率縮減、報告封存與 host-facing query 任務 |
+| [components/position-reconcile](components/position-reconcile) | `kamino-agent-component-position-reconcile` 元件層：持倉歸屬、去重、衝突、欄位映射與核對任務狀態機 |
+| [plugins/portfolio](plugins/portfolio) | `kamino-agent-plugin-portfolio` 插件層：portfolio 外部 I/O 邊界、純判斷與任務狀態機 |
+| [plugins/klend](plugins/klend) | `kamino-agent-plugin-klend` 插件層：KLend 帳戶掃描、解碼、換算、純判斷與任務狀態機 |
+| [plugins/metrics](plugins/metrics) | `kamino-agent-plugin-metrics` 插件層：metrics 補充查詢、來源品質判斷與任務狀態機 |
+| [plugins/store](plugins/store) | `kamino-agent-plugin-store` 插件層：本機設定唯讀查詢與跨行程鎖定條件寫入，不依賴 host 或其他插件 |
+| [plugins/terminal](plugins/terminal) | `kamino-agent-plugin-terminal` 插件層：終端機輸入驗證與文字／JSON 報告投影 |
+| [host/cli](host/cli) | `kamino-agent-host` 主體層：表驅動 Host 行動者、唯一外部時鐘入口、獨占共用設定寫入授權、逆序資源生命週期、插件組裝 adapter，以及 `kamino-agent` 執行檔 |
 | [vendor/klend](vendor/klend) | KLend 原始碼快照，排除於工作區與建置之外。詳見[來源、BUSL-1.1 授權及核驗方式](vendor/README.md) |
+
+元件層與插件層皆以一個能力一個 crate 拆分，crate 邊界與模組可見性由套件相依關係表達；插件不依賴 host 或其他插件，元件不依賴或命名任何插件。
 
 ## 本機開發
 
@@ -25,4 +34,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，可加 `--json`、`--network <mainnet-beta|devnet|testnet>` 與 `--config <id>`。Host wiring 測試位於 `crates/host/tests/wiring.rs`，以腳本化任務機器替身驗證派發順序、傳值與生命週期；元件與插件規則分別在其所屬層測試，黑箱驗收位於 `crates/host/tests/acceptance.rs`。
+CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，可加 `--json`、`--network <mainnet-beta|devnet|testnet>` 與 `--config <id>`。Host wiring 測試位於 `host/cli/tests/wiring.rs`，以腳本化任務機器替身驗證派發順序、傳值與生命週期；元件與插件規則分別在其所屬層各 crate 測試，黑箱驗收位於 `host/cli/tests/acceptance.rs`。

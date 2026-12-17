@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/kernel", "crates/data", "crates/components", "crates/plugins", "crates/host"]
+members = ["kernel/*", "data/*", "components/*", "plugins/*", "host/*"]
 exclude = ["vendor", "vendor/klend"]
 resolver = "3"
 
@@ -9,10 +9,18 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-kamino-agent-components = { path = "crates/components" }
-kamino-agent-data = { path = "crates/data" }
-kamino-agent-kernel = { path = "crates/kernel" }
-kamino-agent-plugins = { path = "crates/plugins" }
+kamino-agent-component-position-reconcile = { path = "components/position-reconcile" }
+kamino-agent-component-positions-query = { path = "components/positions-query" }
+kamino-agent-component-task-contract = { path = "components/task-contract" }
+kamino-agent-component-wallet-binding = { path = "components/wallet-binding" }
+kamino-agent-data = { path = "data/shared" }
+kamino-agent-host = { path = "host/cli" }
+kamino-agent-kernel = { path = "kernel/form" }
+kamino-agent-plugin-klend = { path = "plugins/klend" }
+kamino-agent-plugin-metrics = { path = "plugins/metrics" }
+kamino-agent-plugin-portfolio = { path = "plugins/portfolio" }
+kamino-agent-plugin-store = { path = "plugins/store" }
+kamino-agent-plugin-terminal = { path = "plugins/terminal" }
 bs58 = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
