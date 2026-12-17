@@ -1,0 +1,223 @@
+//! Terminal plugin task state machines: address input read, output
+//! projection and rendered output write.
+//!
+//! Address input never echoes rejected raw text; outcomes carry only safe
+//! redacted candidates or fixed errors. Output projection returns rendered
+//! text or JSON with declared terminal classes.
+
+use kamino_agent_data::contracts::{ProcessResult, RenderedOutput};
+
+kamino_agent_kernel::machine! {
+    /// Address input read: prompt -> read -> validate (optional) -> terminal.
+    pub address_input_flow {
+        initial: Accepted;
+        states { Accepted, Prompting, Reading, Validating }
+        terminal { AddressAccepted, Refused, Unavailable, Failed }
+        events {
+            Begin, PromptWritten, PromptFailed, LineRead, EndOfInput,
+            ReadFailed, CandidateRead, InputAccepted, InputRejected,
+            InputUnavailable
+        }
+        open { Accepted, Prompting, Reading, Validating }
+        transitions {
+            Accepted {
+                Begin => Prompting,
+            }
+            Prompting {
+                PromptWritten => Reading,
+                PromptFailed => Failed,
+            }
+            Reading {
+                LineRead => Validating,
+                EndOfInput => Refused,
+                ReadFailed => Failed,
+                CandidateRead => AddressAccepted,
+            }
+            Validating {
+                InputAccepted => AddressAccepted,
+                InputRejected => Refused,
+                InputUnavailable => Unavailable,
+            }
+        }
+    }
+}
+
+kamino_agent_kernel::machine! {
+    /// Output projection: one sealed report -> text or JSON document.
+    pub output_projection_flow {
+        initial: Accepted;
+        states { Accepted, Rendering }
+        terminal { TextRendered, JsonRendered, Failed }
+        events { Begin, RenderText, RenderJson, RenderFailed }
+        open { Accepted, Rendering }
+        transitions {
+            Accepted {
+                Begin => Rendering,
+            }
+            Rendering {
+                RenderText => TextRendered,
+                RenderJson => JsonRendered,
+                RenderFailed => Failed,
+            }
+        }
+    }
+}
+
+kamino_agent_kernel::machine! {
+    /// Rendered output write: accepted -> writing -> written or failed.
+    pub output_write_flow {
+        initial: Accepted;
+        states { Accepted, Writing }
+        terminal { Written, Failed }
+        events { Begin, Wrote, WriteFailed }
+        open { Accepted, Writing }
+        transitions {
+            Accepted {
+                Begin => Writing,
+            }
+            Writing {
+                Wrote => Written,
+                WriteFailed => Failed,
+            }
+        }
+    }
+}
+
+kamino_agent_kernel::machine! {
+    /// Rebind confirmation input: prompt -> read -> decide -> terminal answer.
+    pub confirmation_input_flow {
+        initial: Accepted;
+        states { Accepted, Prompting, Reading, Deciding }
+        terminal { Confirmed, Cancelled, Unconfirmed, Failed }
+        events {
+            Begin, PromptWritten, PromptFailed, LineRead, EndOfInput,
+            ReadFailed, AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+        }
+        open { Accepted, Prompting, Reading, Deciding }
+        transitions {
+            Accepted {
+                Begin => Prompting,
+            }
+            Prompting {
+                PromptWritten => Reading,
+                PromptFailed => Failed,
+            }
+            Reading {
+                LineRead => Deciding,
+                EndOfInput => Unconfirmed,
+                ReadFailed => Failed,
+            }
+            Deciding {
+                AnsweredConfirmed => Confirmed,
+                AnsweredCancelled => Cancelled,
+                AnsweredUnconfirmed => Unconfirmed,
+            }
+        }
+    }
+}
+
+/// Terminal outcome of a rebind confirmation input task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmationInputOutcome {
+    pub terminal: confirmation_input_flow::State,
+    pub result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,
+}
+
+impl ConfirmationInputOutcome {
+    pub fn new(
+        terminal: confirmation_input_flow::State,
+        result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,
+    ) -> Self {
+        Self { terminal, result }
+    }
+}
+
+/// Terminal outcome of an address input task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressInputOutcome<T> {
+    pub terminal: address_input_flow::State,
+    pub result: ProcessResult<T>,
+}
+
+impl<T> AddressInputOutcome<T> {
+    pub fn new(terminal: address_input_flow::State, result: ProcessResult<T>) -> Self {
+        Self { terminal, result }
+    }
+}
+
+/// Terminal outcome of an output projection task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputProjectionOutcome {
+    pub terminal: output_projection_flow::State,
+    pub result: ProcessResult<RenderedOutput>,
+}
+
+impl OutputProjectionOutcome {
+    pub fn new(
+        terminal: output_projection_flow::State,
+        result: ProcessResult<RenderedOutput>,
+    ) -> Self {
+        Self { terminal, result }
+    }
+}
+
+/// Terminal outcome of writing one rendered output document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputWriteOutcome {
+    pub terminal: output_write_flow::State,
+    pub result: ProcessResult<()>,
+}
+
+impl OutputWriteOutcome {
+    pub fn new(terminal: output_write_flow::State, result: ProcessResult<()>) -> Self {
+        Self { terminal, result }
+    }
+}
+
+pub fn advance_confirmation(
+    state: confirmation_input_flow::State,
+    event: confirmation_input_flow::Event,
+) -> confirmation_input_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "confirmation_input_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+pub fn advance_address(
+    state: address_input_flow::State,
+    event: address_input_flow::Event,
+) -> address_input_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "address_input_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+pub fn advance_projection(
+    state: output_projection_flow::State,
+    event: output_projection_flow::Event,
+) -> output_projection_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "output_projection_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+pub fn advance_write(
+    state: output_write_flow::State,
+    event: output_write_flow::Event,
+) -> output_write_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "output_write_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}

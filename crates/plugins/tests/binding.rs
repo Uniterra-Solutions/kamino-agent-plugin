@@ -10,7 +10,6 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kamino_agent_cli::store::{LocalStore, default_config_root, resolve_config_root};
 use kamino_agent_components::binding::binding_is_unbound;
 use kamino_agent_components::binding::{
     BindingDecision, BindingIntent, PendingRebind, READ_ONLY_PURPOSE, answer_confirmation,
@@ -22,6 +21,7 @@ use kamino_agent_data::contracts::{
 };
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
+use kamino_agent_plugins::store::{LocalStore, default_config_root, resolve_config_root};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

@@ -13,7 +13,15 @@
 mod http;
 mod json;
 mod reader;
+pub mod task;
 mod wire;
 
 pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
-pub use reader::{DEFAULT_MAX_PAGES, PortfolioClient, PortfolioConfig, collect_portfolio};
+pub use reader::{
+    DEFAULT_MAX_PAGES, PageContinuation, PortfolioConfig, PortfolioTask, collect_portfolio,
+    decide_page_continuation, run_portfolio_task,
+};
+pub use task::{
+    PortfolioResultClass, PortfolioTaskOutcome, aggregate_portfolio_outcome,
+    classify_portfolio_outcome, portfolio_read_flow,
+};

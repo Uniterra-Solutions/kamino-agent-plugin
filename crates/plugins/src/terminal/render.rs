@@ -9,18 +9,42 @@ use kamino_agent_components::binding::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
 use kamino_agent_data::shapes::*;
 
+use super::task::{OutputProjectionOutcome, advance_projection, output_projection_flow};
+
 const MILLIS_PER_SECOND: i64 = 1_000;
 const MILLIS_PER_DAY: i64 = 86_400_000;
+
+/// Output projection task declared as a state machine.
+pub struct OutputProjectionTask;
+
+impl OutputProjectionTask {
+    pub fn run(request: OutputRequest) -> OutputProjectionOutcome {
+        let mut flow = advance_projection(
+            output_projection_flow::State::Accepted,
+            output_projection_flow::Event::Begin,
+        );
+        let mode = request.mode;
+        let content = match mode {
+            OutputMode::Text => {
+                flow = advance_projection(flow, output_projection_flow::Event::RenderText);
+                render_report_text(&request.report)
+            }
+            OutputMode::Json => {
+                flow = advance_projection(flow, output_projection_flow::Event::RenderJson);
+                render_report_json(&request.report)
+            }
+        };
+        OutputProjectionOutcome::new(
+            flow,
+            ProcessResult::Completed(RenderedOutput { mode, content }),
+        )
+    }
+}
 
 /// Project one sealed report into the requested mode. The report is the only
 /// input; the returned content is pure and does not touch any I/O stream.
 pub fn project_output(request: OutputRequest) -> ProcessResult<RenderedOutput> {
-    let mode = request.mode;
-    let content = match mode {
-        OutputMode::Text => render_report_text(&request.report),
-        OutputMode::Json => render_report_json(&request.report),
-    };
-    ProcessResult::Completed(RenderedOutput { mode, content })
+    OutputProjectionTask::run(request).result
 }
 
 // ---------------------------------------------------------------------------

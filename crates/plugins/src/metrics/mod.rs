@@ -10,11 +10,18 @@
 use std::collections::BTreeMap;
 
 use kamino_agent_data::contracts::{
-    Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
-    ObservationPeriod, PricingBasis, StopReason, UnexaminedScope,
+    Currency, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest, ObservationPeriod,
+    PricingBasis, StopReason, UnexaminedScope,
 };
 use kamino_agent_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
 use kamino_agent_data::shapes::*;
+
+pub mod task;
+
+pub use task::{
+    MetricsResultClass, MetricsTaskOutcome, aggregate_metrics_outcome, classify_metrics_outcome,
+    evidence_outcome as metrics_evidence_outcome, metrics_read_flow,
+};
 
 /// Quality attached to one metric fact by the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,16 +150,48 @@ pub struct MetricsCollection {
     pub evidence: ExternalEvidence,
 }
 
-/// Read requested metric fields and return both typed field answers and shared evidence.
-pub fn collect_metrics(
+/// Metrics read task wrapper over an injected source.
+pub struct MetricsReadTask<'a> {
+    source: &'a dyn MetricsSource,
+}
+
+impl<'a> MetricsReadTask<'a> {
+    pub fn new(source: &'a dyn MetricsSource) -> Self {
+        Self { source }
+    }
+
+    pub fn run(&self, request: MetricsReadRequest) -> MetricsTaskOutcome {
+        collect_metrics_task(request, self.source)
+    }
+}
+
+fn advance_state(
+    state: metrics_read_flow::State,
+    event: metrics_read_flow::Event,
+) -> metrics_read_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "metrics_read_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+/// Run one metrics read task through its declared state machine.
+pub fn collect_metrics_task(
     request: MetricsReadRequest,
     source: &dyn MetricsSource,
-) -> MetricsCollection {
+) -> MetricsTaskOutcome {
     let catalog = field_catalog();
+    let mut flow = advance_state(
+        metrics_read_flow::State::Accepted,
+        metrics_read_flow::Event::Accept,
+    );
     let mut seen: Vec<(PositionKey, FieldId, PricingBasis)> = Vec::new();
     let mut processed: Vec<(PositionKey, FieldId, PricingBasis, Processed)> = Vec::new();
 
     for field_request in &request.requests {
+        flow = advance_state(flow, metrics_read_flow::Event::BeginRequest);
         for field in &field_request.fields {
             let duplicate = seen.iter().any(|(key, prior_field, basis)| {
                 key == &field_request.key && prior_field == field && basis == &field_request.pricing
@@ -166,6 +205,13 @@ pub fn collect_metrics(
                 field_request.pricing.clone(),
             ));
             let outcome = process_field(&request.target, field_request, field, source, catalog);
+            let answer_event = match &outcome.answer {
+                FieldAnswer::Known(_) => metrics_read_flow::Event::KnownAnswer,
+                FieldAnswer::Partial(_, _) => metrics_read_flow::Event::PartialAnswer,
+                FieldAnswer::Undetermined(_) => metrics_read_flow::Event::UndeterminedAnswer,
+                FieldAnswer::Unavailable(_) => metrics_read_flow::Event::UnavailableAnswer,
+            };
+            flow = advance_state(flow, answer_event);
             processed.push((
                 field_request.key.clone(),
                 field.clone(),
@@ -216,11 +262,16 @@ pub fn collect_metrics(
         )
     });
 
-    let outcome = match stops.first() {
-        None => EvidenceOutcome::Complete,
-        Some(stop) if usable_fact => EvidenceOutcome::Partial(*stop),
-        Some(stop) => evidence_outcome(*stop),
-    };
+    let outcome = aggregate_metrics_outcome(stops.first().copied(), usable_fact);
+    flow = advance_state(flow, metrics_read_flow::Event::Finalize);
+    flow = advance_state(flow, metrics_read_flow::Event::Finalize);
+    let (result_class, terminal_event) = classify_metrics_outcome(outcome);
+    flow = advance_state(flow, terminal_event);
+    debug_assert_eq!(
+        flow,
+        result_class.terminal_state(),
+        "metrics task terminal state must match its declared result class"
+    );
 
     let slot_range = slot_range_of(&observations);
     let evidence = ExternalEvidence {
@@ -239,12 +290,20 @@ pub fn collect_metrics(
         slot_range,
     };
 
-    MetricsCollection { answers, evidence }
+    MetricsTaskOutcome::new(flow, MetricsCollection { answers, evidence })
+}
+
+/// Read requested metric fields and return both typed field answers and shared evidence.
+pub fn collect_metrics(
+    request: MetricsReadRequest,
+    source: &dyn MetricsSource,
+) -> MetricsCollection {
+    collect_metrics_task(request, source).collection
 }
 
 /// Read requested metric fields and return the shared external-evidence shape.
 pub fn read_metrics(request: MetricsReadRequest, source: &dyn MetricsSource) -> ExternalEvidence {
-    collect_metrics(request, source).evidence
+    collect_metrics_task(request, source).collection.evidence
 }
 
 /// Display a raw decimal ratio as a percentage by multiplying by 100 exactly once.
@@ -1066,17 +1125,6 @@ fn apply_pending(processed: &mut Processed, pending: Issue) {
                 processed.extra_issues.push(pending);
             }
         }
-    }
-}
-
-fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
-    match stop {
-        StopReason::Timeout => EvidenceOutcome::TimedOut,
-        StopReason::Rejected => EvidenceOutcome::Rejected,
-        StopReason::LimitReached => EvidenceOutcome::LimitReached,
-        StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
-        StopReason::Unsupported => EvidenceOutcome::Unsupported,
-        StopReason::PaginationInterrupted | StopReason::SourceFailed => EvidenceOutcome::Failed,
     }
 }
 

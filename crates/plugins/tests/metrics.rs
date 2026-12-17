@@ -5,10 +5,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use kamino_agent_cli::metrics::{
-    MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsSource, collect_metrics,
-    ratio_as_percent, read_metrics,
-};
 use kamino_agent_components::values::{exact_decimal_is_negative, exact_decimal_is_zero};
 use kamino_agent_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
@@ -16,6 +12,10 @@ use kamino_agent_data::contracts::{
 };
 use kamino_agent_data::positions::{PAGE_VERSION, field_catalog, value_semantics};
 use kamino_agent_data::shapes::*;
+use kamino_agent_plugins::metrics::{
+    MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsSource, collect_metrics,
+    ratio_as_percent, read_metrics,
+};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz";

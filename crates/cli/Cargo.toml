@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 kamino-agent-components.workspace = true
 kamino-agent-data.workspace = true
+kamino-agent-plugins.workspace = true

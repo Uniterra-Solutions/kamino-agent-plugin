@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cli", "crates/components", "crates/data", "crates/kernel"]
+members = ["crates/cli", "crates/components", "crates/data", "crates/kernel", "crates/plugins"]
 exclude = ["vendor", "vendor/klend"]
 resolver = "3"
 
@@ -12,6 +12,7 @@ publish = false
 kamino-agent-components = { path = "crates/components" }
 kamino-agent-data = { path = "crates/data" }
 kamino-agent-kernel = { path = "crates/kernel" }
+kamino-agent-plugins = { path = "crates/plugins" }
 bs58 = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

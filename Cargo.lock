@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "kamino-agent-components",
  "kamino-agent-data",
+ "kamino-agent-plugins",
 ]
 
 [[package]]
@@ -48,6 +49,15 @@ dependencies = [
 [[package]]
 name = "kamino-agent-kernel"
 version = "0.1.0"
+
+[[package]]
+name = "kamino-agent-plugins"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-components",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+]
 
 [[package]]
 name = "memchr"

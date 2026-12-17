@@ -5,20 +5,20 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use kamino_agent_cli::terminal::input::{
-    ADDRESS_PROMPT, INPUT_READ_FAILED, NETWORK_PROMPT, NO_ADDRESS_PROVIDED, OUTPUT_WRITE_FAILED,
-    PROMPT_WRITE_FAILED,
-};
-use kamino_agent_cli::terminal::{
-    TerminalIo, format_timestamp, multiply_decimal_by_100, parse_address_input,
-    parse_confirmation_answer, parse_network_input, project_output, prompt_for_address,
-    prompt_for_network, prompt_for_rebind_confirmation, write_rendered_output,
-};
 use kamino_agent_data::contracts::{
     ConfirmationOutcome, OutputMode, OutputRequest, ProcessResult, RebindConfirmation,
 };
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
+use kamino_agent_plugins::terminal::input::{
+    ADDRESS_PROMPT, INPUT_READ_FAILED, NETWORK_PROMPT, NO_ADDRESS_PROVIDED, OUTPUT_WRITE_FAILED,
+    PROMPT_WRITE_FAILED,
+};
+use kamino_agent_plugins::terminal::{
+    TerminalIo, format_timestamp, multiply_decimal_by_100, parse_address_input,
+    parse_confirmation_answer, parse_network_input, project_output, prompt_for_address,
+    prompt_for_network, prompt_for_rebind_confirmation, write_rendered_output,
+};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

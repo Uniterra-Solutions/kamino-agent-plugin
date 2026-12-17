@@ -17,15 +17,6 @@ use kamino_agent_cli::host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostStatus,
     HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
-use kamino_agent_cli::klend::{
-    AccountResponse, KlendAccountSource, RawRpcAccount, SCALE_SF, ScanPage,
-};
-use kamino_agent_cli::metrics::{MetricFact, MetricQuality, MetricTable};
-use kamino_agent_cli::portfolio::{
-    HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
-};
-use kamino_agent_cli::store::LocalStore;
-use kamino_agent_cli::terminal::TerminalIo;
 use kamino_agent_components::binding::{BindingDecision, BindingIntent, PendingRebind};
 use kamino_agent_components::contracts::*;
 use kamino_agent_components::query::{
@@ -40,6 +31,15 @@ use kamino_agent_data::positions::{
     field_catalog, source_map, value_semantics, versions,
 };
 use kamino_agent_data::shapes::*;
+use kamino_agent_plugins::klend::{
+    AccountResponse, KlendAccountSource, RawRpcAccount, SCALE_SF, ScanPage,
+};
+use kamino_agent_plugins::metrics::{MetricFact, MetricQuality, MetricTable};
+use kamino_agent_plugins::portfolio::{
+    HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
+};
+use kamino_agent_plugins::store::LocalStore;
+use kamino_agent_plugins::terminal::TerminalIo;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -2727,7 +2727,7 @@ fn text_and_json_outputs_share_semantics_schema_version_and_no_signing() {
 fn public_sample_evidence(target: &QueryTarget) -> ExternalEvidence {
     let body = fixture_text("public-deidentified-sample.json");
     let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(body.clone())));
-    kamino_agent_cli::portfolio::collect_portfolio(
+    kamino_agent_plugins::portfolio::collect_portfolio(
         &transport,
         &PortfolioConfig::new("https://offline.test/v1"),
         &PortfolioReadRequest {
