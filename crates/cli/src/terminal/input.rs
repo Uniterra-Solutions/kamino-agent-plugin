@@ -8,8 +8,8 @@
 use std::io::{self, Write};
 
 use kamino_agent_core::binding::parse_public_address;
-use kamino_agent_core::contracts::{ConfirmationOutcome, ProcessResult, RebindConfirmation};
-use kamino_agent_core::data::{Network, SafeError, SafeErrorCode, WalletAddress};
+use kamino_agent_data::contracts::{ConfirmationOutcome, ProcessResult, RebindConfirmation};
+use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, WalletAddress};
 
 pub const ADDRESS_PROMPT: &str =
     "Public Solana address (read-only query target; never enter a seed or secret key): ";

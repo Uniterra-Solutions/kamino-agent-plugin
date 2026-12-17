@@ -13,11 +13,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kamino_agent_components::binding::binding_is_bound;
 use kamino_agent_core::binding::{ConfigDecodeError, decode_binding_config, encode_binding_config};
-use kamino_agent_core::contracts::{
+use kamino_agent_data::contracts::{
     BindingChange, ConditionalWriteProposal, StoreWriteResult, WriteConflict,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::shapes::*;
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -122,7 +123,7 @@ impl LocalStore {
             BindingChange::Set(wallet) if current.wallet() == Some(wallet) => {
                 return StoreWriteResult::Applied(current.revision);
             }
-            BindingChange::Clear if !current.is_bound() => {
+            BindingChange::Clear if !binding_is_bound(&current) => {
                 return StoreWriteResult::Applied(current.revision);
             }
             BindingChange::Set(wallet) => Binding::bound(current.revision.next(), wallet.clone()),

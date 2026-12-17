@@ -6,7 +6,9 @@
 | --- | --- |
 | [crates/cli](crates/cli) | `kamino-agent-cli`，產生 `kamino-agent` 執行檔 |
 | [crates/kernel](crates/kernel) | `kamino-agent-kernel` 形式層：宣告式狀態機與邊界資料巨集 |
-| [crates/core](crates/core) | `kamino-agent-core` 共用函式庫 |
+| [crates/data](crates/data) | `kamino-agent-data` 資料層：跨邊界資料形狀、契約形狀與內嵌契約載入 |
+| [crates/components](crates/components) | `kamino-agent-components` 元件層：由資料層移出的純判斷輔助函式 |
+| [crates/core](crates/core) | `kamino-agent-core` 共用函式庫：任務宣告與元件邏輯 |
 | [vendor/klend](vendor/klend) | KLend 原始碼快照，排除於工作區與建置之外。詳見[來源、BUSL-1.1 授權及核驗方式](vendor/README.md) |
 
 ## 本機開發

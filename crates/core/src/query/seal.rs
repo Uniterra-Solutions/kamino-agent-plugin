@@ -8,8 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contracts::{EvidenceOutcome, ExternalEvidence, JSON_SCHEMA_VERSION, StopReason};
-use crate::data::*;
+use kamino_agent_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
+use kamino_agent_data::positions::JSON_SCHEMA_VERSION;
+use kamino_agent_data::shapes::*;
 
 /// Summary of the coverage decision for one dataset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -676,7 +677,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
         {
             push_issue(&mut issues, issue);
         }
-        if crate::contracts::field_catalog()
+        if kamino_agent_data::positions::field_catalog()
             .get(observation.field.as_str())
             .is_none()
         {

@@ -9,12 +9,13 @@ use kamino_agent_cli::metrics::{
     MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsSource, collect_metrics,
     ratio_as_percent, read_metrics,
 };
-use kamino_agent_core::contracts::positions::{PAGE_VERSION, field_catalog, value_semantics};
-use kamino_agent_core::contracts::{
+use kamino_agent_components::values::{exact_decimal_is_negative, exact_decimal_is_zero};
+use kamino_agent_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::positions::{PAGE_VERSION, field_catalog, value_semantics};
+use kamino_agent_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz";
@@ -389,8 +390,8 @@ fn negative_zero_null_absent_and_unavailable_stay_distinct() {
     assert_eq!(zero.key, zero_key);
     match &zero.value {
         ObservationValue::Decimal(value) => {
-            assert!(value.is_zero());
-            assert!(!value.is_negative());
+            assert!(exact_decimal_is_zero(value));
+            assert!(!exact_decimal_is_negative(value));
             assert_eq!(value.as_str(), "0");
         }
         other => panic!("expected known zero, got {other:?}"),
@@ -403,8 +404,8 @@ fn negative_zero_null_absent_and_unavailable_stay_distinct() {
         .unwrap();
     match &negative.value {
         ObservationValue::Decimal(value) => {
-            assert!(value.is_negative());
-            assert!(!value.is_zero());
+            assert!(exact_decimal_is_negative(value));
+            assert!(!exact_decimal_is_zero(value));
             assert_eq!(value.as_str(), "-0.0446");
         }
         other => panic!("expected known negative, got {other:?}"),
@@ -434,7 +435,9 @@ fn negative_zero_null_absent_and_unavailable_stay_distinct() {
         "borrowing.applicable_yield",
     ] {
         let observation = observation_for(evidence, field);
-        assert!(!matches!(&observation.value, ObservationValue::Decimal(value) if value.is_zero()));
+        assert!(
+            !matches!(&observation.value, ObservationValue::Decimal(value) if exact_decimal_is_zero(value))
+        );
     }
 
     assert_eq!(

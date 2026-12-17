@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_core::contracts::{
+use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason, UnexaminedScope,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::shapes::*;
 
 use super::http::{HttpRequest, HttpTransport, TransportError};
 use super::wire::{

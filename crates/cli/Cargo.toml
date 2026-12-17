@@ -9,4 +9,6 @@ name = "kamino-agent"
 path = "src/main.rs"
 
 [dependencies]
+kamino-agent-components.workspace = true
 kamino-agent-core.workspace = true
+kamino-agent-data.workspace = true

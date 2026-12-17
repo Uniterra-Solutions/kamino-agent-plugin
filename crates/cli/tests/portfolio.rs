@@ -9,10 +9,10 @@ use kamino_agent_cli::portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioClient, PortfolioConfig, TransportError,
     collect_portfolio,
 };
-use kamino_agent_core::contracts::{
+use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::shapes::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 

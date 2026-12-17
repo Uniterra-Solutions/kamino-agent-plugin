@@ -3,7 +3,7 @@
 //! Reads the public portfolio product sections (lending, multiply, leverage,
 //! earn, privateCredit, liquidity, staking and withdrawal tickets) through an
 //! injected HTTP transport and translates the wire payload into shared
-//! [`kamino_agent_core::contracts::ExternalEvidence`].
+//! [`kamino_agent_data::contracts::ExternalEvidence`].
 //!
 //! The plugin owns transport pagination, HTTP status/error translation,
 //! unsupported-network reporting, duplicate/conflict preservation and

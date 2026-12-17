@@ -7,8 +7,8 @@ use kamino_agent_cli::host::{
 };
 use kamino_agent_cli::store::LocalStore;
 use kamino_agent_cli::terminal::StdioTerminal;
-use kamino_agent_core::contracts::OutputMode;
-use kamino_agent_core::data::{Completeness, Network, RequestId, Scope};
+use kamino_agent_data::contracts::OutputMode;
+use kamino_agent_data::shapes::{Completeness, Network, RequestId, Scope};
 
 fn main() -> ExitCode {
     match run() {

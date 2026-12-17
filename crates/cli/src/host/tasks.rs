@@ -10,7 +10,8 @@ use kamino_agent_core::binding::{
     validate_public_address,
 };
 use kamino_agent_core::contracts::*;
-use kamino_agent_core::data::*;
+use kamino_agent_data::contracts::*;
+use kamino_agent_data::shapes::*;
 
 use crate::klend::{AccountResponse, KlendAccountSource, ScanPage, collect_klend_evidence};
 use crate::metrics::{MetricTable, MetricsSource, read_metrics};

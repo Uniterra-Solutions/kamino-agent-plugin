@@ -9,13 +9,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::binding::create_query_target;
-use crate::contracts::*;
-use crate::data::*;
+use crate::contracts::TaskKind;
 use crate::query::query_flow;
 use crate::query::{
     assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal::push_issue,
     seal_dataset,
 };
+use kamino_agent_data::contracts::*;
+use kamino_agent_data::shapes::*;
 
 /// Input to the query task. The binding read result is injected by the Host;
 /// an unreadable setting is never treated as unbound.

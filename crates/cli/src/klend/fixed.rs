@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-use kamino_agent_core::data::ExactDecimal;
+use kamino_agent_data::shapes::ExactDecimal;
 
 /// Fractional bits used by KLend scaled fractions.
 pub const SCALE_EXPONENT: u8 = 60;

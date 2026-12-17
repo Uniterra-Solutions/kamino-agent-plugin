@@ -2,7 +2,7 @@
 //! types. Field names, camelCase/snake_case aliases and provider error codes
 //! are handled here and never cross the plugin boundary.
 
-use kamino_agent_core::data::*;
+use kamino_agent_data::shapes::*;
 
 use super::json::{self, Json};
 
@@ -29,14 +29,14 @@ impl WireFailure {
         }
     }
 
-    pub(crate) fn stop_reason(self) -> kamino_agent_core::contracts::StopReason {
+    pub(crate) fn stop_reason(self) -> kamino_agent_data::contracts::StopReason {
         match self {
-            WireFailure::Timeout => kamino_agent_core::contracts::StopReason::Timeout,
-            WireFailure::LimitReached => kamino_agent_core::contracts::StopReason::LimitReached,
-            WireFailure::Rejected => kamino_agent_core::contracts::StopReason::Rejected,
-            WireFailure::Unsupported => kamino_agent_core::contracts::StopReason::Unsupported,
+            WireFailure::Timeout => kamino_agent_data::contracts::StopReason::Timeout,
+            WireFailure::LimitReached => kamino_agent_data::contracts::StopReason::LimitReached,
+            WireFailure::Rejected => kamino_agent_data::contracts::StopReason::Rejected,
+            WireFailure::Unsupported => kamino_agent_data::contracts::StopReason::Unsupported,
             WireFailure::SourceFailed | WireFailure::DecodeFailure => {
-                kamino_agent_core::contracts::StopReason::SourceFailed
+                kamino_agent_data::contracts::StopReason::SourceFailed
             }
         }
     }

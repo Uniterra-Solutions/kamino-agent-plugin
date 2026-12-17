@@ -9,12 +9,12 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_core::contracts::positions::{FieldContract, PAGE_VERSION, field_catalog};
-use kamino_agent_core::contracts::{
+use kamino_agent_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason, UnexaminedScope,
 };
-use kamino_agent_core::data::*;
+use kamino_agent_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
+use kamino_agent_data::shapes::*;
 
 /// Quality attached to one metric fact by the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -565,7 +565,7 @@ fn process_field(
     field_request: &FieldRequest,
     field: &FieldId,
     source: &dyn MetricsSource,
-    catalog: &kamino_agent_core::contracts::positions::FieldCatalog,
+    catalog: &kamino_agent_data::positions::FieldCatalog,
 ) -> Processed {
     if field_request.target != *target {
         let issue = field_issue(

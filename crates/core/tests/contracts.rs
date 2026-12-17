@@ -4,28 +4,36 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use kamino_agent_core::contracts::positions::{
-    CONFIG_VERSION, CONTRACT_VERSION, FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION,
-    REFERENCE_DATE, load_field_catalog, load_source_map, load_value_semantics, load_versions,
-};
+use kamino_agent_components::address::validate_address_candidate;
+use kamino_agent_components::binding::{binding_is_bound, binding_is_unbound};
+use kamino_agent_components::requirements::field_requirement_from_contract;
+use kamino_agent_components::results::{process_result_class, process_result_error};
+use kamino_agent_components::values::{exact_decimal_is_negative, exact_decimal_is_zero};
 use kamino_agent_core::contracts::{
-    AddressCandidate, BindingChange, CollectKlendTask, CollectMetricsTask, CollectPortfolioTask,
-    ConditionalWriteProposal, ConfirmRebindTask, ConfirmationOutcome, CreateQueryTargetTask,
-    Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequirement,
-    FieldRequirementStatus, KlendReadRequest, MetricsReadRequest, ObservationPeriod, OutputMode,
-    OutputRequest, PortfolioReadRequest, PricingBasis, ProcessResult, ProcessResultClass,
-    ProjectOutputTask, QueryTargetRequest, ReadBindingTask, RebindConfirmation,
-    ReconcilePositionsTask, ReconciledPositions, RenderedOutput, SealReportTask, SealRequest,
-    StoreBindingTask, StoreWriteResult, TaskContract, TaskKind, TaskSignature, UnexaminedScope,
-    ValidateAddressTask, WriteAuthority, WriteConflict, field_catalog, source_map, value_semantics,
-    versions,
+    CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ConfirmRebindTask,
+    CreateQueryTargetTask, ProjectOutputTask, ReadBindingTask, ReconcilePositionsTask,
+    SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, ValidateAddressTask,
+    WriteAuthority,
 };
-use kamino_agent_core::data::*;
-use kamino_agent_core::kernel::{
+use kamino_agent_data::contracts::{
+    AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
+    EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequirementStatus, KlendReadRequest,
+    MetricsReadRequest, ObservationPeriod, OutputMode, OutputRequest, PortfolioReadRequest,
+    PricingBasis, ProcessResult, ProcessResultClass, QueryTargetRequest, RebindConfirmation,
+    ReconciledPositions, RenderedOutput, SealRequest, StoreWriteResult, UnexaminedScope,
+    WriteConflict,
+};
+use kamino_agent_data::positions::{
+    CONFIG_VERSION, CONTRACT_VERSION, FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION,
+    REFERENCE_DATE, field_catalog, load_field_catalog, load_source_map, load_value_semantics,
+    load_versions, source_map, value_semantics, versions,
+};
+use kamino_agent_data::shapes::*;
+use kamino_agent_kernel::{
     BoundaryData, DataFieldSpec, DataSpec, FieldTypeKind, FieldVisibility, KernelError,
-    MachineSpec, Transition, validate_data, validate_machine, validate_machine_const,
+    MachineSpec, Transition, data, machine, validate_data, validate_machine,
+    validate_machine_const,
 };
-use kamino_agent_core::{data, machine};
 
 // ---------------------------------------------------------------------------
 // Kernel positive declarations
@@ -423,9 +431,10 @@ fn wallet_address_positive_and_negative_samples() {
         }
     }
     assert!(
-        AddressCandidate::from_input(simulated_secret_array.to_string())
-            .validate()
-            .is_err()
+        validate_address_candidate(&AddressCandidate::from_input(
+            simulated_secret_array.to_string(),
+        ))
+        .is_err()
     );
     assert_eq!(
         format!(
@@ -445,9 +454,13 @@ fn exact_decimal_and_resolution_types() {
     for bad in ["", "+1", "1e-9", ".5", "1.", "1.2.3", "-", " 1"] {
         assert!(ExactDecimal::parse(bad).is_err(), "{bad} should fail");
     }
-    assert!(ExactDecimal::parse("-0.0446").unwrap().is_negative());
-    assert!(!ExactDecimal::parse("0").unwrap().is_negative());
-    assert!(ExactDecimal::parse("0").unwrap().is_zero());
+    assert!(exact_decimal_is_negative(
+        &ExactDecimal::parse("-0.0446").unwrap()
+    ));
+    assert!(!exact_decimal_is_negative(
+        &ExactDecimal::parse("0").unwrap()
+    ));
+    assert!(exact_decimal_is_zero(&ExactDecimal::parse("0").unwrap()));
     assert_eq!(Revision::INITIAL.next(), Revision(1));
     assert_eq!(
         Network::from_str("mainnet-beta").unwrap(),
@@ -476,11 +489,11 @@ fn positive_data_samples_and_report_roundtrip() {
     };
     let binding = Binding::bound(Revision(2), wallet.clone());
     assert_eq!(binding.wallet(), Some(&wallet));
-    assert!(binding.is_bound());
+    assert!(binding_is_bound(&binding));
     let unbound = Binding::unbound(Revision(0));
-    assert!(unbound.is_unbound());
+    assert!(binding_is_unbound(&unbound));
     let cleared = Binding::cleared(Revision(3));
-    assert!(cleared.is_unbound());
+    assert!(binding_is_unbound(&cleared));
 
     let key = sample_key(wallet.clone());
     assert_eq!(key.network, Network::MainnetBeta);
@@ -613,15 +626,15 @@ fn positive_data_samples_and_report_roundtrip() {
     assert!(json["issues"].is_array());
 
     assert_eq!(
-        ProcessResult::Completed(7u64).class(),
+        process_result_class(&ProcessResult::Completed(7u64)),
         ProcessResultClass::Completed
     );
     let refusal: ProcessResult<u64> = ProcessResult::Refused(SafeError::new(
         SafeErrorCode::InvalidInput,
         "invalid public address",
     ));
-    assert_eq!(refusal.class(), ProcessResultClass::Refused);
-    assert!(refusal.error().is_some());
+    assert_eq!(process_result_class(&refusal), ProcessResultClass::Refused);
+    assert!(process_result_error(&refusal).is_some());
     assert_eq!(
         SafeError::new(SafeErrorCode::Unbound, "bind a public address first").to_string(),
         "bind a public address first"
@@ -742,7 +755,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         target: target.clone(),
         program_id: AccountId::new("2gdreoMtSHnPQVPxVzqaa1iKRh4ZZ6JQXJnWFRxh6hWi"),
     };
-    let field_request = kamino_agent_core::contracts::FieldRequest {
+    let field_request = kamino_agent_data::contracts::FieldRequest {
         target: target.clone(),
         key: sample_key(wallet.clone()),
         fields: vec![FieldId::new("borrowing.deposit_usd")],
@@ -785,7 +798,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         target: target.clone(),
         source: obs.source.clone(),
         outcome: EvidenceOutcome::Partial(
-            kamino_agent_core::contracts::StopReason::PaginationInterrupted,
+            kamino_agent_data::contracts::StopReason::PaginationInterrupted,
         ),
         observations: vec![obs.clone()],
         sections: vec![],
@@ -1057,7 +1070,7 @@ fn page_field_catalog_has_applicability_units_sources_and_explicit_pending() {
     let mut ok_pending = 0usize;
     let mut ok_verified = 0usize;
     for field in &catalog.fields {
-        let requirement = FieldRequirement::from_contract(field);
+        let requirement = field_requirement_from_contract(field);
         assert!(!requirement.applies_when.trim().is_empty());
         assert!(!requirement.unit.trim().is_empty());
         assert!(!requirement.source_time.trim().is_empty());
@@ -1372,7 +1385,9 @@ fn hand_calculated_vectors_match_expected_exact_decimals() {
     let negative = by_id("negative_pnl_ratio");
     assert_eq!(negative["inputs"]["ratio"], "-0.0446");
     assert_eq!(negative["expected_display"], "-4.46%");
-    assert!(ExactDecimal::parse("-0.0446").unwrap().is_negative());
+    assert!(exact_decimal_is_negative(
+        &ExactDecimal::parse("-0.0446").unwrap()
+    ));
 
     let identity = by_id("same_name_different_mint");
     assert_ne!(identity["inputs"]["mint_a"], identity["inputs"]["mint_b"]);

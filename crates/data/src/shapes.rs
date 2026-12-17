@@ -8,10 +8,12 @@
 use std::fmt;
 use std::str::FromStr;
 
+use kamino_agent_kernel::data;
+
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-crate::data! {
+data! {
     /// A validated Solana Base58 public address (exactly 32 decoded bytes).
     ///
     /// Construction never echoes the rejected input. Simulated secret-key arrays,
@@ -24,7 +26,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Fixed rejection for any invalid public-address input.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum AddressError {
@@ -120,7 +122,7 @@ impl<'de> Deserialize<'de> for WalletAddress {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum Network {
@@ -164,7 +166,7 @@ impl FromStr for Network {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct ConfigId(pub String);
@@ -176,7 +178,7 @@ impl ConfigId {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct AccountId(pub String);
@@ -192,25 +194,25 @@ impl AccountId {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct MarketId(pub String);
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct MintId(pub String);
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct RequestId(pub String);
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
     pub struct FieldId(pub String);
@@ -226,7 +228,7 @@ impl FieldId {
     }
 }
 
-crate::data! {
+data! {
     /// Monotonic revision token guarding every binding write and delete.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
@@ -251,7 +253,7 @@ impl fmt::Display for Revision {
     }
 }
 
-crate::data! {
+data! {
     /// Slot number reported by a source.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
@@ -264,7 +266,7 @@ impl Slot {
     }
 }
 
-crate::data! {
+data! {
     /// Milliseconds since the Unix epoch, supplied by the host clock.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
@@ -281,14 +283,13 @@ impl Timestamp {
     }
 }
 
-crate::data! {
+data! {
     /// Validated exact decimal text: optional `-`, digits, optional fractional part.
     ///
     /// No exponent, no leading `+`, no whitespace. Negative zero is represented as
     /// `-0` only when the source produced it and remains distinct in text from `0`.
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-    #[serde(transparent)]
-    pub struct ExactDecimal(pub String);
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct ExactDecimal(String);
 }
 
 impl ExactDecimal {
@@ -306,17 +307,6 @@ impl ExactDecimal {
 
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    pub fn is_zero(&self) -> bool {
-        self.0
-            .trim_start_matches('-')
-            .chars()
-            .all(|c| c == '0' || c == '.')
-    }
-
-    pub fn is_negative(&self) -> bool {
-        self.0.starts_with('-') && !self.is_zero()
     }
 }
 
@@ -347,7 +337,20 @@ impl fmt::Display for ExactDecimal {
     }
 }
 
-crate::data! {
+impl Serialize for ExactDecimal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExactDecimal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(raw).map_err(D::Error::custom)
+    }
+}
+
+data! {
     /// Version tag of a contract or output format.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
@@ -364,7 +367,7 @@ impl FormatVersion {
     }
 }
 
-crate::data! {
+data! {
     /// Page/field catalog version used to freeze a query and a report.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
@@ -381,7 +384,7 @@ impl PageVersion {
     }
 }
 
-crate::data! {
+data! {
     /// Scope of a local setting: one config file identity and one network.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct Scope {
@@ -399,7 +402,7 @@ impl Scope {
     }
 }
 
-crate::data! {
+data! {
     /// The single verified public address stored for a scope, or an explicit
     /// cleared marker that preserves a revision without keeping the address.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,7 +412,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub enum BindingState {
         Unbound,
@@ -446,17 +449,9 @@ impl Binding {
             BindingState::Unbound | BindingState::Cleared => None,
         }
     }
-
-    pub fn is_bound(&self) -> bool {
-        matches!(self.state, BindingState::Bound(_))
-    }
-
-    pub fn is_unbound(&self) -> bool {
-        !self.is_bound()
-    }
 }
 
-crate::data! {
+data! {
     /// Frozen identity of one query. Changing local settings cannot change it.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct QueryTarget {
@@ -469,7 +464,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Inclusive-or-open range of slots represented by a report.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SlotRange {
@@ -482,13 +477,9 @@ impl SlotRange {
     pub fn new(min: Option<Slot>, max: Option<Slot>) -> Self {
         Self { min, max }
     }
-
-    pub fn matches(&self, slot: Slot) -> bool {
-        self.min.is_none_or(|min| slot >= min) && self.max.is_none_or(|max| slot <= max)
-    }
 }
 
-crate::data! {
+data! {
     /// Product sections returned by the portfolio source plus withdrawal tickets.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -530,7 +521,7 @@ impl PortfolioSection {
     }
 }
 
-crate::data! {
+data! {
     /// Economic kind of an equity key.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -547,7 +538,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Direction or asset role of an observation line.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -580,7 +571,7 @@ impl Direction {
     }
 }
 
-crate::data! {
+data! {
     /// Identity of the account/product behind a position key.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub enum PositionSubject {
@@ -593,7 +584,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct ObligationLocator {
         pub market: MarketId,
@@ -601,7 +592,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct VaultLocator {
         pub vault: AccountId,
@@ -609,7 +600,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct StrategyLocator {
         pub strategy: AccountId,
@@ -617,7 +608,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct StakeLocator {
         pub farm: AccountId,
@@ -626,7 +617,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct TicketLocator {
         pub ticket: AccountId,
@@ -635,7 +626,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct UnknownProductLocator {
         pub product_name: String,
@@ -643,7 +634,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Equity key prefixed by network, queried address and equity kind.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct PositionKey {
@@ -674,7 +665,7 @@ impl PositionKey {
     }
 }
 
-crate::data! {
+data! {
     /// Asset-side detail within a position; deposits and borrows are never netted.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub struct AssetLine {
@@ -684,7 +675,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Unit attached to an observed value.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Unit {
@@ -704,7 +695,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Why a value is missing. Never folded into numeric zero.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -725,7 +716,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Value carried by an observation; null, missing and zero stay distinct.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub enum ObservationValue {
@@ -737,7 +728,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Origin category of an observation or evidence item.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -752,7 +743,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Source of an observation; `locator` is a safe public locator or fixture id.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SourceRef {
@@ -761,7 +752,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// One typed fact with field, value, unit, source, read time, data time and slot.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Observation {
@@ -777,7 +768,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Evidence for one portfolio section or withdrawal-ticket stream.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SectionEvidence {
@@ -794,7 +785,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum SectionOutcome {
@@ -805,7 +796,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Verification flags for a directly discovered KLend obligation account.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AccountEvidence {
@@ -824,7 +815,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Stable codes for every documented gap class.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -871,7 +862,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// What an issue affects.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub enum AffectedItem {
@@ -883,7 +874,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// A gap with affected scope, reason, next step and retryability.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Issue {
@@ -898,7 +889,7 @@ crate::data! {
 /// Alias used by reconciliation when referring to a gap.
 pub type Gap = Issue;
 
-crate::data! {
+data! {
     /// Two observations for the same key/field that disagree; both are preserved.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct ConflictingObservation {
@@ -910,7 +901,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Everything collected before sealing a report, with evidence preserved.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Dataset {
@@ -925,7 +916,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Coverage evidence without a second cached completeness flag.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Coverage {
@@ -936,7 +927,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Complete, partial or error; only `Complete` with zero records may say
     /// "no positions".
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -948,7 +939,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Page grouping displayed by the positions page.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -965,7 +956,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// One reconciled position record with all its observations and issues.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct PositionRecord {
@@ -976,7 +967,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Display group with optional count (only computed for complete groups).
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct PositionGroup {
@@ -987,7 +978,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Command kind reported in text and JSON projections.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -1000,7 +991,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// The single report produced once at sealing and shared by text and JSON.
     ///
     /// `scope` carries the config identity and network the report was produced
@@ -1025,7 +1016,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Classification of safe errors shown to the user.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -1049,7 +1040,7 @@ crate::data! {
     }
 }
 
-crate::data! {
+data! {
     /// Stable error with fixed safe text; never carries raw user input.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SafeError {
