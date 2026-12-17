@@ -18,9 +18,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
-name = "kamino-agent-components"
+name = "kamino-agent-component-position-reconcile"
 version = "0.1.0"
 dependencies = [
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+ "serde_json",
+]
+
+[[package]]
+name = "kamino-agent-component-positions-query"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-component-task-contract",
+ "kamino-agent-component-wallet-binding",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+ "serde_json",
+]
+
+[[package]]
+name = "kamino-agent-component-task-contract"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-component-position-reconcile",
+ "kamino-agent-component-positions-query",
+ "kamino-agent-component-wallet-binding",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kamino-agent-component-wallet-binding"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
  "serde",
@@ -41,10 +75,17 @@ dependencies = [
 name = "kamino-agent-host"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-components",
+ "kamino-agent-component-position-reconcile",
+ "kamino-agent-component-positions-query",
+ "kamino-agent-component-task-contract",
+ "kamino-agent-component-wallet-binding",
  "kamino-agent-data",
  "kamino-agent-kernel",
- "kamino-agent-plugins",
+ "kamino-agent-plugin-klend",
+ "kamino-agent-plugin-metrics",
+ "kamino-agent-plugin-portfolio",
+ "kamino-agent-plugin-store",
+ "kamino-agent-plugin-terminal",
 ]
 
 [[package]]
@@ -52,10 +93,45 @@ name = "kamino-agent-kernel"
 version = "0.1.0"
 
 [[package]]
-name = "kamino-agent-plugins"
+name = "kamino-agent-plugin-klend"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-components",
+ "kamino-agent-component-task-contract",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+]
+
+[[package]]
+name = "kamino-agent-plugin-metrics"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-component-task-contract",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+]
+
+[[package]]
+name = "kamino-agent-plugin-portfolio"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+]
+
+[[package]]
+name = "kamino-agent-plugin-store"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-component-wallet-binding",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
+]
+
+[[package]]
+name = "kamino-agent-plugin-terminal"
+version = "0.1.0"
+dependencies = [
+ "kamino-agent-component-wallet-binding",
  "kamino-agent-data",
  "kamino-agent-kernel",
 ]

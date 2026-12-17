@@ -1,0 +1,1503 @@
+//! Reconciliation tests: unique attribution, deduplication, conflicts,
+//! withholding of duplicate economic units, explicit gaps and field mapping.
+
+use std::collections::BTreeSet;
+
+use kamino_agent_component_position_reconcile::reconcile::{
+    field_requirement, group_for_kind, group_for_section, is_field_mapped, map_field, reconcile,
+    reconcile_task, unit_matches_catalog, unmapped_field_issues, unmapped_fields,
+    validate_field_catalog, validate_field_contract,
+};
+use kamino_agent_data::contracts::{FieldRequirementStatus, ProcessResult, ReconciledPositions};
+use kamino_agent_data::positions::{
+    FieldContract, field_catalog, field_catalog as cached_catalog, source_map,
+};
+use kamino_agent_data::shapes::*;
+use serde_json::Value;
+
+const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
+const WALLET_B: &str = "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz";
+const OBSERVED_AT: i64 = 1_700_000_000_000;
+
+fn address(text: &str) -> WalletAddress {
+    WalletAddress::parse(text).unwrap()
+}
+
+fn target_for(wallet: &WalletAddress, network: Network) -> QueryTarget {
+    QueryTarget {
+        request_id: RequestId("req-reconcile".to_string()),
+        scope: Scope::new("config-default", network),
+        wallet: wallet.clone(),
+        binding_revision: Revision(1),
+        read_started_at: Timestamp::from_millis(OBSERVED_AT),
+        page_version: PageVersion::new(kamino_agent_data::positions::PAGE_VERSION),
+    }
+}
+
+fn empty_dataset(target: QueryTarget) -> Dataset {
+    Dataset {
+        target,
+        observations: vec![],
+        conflicts: vec![],
+        sections: vec![],
+        accounts: vec![],
+        issues: vec![],
+        slot_range: None,
+        observed_at: Timestamp::from_millis(OBSERVED_AT),
+    }
+}
+
+fn section_evidence(section: PortfolioSection, slot: u64) -> SectionEvidence {
+    SectionEvidence {
+        section,
+        indexed: Some(true),
+        applied_slot: Some(Slot(slot)),
+        min_slot: Some(Slot(slot)),
+        read_at: Timestamp::from_millis(OBSERVED_AT),
+        price_updated_at: None,
+        equity_updated_at: None,
+        stream_held: false,
+        outcome: SectionOutcome::Responded,
+        issue: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observation(
+    key: PositionKey,
+    line: Option<AssetLine>,
+    field: &str,
+    value: &str,
+    unit: Unit,
+    origin: SourceOrigin,
+    locator: &str,
+    slot: u64,
+) -> Observation {
+    Observation {
+        key,
+        line,
+        field: FieldId::new(field),
+        value: ObservationValue::Decimal(ExactDecimal::parse(value).unwrap()),
+        unit,
+        source: SourceRef {
+            origin,
+            locator: locator.to_string(),
+        },
+        observed_at: Timestamp::from_millis(OBSERVED_AT),
+        data_time: Some(Timestamp::from_millis(OBSERVED_AT)),
+        slot: Some(Slot(slot)),
+    }
+}
+
+fn asset_line(direction: Direction, reservation: &str, mint: &str) -> AssetLine {
+    AssetLine {
+        direction,
+        reserve: Some(AccountId::new(reservation)),
+        mint: MintId(mint.to_string()),
+    }
+}
+
+fn obligation_key(
+    wallet: &WalletAddress,
+    kind: EquityKind,
+    market: &str,
+    obligation: &str,
+) -> PositionKey {
+    PositionKey::obligation(
+        Network::MainnetBeta,
+        wallet.clone(),
+        kind,
+        market,
+        obligation,
+    )
+}
+
+fn fixture(name: &str) -> Value {
+    let path = format!(
+        "{}/../../fixtures/positions/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"))
+}
+
+fn kind_from_label(record_id: &str, label: &str) -> EquityKind {
+    match label {
+        "lending" => EquityKind::Lending,
+        "multiply" => EquityKind::Multiply,
+        "leverage" => EquityKind::Leverage,
+        // Reordered/relabelled duplicate of A1 keeps the same economic kind so
+        // identity never depends on a display strategy label.
+        _ if record_id.starts_with("A1") => EquityKind::Lending,
+        _ => EquityKind::Unknown,
+    }
+}
+
+fn synthetic_wallet_dataset() -> (Dataset, Value) {
+    let fixture = fixture("synthetic-wallet-a.json");
+    let wallet = address(fixture["wallet"].as_str().unwrap());
+    let network = Network::MainnetBeta;
+    let target = target_for(&wallet, network);
+    let mut observations = Vec::new();
+
+    for page in fixture["pages"].as_array().unwrap() {
+        let page_number = page["page"].as_u64().unwrap();
+        let applied_slot = page["coverage"]["applied_slot"].as_u64().unwrap();
+        for record in page["records"].as_array().unwrap() {
+            let record_id = record["record_id"].as_str().unwrap();
+            let record_wallet = match record.get("wallet").and_then(|v| v.as_str()) {
+                Some(other) => address(other),
+                None => wallet.clone(),
+            };
+            let kind = kind_from_label(record_id, record["strategy_label"].as_str().unwrap());
+            let key = obligation_key(
+                &record_wallet,
+                kind,
+                record["market"].as_str().unwrap(),
+                record["obligation"].as_str().unwrap(),
+            );
+            let locator = format!("synthetic_wallet_a/page{page_number}/{record_id}");
+            for line in record["lines"].as_array().unwrap() {
+                let direction = match line["direction"].as_str().unwrap() {
+                    "deposit" => Direction::Deposit,
+                    "borrow" => Direction::Borrow,
+                    other => panic!("unknown direction {other}"),
+                };
+                let field = match direction {
+                    Direction::Deposit => "borrowing.deposit_quantity",
+                    Direction::Borrow => "borrowing.borrow_quantity",
+                    _ => unreachable!(),
+                };
+                let decimals = line["decimals"].as_u64().unwrap() as u8;
+                let asset = asset_line(
+                    direction,
+                    line["reserve"].as_str().unwrap(),
+                    line["mint"].as_str().unwrap(),
+                );
+                observations.push(observation(
+                    key.clone(),
+                    Some(asset),
+                    field,
+                    line["amount"].as_str().unwrap(),
+                    Unit::TokenAmount(decimals),
+                    SourceOrigin::PortfolioApi,
+                    &locator,
+                    applied_slot,
+                ));
+            }
+        }
+    }
+
+    let mut dataset = empty_dataset(target);
+    dataset.observations = observations;
+    dataset.sections = vec![
+        section_evidence(PortfolioSection::Lending, 1001),
+        section_evidence(PortfolioSection::Multiply, 1001),
+        section_evidence(PortfolioSection::Leverage, 1001),
+    ];
+    (dataset, fixture)
+}
+
+#[test]
+fn synthetic_wallet_reconciles_to_unique_a1_a2_a3_and_is_permutation_stable() {
+    let (dataset, fixture) = synthetic_wallet_dataset();
+    let result = reconcile(&dataset);
+
+    let expected: BTreeSet<String> = fixture["expected_unique_accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect();
+    let actual: BTreeSet<String> = result
+        .records
+        .iter()
+        .map(|record| match &record.key.subject {
+            PositionSubject::Obligation(locator) => locator.obligation.as_str().to_string(),
+            other => panic!("unexpected subject {other:?}"),
+        })
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(result.records.len(), 3, "exactly A1, A2 and A3 once");
+    assert_eq!(result.issues, vec![], "known mapped fields with no gaps");
+
+    let wallet_a = address(WALLET_A);
+    for record in &result.records {
+        assert_eq!(record.key.network, Network::MainnetBeta);
+        assert_eq!(record.key.wallet, wallet_a);
+        assert_ne!(record.key.wallet, address(WALLET_B));
+    }
+
+    let by_obligation = |obligation: &str| {
+        result
+            .records
+            .iter()
+            .find(|record| matches!(
+                &record.key.subject,
+                PositionSubject::Obligation(locator) if locator.obligation.as_str() == obligation
+            ))
+            .unwrap_or_else(|| panic!("missing obligation {obligation}"))
+    };
+
+    // A1: deposit SOL 10 and borrow USDC 250 kept as separate lines, duplicate
+    // response merged into the one record with both provenance locators.
+    let a1 = by_obligation("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT");
+    assert_eq!(a1.group, PageGroup::Borrowing);
+    let a1_values: BTreeSet<(Direction, String, String)> = a1
+        .observations
+        .iter()
+        .map(|obs| {
+            (
+                obs.line.as_ref().unwrap().direction,
+                obs.line.as_ref().unwrap().mint.0.clone(),
+                match &obs.value {
+                    ObservationValue::Decimal(value) => value.as_str().to_string(),
+                    other => panic!("unexpected value {other:?}"),
+                },
+            )
+        })
+        .collect();
+    assert_eq!(a1_values.len(), 2);
+    assert!(a1_values.iter().any(|(direction, mint, amount)| {
+        *direction == Direction::Deposit
+            && mint == "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK"
+            && amount == "10"
+    }));
+    assert!(a1_values.iter().any(|(direction, mint, amount)| {
+        *direction == Direction::Borrow
+            && mint == "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf"
+            && amount == "250"
+    }));
+    let a1_locators: BTreeSet<&str> = a1
+        .observations
+        .iter()
+        .map(|obs| obs.source.locator.as_str())
+        .collect();
+    assert_eq!(
+        a1_locators,
+        BTreeSet::from([
+            "synthetic_wallet_a/page1/A1",
+            "synthetic_wallet_a/page1/A1_duplicate",
+        ])
+    );
+
+    // A2: pure deposit kept, never netted with A1 borrow.
+    let a2 = by_obligation("jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo");
+    assert_eq!(a2.observations.len(), 1);
+    assert_eq!(
+        a2.observations[0].line.as_ref().unwrap().direction,
+        Direction::Deposit
+    );
+    assert_eq!(
+        a2.observations[0].line.as_ref().unwrap().mint.0,
+        "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf"
+    );
+    assert_eq!(
+        a2.observations[0].value,
+        ObservationValue::Decimal(ExactDecimal::parse("500").unwrap())
+    );
+
+    // A3: second page, halted new deposits, multi-asset deposit and borrow.
+    let a3 = by_obligation("oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9");
+    assert_eq!(a3.group, PageGroup::Leverage);
+    assert_eq!(a3.observations.len(), 3);
+    assert!(a3.observations.iter().any(|obs| {
+        obs.line.as_ref().unwrap().direction == Direction::Borrow
+            && obs.value == ObservationValue::Decimal(ExactDecimal::parse("0.5").unwrap())
+    }));
+
+    // Other-wallet and empty-account records never appear.
+    assert!(
+        result
+            .records
+            .iter()
+            .all(|record| record.key.wallet == wallet_a)
+    );
+    assert_eq!(
+        result.records.len(),
+        3,
+        "empty account with no lines cannot create a position"
+    );
+
+    // Groups: one record in Borrowing, Multiply and Leverage, all complete.
+    assert_eq!(result.groups.len(), 3);
+    for group in &result.groups {
+        assert_eq!(group.records.len(), 1);
+        assert_eq!(group.position_count, Some(1));
+    }
+    assert_eq!(result.groups[0].label, "Borrowing");
+    assert_eq!(result.groups[1].label, "Multiply");
+    assert_eq!(result.groups[2].label, "Leverage");
+
+    // Permutation property: reverse, rotate and swap orders all reconcile to
+    // exactly the same records, provenance and grouping.
+    let mut reversed = dataset.clone();
+    reversed.observations.reverse();
+    assert_eq!(reconcile(&reversed), result);
+
+    let mut rotated = dataset.clone();
+    rotated.observations.rotate_left(3);
+    rotated.sections.reverse();
+    assert_eq!(reconcile(&rotated), result);
+
+    let mut shuffled = dataset.clone();
+    shuffled.observations.swap(0, 4);
+    shuffled.observations.swap(1, 6);
+    shuffled.observations.reverse();
+    assert_eq!(reconcile(&shuffled), result);
+
+    // The task-shaped entry point returns the same reconciliation.
+    assert_eq!(
+        reconcile_task(dataset.clone()),
+        ProcessResult::Completed(result)
+    );
+}
+
+#[test]
+fn dual_source_same_content_dedups_and_conflicts_keep_both_observations() {
+    let wallet = address(WALLET_A);
+    let key_a = obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-a");
+    let key_b = obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-b");
+    let mint_a = "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf";
+    let mint_b = "2ciZWVtsqzVAGQ9T4hWfH8wZBXrMt2caxu7rC3v6MNC1";
+    let line_a = asset_line(Direction::Deposit, "reserve-a", mint_a);
+    let line_b = asset_line(Direction::Deposit, "reserve-b", mint_b);
+
+    let portfolio_obs = observation(
+        key_a.clone(),
+        Some(line_a.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(6),
+        SourceOrigin::PortfolioApi,
+        "portfolio:lending:row0",
+        100,
+    );
+    let klend_same = observation(
+        key_a.clone(),
+        Some(line_a.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(6),
+        SourceOrigin::KlendProgram,
+        "klend:scan:account-a",
+        100,
+    );
+    let same_name_other_mint = observation(
+        key_b.clone(),
+        Some(line_b.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(6),
+        SourceOrigin::PortfolioApi,
+        "portfolio:lending:row1",
+        100,
+    );
+
+    let mut dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+    dataset.observations = vec![
+        portfolio_obs.clone(),
+        klend_same.clone(),
+        same_name_other_mint.clone(),
+    ];
+    dataset.sections = vec![section_evidence(PortfolioSection::Lending, 100)];
+
+    let result = reconcile(&dataset);
+    assert_eq!(
+        result.records.len(),
+        2,
+        "same name different mint stays separate"
+    );
+    assert_eq!(result.conflicts, vec![]);
+    assert_eq!(result.issues, vec![]);
+
+    let record_a = result
+        .records
+        .iter()
+        .find(|record| record.key == key_a)
+        .unwrap();
+    assert_eq!(
+        record_a.observations.len(),
+        2,
+        "both source provenances are kept on one deduplicated record"
+    );
+    let origins: BTreeSet<String> = record_a
+        .observations
+        .iter()
+        .map(|obs| format!("{:?}", obs.source.origin))
+        .collect();
+    assert_eq!(
+        origins,
+        BTreeSet::from([
+            format!("{:?}", SourceOrigin::PortfolioApi),
+            format!("{:?}", SourceOrigin::KlendProgram),
+        ])
+    );
+
+    let record_b = result
+        .records
+        .iter()
+        .find(|record| record.key == key_b)
+        .unwrap();
+    assert_eq!(
+        record_b.observations[0].line.as_ref().unwrap().mint.0,
+        mint_b
+    );
+    assert_ne!(mint_a, mint_b);
+
+    // Conflicting value for the same key/line/field: both kept and flagged.
+    let klend_conflict = observation(
+        key_a.clone(),
+        Some(line_a.clone()),
+        "borrowing.deposit_quantity",
+        "11",
+        Unit::TokenAmount(6),
+        SourceOrigin::MetricsApi,
+        "metrics:valuation:row0",
+        100,
+    );
+    let mut conflicted = dataset.clone();
+    conflicted.observations.push(klend_conflict.clone());
+    let result_conflicted = reconcile(&conflicted);
+    assert_eq!(result_conflicted.records.len(), 2);
+    let record_a = result_conflicted
+        .records
+        .iter()
+        .find(|record| record.key == key_a)
+        .unwrap();
+    assert_eq!(record_a.observations.len(), 3);
+    assert!(
+        record_a
+            .observations
+            .iter()
+            .any(|obs| obs.value == ObservationValue::Decimal(ExactDecimal::parse("11").unwrap()))
+    );
+    assert!(
+        record_a
+            .observations
+            .iter()
+            .any(|obs| obs.value == ObservationValue::Decimal(ExactDecimal::parse("10").unwrap()))
+    );
+    assert!(!result_conflicted.conflicts.is_empty());
+    assert!(
+        result_conflicted
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::ConflictingObservation && !issue.retryable)
+    );
+    assert!(result_conflicted.issues.iter().any(|issue| {
+        issue.code == IssueCode::ConflictingObservation
+            && issue
+                .affected
+                .contains(&AffectedItem::Position(key_a.clone()))
+            && issue.affected.contains(&AffectedItem::Field(FieldId::new(
+                "borrowing.deposit_quantity",
+            )))
+    }));
+
+    let mut reversed = conflicted.clone();
+    reversed.observations.reverse();
+    assert_eq!(reconcile(&reversed), result_conflicted);
+}
+
+#[test]
+fn exact_tiny_nonzero_true_zero_and_missing_stay_distinct() {
+    let wallet = address(WALLET_A);
+    let key = obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-1");
+    let reserve = "reserve-1";
+    let mint = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
+
+    let tiny = observation(
+        key.clone(),
+        Some(asset_line(Direction::Deposit, reserve, mint)),
+        "borrowing.deposit_quantity",
+        "0.000000001",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:tiny",
+        200,
+    );
+    let zero = observation(
+        key.clone(),
+        Some(asset_line(Direction::Borrow, reserve, mint)),
+        "borrowing.borrow_quantity",
+        "0",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:zero",
+        200,
+    );
+    let mut missing_usd = observation(
+        key.clone(),
+        Some(asset_line(Direction::Deposit, reserve, mint)),
+        "borrowing.deposit_usd",
+        "0",
+        Unit::Usd,
+        SourceOrigin::PortfolioApi,
+        "portfolio:price-missing",
+        200,
+    );
+    missing_usd.value = ObservationValue::Missing(MissingReason::PriceUnavailable);
+
+    let vault_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Earn,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: AccountId::new("vault-1"),
+            product_label: Some("SOL Vault".to_string()),
+        }),
+    };
+    let mut null_usd = observation(
+        vault_key,
+        Some(AssetLine {
+            direction: Direction::Share,
+            reserve: None,
+            mint: MintId(mint.to_string()),
+        }),
+        "earn.balance_usd",
+        "0",
+        Unit::Usd,
+        SourceOrigin::PortfolioApi,
+        "portfolio:source-null",
+        200,
+    );
+    null_usd.value = ObservationValue::Null;
+
+    let mut dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+    dataset.observations = vec![tiny, zero, missing_usd, null_usd];
+
+    let result = reconcile(&dataset);
+    let record = result
+        .records
+        .iter()
+        .find(|record| record.key == key)
+        .unwrap();
+
+    let tiny_value = record
+        .observations
+        .iter()
+        .find(|obs| {
+            obs.line.as_ref().unwrap().direction == Direction::Deposit
+                && obs.field.as_str() == "borrowing.deposit_quantity"
+        })
+        .unwrap();
+    assert_eq!(
+        tiny_value.value,
+        ObservationValue::Decimal(ExactDecimal::parse("0.000000001").unwrap())
+    );
+    assert_ne!(
+        tiny_value.value,
+        ObservationValue::Decimal(ExactDecimal::parse("0").unwrap())
+    );
+
+    let zero_value = record
+        .observations
+        .iter()
+        .find(|obs| obs.field.as_str() == "borrowing.borrow_quantity")
+        .unwrap();
+    assert_eq!(
+        zero_value.value,
+        ObservationValue::Decimal(ExactDecimal::parse("0").unwrap())
+    );
+
+    let missing_value = record
+        .observations
+        .iter()
+        .find(|obs| obs.field.as_str() == "borrowing.deposit_usd")
+        .unwrap();
+    assert_eq!(
+        missing_value.value,
+        ObservationValue::Missing(MissingReason::PriceUnavailable)
+    );
+    assert!(result.issues.iter().any(|issue| {
+        issue.code == IssueCode::PriceUnavailable
+            && issue
+                .affected
+                .contains(&AffectedItem::Field(FieldId::new("borrowing.deposit_usd")))
+    }));
+
+    let null_record = result
+        .records
+        .iter()
+        .find(|record| record.group == PageGroup::Earn)
+        .unwrap();
+    assert_eq!(null_record.observations[0].value, ObservationValue::Null);
+}
+
+#[test]
+fn vault_and_strategy_underlying_borrows_are_not_direct_user_liabilities() {
+    let wallet = address(WALLET_A);
+    let mint = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
+    let reserve = "reserve-1";
+
+    let earn_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Earn,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: AccountId::new("vault-earn"),
+            product_label: Some("Earn Vault".to_string()),
+        }),
+    };
+    let private_credit_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::PrivateCredit,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: AccountId::new("vault-credit"),
+            product_label: Some("Private Credit".to_string()),
+        }),
+    };
+    let liquidity_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Liquidity,
+        subject: PositionSubject::Strategy(StrategyLocator {
+            strategy: AccountId::new("strategy-1"),
+            share_mint: MintId(mint.to_string()),
+        }),
+    };
+
+    let share_line = AssetLine {
+        direction: Direction::Share,
+        reserve: None,
+        mint: MintId(mint.to_string()),
+    };
+    let borrow_line = asset_line(Direction::Borrow, reserve, mint);
+
+    let mut dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+    dataset.observations = vec![
+        // Earn vault share plus its underlying protocol borrow.
+        observation(
+            earn_key.clone(),
+            Some(share_line.clone()),
+            "earn.balance_token",
+            "10",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:earn",
+            300,
+        ),
+        observation(
+            earn_key.clone(),
+            Some(borrow_line.clone()),
+            "borrowing.borrow_quantity",
+            "500",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:earn-underlying-borrow",
+            300,
+        ),
+        // Private credit vault underlying loan.
+        observation(
+            private_credit_key.clone(),
+            Some(share_line.clone()),
+            "private_credit.share_quantity",
+            "5",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:private-credit",
+            300,
+        ),
+        observation(
+            private_credit_key.clone(),
+            Some(borrow_line.clone()),
+            "borrowing.borrow_quantity",
+            "7",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:private-credit-loan",
+            300,
+        ),
+        // Liquidity strategy composition: token A/B are not extra positions.
+        observation(
+            liquidity_key.clone(),
+            Some(share_line),
+            "liquidity.share_quantity",
+            "5",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:liquidity-share",
+            300,
+        ),
+        observation(
+            liquidity_key.clone(),
+            Some(asset_line(Direction::TokenA, reserve, mint)),
+            "liquidity.token_a",
+            "1",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:liquidity-a",
+            300,
+        ),
+        observation(
+            liquidity_key.clone(),
+            Some(asset_line(Direction::TokenB, reserve, mint)),
+            "liquidity.token_b",
+            "2",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:liquidity-b",
+            300,
+        ),
+        observation(
+            liquidity_key.clone(),
+            Some(borrow_line),
+            "borrowing.borrow_quantity",
+            "9",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:liquidity-underlying-borrow",
+            300,
+        ),
+    ];
+
+    let result = reconcile(&dataset);
+    assert_eq!(result.records.len(), 3, "one record per vault/strategy key");
+    assert!(
+        result
+            .records
+            .iter()
+            .all(|record| record.group != PageGroup::Borrowing),
+        "underlying borrows never create a direct Borrowing position"
+    );
+    assert!(
+        result
+            .records
+            .iter()
+            .flat_map(|record| record.observations.iter())
+            .all(|obs| obs
+                .line
+                .as_ref()
+                .is_none_or(|line| line.direction != Direction::Borrow))
+    );
+    assert!(
+        result
+            .records
+            .iter()
+            .flat_map(|record| record.observations.iter())
+            .all(|obs| obs.field.as_str() != "borrowing.borrow_quantity")
+    );
+
+    let earn = result
+        .records
+        .iter()
+        .find(|record| record.key == earn_key)
+        .unwrap();
+    assert_eq!(earn.group, PageGroup::Earn);
+    assert_eq!(earn.observations.len(), 1);
+
+    let credit = result
+        .records
+        .iter()
+        .find(|record| record.key == private_credit_key)
+        .unwrap();
+    assert_eq!(credit.group, PageGroup::PrivateCredit);
+    assert_eq!(credit.observations.len(), 1);
+
+    let liquidity = result
+        .records
+        .iter()
+        .find(|record| record.key == liquidity_key)
+        .unwrap();
+    assert_eq!(liquidity.group, PageGroup::Liquidity);
+    assert_eq!(
+        liquidity.observations.len(),
+        3,
+        "share and token A/B composition stay in one position"
+    );
+}
+
+#[test]
+fn withdraw_tickets_and_staked_shares_never_merge_or_double_count() {
+    let wallet = address(WALLET_A);
+    let mint = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
+    let vault = AccountId::new("vault-shared");
+
+    let vault_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Earn,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: vault.clone(),
+            product_label: Some("Shared Vault".to_string()),
+        }),
+    };
+    let stake_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Staking,
+        subject: PositionSubject::Stake(StakeLocator {
+            farm: AccountId::new("farm-1"),
+            mint: MintId(mint.to_string()),
+            sub_account: Some(AccountId::new("vault-shared")),
+        }),
+    };
+    let ticket_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::WithdrawTicket,
+        subject: PositionSubject::WithdrawTicket(TicketLocator {
+            ticket: AccountId::new("ticket-1"),
+            reserve: None,
+            vault: None,
+        }),
+    };
+
+    let share_line = AssetLine {
+        direction: Direction::Share,
+        reserve: None,
+        mint: MintId(mint.to_string()),
+    };
+    let staked_line = AssetLine {
+        direction: Direction::Staked,
+        reserve: None,
+        mint: MintId(mint.to_string()),
+    };
+
+    let mut ticket_id = observation(
+        ticket_key.clone(),
+        None,
+        "withdraw_ticket.ticket_id",
+        "0",
+        Unit::Identifier,
+        SourceOrigin::PortfolioApi,
+        "portfolio:tickets",
+        400,
+    );
+    ticket_id.value = ObservationValue::Text("ticket-1".to_string());
+    let mut underlying = observation(
+        ticket_key.clone(),
+        None,
+        "withdraw_ticket.underlying_quantity",
+        "0",
+        Unit::TokenAmount(6),
+        SourceOrigin::PortfolioApi,
+        "portfolio:tickets",
+        400,
+    );
+    underlying.value = ObservationValue::Missing(MissingReason::Unavailable);
+    let mut unlinked = observation(
+        ticket_key.clone(),
+        None,
+        "withdraw_ticket.vault_or_unlinked",
+        "0",
+        Unit::Identifier,
+        SourceOrigin::PortfolioApi,
+        "portfolio:tickets",
+        400,
+    );
+    unlinked.value = ObservationValue::Text("unlinked".to_string());
+    let mut invalid = observation(
+        ticket_key.clone(),
+        None,
+        "withdraw_ticket.invalid_flag",
+        "0",
+        Unit::Boolean,
+        SourceOrigin::PortfolioApi,
+        "portfolio:tickets",
+        400,
+    );
+    invalid.value = ObservationValue::Boolean(true);
+
+    let mut dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+    dataset.observations = vec![
+        // Vault share balance and the same shares already staked are kept as
+        // separate records, never added back together.
+        observation(
+            vault_key.clone(),
+            Some(share_line),
+            "earn.balance_token",
+            "10",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:earn",
+            400,
+        ),
+        observation(
+            stake_key.clone(),
+            Some(staked_line),
+            "staking.staked_quantity",
+            "10",
+            Unit::TokenAmount(9),
+            SourceOrigin::PortfolioApi,
+            "portfolio:staking",
+            400,
+        ),
+        ticket_id,
+        observation(
+            ticket_key.clone(),
+            None,
+            "withdraw_ticket.remaining_shares",
+            "0",
+            Unit::TokenAmount(6),
+            SourceOrigin::PortfolioApi,
+            "portfolio:tickets",
+            400,
+        ),
+        underlying,
+        unlinked,
+        invalid,
+    ];
+    let mut ticket_section = section_evidence(PortfolioSection::WithdrawTickets, 400);
+    ticket_section.stream_held = true;
+    ticket_section.issue = Some(Issue {
+        code: IssueCode::StreamHeld,
+        affected: vec![AffectedItem::Section(PortfolioSection::WithdrawTickets)],
+        reason: "withdraw ticket stream held".to_string(),
+        next_step: "retry later".to_string(),
+        retryable: true,
+    });
+    dataset.sections = vec![
+        section_evidence(PortfolioSection::Earn, 400),
+        section_evidence(PortfolioSection::Staking, 400),
+        ticket_section,
+    ];
+    dataset.issues = vec![Issue {
+        code: IssueCode::StreamHeld,
+        affected: vec![AffectedItem::Section(PortfolioSection::WithdrawTickets)],
+        reason: "withdraw ticket stream held".to_string(),
+        next_step: "retry later".to_string(),
+        retryable: true,
+    }];
+
+    let result = reconcile(&dataset);
+
+    // Ticket exists as its own record even when vault share is zero.
+    let ticket = result
+        .records
+        .iter()
+        .find(|record| record.key == ticket_key)
+        .unwrap();
+    assert_eq!(ticket.group, PageGroup::WithdrawTickets);
+    let remaining = ticket
+        .observations
+        .iter()
+        .find(|obs| obs.field.as_str() == "withdraw_ticket.remaining_shares")
+        .unwrap();
+    assert_eq!(
+        remaining.value,
+        ObservationValue::Decimal(ExactDecimal::parse("0").unwrap()),
+        "zero remaining shares is a real zero, not missing"
+    );
+    assert!(
+        result
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::WithdrawTicketUnlinked)
+    );
+    assert!(
+        result
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::WithdrawTicketExpired)
+    );
+    assert!(
+        result
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::StreamHeld)
+    );
+
+    // Vault, staking and ticket are three distinct records, never summed.
+    assert_eq!(result.records.len(), 3);
+    let vault_records: Vec<&PositionRecord> = result
+        .records
+        .iter()
+        .filter(|record| record.key == vault_key)
+        .collect();
+    assert_eq!(vault_records.len(), 1);
+    assert!(
+        result
+            .records
+            .iter()
+            .flat_map(|record| record.observations.iter())
+            .all(|obs| match &obs.value {
+                ObservationValue::Decimal(value) => value.as_str() != "20",
+                _ => true,
+            }),
+        "same shares in vault and staking are never added together"
+    );
+    let stake = result
+        .records
+        .iter()
+        .find(|record| record.key == stake_key)
+        .unwrap();
+    assert_eq!(stake.group, PageGroup::Staking);
+    assert_eq!(
+        stake.observations[0].value,
+        ObservationValue::Decimal(ExactDecimal::parse("10").unwrap())
+    );
+
+    // Stream-held withdraw ticket coverage prevents a complete-group count.
+    let ticket_group = result
+        .groups
+        .iter()
+        .find(|group| group.group == PageGroup::WithdrawTickets)
+        .unwrap();
+    assert_eq!(ticket_group.position_count, None);
+    let earn_group = result
+        .groups
+        .iter()
+        .find(|group| group.group == PageGroup::Earn)
+        .unwrap();
+    assert_eq!(earn_group.position_count, Some(1));
+    assert_eq!(earn_group.records[0].key, vault_key);
+    // Ticket record did not absorb the vault record.
+    assert_ne!(ticket.key, vault_key);
+}
+
+#[test]
+fn missing_unique_key_and_unknown_product_are_preserved_with_gaps() {
+    let wallet = address(WALLET_A);
+    let target = target_for(&wallet, Network::MainnetBeta);
+
+    let key_without_unique_id = obligation_key(&wallet, EquityKind::Lending, "market-1", "");
+    let mut missing_key_observation = observation(
+        key_without_unique_id,
+        Some(asset_line(
+            Direction::Deposit,
+            "reserve-1",
+            "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+        )),
+        "borrowing.deposit_quantity",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "fixture:missing-row",
+        500,
+    );
+    missing_key_observation.observed_at = Timestamp::from_millis(OBSERVED_AT);
+
+    let unknown_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Unknown,
+        subject: PositionSubject::UnknownProduct(UnknownProductLocator {
+            product_name: "Example Omni Position".to_string(),
+            product_id: AccountId::new("3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B"),
+        }),
+    };
+    let mut unknown_observation = observation(
+        unknown_key.clone(),
+        None,
+        "unknown_product.name",
+        "0",
+        Unit::Text,
+        SourceOrigin::PortfolioApi,
+        "portfolio:unknown-product",
+        500,
+    );
+    unknown_observation.value = ObservationValue::Text("Example Omni Position".to_string());
+
+    let mut dataset = empty_dataset(target);
+    dataset.observations = vec![missing_key_observation, unknown_observation];
+
+    let result = reconcile(&dataset);
+    assert_eq!(result.records.len(), 2);
+
+    let missing_record = result
+        .records
+        .iter()
+        .find(|record| {
+            matches!(
+                &record.key.subject,
+                PositionSubject::UnknownProduct(locator)
+                    if locator.product_id.as_str().contains("fixture:missing-row#row0")
+            )
+        })
+        .expect("raw row preserved by source and row index");
+    assert_eq!(missing_record.group, PageGroup::Supplemental);
+    assert_eq!(missing_record.observations.len(), 1);
+    assert!(
+        result.issues.iter().any(|issue| {
+            issue.code == IssueCode::MissingUniqueKey
+                && issue
+                    .affected
+                    .contains(&AffectedItem::Position(missing_record.key.clone()))
+                && issue.reason.contains("fixture:missing-row")
+                && issue.reason.contains("raw row 0")
+        }),
+        "missing unique key is reported explicitly"
+    );
+    assert!(
+        !result
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::UnknownProduct
+                && issue
+                    .affected
+                    .contains(&AffectedItem::Position(missing_record.key.clone()))),
+        "raw missing-key preservation is not mislabeled as a known unknown product"
+    );
+
+    let unknown_record = result
+        .records
+        .iter()
+        .find(|record| record.key == unknown_key)
+        .unwrap();
+    assert_eq!(unknown_record.group, PageGroup::Supplemental);
+    assert!(result.issues.iter().any(|issue| {
+        issue.code == IssueCode::UnknownProduct
+            && issue
+                .affected
+                .contains(&AffectedItem::Position(unknown_key.clone()))
+            && issue.reason.contains("Example Omni Position")
+            && issue
+                .reason
+                .contains("3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B")
+    }));
+}
+
+#[test]
+fn field_mapping_is_complete_pending_stays_explicit_and_unmapped_is_caught() {
+    assert_eq!(validate_field_catalog(), vec![]);
+
+    let catalog = cached_catalog();
+    assert_eq!(catalog.fields.len(), field_catalog().fields.len());
+    let map = source_map();
+    let source_sections: BTreeSet<&str> = map
+        .sections
+        .iter()
+        .map(|section| section.portfolio_section.as_str())
+        .collect();
+    for section in PortfolioSection::ALL {
+        assert!(source_sections.contains(section.as_str()));
+        let _ = group_for_section(*section);
+    }
+    assert_eq!(
+        group_for_section(PortfolioSection::Lending),
+        PageGroup::Borrowing
+    );
+    assert_eq!(
+        group_for_section(PortfolioSection::WithdrawTickets),
+        PageGroup::WithdrawTickets
+    );
+    assert_eq!(group_for_kind(EquityKind::Earn), PageGroup::Earn);
+    assert_eq!(group_for_kind(EquityKind::Unknown), PageGroup::Supplemental);
+
+    let mut pending_count = 0usize;
+    for field in &catalog.fields {
+        let id = FieldId::new(field.id.clone());
+        assert!(is_field_mapped(&id), "{} must map to catalog", field.id);
+        assert!(map_field(&id).is_some());
+        let requirement = field_requirement(&id).expect("field requirement");
+        assert!(!requirement.applies_when.trim().is_empty());
+        assert!(!requirement.unit.trim().is_empty());
+        if field.verification.status == "pending" {
+            pending_count += 1;
+            assert_eq!(
+                requirement.verification,
+                FieldRequirementStatus::PendingVerification,
+                "{} must stay explicitly pending",
+                field.id
+            );
+            assert!(
+                catalog.pending_for(&field.id).is_some(),
+                "{} needs a pending_verification entry",
+                field.id
+            );
+        }
+    }
+    assert!(pending_count > 0, "pending fields must remain visible");
+
+    let verified = field_requirement(&FieldId::new("borrowing.deposit_quantity")).unwrap();
+    assert_eq!(verified.verification, FieldRequirementStatus::Verified);
+
+    assert!(unit_matches_catalog(
+        &Unit::TokenAmount(9),
+        "TokenAmount(decimals)"
+    ));
+    assert!(!unit_matches_catalog(&Unit::TokenAmount(9), "Usd"));
+    assert!(unit_matches_catalog(&Unit::Ratio, "Ratio"));
+    assert!(unit_matches_catalog(
+        &Unit::Identifier,
+        "PendingVerification"
+    ));
+    assert!(!unit_matches_catalog(&Unit::Text, "UnknownUnit"));
+
+    // A mutation of one catalog row to an unmapped unit, source and group is
+    // detected instead of silently accepted.
+    let mut mutated: FieldContract = catalog.fields[0].clone();
+    mutated.unit = "MysteryAmount".to_string();
+    mutated.source.kind = "mystery_source".to_string();
+    mutated.group = "MysteryGroup".to_string();
+    let mutation_issues = validate_field_contract(&mutated);
+    assert_eq!(
+        mutation_issues
+            .iter()
+            .filter(|issue| issue.code == IssueCode::UnmappedField)
+            .count(),
+        3,
+        "unmapped unit, source and group are each caught"
+    );
+
+    let wallet = address(WALLET_A);
+    let key = obligation_key(&wallet, EquityKind::Lending, "market-1", "obligation-1");
+    let line = asset_line(
+        Direction::Deposit,
+        "reserve-1",
+        "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+    );
+    let mut dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+    dataset.observations = vec![observation(
+        key.clone(),
+        Some(line.clone()),
+        "borrowing.deposit_quantity",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:row0",
+        600,
+    )];
+    assert_eq!(unmapped_fields(&dataset), vec![]);
+    assert_eq!(unmapped_field_issues(&dataset), vec![]);
+
+    // Adding an observation with an unmapped field must be caught, including
+    // by the reconcile gap list, and the raw observation is not dropped.
+    dataset.observations.push(observation(
+        key.clone(),
+        Some(line.clone()),
+        "borrowing.unmapped_column",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:new-column",
+        600,
+    ));
+    assert_eq!(
+        unmapped_fields(&dataset),
+        vec![FieldId::new("borrowing.unmapped_column")]
+    );
+    let mapping_issues = unmapped_field_issues(&dataset);
+    assert!(
+        mapping_issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::UnmappedField)
+    );
+    let result = reconcile(&dataset);
+    let record = result
+        .records
+        .iter()
+        .find(|record| record.key == key)
+        .unwrap();
+    assert_eq!(
+        record.observations.len(),
+        2,
+        "unmapped field kept, not dropped"
+    );
+    assert!(result.issues.iter().any(|issue| {
+        issue.code == IssueCode::UnmappedField
+            && issue.affected.contains(&AffectedItem::Field(FieldId::new(
+                "borrowing.unmapped_column",
+            )))
+            && issue
+                .affected
+                .contains(&AffectedItem::Position(key.clone()))
+    }));
+
+    // Pending catalog field (earn.apy) remains visible as pending even when a
+    // known decimal value is present.
+    let earn_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Earn,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: AccountId::new("vault-1"),
+            product_label: None,
+        }),
+    };
+    let mut pending_dataset = empty_dataset(target_for(&wallet, Network::MainnetBeta));
+    pending_dataset.observations = vec![observation(
+        earn_key.clone(),
+        Some(AssetLine {
+            direction: Direction::Share,
+            reserve: None,
+            mint: MintId("2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK".to_string()),
+        }),
+        "earn.apy",
+        "0.05",
+        Unit::Ratio,
+        SourceOrigin::MetricsApi,
+        "metrics:vault-apy",
+        600,
+    )];
+    let pending_result = reconcile(&pending_dataset);
+    assert!(pending_result.issues.iter().any(|issue| {
+        issue.code == IssueCode::PendingVerification
+            && issue
+                .affected
+                .contains(&AffectedItem::Field(FieldId::new("earn.apy")))
+            && issue
+                .affected
+                .contains(&AffectedItem::Position(earn_key.clone()))
+    }));
+}
+
+#[test]
+fn attribution_excludes_other_wallets_and_networks_and_group_counts_need_proof() {
+    let wallet_a = address(WALLET_A);
+    let wallet_b = address(WALLET_B);
+    let target = target_for(&wallet_a, Network::MainnetBeta);
+
+    let key_a = obligation_key(&wallet_a, EquityKind::Lending, "market-1", "obligation-a");
+    let key_b = obligation_key(&wallet_b, EquityKind::Lending, "market-1", "obligation-b");
+    let key_devnet = PositionKey::obligation(
+        Network::Devnet,
+        wallet_a.clone(),
+        EquityKind::Lending,
+        "market-1",
+        "obligation-devnet",
+    );
+    let line = asset_line(
+        Direction::Deposit,
+        "reserve-1",
+        "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+    );
+
+    let mut dataset = empty_dataset(target);
+    dataset.observations = vec![
+        observation(
+            key_a.clone(),
+            Some(line.clone()),
+            "borrowing.deposit_quantity",
+            "10",
+            Unit::TokenAmount(9),
+            SourceOrigin::KlendProgram,
+            "klend:a",
+            700,
+        ),
+        observation(
+            key_b.clone(),
+            Some(line.clone()),
+            "borrowing.deposit_quantity",
+            "99",
+            Unit::TokenAmount(9),
+            SourceOrigin::KlendProgram,
+            "klend:b",
+            700,
+        ),
+        observation(
+            key_devnet.clone(),
+            Some(line.clone()),
+            "borrowing.deposit_quantity",
+            "77",
+            Unit::TokenAmount(9),
+            SourceOrigin::KlendProgram,
+            "klend:devnet",
+            700,
+        ),
+    ];
+    dataset.sections = vec![section_evidence(PortfolioSection::Lending, 700)];
+    // Field-level gap must not erase a proven position count.
+    dataset.issues = vec![
+        Issue {
+            code: IssueCode::PriceUnavailable,
+            affected: vec![
+                AffectedItem::Position(key_a.clone()),
+                AffectedItem::Field(FieldId::new("borrowing.deposit_usd")),
+            ],
+            reason: "price missing".to_string(),
+            next_step: "retry price".to_string(),
+            retryable: true,
+        },
+        Issue {
+            code: IssueCode::DecodeFailure,
+            affected: vec![AffectedItem::Position(key_b.clone())],
+            reason: "other wallet decode failure".to_string(),
+            next_step: "ignore for this target".to_string(),
+            retryable: true,
+        },
+    ];
+    // Dataset conflict for another wallet must also not leak into target.
+    let other_conflict_obs = observation(
+        key_b.clone(),
+        Some(line.clone()),
+        "borrowing.deposit_quantity",
+        "98",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:b",
+        700,
+    );
+    dataset.conflicts = vec![ConflictingObservation {
+        key: key_b.clone(),
+        field: FieldId::new("borrowing.deposit_quantity"),
+        first: dataset.observations[1].clone(),
+        second: other_conflict_obs,
+        reason: "other wallet disagreement".to_string(),
+    }];
+
+    let result = reconcile(&dataset);
+    assert_eq!(result.records.len(), 1);
+    assert_eq!(result.records[0].key, key_a);
+    assert_eq!(result.records[0].key.wallet, wallet_a);
+    assert_eq!(result.records[0].key.network, Network::MainnetBeta);
+    assert_eq!(result.conflicts, vec![]);
+    assert!(result.issues.iter().all(|issue| {
+        !issue
+            .affected
+            .contains(&AffectedItem::Position(key_b.clone()))
+    }));
+    assert!(result.issues.iter().all(|issue| {
+        !issue
+            .affected
+            .contains(&AffectedItem::Position(key_devnet.clone()))
+    }));
+    assert!(
+        result
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::PriceUnavailable)
+    );
+    // Field-level price issue does not invalidate group count.
+    let borrowing = result
+        .groups
+        .iter()
+        .find(|group| group.group == PageGroup::Borrowing)
+        .unwrap();
+    assert_eq!(borrowing.label, "Borrowing");
+    assert_eq!(borrowing.position_count, Some(1));
+    assert!(
+        result.records[0]
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::PriceUnavailable)
+    );
+
+    // A coverage break on the section hides the count while keeping records.
+    let mut broken = dataset.clone();
+    broken.sections[0].issue = Some(Issue {
+        code: IssueCode::PaginationInterrupted,
+        affected: vec![AffectedItem::Section(PortfolioSection::Lending)],
+        reason: "pagination interrupted".to_string(),
+        next_step: "retry".to_string(),
+        retryable: true,
+    });
+    let broken_result = reconcile(&broken);
+    let borrowing = broken_result
+        .groups
+        .iter()
+        .find(|group| group.group == PageGroup::Borrowing)
+        .unwrap();
+    assert_eq!(borrowing.position_count, None);
+    assert_eq!(borrowed_records_count(&broken_result), 1);
+    assert!(broken_result.issues.iter().any(|issue| {
+        issue.code == IssueCode::PaginationInterrupted
+            && issue
+                .affected
+                .contains(&AffectedItem::Section(PortfolioSection::Lending))
+    }));
+
+    // Without section evidence the group is not proven complete either.
+    let mut unproven = dataset.clone();
+    unproven.sections.clear();
+    let unproven_result = reconcile(&unproven);
+    assert_eq!(unproven_result.groups[0].position_count, None);
+    assert_eq!(unproven_result.records.len(), 1);
+}
+
+fn borrowed_records_count(result: &ReconciledPositions) -> usize {
+    result.records.len()
+}

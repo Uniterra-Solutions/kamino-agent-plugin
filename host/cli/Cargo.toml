@@ -1,0 +1,24 @@
+[package]
+name = "kamino-agent-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kamino-agent"
+path = "src/main.rs"
+
+[dependencies]
+kamino-agent-component-positions-query.workspace = true
+kamino-agent-component-task-contract.workspace = true
+kamino-agent-component-wallet-binding.workspace = true
+kamino-agent-data.workspace = true
+kamino-agent-kernel.workspace = true
+kamino-agent-plugin-klend.workspace = true
+kamino-agent-plugin-metrics.workspace = true
+kamino-agent-plugin-portfolio.workspace = true
+kamino-agent-plugin-store.workspace = true
+kamino-agent-plugin-terminal.workspace = true
+
+[dev-dependencies]
+kamino-agent-component-position-reconcile.workspace = true

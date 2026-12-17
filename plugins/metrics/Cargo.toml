@@ -1,0 +1,12 @@
+[package]
+name = "kamino-agent-plugin-metrics"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kamino-agent-data.workspace = true
+kamino-agent-kernel.workspace = true
+
+[dev-dependencies]
+kamino-agent-component-task-contract.workspace = true
