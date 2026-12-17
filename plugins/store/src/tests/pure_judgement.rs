@@ -1,6 +1,7 @@
 //! Exhaustive and property-based tests for store pure judgement.
 
 use crate::encode_path_component;
+use crate::setting::{ConfigDecodeError, decode_binding_config, encode_binding_config};
 use crate::task::{ConditionalWritePlan, plan_conditional_write};
 use kamino_agent_data::contracts::{BindingChange, ConditionalWriteProposal, WriteConflict};
 use kamino_agent_data::shapes::*;
@@ -111,4 +112,56 @@ fn store_path_component_encoding_never_escapes_or_repeats_separators() {
             );
         }
     }
+}
+
+#[test]
+fn setting_codec_round_trips_every_binding_and_rejects_malformed_bytes() {
+    let wallet = WalletAddress::parse("4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a").unwrap();
+    let scope = Scope::new("config-codec", Network::MainnetBeta);
+    let other_scope = Scope::new("config-other", Network::MainnetBeta);
+    let bindings = [
+        Binding::unbound(Revision::INITIAL),
+        Binding::bound(Revision(1), wallet.clone()),
+        Binding::cleared(Revision(2)),
+    ];
+
+    for binding in &bindings {
+        let bytes = encode_binding_config(&scope, binding).unwrap();
+        assert_eq!(decode_binding_config(&scope, &bytes).unwrap(), *binding);
+        assert_eq!(
+            decode_binding_config(&other_scope, &bytes).unwrap_err(),
+            ConfigDecodeError::Corrupt
+        );
+
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let wrong_version = text.replace("binding-config/v1", "binding-config/v999");
+        assert_eq!(
+            decode_binding_config(&scope, wrong_version.as_bytes()).unwrap_err(),
+            ConfigDecodeError::InvalidVersion
+        );
+
+        let truncated = &bytes[..bytes.len() - 2];
+        assert_eq!(
+            decode_binding_config(&scope, truncated).unwrap_err(),
+            ConfigDecodeError::Corrupt
+        );
+    }
+
+    for malformed in [
+        b"".as_slice(),
+        b"not json",
+        b"{}",
+        b"{\"config_version\": 1}",
+        b"{\"config_version\": \"binding-config/v1\"}",
+    ] {
+        assert_eq!(
+            decode_binding_config(&scope, malformed).unwrap_err(),
+            ConfigDecodeError::Corrupt
+        );
+    }
+    assert_eq!(
+        decode_binding_config(&scope, b"{\"config_version\": \"binding-config/v999\"}")
+            .unwrap_err(),
+        ConfigDecodeError::InvalidVersion
+    );
 }

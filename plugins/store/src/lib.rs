@@ -23,6 +23,54 @@
 //! ```compile_fail
 //! use kamino_agent_plugin_store::LocalStore::apply_conditional;
 //! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::resolve_config_root;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::default_config_root;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::decode_setting;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::setting::decode_binding_config;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::setting::encode_binding_config;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::setting::ConfigDecodeError;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::task::plan_conditional_write;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::task::ConditionalWritePlan;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::LocalStore::binding_file_path;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::LocalStore::read_binding;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::LocalStore::apply_conditional_task;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::acquire_lock;
+//! ```
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -83,8 +131,8 @@ impl LocalStore {
         self.root.join(encode_path_component(&scope.config_id.0))
     }
 
-    /// Versioned setting file for a scope. Exposed so callers and tests can
-    /// locate the setting without guessing a path.
+    /// Versioned setting file for a scope. Kept private so callers locate
+    /// settings only through the declared task machines.
     fn binding_file_path(&self, scope: &Scope) -> PathBuf {
         self.scope_dir(scope)
             .join(format!("{}.json", scope.network.as_str()))
@@ -340,14 +388,14 @@ fn decode_setting(scope: &Scope, bytes: &[u8]) -> Result<Binding, SafeError> {
 
 /// Resolve the default user configuration root. Relative candidates are
 /// ignored so the setting never depends on the repository working directory.
-pub(crate) fn default_config_root() -> Result<PathBuf, SafeError> {
+fn default_config_root() -> Result<PathBuf, SafeError> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     resolve_config_root(xdg.as_deref(), home.as_deref())
 }
 
 /// Pure path resolution helper for the default store location.
-pub(crate) fn resolve_config_root(
+fn resolve_config_root(
     xdg_config_home: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<PathBuf, SafeError> {
@@ -363,7 +411,7 @@ pub(crate) fn resolve_config_root(
     ))
 }
 
-pub(crate) fn encode_path_component(value: &str) -> String {
+fn encode_path_component(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.as_bytes() {
         match byte {

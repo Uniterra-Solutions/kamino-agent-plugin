@@ -1,5 +1,7 @@
 //! Contract tests for the store plugin task machines.
 
+use std::collections::{BTreeSet, VecDeque};
+use std::fmt::Debug;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kamino_agent_data::contracts::*;
@@ -147,6 +149,122 @@ fn store_task_machine_has_declared_transition_paths() {
         &store_read_flow::SPEC,
         &["Begin", "ReadFailed"],
         &["Accepted", "Reading", "Failed"],
+    );
+}
+
+fn assert_bounded_exhaustive<S, E>(
+    spec: &MachineSpec,
+    initial: S,
+    states: &[S],
+    events: &[E],
+    state_name: impl Fn(S) -> &'static str,
+    event_name: impl Fn(E) -> &'static str,
+    step: impl Fn(S, E) -> Option<S>,
+) where
+    S: Copy + Debug,
+    E: Copy,
+{
+    const MAX_DEPTH: usize = 12;
+
+    validate_machine(spec).unwrap_or_else(|error| panic!("{} invalid: {error}", spec.name));
+    let declared_states: BTreeSet<&'static str> = spec.states.iter().copied().collect();
+    let declared_events: BTreeSet<&'static str> = spec.events.iter().copied().collect();
+    let actual_states: BTreeSet<&'static str> =
+        states.iter().map(|state| state_name(*state)).collect();
+    let actual_events: BTreeSet<&'static str> =
+        events.iter().map(|event| event_name(*event)).collect();
+    assert_eq!(actual_states, declared_states);
+    assert_eq!(actual_events, declared_events);
+    assert_eq!(state_name(initial), spec.initial);
+
+    let mut queue = VecDeque::from([(initial, 0usize)]);
+    let mut visited: BTreeSet<&'static str> = BTreeSet::new();
+    let mut traversed: BTreeSet<(&'static str, &'static str)> = BTreeSet::new();
+    while let Some((state, depth)) = queue.pop_front() {
+        let from = state_name(state);
+        assert!(declared_states.contains(from));
+        if !visited.insert(from) {
+            continue;
+        }
+        let is_terminal = spec.terminal.contains(&from);
+        for &event in events {
+            let on = event_name(event);
+            let expected = spec
+                .transitions
+                .iter()
+                .find(|transition| transition.from == from && transition.event == on)
+                .map(|transition| transition.target);
+            match (step(state, event), expected) {
+                (Some(next), Some(target)) => {
+                    assert!(
+                        !is_terminal,
+                        "{}: terminal state {from} must not advance on {on}",
+                        spec.name
+                    );
+                    assert_eq!(state_name(next), target, "{}: {from} on {on}", spec.name);
+                    assert!(declared_states.contains(target));
+                    traversed.insert((from, on));
+                    if depth + 1 < MAX_DEPTH {
+                        queue.push_back((next, depth + 1));
+                    }
+                }
+                (None, None) => {}
+                (Some(next), None) => panic!(
+                    "{}: undeclared transition {from} on {on} -> {}",
+                    spec.name,
+                    state_name(next)
+                ),
+                (None, Some(target)) => panic!(
+                    "{}: declared transition {from} on {on} -> {target} was rejected",
+                    spec.name
+                ),
+            }
+        }
+    }
+
+    assert_eq!(
+        visited, declared_states,
+        "{}: every state must be reachable within depth {MAX_DEPTH}",
+        spec.name
+    );
+    let declared_edges: BTreeSet<(&'static str, &'static str)> = spec
+        .transitions
+        .iter()
+        .map(|transition| (transition.from, transition.event))
+        .collect();
+    assert_eq!(
+        traversed, declared_edges,
+        "{}: every declared transition must be traversable",
+        spec.name
+    );
+    for terminal in spec.terminal {
+        assert!(
+            visited.contains(terminal),
+            "{}: terminal state {terminal} must be reachable",
+            spec.name
+        );
+    }
+}
+
+#[test]
+fn store_task_machines_match_declared_form_under_bounded_exhaustion() {
+    assert_bounded_exhaustive(
+        &store_write_flow::SPEC,
+        store_write_flow::State::Accepted,
+        store_write_flow::State::ALL,
+        store_write_flow::Event::ALL,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
+    );
+    assert_bounded_exhaustive(
+        &store_read_flow::SPEC,
+        store_read_flow::State::Accepted,
+        store_read_flow::State::ALL,
+        store_read_flow::Event::ALL,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
     );
 }
 

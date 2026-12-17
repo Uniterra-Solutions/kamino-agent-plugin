@@ -16,7 +16,7 @@ struct StoredBindingSetting {
 
 /// Why stored binding bytes could not be adopted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigDecodeError {
+pub(crate) enum ConfigDecodeError {
     /// A version other than the supported config version was present.
     InvalidVersion,
     /// Bytes were not a valid setting for this scope.
@@ -24,7 +24,10 @@ pub enum ConfigDecodeError {
 }
 
 /// Decode a versioned local setting for one scope.
-pub fn decode_binding_config(scope: &Scope, bytes: &[u8]) -> Result<Binding, ConfigDecodeError> {
+pub(crate) fn decode_binding_config(
+    scope: &Scope,
+    bytes: &[u8],
+) -> Result<Binding, ConfigDecodeError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| ConfigDecodeError::Corrupt)?;
     let version = value
@@ -46,7 +49,10 @@ pub fn decode_binding_config(scope: &Scope, bytes: &[u8]) -> Result<Binding, Con
 }
 
 /// Encode a versioned local setting for one scope.
-pub fn encode_binding_config(scope: &Scope, binding: &Binding) -> Result<Vec<u8>, SafeError> {
+pub(crate) fn encode_binding_config(
+    scope: &Scope,
+    binding: &Binding,
+) -> Result<Vec<u8>, SafeError> {
     let stored = StoredBindingSetting {
         config_version: CONFIG_VERSION.to_string(),
         scope: scope.clone(),
