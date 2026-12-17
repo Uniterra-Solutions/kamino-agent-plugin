@@ -13,14 +13,14 @@ use kamino_agent_components::contracts::*;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 
-use crate::klend::{AccountResponse, KlendAccountSource, ScanPage, collect_klend_evidence};
-use crate::metrics::{MetricTable, MetricsSource, read_metrics};
-use crate::portfolio::{
-    HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError, collect_portfolio,
+use kamino_agent_plugins::klend::{AccountResponse, KlendAccountSource, KlendTask, ScanPage};
+use kamino_agent_plugins::metrics::{MetricTable, MetricsReadTask, MetricsSource};
+use kamino_agent_plugins::portfolio::{
+    HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
-use crate::store::LocalStore;
-use crate::terminal::input::{StdioTerminal, parse_confirmation_answer};
-use crate::terminal::{TerminalIo, project_output};
+use kamino_agent_plugins::store::{LocalStore, StoreReadTask, StoreWriteTask};
+use kamino_agent_plugins::terminal::input::{ConfirmationInputTask, StdioTerminal};
+use kamino_agent_plugins::terminal::{OutputProjectionTask, TerminalIo};
 
 use super::HostTasks;
 
@@ -79,10 +79,7 @@ impl HostTasks for RealTaskRunner {
     }
 
     fn read_binding(&mut self, _task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
-        match self.store.read_binding(&input) {
-            Ok(binding) => ProcessResult::Completed(binding),
-            Err(error) => ProcessResult::Failed(error),
-        }
+        StoreReadTask::new(&self.store).run(&input).result
     }
 
     fn confirm_rebind(
@@ -90,22 +87,9 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: RebindConfirmation,
     ) -> ProcessResult<ConfirmationOutcome> {
-        let prompt = format!(
-            "Change the bound public address for configuration {} on {}?\n\
-             Current: {}\n\
-             Proposed: {}\n\
-             This changes only the local read-only query target; it does not prove ownership or grant signing authority.\n\
-             Type yes to confirm or no to cancel: ",
-            input.scope.config_id.0, input.scope.network, input.current, input.proposed
-        );
-        if let Err(error) = self.terminal.write_prompt(&prompt) {
-            return ProcessResult::Failed(error);
-        }
-        match self.terminal.read_line() {
-            Ok(Some(line)) => ProcessResult::Completed(parse_confirmation_answer(&line)),
-            Ok(None) => ProcessResult::Completed(ConfirmationOutcome::Unconfirmed),
-            Err(error) => ProcessResult::Failed(error),
-        }
+        ConfirmationInputTask::new(self.terminal.as_mut())
+            .run(&input)
+            .result
     }
 
     fn store_binding(
@@ -121,7 +105,7 @@ impl HostTasks for RealTaskRunner {
                 "store task declaration lacks shared write authority",
             ));
         }
-        self.store.apply_conditional(&input)
+        StoreWriteTask::new(&self.store).run(&input).result
     }
 
     fn collect_portfolio(
@@ -130,12 +114,11 @@ impl HostTasks for RealTaskRunner {
         input: PortfolioReadRequest,
     ) -> ExternalEvidence {
         let read_at = input.target.read_started_at;
-        collect_portfolio(
+        let task = PortfolioTask::new(
             self.portfolio_transport.as_ref(),
-            &self.portfolio_config,
-            &input,
-            read_at,
-        )
+            self.portfolio_config.clone(),
+        );
+        task.run(&input, read_at).evidence
     }
 
     fn collect_klend(
@@ -143,7 +126,8 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: KlendReadRequest,
     ) -> ExternalEvidence {
-        collect_klend_evidence(&input, self.klend_source.as_mut())
+        let mut task = KlendTask::new(self.klend_source.as_mut());
+        task.run(&input).evidence
     }
 
     fn collect_metrics(
@@ -151,7 +135,10 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: MetricsReadRequest,
     ) -> ExternalEvidence {
-        read_metrics(input, self.metrics_source.as_ref())
+        MetricsReadTask::new(self.metrics_source.as_ref())
+            .run(input)
+            .collection
+            .evidence
     }
 
     fn project_output(
@@ -159,7 +146,7 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput> {
-        project_output(input)
+        OutputProjectionTask::run(input).result
     }
 
     fn decide_binding(

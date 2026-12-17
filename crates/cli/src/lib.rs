@@ -1,11 +1,6 @@
-//! CLI crate modules.
+//! CLI host crate: table-driven Host actor and the `kamino-agent` binary.
 //!
-//! Implementation tasks fill `store`, `portfolio`, `klend`, `metrics`,
-//! `terminal` and `host` without changing this shared module list.
+//! Concrete plugin implementations live in `kamino-agent-plugins`; the Host
+//! only wires declared tasks by value and never reaches into plugin internals.
 
 pub mod host;
-pub mod klend;
-pub mod metrics;
-pub mod portfolio;
-pub mod store;
-pub mod terminal;

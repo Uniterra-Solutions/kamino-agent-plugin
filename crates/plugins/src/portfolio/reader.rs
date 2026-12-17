@@ -10,6 +10,10 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::shapes::*;
 
 use super::http::{HttpRequest, HttpTransport, TransportError};
+use super::task::{
+    PortfolioTaskOutcome, aggregate_portfolio_outcome, classify_portfolio_outcome,
+    portfolio_read_flow,
+};
 use super::wire::{
     self, ParsedResponse, ParsedSection, TranslateContext, WireFailure, portfolio_source,
 };
@@ -55,18 +59,53 @@ impl PortfolioConfig {
     }
 }
 
+/// Pure pagination judgement: decide whether a section continues, stops for
+/// budget, lacks a continuation cursor, or repeats a cursor. `None` means the
+/// page was the final page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageContinuation {
+    Continue(String),
+    StopLimitReached,
+    StopMissingCursor,
+    StopDuplicateCursor,
+}
+
+pub fn decide_page_continuation(
+    has_next_page: bool,
+    pages_loaded: usize,
+    max_pages: usize,
+    next_cursor: Option<&str>,
+    requested_cursors: &BTreeSet<String>,
+) -> Option<PageContinuation> {
+    if !has_next_page {
+        return None;
+    }
+    if pages_loaded >= max_pages {
+        return Some(PageContinuation::StopLimitReached);
+    }
+    match next_cursor {
+        None => Some(PageContinuation::StopMissingCursor),
+        Some(next) if next.is_empty() || requested_cursors.contains(next) => {
+            Some(PageContinuation::StopDuplicateCursor)
+        }
+        Some(next) => Some(PageContinuation::Continue(next.to_string())),
+    }
+}
+
 /// Portfolio plugin task implementation over an injected HTTP transport.
-pub struct PortfolioClient<'a> {
+pub struct PortfolioTask<'a> {
     transport: &'a dyn HttpTransport,
     config: PortfolioConfig,
 }
 
-impl<'a> PortfolioClient<'a> {
+impl<'a> PortfolioTask<'a> {
     pub fn new(transport: &'a dyn HttpTransport, config: PortfolioConfig) -> Self {
         Self { transport, config }
     }
 
-    pub fn collect(&self, request: &PortfolioReadRequest, read_at: Timestamp) -> ExternalEvidence {
+    /// Run the task through its declared state machine, returning terminal
+    /// state, result class and evidence for boundary conversion.
+    pub fn run(&self, request: &PortfolioReadRequest, read_at: Timestamp) -> PortfolioTaskOutcome {
         let mut reader = Reader {
             transport: self.transport,
             config: &self.config,
@@ -81,19 +120,30 @@ impl<'a> PortfolioClient<'a> {
             had_gap_issue: false,
             seen_unknown_products: BTreeSet::new(),
             processed_unknown_sections: BTreeSet::new(),
+            flow: portfolio_read_flow::State::Accepted,
         };
         reader.run()
     }
 }
 
-/// Convenience entry point used by host wiring and tests.
+/// Task-shaped entry point used by the host adapter.
+pub fn run_portfolio_task(
+    transport: &dyn HttpTransport,
+    config: &PortfolioConfig,
+    request: &PortfolioReadRequest,
+    read_at: Timestamp,
+) -> PortfolioTaskOutcome {
+    PortfolioTask::new(transport, config.clone()).run(request, read_at)
+}
+
+/// Convenience entry point used by plugin tests and fixtures.
 pub fn collect_portfolio(
     transport: &dyn HttpTransport,
     config: &PortfolioConfig,
     request: &PortfolioReadRequest,
     read_at: Timestamp,
 ) -> ExternalEvidence {
-    PortfolioClient::new(transport, config.clone()).collect(request, read_at)
+    run_portfolio_task(transport, config, request, read_at).evidence
 }
 
 struct Reader<'a> {
@@ -110,10 +160,21 @@ struct Reader<'a> {
     had_gap_issue: bool,
     seen_unknown_products: BTreeSet<String>,
     processed_unknown_sections: BTreeSet<String>,
+    flow: portfolio_read_flow::State,
 }
 
 impl<'a> Reader<'a> {
-    fn run(&mut self) -> ExternalEvidence {
+    fn advance(&mut self, event: portfolio_read_flow::Event) {
+        let from = self.flow;
+        self.flow = from.step(event).unwrap_or_else(|| {
+            panic!(
+                "portfolio_read_flow has no cell from {:?} on {:?}",
+                from, event
+            )
+        });
+    }
+
+    fn run(&mut self) -> PortfolioTaskOutcome {
         let requested = if self.request.sections.is_empty() {
             PortfolioSection::ALL.to_vec()
         } else {
@@ -155,7 +216,8 @@ impl<'a> Reader<'a> {
                 });
             }
             self.issues.push(issue);
-            return ExternalEvidence {
+            self.advance(portfolio_read_flow::Event::NetworkUnsupported);
+            let evidence = ExternalEvidence {
                 target: self.request.target.clone(),
                 source: self.source.clone(),
                 outcome: EvidenceOutcome::Unsupported,
@@ -167,20 +229,31 @@ impl<'a> Reader<'a> {
                 observed_at: self.read_at,
                 slot_range: None,
             };
+            return PortfolioTaskOutcome::new(self.flow, evidence);
         };
 
+        self.advance(portfolio_read_flow::Event::Begin);
         let mut seen_requested = BTreeSet::new();
         for section in requested {
             if !seen_requested.insert(section) {
                 continue;
             }
+            self.advance(portfolio_read_flow::Event::BeginSection);
             let evidence = self.read_section(section, network_segment);
             sections.push(evidence);
         }
 
         let slot_range = slot_range(&sections);
         let outcome = self.aggregate_outcome();
-        ExternalEvidence {
+        self.advance(portfolio_read_flow::Event::Finalize);
+        let (result_class, terminal_event) = classify_portfolio_outcome(outcome);
+        self.advance(terminal_event);
+        debug_assert_eq!(
+            self.flow,
+            result_class.terminal_state(),
+            "portfolio task terminal state must match its declared result class"
+        );
+        let evidence = ExternalEvidence {
             target: self.request.target.clone(),
             source: self.source.clone(),
             outcome,
@@ -191,32 +264,22 @@ impl<'a> Reader<'a> {
             unexamined: self.unexamined.clone(),
             observed_at: self.read_at,
             slot_range,
-        }
+        };
+        PortfolioTaskOutcome::new(self.flow, evidence)
     }
 
     fn aggregate_outcome(&self) -> EvidenceOutcome {
-        if let Some(first) = self.stop_reasons.first().copied() {
-            if self.had_responded {
-                return EvidenceOutcome::Partial(first);
-            }
-            if self.stop_reasons.iter().all(|reason| *reason == first) {
-                match first {
-                    StopReason::Timeout => EvidenceOutcome::TimedOut,
-                    StopReason::Rejected => EvidenceOutcome::Rejected,
-                    StopReason::LimitReached => EvidenceOutcome::LimitReached,
-                    StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
-                    StopReason::Unsupported => EvidenceOutcome::Unsupported,
-                    StopReason::SourceFailed => EvidenceOutcome::Failed,
-                    StopReason::PaginationInterrupted => EvidenceOutcome::Partial(first),
-                }
-            } else {
-                EvidenceOutcome::Partial(first)
-            }
-        } else if self.had_gap_issue {
-            EvidenceOutcome::Partial(StopReason::SourceFailed)
-        } else {
-            EvidenceOutcome::Complete
-        }
+        let first_stop = self.stop_reasons.first().copied();
+        let all_stops_equal = self
+            .stop_reasons
+            .iter()
+            .all(|reason| Some(*reason) == first_stop);
+        aggregate_portfolio_outcome(
+            first_stop,
+            all_stops_equal,
+            self.had_responded,
+            self.had_gap_issue,
+        )
     }
 
     fn push_issue(&mut self, issue: Issue) {
@@ -287,6 +350,7 @@ impl<'a> Reader<'a> {
                         responded_page,
                         format!("section {} request failed", section.as_str()),
                     );
+                    self.advance(portfolio_read_flow::Event::SectionFailed);
                     break;
                 }
             };
@@ -315,6 +379,7 @@ impl<'a> Reader<'a> {
                     });
                     section_issue = Some(issue);
                     self.had_gap_issue = true;
+                    self.advance(portfolio_read_flow::Event::SectionFailed);
                     break;
                 }
                 let failure = match response.status {
@@ -336,6 +401,7 @@ impl<'a> Reader<'a> {
                         response.status
                     ),
                 );
+                self.advance(portfolio_read_flow::Event::SectionFailed);
                 break;
             }
 
@@ -353,6 +419,7 @@ impl<'a> Reader<'a> {
                             section.as_str()
                         ),
                     );
+                    self.advance(portfolio_read_flow::Event::SectionFailed);
                     break;
                 }
             };
@@ -382,6 +449,7 @@ impl<'a> Reader<'a> {
                 });
                 section_issue = Some(issue);
                 self.had_gap_issue = true;
+                self.advance(portfolio_read_flow::Event::SectionFailed);
                 break;
             }
 
@@ -410,6 +478,7 @@ impl<'a> Reader<'a> {
                 });
                 section_issue = Some(issue);
                 self.had_gap_issue = true;
+                self.advance(portfolio_read_flow::Event::SectionFailed);
                 break;
             };
 
@@ -436,6 +505,7 @@ impl<'a> Reader<'a> {
                 });
                 section_issue = Some(issue);
                 self.had_gap_issue = true;
+                self.advance(portfolio_read_flow::Event::SectionFailed);
                 break;
             }
 
@@ -521,9 +591,26 @@ impl<'a> Reader<'a> {
             record_count += parsed_section.records.len();
             responded_page = true;
             pages_loaded += 1;
+            self.advance(portfolio_read_flow::Event::PageLoaded);
 
-            if parsed_section.has_next_page {
-                if pages_loaded >= self.config.max_pages {
+            match decide_page_continuation(
+                parsed_section.has_next_page,
+                pages_loaded,
+                self.config.max_pages,
+                parsed_section.next_cursor.as_deref(),
+                &requested_cursors,
+            ) {
+                None => {
+                    self.advance(portfolio_read_flow::Event::SectionEnded);
+                    break;
+                }
+                Some(PageContinuation::Continue(next)) => {
+                    requested_cursors.insert(next.clone());
+                    cursor = Some(next);
+                    self.advance(portfolio_read_flow::Event::NextPage);
+                    continue;
+                }
+                Some(PageContinuation::StopLimitReached) => {
                     let issue = self.section_issue(
                         IssueCode::LimitReached,
                         section,
@@ -544,9 +631,10 @@ impl<'a> Reader<'a> {
                         section_issue = Some(issue);
                     }
                     self.had_gap_issue = true;
+                    self.advance(portfolio_read_flow::Event::BudgetExhausted);
                     break;
                 }
-                let Some(next) = parsed_section.next_cursor.clone() else {
+                Some(PageContinuation::StopMissingCursor) => {
                     let issue = self.section_issue(
                         IssueCode::PaginationInterrupted,
                         section,
@@ -567,9 +655,10 @@ impl<'a> Reader<'a> {
                         section_issue = Some(issue);
                     }
                     self.had_gap_issue = true;
+                    self.advance(portfolio_read_flow::Event::SectionFailed);
                     break;
-                };
-                if next.is_empty() || !requested_cursors.insert(next.clone()) {
+                }
+                Some(PageContinuation::StopDuplicateCursor) => {
                     let issue = self.section_issue(
                         IssueCode::DuplicateCursor,
                         section,
@@ -589,13 +678,12 @@ impl<'a> Reader<'a> {
                         section_issue = Some(issue);
                     }
                     self.had_gap_issue = true;
+                    self.advance(portfolio_read_flow::Event::DuplicateCursorStop);
                     break;
                 }
-                cursor = Some(next);
-                continue;
             }
-            break;
         }
+        debug_assert_eq!(self.flow, portfolio_read_flow::State::ReadingSections);
 
         let outcome = section_outcome.unwrap_or(if responded_page {
             SectionOutcome::Responded

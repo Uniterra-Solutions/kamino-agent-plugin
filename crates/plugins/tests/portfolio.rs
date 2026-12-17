@@ -5,14 +5,14 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_cli::portfolio::{
-    HttpRequest, HttpResponse, HttpTransport, PortfolioClient, PortfolioConfig, TransportError,
-    collect_portfolio,
-};
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason,
 };
 use kamino_agent_data::shapes::*;
+use kamino_agent_plugins::portfolio::{
+    HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
+    collect_portfolio,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -87,8 +87,9 @@ where
 {
     let (transport, calls) = fake(handler);
     let config = PortfolioConfig::new("https://portfolio.test/v1");
-    let evidence =
-        PortfolioClient::new(&transport, config).collect(request, Timestamp::from_millis(READ_AT));
+    let evidence = PortfolioTask::new(&transport, config)
+        .run(request, Timestamp::from_millis(READ_AT))
+        .evidence;
     (evidence, calls)
 }
 
@@ -568,11 +569,12 @@ fn page_limit_and_duplicate_cursor_terminate_and_keep_data() {
         let page = page.clone();
         move |_| Ok(HttpResponse::ok(page.clone()))
     });
-    let limited = PortfolioClient::new(
+    let limited = PortfolioTask::new(
         &transport,
         PortfolioConfig::new("https://portfolio.test/v1").with_max_pages(1),
     )
-    .collect(&req, Timestamp::from_millis(READ_AT));
+    .run(&req, Timestamp::from_millis(READ_AT))
+    .evidence;
     assert!(has_issue(&limited, IssueCode::LimitReached));
     assert_eq!(
         limited.outcome,
@@ -585,11 +587,12 @@ fn page_limit_and_duplicate_cursor_terminate_and_keep_data() {
     );
 
     let (transport, calls) = fake(move |_| Ok(HttpResponse::ok(page.clone())));
-    let duplicate = PortfolioClient::new(
+    let duplicate = PortfolioTask::new(
         &transport,
         PortfolioConfig::new("https://portfolio.test/v1"),
     )
-    .collect(&req, Timestamp::from_millis(READ_AT));
+    .run(&req, Timestamp::from_millis(READ_AT))
+    .evidence;
     assert!(has_issue(&duplicate, IssueCode::DuplicateCursor));
     assert_eq!(
         duplicate.outcome,

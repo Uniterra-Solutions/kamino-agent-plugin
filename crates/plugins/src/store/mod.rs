@@ -13,14 +13,18 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_components::binding::binding_is_bound;
 use kamino_agent_components::binding::{
     ConfigDecodeError, decode_binding_config, encode_binding_config,
 };
-use kamino_agent_data::contracts::{
-    BindingChange, ConditionalWriteProposal, StoreWriteResult, WriteConflict,
-};
+use kamino_agent_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
 use kamino_agent_data::shapes::*;
+
+pub mod task;
+
+pub use task::{
+    ConditionalWritePlan, StoreReadOutcome, StoreResultClass, StoreTaskOutcome,
+    plan_conditional_write, store_read_flow, store_write_flow,
+};
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -92,53 +96,88 @@ impl LocalStore {
 
     /// Apply a revision-guarded change while holding the cross-process lock.
     pub fn apply_conditional(&self, proposal: &ConditionalWriteProposal) -> StoreWriteResult {
+        self.apply_conditional_task(proposal).result
+    }
+
+    /// Run the conditional write task through its declared state machine.
+    pub fn apply_conditional_task(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
         let scope = &proposal.scope;
         let dir = self.scope_dir(scope);
+        let mut flow = store_write_flow::State::Accepted;
         if create_private_dir(&dir).is_err() {
-            return StoreWriteResult::NotSubmitted(SafeError::new(
-                SafeErrorCode::WriteNotSubmitted,
-                WRITE_NOT_SUBMITTED,
-            ));
-        }
-        let lock = match acquire_lock(&self.lock_file_path(scope)) {
-            Ok(lock) => lock,
-            Err(_) => {
-                return StoreWriteResult::NotSubmitted(SafeError::new(
+            flow = advance_state(flow, store_write_flow::Event::DirectoryFailed);
+            return StoreTaskOutcome::new(
+                flow,
+                StoreWriteResult::NotSubmitted(SafeError::new(
                     SafeErrorCode::WriteNotSubmitted,
                     WRITE_NOT_SUBMITTED,
-                ));
+                )),
+            );
+        }
+        flow = advance_state(flow, store_write_flow::Event::Begin);
+        let lock = match acquire_lock(&self.lock_file_path(scope)) {
+            Ok(lock) => {
+                flow = advance_state(flow, store_write_flow::Event::LockAcquired);
+                lock
+            }
+            Err(_) => {
+                flow = advance_state(flow, store_write_flow::Event::LockFailed);
+                return StoreTaskOutcome::new(
+                    flow,
+                    StoreWriteResult::NotSubmitted(SafeError::new(
+                        SafeErrorCode::WriteNotSubmitted,
+                        WRITE_NOT_SUBMITTED,
+                    )),
+                );
             }
         };
 
         let current = match self.read_binding(scope) {
-            Ok(binding) => binding,
-            Err(error) => return StoreWriteResult::NotSubmitted(error),
+            Ok(binding) => {
+                flow = advance_state(flow, store_write_flow::Event::VersionRead);
+                binding
+            }
+            Err(error) => {
+                flow = advance_state(flow, store_write_flow::Event::VersionReadFailed);
+                return StoreTaskOutcome::new(flow, StoreWriteResult::NotSubmitted(error));
+            }
         };
-        if proposal.expected_revision != current.revision {
-            return StoreWriteResult::Conflict(WriteConflict {
-                expected: proposal.expected_revision,
-                actual: current.revision,
-            });
-        }
-
-        let next = match &proposal.change {
-            BindingChange::Set(wallet) if current.wallet() == Some(wallet) => {
-                return StoreWriteResult::Applied(current.revision);
+        let next = match plan_conditional_write(&current, proposal) {
+            ConditionalWritePlan::NoOp(revision) => {
+                flow = advance_state(flow, store_write_flow::Event::UnchangedNoop);
+                return StoreTaskOutcome::new(flow, StoreWriteResult::Applied(revision));
             }
-            BindingChange::Clear if !binding_is_bound(&current) => {
-                return StoreWriteResult::Applied(current.revision);
+            ConditionalWritePlan::Conflict(conflict) => {
+                flow = advance_state(flow, store_write_flow::Event::RevisionConflict);
+                return StoreTaskOutcome::new(flow, StoreWriteResult::Conflict(conflict));
             }
-            BindingChange::Set(wallet) => Binding::bound(current.revision.next(), wallet.clone()),
-            BindingChange::Clear => Binding::cleared(current.revision.next()),
+            ConditionalWritePlan::Write(next) => {
+                flow = advance_state(flow, store_write_flow::Event::RevisionCurrent);
+                next
+            }
+        };
+        let placement_event = match &proposal.change {
+            kamino_agent_data::contracts::BindingChange::Set(_) => {
+                store_write_flow::Event::Replaced
+            }
+            kamino_agent_data::contracts::BindingChange::Clear => {
+                store_write_flow::Event::ClearedMarkerWritten
+            }
         };
 
         let bytes = match encode_binding_config(scope, &next) {
-            Ok(bytes) => bytes,
-            Err(error) => return StoreWriteResult::NotSubmitted(error),
+            Ok(bytes) => {
+                flow = advance_state(flow, store_write_flow::Event::Encoded);
+                bytes
+            }
+            Err(error) => {
+                flow = advance_state(flow, store_write_flow::Event::EncodeFailed);
+                return StoreTaskOutcome::new(flow, StoreWriteResult::NotSubmitted(error));
+            }
         };
-        let result = self.commit_locked(scope, &bytes, &next);
+        let (result, final_flow) = self.commit_locked(scope, &bytes, &next, flow, placement_event);
         drop(lock);
-        result
+        StoreTaskOutcome::new(final_flow, result)
     }
 
     fn commit_locked(
@@ -146,7 +185,9 @@ impl LocalStore {
         scope: &Scope,
         bytes: &[u8],
         expected_new: &Binding,
-    ) -> StoreWriteResult {
+        mut flow: store_write_flow::State,
+        placement_event: store_write_flow::Event,
+    ) -> (StoreWriteResult, store_write_flow::State) {
         let dir = self.scope_dir(scope);
         let target = self.binding_file_path(scope);
         let temp_name = format!(
@@ -159,29 +200,117 @@ impl LocalStore {
 
         if write_temp_file(&temp_path, bytes).is_err() {
             let _ = fs::remove_file(&temp_path);
-            return StoreWriteResult::NotSubmitted(SafeError::new(
-                SafeErrorCode::WriteNotSubmitted,
-                WRITE_NOT_SUBMITTED,
-            ));
+            flow = advance_state(flow, store_write_flow::Event::TempWriteFailed);
+            return (
+                StoreWriteResult::NotSubmitted(SafeError::new(
+                    SafeErrorCode::WriteNotSubmitted,
+                    WRITE_NOT_SUBMITTED,
+                )),
+                flow,
+            );
         }
+        flow = advance_state(flow, store_write_flow::Event::TempWritten);
         if fs::rename(&temp_path, &target).is_err() {
             let _ = fs::remove_file(&temp_path);
-            return StoreWriteResult::NotSubmitted(SafeError::new(
-                SafeErrorCode::WriteNotSubmitted,
-                WRITE_NOT_SUBMITTED,
-            ));
+            flow = advance_state(flow, store_write_flow::Event::ReplaceFailed);
+            return (
+                StoreWriteResult::NotSubmitted(SafeError::new(
+                    SafeErrorCode::WriteNotSubmitted,
+                    WRITE_NOT_SUBMITTED,
+                )),
+                flow,
+            );
         }
+        flow = advance_state(flow, placement_event);
 
         let directory_synced = sync_directory(&dir).is_ok();
-        match self.read_binding(scope) {
-            Ok(actual) if actual == *expected_new && directory_synced => {
-                StoreWriteResult::Applied(expected_new.revision)
-            }
-            _ => StoreWriteResult::Uncertain(SafeError::new(
-                SafeErrorCode::WriteUncertain,
-                WRITE_UNCERTAIN,
-            )),
+        let verified = matches!(
+            self.read_binding(scope),
+            Ok(actual) if actual == *expected_new
+        );
+        if verified && directory_synced {
+            flow = advance_state(flow, store_write_flow::Event::Verified);
+            (StoreWriteResult::Applied(expected_new.revision), flow)
+        } else if !directory_synced {
+            flow = advance_state(flow, store_write_flow::Event::DirectorySyncFailed);
+            (
+                StoreWriteResult::Uncertain(SafeError::new(
+                    SafeErrorCode::WriteUncertain,
+                    WRITE_UNCERTAIN,
+                )),
+                flow,
+            )
+        } else {
+            flow = advance_state(flow, store_write_flow::Event::VerifyFailed);
+            (
+                StoreWriteResult::Uncertain(SafeError::new(
+                    SafeErrorCode::WriteUncertain,
+                    WRITE_UNCERTAIN,
+                )),
+                flow,
+            )
         }
+    }
+}
+
+fn advance_state(
+    state: store_write_flow::State,
+    event: store_write_flow::Event,
+) -> store_write_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "store_write_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+/// Store read-binding task wrapper used by the host adapter.
+pub struct StoreReadTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> StoreReadTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    pub fn run(&self, scope: &Scope) -> StoreReadOutcome {
+        let mut flow = store_read_flow::State::Accepted;
+        flow = match flow.step(store_read_flow::Event::Begin) {
+            Some(next) => next,
+            None => unreachable!("store_read_flow declares the begin cell"),
+        };
+        let result = match self.store.read_binding(scope) {
+            Ok(binding) => {
+                flow = flow
+                    .step(store_read_flow::Event::ReadOk)
+                    .expect("store_read_flow declares read ok");
+                kamino_agent_data::contracts::ProcessResult::Completed(binding)
+            }
+            Err(error) => {
+                flow = flow
+                    .step(store_read_flow::Event::ReadFailed)
+                    .expect("store_read_flow declares read failed");
+                kamino_agent_data::contracts::ProcessResult::Failed(error)
+            }
+        };
+        StoreReadOutcome::new(flow, result)
+    }
+}
+
+/// Store conditional write task wrapper used by the host adapter.
+pub struct StoreWriteTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> StoreWriteTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    pub fn run(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
+        self.store.apply_conditional_task(proposal)
     }
 }
 
@@ -222,7 +351,7 @@ pub fn resolve_config_root(
     ))
 }
 
-fn encode_path_component(value: &str) -> String {
+pub fn encode_path_component(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.as_bytes() {
         match byte {

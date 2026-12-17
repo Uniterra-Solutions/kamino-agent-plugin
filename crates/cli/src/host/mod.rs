@@ -17,7 +17,6 @@ pub use tasks::RealTaskRunner;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::terminal::TerminalIo;
 use kamino_agent_components::binding::{BindingDecision, BindingIntent, PendingRebind};
 use kamino_agent_components::contracts::*;
 use kamino_agent_components::query::{
@@ -28,6 +27,7 @@ use kamino_agent_components::results::process_result_error;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
+use kamino_agent_plugins::terminal::{self, TerminalIo};
 
 /// Canonical KLend program id used for direct obligation scans.
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -148,31 +148,11 @@ impl<T: TerminalIo> TerminalHostIo<T> {
 
 impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
     fn read_address(&mut self) -> ProcessResult<AddressCandidate> {
-        use crate::terminal::input::{ADDRESS_PROMPT, NO_ADDRESS_PROVIDED};
-        if let Err(error) = self.terminal.write_prompt(ADDRESS_PROMPT) {
-            return ProcessResult::Failed(error);
-        }
-        match self.terminal.read_line() {
-            Ok(Some(line)) => {
-                let raw = line
-                    .strip_suffix('\n')
-                    .map(|rest| rest.strip_suffix('\r').unwrap_or(rest))
-                    .unwrap_or(&line);
-                ProcessResult::Completed(AddressCandidate::from_input(raw.to_string()))
-            }
-            Ok(None) => ProcessResult::Refused(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                NO_ADDRESS_PROVIDED,
-            )),
-            Err(error) => ProcessResult::Failed(error),
-        }
+        terminal::read_address_candidate(&mut self.terminal).result
     }
 
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
-        match self.terminal.write_output(&rendered.content) {
-            Ok(()) => ProcessResult::Completed(()),
-            Err(error) => ProcessResult::Failed(error),
-        }
+        terminal::write_rendered_output_task(&mut self.terminal, rendered).result
     }
 }
 

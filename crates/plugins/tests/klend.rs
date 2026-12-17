@@ -1,12 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use kamino_agent_cli::klend::{
-    AccountResponse, FixedPointError, KlendAccountSource, OBLIGATION_DATA_LEN,
-    OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR, RawRpcAccount, SCALE_SF,
-    ScaledFactor, ScanPage, WideUint, accrue_borrow_sf, accrue_borrow_to_token_amount,
-    certificate_to_token_amount, collateral_to_liquidity_atoms, collect_klend_evidence,
-    decode_obligation, decode_reserve, liquidity_sf, render_atoms,
-};
 use kamino_agent_components::values::exact_decimal_is_negative;
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason,
@@ -16,6 +9,13 @@ use kamino_agent_data::shapes::{
     AccountId, Direction, ExactDecimal, MissingReason, Network, Observation, ObservationValue,
     PageVersion, PositionSubject, QueryTarget, RequestId, Revision, Scope, Slot, Timestamp, Unit,
     WalletAddress,
+};
+use kamino_agent_plugins::klend::{
+    AccountResponse, FixedPointError, KlendAccountSource, OBLIGATION_DATA_LEN,
+    OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR, RawRpcAccount, SCALE_SF,
+    ScaledFactor, ScanPage, WideUint, accrue_borrow_sf, accrue_borrow_to_token_amount,
+    certificate_to_token_amount, collateral_to_liquidity_atoms, collect_klend_evidence,
+    decode_obligation, decode_reserve, liquidity_sf, render_atoms,
 };
 
 const PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";

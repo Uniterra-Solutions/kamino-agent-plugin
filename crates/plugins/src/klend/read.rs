@@ -23,23 +23,54 @@ use super::fixed::{
 };
 use super::layout::{DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve};
 use super::rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+use super::task::{KlendTaskOutcome, classify_klend_outcome, klend_read_flow};
 
 const MAX_SCAN_PAGES: usize = 256;
 
 const DEPOSIT_FIELD: &str = "borrowing.deposit_quantity";
 const BORROW_FIELD: &str = "borrowing.borrow_quantity";
 
-/// Collect one complete or partial KLend evidence set from a simulated or
-/// offline RPC source. All failures terminate as explicit evidence outcomes.
-pub fn collect_klend_evidence(
+/// KLend read task wrapper over an injected account source.
+pub struct KlendTask<'a> {
+    source: &'a mut dyn KlendAccountSource,
+}
+
+impl<'a> KlendTask<'a> {
+    pub fn new(source: &'a mut dyn KlendAccountSource) -> Self {
+        Self { source }
+    }
+
+    pub fn run(&mut self, request: &KlendReadRequest) -> KlendTaskOutcome {
+        run_klend_task(request, self.source)
+    }
+}
+
+fn advance_state(
+    state: klend_read_flow::State,
+    event: klend_read_flow::Event,
+) -> klend_read_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "klend_read_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+/// Run one KLend read task through its declared state machine.
+pub fn run_klend_task(
     request: &KlendReadRequest,
     source: &mut dyn KlendAccountSource,
-) -> ExternalEvidence {
+) -> KlendTaskOutcome {
     let source_ref = SourceRef {
         origin: SourceOrigin::KlendProgram,
         locator: format!("program:{}", request.program_id.as_str()),
     };
-    let scan = scan_all(source, &request.program_id);
+    let mut flow = advance_state(
+        klend_read_flow::State::Accepted,
+        klend_read_flow::Event::Accept,
+    );
+    let scan = scan_all(source, &request.program_id, &mut flow);
 
     let mut reader = KlendReader {
         request,
@@ -55,6 +86,7 @@ pub fn collect_klend_evidence(
         seen_accounts: BTreeMap::new(),
         had_processing_issue: false,
         had_valid_wallet_account: false,
+        flow,
     };
     if let Some(issue) = scan.issue {
         reader.issues.push(issue);
@@ -63,6 +95,9 @@ pub fn collect_klend_evidence(
         reader.process_raw_account(raw);
     }
 
+    let processing_undecidable = matches!(scan.terminal, ScanTerminal::Complete)
+        && reader.had_processing_issue
+        && !reader.had_valid_wallet_account;
     let outcome = match scan.terminal {
         ScanTerminal::Partial(reason) => EvidenceOutcome::Partial(reason),
         ScanTerminal::Failed(reason) => failed_outcome(reason),
@@ -80,7 +115,15 @@ pub fn collect_klend_evidence(
     };
 
     let slot_range = reader.slot_range();
-    ExternalEvidence {
+    let finalizing = advance_state(reader.flow, klend_read_flow::Event::Finalize);
+    let (result_class, terminal_event) = classify_klend_outcome(outcome, processing_undecidable);
+    let terminal = advance_state(finalizing, terminal_event);
+    debug_assert_eq!(
+        terminal,
+        result_class.terminal_state(),
+        "KLend task terminal state must match its declared result class"
+    );
+    let evidence = ExternalEvidence {
         target: request.target.clone(),
         source: source_ref,
         outcome,
@@ -91,7 +134,17 @@ pub fn collect_klend_evidence(
         unexamined: reader.unexamined,
         observed_at: request.target.read_started_at,
         slot_range,
-    }
+    };
+    KlendTaskOutcome::new(terminal, evidence)
+}
+
+/// Collect one complete or partial KLend evidence set from a simulated or
+/// offline RPC source. All failures terminate as explicit evidence outcomes.
+pub fn collect_klend_evidence(
+    request: &KlendReadRequest,
+    source: &mut dyn KlendAccountSource,
+) -> ExternalEvidence {
+    run_klend_task(request, source).evidence
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +161,11 @@ struct ScanResult {
     unexamined: Vec<UnexaminedScope>,
 }
 
-fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> ScanResult {
+fn scan_all(
+    source: &mut dyn KlendAccountSource,
+    program_id: &AccountId,
+    flow: &mut klend_read_flow::State,
+) -> ScanResult {
     let mut accounts = Vec::new();
     let mut cursor: Option<String> = None;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
@@ -121,9 +178,11 @@ fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> Scan
                 accounts: mut page_accounts,
                 next_cursor,
             } => {
+                *flow = advance_state(*flow, klend_read_flow::Event::ScanPage);
                 accounts.append(&mut page_accounts);
                 match next_cursor {
                     None => {
+                        *flow = advance_state(*flow, klend_read_flow::Event::ScanComplete);
                         return ScanResult {
                             accounts,
                             terminal: ScanTerminal::Complete,
@@ -133,6 +192,7 @@ fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> Scan
                     }
                     Some(next) => {
                         if !seen_cursors.insert(next.clone()) {
+                            *flow = advance_state(*flow, klend_read_flow::Event::CursorRepeated);
                             let reason = StopReason::DuplicateCursor;
                             return ScanResult {
                                 accounts,
@@ -149,6 +209,7 @@ fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> Scan
                             };
                         }
                         if pages >= MAX_SCAN_PAGES {
+                            *flow = advance_state(*flow, klend_read_flow::Event::ScanLimitReached);
                             let reason = StopReason::LimitReached;
                             return ScanResult {
                                 accounts,
@@ -165,6 +226,7 @@ fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> Scan
                                 }],
                             };
                         }
+                        *flow = advance_state(*flow, klend_read_flow::Event::NextPage);
                         cursor = Some(next);
                     }
                 }
@@ -173,6 +235,7 @@ fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> Scan
                 accounts: mut page_accounts,
                 reason,
             } => {
+                *flow = advance_state(*flow, klend_read_flow::Event::ScanInterrupted);
                 accounts.append(&mut page_accounts);
                 return ScanResult {
                     accounts,
@@ -191,6 +254,7 @@ fn scan_all(source: &mut dyn KlendAccountSource, program_id: &AccountId) -> Scan
                 };
             }
             ScanPage::Failed(reason) => {
+                *flow = advance_state(*flow, klend_read_flow::Event::ScanFailed);
                 return ScanResult {
                     accounts,
                     terminal: ScanTerminal::Failed(reason),
@@ -248,9 +312,21 @@ struct KlendReader<'a> {
     seen_accounts: BTreeMap<String, AccountFingerprint>,
     had_processing_issue: bool,
     had_valid_wallet_account: bool,
+    flow: klend_read_flow::State,
 }
 
 impl KlendReader<'_> {
+    fn advance(&mut self, event: klend_read_flow::Event) {
+        self.flow = advance_state(self.flow, event);
+    }
+
+    fn advance_reserve_state(&mut self, state: &ReserveState) {
+        match state {
+            ReserveState::Loaded { .. } => self.advance(klend_read_flow::Event::ReserveLoaded),
+            ReserveState::Failed(_) => self.advance(klend_read_flow::Event::ReserveFailed),
+        }
+    }
+
     fn record_slot(&mut self, slot: Option<Slot>) {
         if let Some(slot) = slot {
             self.slot_min = Some(self.slot_min.map_or(slot, |min| min.min(slot)));
@@ -278,6 +354,7 @@ impl KlendReader<'_> {
     }
 
     fn process_raw_account(&mut self, raw: RawRpcAccount) {
+        self.advance(klend_read_flow::Event::AccountReceived);
         self.record_slot(raw.slot);
         let address = raw.address.as_str().to_string();
         let fingerprint = AccountFingerprint {
@@ -302,6 +379,7 @@ impl KlendReader<'_> {
         self.seen_accounts.insert(address.clone(), fingerprint);
 
         if raw.owner.as_str() != self.request.program_id.as_str() {
+            self.advance(klend_read_flow::Event::OwnerRejected);
             self.add_issue(gap(
                 IssueCode::OwnerMismatch,
                 vec![AffectedItem::Account(AccountId::new(address.clone()))],
@@ -317,8 +395,12 @@ impl KlendReader<'_> {
         }
 
         let obligation = match decode_obligation(&raw.data) {
-            Ok(obligation) => obligation,
+            Ok(obligation) => {
+                self.advance(klend_read_flow::Event::DecodeSucceeded);
+                obligation
+            }
             Err(error) => {
+                self.advance(klend_read_flow::Event::DecodeFailed);
                 self.add_issue(gap(
                     decode_error_code(&error),
                     vec![AffectedItem::Account(AccountId::new(address.clone()))],
@@ -494,6 +576,7 @@ impl KlendReader<'_> {
                     });
                     match converted {
                         Ok(amount) => {
+                            self.advance(klend_read_flow::Event::ConversionDone);
                             let line = deposit_line(&deposit.reserve, &reserve.mint);
                             self.push_decimal_quantity(
                                 &key,
@@ -506,6 +589,7 @@ impl KlendReader<'_> {
                             );
                         }
                         Err(error) => {
+                            self.advance(klend_read_flow::Event::ConversionFailed);
                             let (code, missing, reason) = fixed_error_gap(error);
                             self.add_issue(gap(
                                 code,
@@ -608,6 +692,7 @@ impl KlendReader<'_> {
                     );
                     match accrued {
                         Ok(amount) => {
+                            self.advance(klend_read_flow::Event::ConversionDone);
                             let chronological = matches!(
                                 (obligation_slot, reserve_slot),
                                 (Some(obligation_slot), Some(reserve_slot))
@@ -651,6 +736,7 @@ impl KlendReader<'_> {
                             }
                         }
                         Err(error) => {
+                            self.advance(klend_read_flow::Event::ConversionFailed);
                             let (code, missing, reason) = fixed_error_gap(error);
                             self.add_issue(gap(
                                 code,
@@ -699,7 +785,9 @@ impl KlendReader<'_> {
 
     fn load_reserve(&mut self, address: &str) -> ReserveState {
         if let Some(cached) = self.reserves.get(address) {
-            return cached.clone();
+            let state = cached.clone();
+            self.advance_reserve_state(&state);
+            return state;
         }
         let state = match self
             .source
@@ -756,6 +844,7 @@ impl KlendReader<'_> {
             }),
         };
         self.reserves.insert(address.to_string(), state.clone());
+        self.advance_reserve_state(&state);
         state
     }
 

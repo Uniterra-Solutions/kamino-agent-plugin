@@ -1,6 +1,6 @@
 //! Minimal JSON parser for the portfolio HTTP boundary.
 //!
-//! The CLI crate intentionally does not depend on a serialization framework,
+//! The plugin intentionally does not depend on a serialization framework,
 //! so the wire boundary carries a small self-contained reader. Numbers keep
 //! their original decimal text instead of passing through floating point.
 

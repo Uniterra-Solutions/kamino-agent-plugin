@@ -5,10 +5,10 @@ use kamino_agent_cli::host::{
     DEFAULT_CONFIG_ID, Host, HostClock, HostCommand, HostConfig, HostRequest, RealTaskRunner,
     SystemClock, TerminalHostIo,
 };
-use kamino_agent_cli::store::LocalStore;
-use kamino_agent_cli::terminal::StdioTerminal;
 use kamino_agent_data::contracts::OutputMode;
 use kamino_agent_data::shapes::{Completeness, Network, RequestId, Scope};
+use kamino_agent_plugins::store::LocalStore;
+use kamino_agent_plugins::terminal::StdioTerminal;
 
 fn main() -> ExitCode {
     match run() {
