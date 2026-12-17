@@ -26,10 +26,12 @@ use kamino_agent_cli::portfolio::{
 };
 use kamino_agent_cli::store::LocalStore;
 use kamino_agent_cli::terminal::TerminalIo;
-use kamino_agent_core::binding::{BindingDecision, BindingIntent, PendingRebind};
-use kamino_agent_core::contracts::*;
-use kamino_agent_core::query::{QueryPlan, may_claim_no_positions, requires_retry, seal_dataset};
-use kamino_agent_core::reconcile::{
+use kamino_agent_components::binding::{BindingDecision, BindingIntent, PendingRebind};
+use kamino_agent_components::contracts::*;
+use kamino_agent_components::query::{
+    QueryPlan, may_claim_no_positions, requires_retry, seal_dataset,
+};
+use kamino_agent_components::reconcile::{
     field_requirement, map_field, reconcile, unmapped_fields, validate_field_catalog,
 };
 use kamino_agent_data::contracts::*;

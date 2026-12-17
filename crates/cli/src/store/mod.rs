@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kamino_agent_components::binding::binding_is_bound;
-use kamino_agent_core::binding::{ConfigDecodeError, decode_binding_config, encode_binding_config};
+use kamino_agent_components::binding::{
+    ConfigDecodeError, decode_binding_config, encode_binding_config,
+};
 use kamino_agent_data::contracts::{
     BindingChange, ConditionalWriteProposal, StoreWriteResult, WriteConflict,
 };

@@ -179,13 +179,30 @@ pub enum StartOutcome {
     Started(Box<QuerySession>),
 }
 
+fn advance_acquire(event: query_flow::Event) -> query_flow::State {
+    query_flow::State::AcquireTarget
+        .step(event)
+        .expect("query_flow declares the acquire-target answer cell")
+}
+
+fn acquire_answer(state: query_flow::State, error: SafeError) -> StartOutcome {
+    match state {
+        query_flow::State::Unbound => StartOutcome::Unbound(error),
+        query_flow::State::SettingError => StartOutcome::SettingError(error),
+        other => unreachable!("acquire target transition landed in {other:?}"),
+    }
+}
+
 /// Start the query task from an injected binding read result.
 pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     let binding = match start.binding_result {
         ProcessResult::Completed(binding) => binding,
         ProcessResult::Refused(error)
         | ProcessResult::Unavailable(error)
-        | ProcessResult::Failed(error) => return StartOutcome::SettingError(error),
+        | ProcessResult::Failed(error) => {
+            let state = advance_acquire(query_flow::Event::ReadFailed);
+            return acquire_answer(state, error);
+        }
     };
 
     let request = QueryTargetRequest {
@@ -201,12 +218,14 @@ pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         | ProcessResult::Unavailable(error)
         | ProcessResult::Failed(error) => {
             if error.code == SafeErrorCode::Unbound {
-                return StartOutcome::Unbound(SafeError::new(
-                    SafeErrorCode::Unbound,
-                    "bind a public address first",
-                ));
+                let state = advance_acquire(query_flow::Event::UnboundFound);
+                return acquire_answer(
+                    state,
+                    SafeError::new(SafeErrorCode::Unbound, "bind a public address first"),
+                );
             }
-            return StartOutcome::SettingError(error);
+            let state = advance_acquire(query_flow::Event::ReadFailed);
+            return acquire_answer(state, error);
         }
     };
 
@@ -222,7 +241,7 @@ pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     }));
 
     let mut session = QuerySession {
-        stage: query_flow::State::Collect,
+        stage: query_flow::State::AcquireTarget,
         target,
         frozen_binding,
         plan,
@@ -238,11 +257,7 @@ pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         trace: Vec::new(),
         reports_emitted: 0,
     };
-    session.trace.push(QueryEdge {
-        from: query_flow::State::AcquireTarget,
-        event: query_flow::Event::TargetFrozen,
-        to: query_flow::State::Collect,
-    });
+    session.advance(query_flow::Event::TargetFrozen);
     StartOutcome::Started(Box::new(session))
 }
 
@@ -311,8 +326,18 @@ impl QuerySession {
         if self.terminal.is_some() {
             return false;
         }
+        let Some(next) = self.stage.step(query_flow::Event::Cancelled) else {
+            return false;
+        };
         self.pending_dispatches.clear();
         self.metrics_outstanding.clear();
+        let from = self.stage;
+        self.stage = next;
+        self.trace.push(QueryEdge {
+            from,
+            event: query_flow::Event::Cancelled,
+            to: next,
+        });
         self.terminal = Some(QueryTerminal::Cancelled);
         true
     }

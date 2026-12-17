@@ -12,9 +12,9 @@ use kamino_agent_cli::host::{
 };
 use kamino_agent_cli::store::LocalStore;
 use kamino_agent_cli::terminal::project_output;
-use kamino_agent_core::binding::{BindingDecision, BindingIntent, PendingRebind};
-use kamino_agent_core::contracts::*;
-use kamino_agent_core::query::{QueryPlan, QueryReply};
+use kamino_agent_components::binding::{BindingDecision, BindingIntent, PendingRebind};
+use kamino_agent_components::contracts::*;
+use kamino_agent_components::query::{QueryPlan, QueryReply};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
@@ -194,7 +194,7 @@ impl HostTasks for RecordingTasks {
         assert_eq!(task, ValidateAddressTask::descriptor());
         self.calls.push((task.kind, task.authority));
         self.candidate_debug.push(format!("{input:?}"));
-        kamino_agent_core::binding::validate_public_address(input)
+        kamino_agent_components::binding::validate_public_address(input)
     }
 
     fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
@@ -283,7 +283,7 @@ impl HostTasks for RecordingTasks {
         intent: BindingIntent,
         read_result: ProcessResult<Binding>,
     ) -> BindingDecision {
-        kamino_agent_core::binding::decide_binding(scope, intent, read_result)
+        kamino_agent_components::binding::decide_binding(scope, intent, read_result)
     }
 
     fn answer_confirmation(
@@ -291,7 +291,7 @@ impl HostTasks for RecordingTasks {
         pending: &PendingRebind,
         result: ProcessResult<ConfirmationOutcome>,
     ) -> BindingDecision {
-        kamino_agent_core::binding::answer_confirmation(pending, result)
+        kamino_agent_components::binding::answer_confirmation(pending, result)
     }
 
     fn take_intruding_replies(&mut self) -> Vec<QueryReply> {

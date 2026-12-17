@@ -22,7 +22,6 @@ name = "kamino-agent-cli"
 version = "0.1.0"
 dependencies = [
  "kamino-agent-components",
- "kamino-agent-core",
  "kamino-agent-data",
 ]
 
@@ -30,15 +29,6 @@ dependencies = [
 name = "kamino-agent-components"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-data",
- "kamino-agent-kernel",
-]
-
-[[package]]
-name = "kamino-agent-core"
-version = "0.1.0"
-dependencies = [
- "kamino-agent-components",
  "kamino-agent-data",
  "kamino-agent-kernel",
  "serde",

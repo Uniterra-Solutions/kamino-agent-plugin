@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kamino_agent_cli::store::{LocalStore, default_config_root, resolve_config_root};
 use kamino_agent_components::binding::binding_is_unbound;
-use kamino_agent_core::binding::{
+use kamino_agent_components::binding::{
     BindingDecision, BindingIntent, PendingRebind, READ_ONLY_PURPOSE, answer_confirmation,
     binding_flow, create_query_target, decide_binding, encode_binding_config, parse_public_address,
 };

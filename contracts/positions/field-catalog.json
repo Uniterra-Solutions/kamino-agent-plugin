@@ -113,7 +113,7 @@
       "unit": "Text",
       "source": {
         "kind": "evidence_reduction",
-        "endpoint": "crates/core/src/query (task T7)",
+        "endpoint": "crates/components/src/query (task T7)",
         "locator": "sealed report reduction"
       },
       "source_time": "seal time",
@@ -188,7 +188,7 @@
       "unit": "Count",
       "source": {
         "kind": "evidence_reduction",
-        "endpoint": "crates/core/src/query (task T7)",
+        "endpoint": "crates/components/src/query (task T7)",
         "locator": "sealed report reduction"
       },
       "source_time": "seal time",
@@ -1638,7 +1638,7 @@
       "unit": "Text",
       "source": {
         "kind": "evidence_reduction",
-        "endpoint": "crates/core/src/query (task T7)",
+        "endpoint": "crates/components/src/query (task T7)",
         "locator": "sealed report reduction"
       },
       "source_time": "seal time",

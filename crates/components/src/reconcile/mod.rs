@@ -18,251 +18,65 @@
 //!   [`IssueCode::UnmappedField`], and pending catalog entries stay explicit
 //!   as [`IssueCode::PendingVerification`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use kamino_agent_components::requirements::field_requirement_from_contract;
+use crate::requirements::field_requirement_from_contract;
 use kamino_agent_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
 use kamino_agent_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
 use kamino_agent_data::shapes::*;
 
-/// Reconcile attributed observations into unique position records and display
-/// groups.
-pub fn reconcile(dataset: &Dataset) -> ReconciledPositions {
-    let catalog = field_catalog();
-    let target = &dataset.target;
+mod session;
 
-    let mut all_issues = attributed_issues(dataset);
-    let mut candidates = attributed_observations(dataset);
-    let mut raw_missing_keys = BTreeSet::new();
+pub use session::{ReconcileEdge, ReconcileSession, ReconcileTerminal, start_reconcile};
 
-    // Rewrite observations that lack a unique key to a raw source+row identity
-    // and report the gap instead of matching them by name or amount.
-    let mut observations = Vec::with_capacity(candidates.len());
-    for (index, mut observation) in candidates.drain(..) {
-        if !has_unique_key(&observation.key) {
-            let synthetic = raw_key_for(&observation, index);
-            all_issues.push(Issue {
-                code: IssueCode::MissingUniqueKey,
-                affected: vec![AffectedItem::Position(synthetic.clone())],
-                reason: format!(
-                    "observation from {}:{} at raw row {} lacks a unique key; preserved by source and row position without matching by name or amount",
-                    origin_label(observation.source.origin),
-                    observation.source.locator,
-                    index
-                ),
-                next_step: "retry with a source row that carries its unique account/product identifier".to_string(),
-                retryable: true,
-            });
-            raw_missing_keys.insert(synthetic.clone());
-            observation.key = synthetic;
+kamino_agent_kernel::machine! {
+    /// Reconciliation task stages from receiving a frozen dataset to sealing
+    /// unique position records and display groups.
+    ///
+    /// Every stage consumes the answer class of its pure operation as an event
+    /// and looks up the declared table; there is no scheduling, time or world
+    /// progress state inside the machine. Terminal classes distinguish a clean
+    /// result from one carrying explicit gaps or conflicts.
+    pub reconcile_flow {
+        initial: Receive;
+        states { Receive, Attribute, Deduplicate, MapFields, Seal }
+        terminal { Reconciled, ReconciledWithGaps }
+        events {
+            Received, Attributed, Deduplicated, Mapped,
+            SealedClean, SealedWithGaps
         }
-        // Underlying protocol borrows inside a vault or strategy are not the
-        // wallet's direct liability and must never become a user position.
-        if is_underlying_borrow(&observation) {
-            continue;
-        }
-        observations.push(observation);
-    }
-
-    // Group by full identity prefix: network + wallet + kind + subject.
-    let mut grouped: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-    for observation in observations {
-        grouped
-            .entry(observation.key.clone())
-            .or_default()
-            .push(observation);
-    }
-
-    let mut detected_conflicts = Vec::new();
-    let mut record_of_key: BTreeMap<PositionKey, (PageGroup, Vec<Observation>)> = BTreeMap::new();
-
-    for (key, mut record_observations) in grouped {
-        record_observations.sort_by_key(observation_sort_key);
-        record_observations.dedup();
-
-        // Detect disagreeing observations for the same key/line/field while
-        // preserving every observation.
-        let mut by_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
-            BTreeMap::new();
-        for observation in &record_observations {
-            by_field
-                .entry((observation.line.clone(), observation.field.clone()))
-                .or_default()
-                .push(observation.clone());
-        }
-        for ((_, field), group) in &by_field {
-            for i in 0..group.len() {
-                for j in (i + 1)..group.len() {
-                    if group[i].value != group[j].value || group[i].unit != group[j].unit {
-                        detected_conflicts.push(canonical_conflict(ConflictingObservation {
-                            key: key.clone(),
-                            field: field.clone(),
-                            first: group[i].clone(),
-                            second: group[j].clone(),
-                            reason: format!(
-                                "sources {}:{} and {}:{} disagree for the same key and field",
-                                origin_label(group[i].source.origin),
-                                group[i].source.locator,
-                                origin_label(group[j].source.origin),
-                                group[j].source.locator
-                            ),
-                        }));
-                    }
-                }
+        open { Receive, Attribute, Deduplicate, MapFields, Seal }
+        transitions {
+            Receive { Received => Attribute }
+            Attribute { Attributed => Deduplicate }
+            Deduplicate { Deduplicated => MapFields }
+            MapFields { Mapped => Seal }
+            Seal {
+                SealedClean => Reconciled,
+                SealedWithGaps => ReconciledWithGaps,
             }
         }
-
-        // Map every observation field against the page contract.
-        for observation in &record_observations {
-            all_issues.extend(validate_observation_against_catalog(observation, catalog));
-        }
-
-        // Kind/identity gaps that always stay visible.
-        if !raw_missing_keys.contains(&key)
-            && (matches!(key.subject, PositionSubject::UnknownProduct(_))
-                || key.kind == EquityKind::Unknown)
-        {
-            all_issues.push(Issue {
-                code: IssueCode::UnknownProduct,
-                affected: vec![AffectedItem::Position(key.clone())],
-                reason: format!(
-                    "unrecognized product equity {}, {} is preserved in supplemental data",
-                    product_name(&key),
-                    product_id(&key)
-                ),
-                next_step: "keep the safe name and identifier; verify its frontend grouping and source mapping".to_string(),
-                retryable: true,
-            });
-        }
-
-        if let PositionSubject::WithdrawTicket(ticket) = &key.subject {
-            let unlinked_marker = ticket.reserve.is_none() && ticket.vault.is_none();
-            let mut unlinked = unlinked_marker;
-            let mut expired = false;
-            for observation in &record_observations {
-                if observation.field == FieldId::new("withdraw_ticket.vault_or_unlinked")
-                    && matches!(&observation.value, ObservationValue::Text(text) if text.eq_ignore_ascii_case("unlinked"))
-                {
-                    unlinked = true;
-                }
-                if observation.field == FieldId::new("withdraw_ticket.invalid_flag")
-                    && matches!(&observation.value, ObservationValue::Boolean(true))
-                {
-                    expired = true;
-                }
-            }
-            if unlinked {
-                all_issues.push(Issue {
-                    code: IssueCode::WithdrawTicketUnlinked,
-                    affected: vec![AffectedItem::Position(key.clone())],
-                    reason: "withdraw ticket has no linked reserve or vault in the source data"
-                        .to_string(),
-                    next_step: "keep the ticket visible with an explicit unlinked marker; do not treat it as absent".to_string(),
-                    retryable: true,
-                });
-            }
-            if expired {
-                all_issues.push(Issue {
-                    code: IssueCode::WithdrawTicketExpired,
-                    affected: vec![AffectedItem::Position(key.clone())],
-                    reason: "source flags the withdraw ticket invalid or expired".to_string(),
-                    next_step: "keep the ticket visible with its invalid/expired flag".to_string(),
-                    retryable: false,
-                });
-            }
-        }
-
-        let group = group_for_key(&key);
-        record_of_key.insert(key, (group, record_observations));
-    }
-
-    // Preserve existing conflicts for this target and merge with detected ones.
-    let mut conflicts: Vec<ConflictingObservation> = dataset
-        .conflicts
-        .iter()
-        .filter(|conflict| attributed(&conflict.key, target))
-        .cloned()
-        .map(canonical_conflict)
-        .collect();
-    conflicts.extend(detected_conflicts);
-    conflicts.sort_by(|a, b| {
-        conflict_identity(a)
-            .cmp(&conflict_identity(b))
-            .then_with(|| a.reason.cmp(&b.reason))
-    });
-    conflicts.dedup_by(|a, b| conflict_identity(a) == conflict_identity(b));
-
-    for conflict in &conflicts {
-        let already_reported = all_issues.iter().any(|issue| {
-            issue.code == IssueCode::ConflictingObservation
-                && issue
-                    .affected
-                    .contains(&AffectedItem::Position(conflict.key.clone()))
-                && issue
-                    .affected
-                    .contains(&AffectedItem::Field(conflict.field.clone()))
-        });
-        if !already_reported {
-            all_issues.push(Issue {
-                code: IssueCode::ConflictingObservation,
-                affected: vec![
-                    AffectedItem::Position(conflict.key.clone()),
-                    AffectedItem::Field(conflict.field.clone()),
-                ],
-                reason: conflict.reason.clone(),
-                next_step: "compare both sources and source times; both observations are preserved for review".to_string(),
-                retryable: false,
-            });
-        }
-    }
-
-    all_issues = sort_dedup_issues(all_issues);
-
-    // Build unique records with their matching issues.
-    let mut records = Vec::with_capacity(record_of_key.len());
-    for (key, (group, observations)) in record_of_key {
-        let issues: Vec<Issue> = all_issues
-            .iter()
-            .filter(|issue| issue_applies_to_key(issue, &key, &observations))
-            .cloned()
-            .collect();
-        records.push(PositionRecord {
-            key,
-            group,
-            observations,
-            issues,
-        });
-    }
-
-    // Build display groups in stable PageGroup order.
-    let mut by_group: BTreeMap<PageGroup, Vec<PositionRecord>> = BTreeMap::new();
-    for record in records {
-        by_group.entry(record.group).or_default().push(record);
-    }
-    let mut groups = Vec::with_capacity(by_group.len());
-    for (group, group_records) in &by_group {
-        let complete = group_is_complete(*group, dataset, &all_issues);
-        groups.push(PositionGroup {
-            group: *group,
-            label: group_label(*group).to_string(),
-            position_count: complete.then_some(group_records.len() as u64),
-            records: group_records.clone(),
-        });
-    }
-
-    let positions: Vec<PositionRecord> = by_group.into_values().flatten().collect();
-
-    ReconciledPositions {
-        records: positions,
-        groups,
-        conflicts,
-        issues: all_issues,
     }
 }
 
-/// Task-shaped entry point for the table-driven host.
+/// Reconcile attributed observations into unique position records and display
+/// groups.
+pub fn reconcile(dataset: &Dataset) -> ReconciledPositions {
+    match reconcile_task(dataset.clone()) {
+        ProcessResult::Completed(result) => result,
+        ProcessResult::Refused(_) | ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {
+            unreachable!("reconciliation always completes for a frozen dataset")
+        }
+    }
+}
+
+/// Task-shaped entry point for the table-driven host. The pure stage pipeline
+/// is driven through the declared [`reconcile_flow`] machine and always ends
+/// in a completed result carrying either clean records or explicit gaps.
 pub fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
-    ProcessResult::Completed(reconcile(&dataset))
+    let mut session = start_reconcile(dataset);
+    session.run_to_terminal();
+    session.into_result()
 }
 
 /// Map a field id to its embedded page contract entry.

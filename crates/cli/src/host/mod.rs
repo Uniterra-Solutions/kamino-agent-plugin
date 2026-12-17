@@ -18,13 +18,13 @@ pub use tasks::RealTaskRunner;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::terminal::TerminalIo;
-use kamino_agent_components::results::process_result_error;
-use kamino_agent_core::binding::{BindingDecision, BindingIntent, PendingRebind};
-use kamino_agent_core::contracts::*;
-use kamino_agent_core::query::{
+use kamino_agent_components::binding::{BindingDecision, BindingIntent, PendingRebind};
+use kamino_agent_components::contracts::*;
+use kamino_agent_components::query::{
     QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTerminal, ReplyDisposition,
     StartOutcome, start_query,
 };
+use kamino_agent_components::results::process_result_error;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
