@@ -1,0 +1,111 @@
+{
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "fixed_point": {
+    "scale_exponent": 60,
+    "scale_sf": "1152921504606846976",
+    "formula": "L_sf = available_atoms*S + borrowed_atoms*S - protocol_fee_atoms*S - cumulative_referral_fee_atoms*S - pending_referral_fee_atoms*S; token = floor(certificate_atoms * L_sf / supply_atoms) / S / 10^decimals"
+  },
+  "vectors": [
+    {
+      "id": "1",
+      "kind": "reserve_share_conversion",
+      "inputs": {
+        "available_atoms": 1010000,
+        "borrowed_atoms": 250000,
+        "protocol_fee_atoms": 4000,
+        "cumulative_referral_fee_atoms": 4000,
+        "pending_referral_fee_atoms": 2000,
+        "supply_atoms": 1000000,
+        "certificate_atoms": 800000,
+        "token_decimals": 6
+      },
+      "expected_raw_atoms": "1000000",
+      "expected": "1",
+      "note": "净流动性 1,250,000 / supply 1,000,000 * 800,000 cert = 1,000,000 atoms / 10^6 = 1"
+    },
+    {
+      "id": "2",
+      "kind": "borrow_accrual",
+      "inputs": {
+        "stored_borrow_atoms": 2000000,
+        "old_cumulative_factor_sf": "1152921504606846976",
+        "current_cumulative_factor_sf": "1152921504606846976",
+        "token_decimals": 6
+      },
+      "expected": "2",
+      "note": "No factor change: 2,000,000 / 10^6 = 2"
+    },
+    {
+      "id": "2.25",
+      "kind": "borrow_accrual",
+      "inputs": {
+        "stored_borrow_atoms": 2000000,
+        "old_cumulative_factor_sf": "1152921504606846976",
+        "current_cumulative_factor_sf": "1297036692682702848",
+        "token_decimals": 6
+      },
+      "expected": "2.25",
+      "note": "Factor 1 -> 1.125: 2,000,000 * 1.125 / 10^6 = 2.25"
+    },
+    {
+      "id": "0.000000001",
+      "kind": "token_unit_conversion",
+      "inputs": {
+        "raw_atoms": 1,
+        "token_decimals": 9
+      },
+      "expected": "0.000000001",
+      "note": "One atomic unit at 9 decimals must remain non-zero"
+    },
+    {
+      "id": "lowest_fixed_point_unit",
+      "kind": "borrow_accrual_minimum",
+      "inputs": {
+        "raw_atoms": 1,
+        "token_decimals": 18
+      },
+      "expected": "0.000000000000000001",
+      "note": "Lowest token unit at 18 decimals remains visible/exact"
+    },
+    {
+      "id": "negative_pnl_ratio",
+      "kind": "ratio_display",
+      "inputs": {
+        "ratio": "-0.0446"
+      },
+      "expected": "-0.0446",
+      "expected_display": "-4.46%",
+      "note": "Raw ratio stored; display multiplies by 100 once"
+    },
+    {
+      "id": "same_name_different_mint",
+      "kind": "identity",
+      "inputs": {
+        "symbol": "USDC",
+        "mint_a": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+        "mint_b": "2ciZWVtsqzVAGQ9T4hWfH8wZBXrMt2caxu7rC3v6MNC1",
+        "obligation_a": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+        "obligation_b": "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo"
+      },
+      "expected_separate_positions": 2,
+      "note": "Same symbol different mint or account never merged"
+    },
+    {
+      "id": "missing_and_true_zero",
+      "kind": "value_semantics",
+      "inputs": {
+        "zero": "0",
+        "source_null": "null",
+        "field_absent": "<absent>",
+        "price_unavailable": "<unavailable>"
+      },
+      "expected": {
+        "zero": "known 0",
+        "source_null": "ObservationValue::Null",
+        "field_absent": "ObservationValue::Missing(FieldAbsent)",
+        "price_unavailable": "IssueCode::PriceUnavailable + Missing(PriceUnavailable)"
+      },
+      "note": "Zero is real; null/absent/unavailable are not zero"
+    }
+  ]
+}

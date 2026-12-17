@@ -1,0 +1,218 @@
+{
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "fixtures": [
+    {
+      "id": "complete_empty",
+      "scenario": "proven complete wallet with no positions across all sources",
+      "usable_facts": true,
+      "proven_empty_scope": true,
+      "expected_status": "complete",
+      "expected_issue_codes": [],
+      "retry_hint": false,
+      "may_claim_no_positions": true
+    },
+    {
+      "id": "complete_positions",
+      "scenario": "all sections proven and positions A1 A2 A3 found",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "complete",
+      "expected_issue_codes": [],
+      "retry_hint": false,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "partial_account_decode_failure",
+      "scenario": "A1 A2 found, A3 account decode fails",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "decode_failure"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "pagination_interrupt",
+      "scenario": "page 1 read then pagination interrupted before page 2",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "pagination_interrupted"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "full_timeout",
+      "scenario": "all sources time out with no usable observations",
+      "usable_facts": false,
+      "proven_empty_scope": false,
+      "expected_status": "error",
+      "expected_issue_codes": [
+        "timeout"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "source_failed_empty_list",
+      "scenario": "source returns empty array together with failed status (not proven empty)",
+      "usable_facts": false,
+      "proven_empty_scope": false,
+      "expected_status": "error",
+      "expected_issue_codes": [
+        "source_failed"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "unproven_coverage_empty",
+      "scenario": "all known markets return empty but scope/index evidence cannot prove all relevant accounts covered",
+      "usable_facts": false,
+      "proven_empty_scope": false,
+      "expected_status": "error",
+      "expected_issue_codes": [
+        "indexed_false_unproven"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "stream_held",
+      "scenario": "withdrawTickets stream held while lending/earn succeed",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "stream_held"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "rate_unavailable",
+      "scenario": "reserve exchange rate unavailable for one deposit",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "rate_unavailable"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "price_unavailable",
+      "scenario": "USD price unavailable but token principal found",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "price_unavailable"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "different_slots",
+      "scenario": "sections return different applied slots but each item can be decided",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "complete",
+      "expected_issue_codes": [],
+      "retry_hint": false,
+      "may_claim_no_positions": false,
+      "notes": "No single snapshot claimed; item-wise evidence sufficient"
+    },
+    {
+      "id": "stale_data",
+      "scenario": "known stale price or section data relative to target",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "stale_data"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "truncated_pnl",
+      "scenario": "positions verified but P&L history truncated",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "pnl_truncated"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "unknown_product",
+      "scenario": "source returns unrecognized product with safe id",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "unknown_product"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "missing_unique_key",
+      "scenario": "source row lacks unique key and cannot be matched by name/amount",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "missing_unique_key"
+      ],
+      "retry_hint": true,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "conflicting_same_key",
+      "scenario": "two sources return different values for same key and time basis",
+      "usable_facts": true,
+      "proven_empty_scope": false,
+      "expected_status": "partial",
+      "expected_issue_codes": [
+        "conflicting_observation"
+      ],
+      "retry_hint": false,
+      "may_claim_no_positions": false,
+      "notes": "Preserve both observations, flag pending review"
+    },
+    {
+      "id": "unsupported_network",
+      "scenario": "requested network has no trusted source mapping",
+      "usable_facts": false,
+      "proven_empty_scope": false,
+      "expected_status": "error",
+      "expected_issue_codes": [
+        "unsupported_network"
+      ],
+      "retry_hint": false,
+      "may_claim_no_positions": false
+    },
+    {
+      "id": "unbound_query",
+      "scenario": "query requested with no bound public address",
+      "usable_facts": false,
+      "proven_empty_scope": false,
+      "expected_status": "error",
+      "expected_issue_codes": [
+        "unbound"
+      ],
+      "retry_hint": false,
+      "may_claim_no_positions": false,
+      "notes": "No query request dispatched; prompt to bind first"
+    }
+  ]
+}

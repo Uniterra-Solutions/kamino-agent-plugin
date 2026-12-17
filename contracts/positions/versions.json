@@ -1,0 +1,12 @@
+{
+  "contract_version": "wallet-positions/v1",
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "config_version": "binding-config/v1",
+  "json_schema_version": "cli-output/v1",
+  "reference_date": "2026-12-17",
+  "compatibility": {
+    "json_breaking_change": "increment major version in json_schema_version",
+    "config_unknown_version": "must not be treated as unbound or overwritten",
+    "field_catalog_change": "increment page_version and record comparison table date"
+  }
+}

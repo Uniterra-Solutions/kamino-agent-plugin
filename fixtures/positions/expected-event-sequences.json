@@ -1,0 +1,331 @@
+{
+  "binding_flow": {
+    "initial": "CheckInput",
+    "states": [
+      "CheckInput",
+      "ReadBinding",
+      "AwaitConfirmation",
+      "SubmitProposal"
+    ],
+    "terminal": [
+      "Rejected",
+      "SettingError",
+      "Current",
+      "SubmitProposal"
+    ],
+    "events": [
+      "InputRejected",
+      "InputValid",
+      "BindingUnreadable",
+      "BindingCurrent",
+      "BindingClearedOrAbsent",
+      "BindingDifferent",
+      "Confirmed",
+      "Cancelled",
+      "Unconfirmed"
+    ],
+    "open": [
+      "CheckInput",
+      "ReadBinding",
+      "AwaitConfirmation"
+    ],
+    "sequences": [
+      {
+        "id": "bind_unbound_success",
+        "steps": [
+          [
+            "CheckInput",
+            "InputValid",
+            "ReadBinding"
+          ],
+          [
+            "ReadBinding",
+            "BindingClearedOrAbsent",
+            "SubmitProposal"
+          ]
+        ]
+      },
+      {
+        "id": "bind_invalid_input",
+        "steps": [
+          [
+            "CheckInput",
+            "InputRejected",
+            "Rejected"
+          ]
+        ]
+      },
+      {
+        "id": "view_binding",
+        "steps": [
+          [
+            "CheckInput",
+            "InputValid",
+            "ReadBinding"
+          ],
+          [
+            "ReadBinding",
+            "BindingCurrent",
+            "Current"
+          ]
+        ]
+      },
+      {
+        "id": "rebind_confirmed",
+        "steps": [
+          [
+            "CheckInput",
+            "InputValid",
+            "ReadBinding"
+          ],
+          [
+            "ReadBinding",
+            "BindingDifferent",
+            "AwaitConfirmation"
+          ],
+          [
+            "AwaitConfirmation",
+            "Confirmed",
+            "SubmitProposal"
+          ]
+        ]
+      },
+      {
+        "id": "rebind_cancelled",
+        "steps": [
+          [
+            "CheckInput",
+            "InputValid",
+            "ReadBinding"
+          ],
+          [
+            "ReadBinding",
+            "BindingDifferent",
+            "AwaitConfirmation"
+          ],
+          [
+            "AwaitConfirmation",
+            "Cancelled",
+            "Current"
+          ]
+        ]
+      },
+      {
+        "id": "rebind_unconfirmed",
+        "steps": [
+          [
+            "CheckInput",
+            "InputValid",
+            "ReadBinding"
+          ],
+          [
+            "ReadBinding",
+            "BindingDifferent",
+            "AwaitConfirmation"
+          ],
+          [
+            "AwaitConfirmation",
+            "Unconfirmed",
+            "Current"
+          ]
+        ]
+      },
+      {
+        "id": "setting_unreadable",
+        "steps": [
+          [
+            "CheckInput",
+            "InputValid",
+            "ReadBinding"
+          ],
+          [
+            "ReadBinding",
+            "BindingUnreadable",
+            "SettingError"
+          ]
+        ]
+      }
+    ]
+  },
+  "query_flow": {
+    "initial": "AcquireTarget",
+    "states": [
+      "AcquireTarget",
+      "Collect",
+      "MapEquity",
+      "FillFields",
+      "Seal"
+    ],
+    "terminal": [
+      "Unbound",
+      "SettingError",
+      "ErrorReport",
+      "PartialReport",
+      "CompleteReport"
+    ],
+    "events": [
+      "UnboundFound",
+      "ReadFailed",
+      "TargetFrozen",
+      "NoUsableFacts",
+      "FactsAvailable",
+      "NeedsFields",
+      "NoMoreFields",
+      "FieldsResolved",
+      "SealedComplete",
+      "SealedPartial",
+      "SealedError"
+    ],
+    "open": [
+      "AcquireTarget",
+      "Collect",
+      "MapEquity",
+      "FillFields",
+      "Seal"
+    ],
+    "sequences": [
+      {
+        "id": "unbound_query_no_request",
+        "steps": [
+          [
+            "AcquireTarget",
+            "UnboundFound",
+            "Unbound"
+          ]
+        ]
+      },
+      {
+        "id": "setting_read_failed",
+        "steps": [
+          [
+            "AcquireTarget",
+            "ReadFailed",
+            "SettingError"
+          ]
+        ]
+      },
+      {
+        "id": "complete_empty",
+        "steps": [
+          [
+            "AcquireTarget",
+            "TargetFrozen",
+            "Collect"
+          ],
+          [
+            "Collect",
+            "FactsAvailable",
+            "MapEquity"
+          ],
+          [
+            "MapEquity",
+            "NoMoreFields",
+            "Seal"
+          ],
+          [
+            "Seal",
+            "SealedComplete",
+            "CompleteReport"
+          ]
+        ]
+      },
+      {
+        "id": "complete_positions",
+        "steps": [
+          [
+            "AcquireTarget",
+            "TargetFrozen",
+            "Collect"
+          ],
+          [
+            "Collect",
+            "FactsAvailable",
+            "MapEquity"
+          ],
+          [
+            "MapEquity",
+            "NeedsFields",
+            "FillFields"
+          ],
+          [
+            "FillFields",
+            "FieldsResolved",
+            "Seal"
+          ],
+          [
+            "Seal",
+            "SealedComplete",
+            "CompleteReport"
+          ]
+        ]
+      },
+      {
+        "id": "partial_with_known_positions",
+        "steps": [
+          [
+            "AcquireTarget",
+            "TargetFrozen",
+            "Collect"
+          ],
+          [
+            "Collect",
+            "FactsAvailable",
+            "MapEquity"
+          ],
+          [
+            "MapEquity",
+            "NeedsFields",
+            "FillFields"
+          ],
+          [
+            "FillFields",
+            "FieldsResolved",
+            "Seal"
+          ],
+          [
+            "Seal",
+            "SealedPartial",
+            "PartialReport"
+          ]
+        ]
+      },
+      {
+        "id": "full_timeout_error",
+        "steps": [
+          [
+            "AcquireTarget",
+            "TargetFrozen",
+            "Collect"
+          ],
+          [
+            "Collect",
+            "NoUsableFacts",
+            "ErrorReport"
+          ]
+        ]
+      }
+    ]
+  },
+  "host_routes": [
+    {
+      "input": "cli_input",
+      "target": "binding_task_or_query_task_or_input_error_report"
+    },
+    {
+      "input": "binding_write_proposal",
+      "target": "conditional_store_task"
+    },
+    {
+      "input": "final_report",
+      "target": "output_task"
+    },
+    {
+      "input": "output_success_or_failure",
+      "target": "terminate"
+    },
+    {
+      "input": "external_event_outside_dispatch_or_stale_or_duplicate_terminal",
+      "target": "no_transition_contract_error_no_raw_input"
+    }
+  ]
+}

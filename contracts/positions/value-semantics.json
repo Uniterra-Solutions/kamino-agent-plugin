@@ -1,0 +1,156 @@
+{
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "contract_version": "wallet-positions/v1",
+  "value_kinds": [
+    {
+      "kind": "known",
+      "rule": "Observed value with explicit unit and source; negative, zero and positive are distinct exact values."
+    },
+    {
+      "kind": "negative",
+      "rule": "Exact decimal string begins with '-'; e.g. ratio -0.0446 displays as -4.46%."
+    },
+    {
+      "kind": "zero",
+      "rule": "Exact decimal string '0'; zero is a real observed value and never used for missing."
+    },
+    {
+      "kind": "source_null",
+      "rule": "ObservationValue::Null; source explicitly returned null; not converted to zero."
+    },
+    {
+      "kind": "field_absent",
+      "rule": "ObservationValue::Missing(FieldAbsent); source omitted field; not converted to zero."
+    },
+    {
+      "kind": "not_applicable",
+      "rule": "Only when frontend/protocol is proven not to define field in that condition; carries rule reference."
+    },
+    {
+      "kind": "unavailable",
+      "rule": "MissingReason::Unavailable / PriceUnavailable / RateUnavailable / Stale / StreamHeld / TruncatedHistory; affects dependent fields."
+    },
+    {
+      "kind": "pending_verification",
+      "rule": "Frontend definition not yet proven; listed in pending_verification and never treated as accepted or zero."
+    }
+  ],
+  "unit_definitions": [
+    {
+      "unit": "TokenAmount(decimals)",
+      "definition": "Underlying target-token amount in decimal token units with mint decimals applied; represented as exact decimal string after protocol rounding.",
+      "display": "full decimal string; UI abbreviation optional but tiny non-zero must remain visible or exact value extractable."
+    },
+    {
+      "unit": "Usd",
+      "definition": "USD valuation using available price at recorded source time; never inferred for missing price.",
+      "display": "exact decimal string with USD label."
+    },
+    {
+      "unit": "Ratio",
+      "definition": "Raw decimal ratio (e.g. LTV, APY) without multiplying by 100.",
+      "display": "multiply by 100 exactly once at display; e.g. -0.0446 -> -4.46%."
+    },
+    {
+      "unit": "Percent",
+      "definition": "Already-percentage value only if a source explicitly provides percent; never mixed with Ratio without conversion.",
+      "display": "exact decimal percent."
+    },
+    {
+      "unit": "Count",
+      "definition": "Non-negative integer count of positions in a proven complete group.",
+      "display": "integer; unavailable when group incomplete."
+    },
+    {
+      "unit": "Boolean",
+      "definition": "Explicit true/false fact; absent is missing, not false.",
+      "display": "true/false."
+    },
+    {
+      "unit": "Text",
+      "definition": "Safe human-readable text with no raw sensitive input.",
+      "display": "text."
+    },
+    {
+      "unit": "Identifier",
+      "definition": "Public address, mint, market, obligation, vault, strategy, farm, reserve or ticket identifier.",
+      "display": "full canonical identifier."
+    },
+    {
+      "unit": "Slot",
+      "definition": "Solana slot integer supplied by source; min/max kept separate when sources differ.",
+      "display": "integer or range."
+    },
+    {
+      "unit": "Timestamp",
+      "definition": "UTC instant supplied by host/source; milliseconds stored, ISO-8601 projection.",
+      "display": "ISO-8601 UTC."
+    },
+    {
+      "unit": "UnixMilliseconds",
+      "definition": "Internal millisecond count; JSON numeric only where precision safe, else exact string.",
+      "display": "milliseconds."
+    }
+  ],
+  "missing_rules": [
+    {
+      "code": "source_null",
+      "field_meaning": "Source returned null",
+      "storage": "ObservationValue::Null",
+      "not_zero": true
+    },
+    {
+      "code": "field_absent",
+      "field_meaning": "Source omitted expected field",
+      "storage": "ObservationValue::Missing(FieldAbsent)",
+      "not_zero": true
+    },
+    {
+      "code": "not_applicable",
+      "field_meaning": "Proven not defined for this condition",
+      "storage": "ObservationValue::Missing(NotApplicable) plus rule reference",
+      "not_zero": true
+    },
+    {
+      "code": "price_unavailable",
+      "field_meaning": "USD fields dependent on price cannot be computed",
+      "storage": "IssueCode::PriceUnavailable + Missing(PriceUnavailable)",
+      "not_zero": true
+    },
+    {
+      "code": "rate_unavailable",
+      "field_meaning": "Amount/yield fields dependent on rate cannot be computed",
+      "storage": "IssueCode::RateUnavailable + Missing(RateUnavailable)",
+      "not_zero": true
+    },
+    {
+      "code": "stream_held",
+      "field_meaning": "Withdraw tick stream held; coverage unproven even if other sections succeed",
+      "storage": "IssueCode::StreamHeld + completeness partial",
+      "not_zero": true
+    },
+    {
+      "code": "truncated_history",
+      "field_meaning": "P&L history truncated; cannot call full-period",
+      "storage": "IssueCode::PnlTruncated + Missing(TruncatedHistory)",
+      "not_zero": true
+    },
+    {
+      "code": "pending_verification",
+      "field_meaning": "Frontend definition unverified",
+      "storage": "IssueCode::PendingVerification + Missing(PendingVerification)",
+      "not_zero": true
+    }
+  ],
+  "rate_display": {
+    "rule": "Store raw decimal ratio; display percent multiplies by 100 exactly once.",
+    "example_input": "-0.0446",
+    "example_output": "-4.46%",
+    "never_derive_earned_amount_from_apy": true
+  },
+  "precision_rules": [
+    "JSON keeps protocol-rounded exact decimal string, raw amount, ratio and unit separate.",
+    "If a frontend source only gives a rounded value, mark its precision and never claim full on-chain precision.",
+    "Tiny non-zero amount such as 0.000000001 must never be displayed or stored as zero."
+  ]
+}

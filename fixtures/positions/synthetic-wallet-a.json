@@ -1,0 +1,235 @@
+{
+  "fixture_id": "synthetic_wallet_a_r4",
+  "note": "Fictional data for R4/R5; no real wallet or secret key. Includes other wallet, empty account, duplicate A1, A3 on page 2, halted market and reordered labels.",
+  "network": "mainnet-beta",
+  "wallet": "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a",
+  "pages": [
+    {
+      "page": 1,
+      "cursor": null,
+      "records": [
+        {
+          "record_id": "A1",
+          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+          "market_label": "甲",
+          "obligation": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+          "strategy_label": "lending",
+          "lines": [
+            {
+              "direction": "deposit",
+              "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+              "mint_symbol": "SOL",
+              "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+              "decimals": 9,
+              "amount": "10"
+            },
+            {
+              "direction": "borrow",
+              "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+              "mint_symbol": "USDC",
+              "reserve": "2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc",
+              "decimals": 6,
+              "amount": "250"
+            }
+          ]
+        },
+        {
+          "record_id": "A1_duplicate",
+          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+          "market_label": "甲",
+          "obligation": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+          "strategy_label": "different_label",
+          "lines": [
+            {
+              "direction": "deposit",
+              "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+              "mint_symbol": "SOL",
+              "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+              "decimals": 9,
+              "amount": "10"
+            },
+            {
+              "direction": "borrow",
+              "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+              "mint_symbol": "USDC",
+              "reserve": "2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc",
+              "decimals": 6,
+              "amount": "250"
+            }
+          ],
+          "duplicate_of": "A1"
+        },
+        {
+          "record_id": "A2",
+          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+          "market_label": "甲",
+          "obligation": "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
+          "strategy_label": "multiply",
+          "lines": [
+            {
+              "direction": "deposit",
+              "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+              "mint_symbol": "USDC",
+              "reserve": "2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc",
+              "decimals": 6,
+              "amount": "500"
+            }
+          ]
+        },
+        {
+          "record_id": "other_wallet_account",
+          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+          "market_label": "甲",
+          "obligation": "skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV",
+          "wallet": "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz",
+          "strategy_label": "lending",
+          "lines": [
+            {
+              "direction": "deposit",
+              "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+              "mint_symbol": "SOL",
+              "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+              "decimals": 9,
+              "amount": "99"
+            }
+          ]
+        },
+        {
+          "record_id": "empty_account",
+          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+          "market_label": "甲",
+          "obligation": "wei3wABWhvzigge84jFXySCd8untJRhB9KS3jLw6GFq",
+          "strategy_label": "lending",
+          "lines": []
+        }
+      ],
+      "coverage": {
+        "indexed": true,
+        "applied_slot": 1000,
+        "min_slot": 1000,
+        "has_next_page": true
+      }
+    },
+    {
+      "page": 2,
+      "cursor": "page-2",
+      "records": [
+        {
+          "record_id": "A3",
+          "market": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+          "market_label": "乙",
+          "market_new_deposits_halted": true,
+          "obligation": "oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
+          "strategy_label": "leverage",
+          "lines": [
+            {
+              "direction": "deposit",
+              "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+              "mint_symbol": "SOL",
+              "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+              "decimals": 9,
+              "amount": "2"
+            },
+            {
+              "direction": "deposit",
+              "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+              "mint_symbol": "USDC",
+              "reserve": "2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc",
+              "decimals": 6,
+              "amount": "30"
+            },
+            {
+              "direction": "borrow",
+              "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+              "mint_symbol": "SOL",
+              "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+              "decimals": 9,
+              "amount": "0.5"
+            }
+          ]
+        }
+      ],
+      "coverage": {
+        "indexed": true,
+        "applied_slot": 1001,
+        "min_slot": 1000,
+        "has_next_page": false
+      }
+    }
+  ],
+  "halted_markets": [
+    {
+      "market": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+      "label": "丙",
+      "new_deposits_halted": true,
+      "has_open_positions_in_wallet": false
+    }
+  ],
+  "expected_unique_accounts": [
+    "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+    "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
+    "oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9"
+  ],
+  "expected_labeled_accounts": [
+    "A1",
+    "A2",
+    "A3"
+  ],
+  "expected_accounts": [
+    {
+      "label": "A1",
+      "market_label": "甲",
+      "deposit": [
+        {
+          "symbol": "SOL",
+          "amount": "10"
+        }
+      ],
+      "borrow": [
+        {
+          "symbol": "USDC",
+          "amount": "250"
+        }
+      ]
+    },
+    {
+      "label": "A2",
+      "market_label": "甲",
+      "deposit": [
+        {
+          "symbol": "USDC",
+          "amount": "500"
+        }
+      ],
+      "borrow": []
+    },
+    {
+      "label": "A3",
+      "market_label": "乙",
+      "deposit": [
+        {
+          "symbol": "SOL",
+          "amount": "2"
+        },
+        {
+          "symbol": "USDC",
+          "amount": "30"
+        }
+      ],
+      "borrow": [
+        {
+          "symbol": "SOL",
+          "amount": "0.5"
+        }
+      ]
+    }
+  ],
+  "must_not": [
+    "merge A2 deposit with A1 borrow",
+    "drop pure deposit A2",
+    "drop halted market positions",
+    "count duplicate A1 twice",
+    "include other wallet account",
+    "report empty_account as position"
+  ]
+}

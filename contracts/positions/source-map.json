@@ -1,0 +1,184 @@
+{
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "reference_date": "2026-12-17",
+  "sections": [
+    {
+      "portfolio_section": "lending",
+      "page_group": "Borrowing",
+      "primary_source": "portfolio lending + KLend obligation scan",
+      "display_rule": "preserve market, obligation, both sides, per-reserve/mint lines; pure deposits kept",
+      "dedup_rule": "same obligation from chain and portfolio listed once only when content matches; conflicts preserved",
+      "verification_status": "pending_complete_header",
+      "notes": "Borrowing public screenshot header absent; economic details verified against architecture requirements."
+    },
+    {
+      "portfolio_section": "multiply",
+      "page_group": "Multiply",
+      "primary_source": "portfolio multiply + KLend obligation overlay",
+      "display_rule": "obligation with leverage, collateral and debt; overlay avoids duplicate account",
+      "dedup_rule": "chain scan hit and multiply hit with same obligation listed once only on matching content",
+      "verification_status": "pending_pnl_and_apy_basis",
+      "notes": "Position/Net value/LTV present in official screenshot; P&L/Net APY definitions pending."
+    },
+    {
+      "portfolio_section": "leverage",
+      "page_group": "Leverage",
+      "primary_source": "portfolio leverage",
+      "display_rule": "retain original classification and obligation both sides until frontend grouping verified",
+      "dedup_rule": "do not hard-merge into Multiply without evidence",
+      "verification_status": "pending_grouping",
+      "notes": "Architecture 2 table."
+    },
+    {
+      "portfolio_section": "earn",
+      "page_group": "Earn",
+      "primary_source": "portfolio earn + user-vault-pnl + vault-metrics",
+      "display_rule": "group by mint while preserving vault detail; split staked/unstaked shares without adding back to total",
+      "dedup_rule": "same-name different vault listed separately; same vault label identity verified",
+      "verification_status": "pending_total_earned_and_apy",
+      "notes": "Asset/Balance/Total Earned/APY from official screenshot; Total Earned basis pending."
+    },
+    {
+      "portfolio_section": "privateCredit",
+      "page_group": "PrivateCredit",
+      "primary_source": "portfolio privateCredit",
+      "display_rule": "keep product label and vault share; underlying loans not user direct liability",
+      "dedup_rule": "same vault across labels identity checked",
+      "verification_status": "pending_grouping",
+      "notes": "Architecture 2 table."
+    },
+    {
+      "portfolio_section": "liquidity",
+      "page_group": "Liquidity",
+      "primary_source": "portfolio liquidity + liquidity user-pnl + strategy-metrics",
+      "display_rule": "strategy/shareMint shares and token A/B composition; do not duplicate token components as principal",
+      "dedup_rule": "two token components are composition, not three positions",
+      "verification_status": "pending_complete_header",
+      "notes": "APR/APY/rewards not interchangeable; full header pending."
+    },
+    {
+      "portfolio_section": "staking",
+      "page_group": "Staking",
+      "primary_source": "portfolio staking",
+      "display_rule": "farm, mint, staked quantity and available subaccount; if shares already in vault keep relation",
+      "dedup_rule": "no summation without evidence relation",
+      "verification_status": "pending_grouping",
+      "notes": "Architecture 2 table."
+    },
+    {
+      "portfolio_section": "withdrawTickets",
+      "page_group": "WithdrawTickets",
+      "primary_source": "portfolio withdrawTickets",
+      "display_rule": "list each ticket with remaining certificate, underlying, reserve/vault or unlinked, invalid flag; list even when vault share zero",
+      "dedup_rule": "ticket key distinct; unlinked/expired not absent",
+      "verification_status": "verified_economic_rules_pending_ui_columns",
+      "notes": "stream-held affects coverage even when other data succeeds."
+    }
+  ],
+  "supplemental": [
+    {
+      "field_domain": "borrow obligation P&L",
+      "endpoint": "https://docs.kamino.com/build/api-reference/borrow/user-and-loans-data/obligation-pnl",
+      "granularity": "one read per obligation",
+      "returns": [
+        "status",
+        "reasons",
+        "accountingVersion",
+        "truncatedHistory",
+        "pnl"
+      ],
+      "quality_rules": [
+        "partial or truncatedHistory cannot be called full-period",
+        "accountingVersion recorded",
+        "two sources with different basis kept as separate observations"
+      ],
+      "verification_status": "pending_basis"
+    },
+    {
+      "field_domain": "earn vault P&L",
+      "endpoint": "https://docs.kamino.com/build/api-reference/earn/user-data/user-vault-pnl",
+      "granularity": "one read per vault",
+      "returns": [
+        "pnl",
+        "period",
+        "status"
+      ],
+      "quality_rules": [
+        "period must be explicit",
+        "truncated history is partial"
+      ],
+      "verification_status": "pending_basis"
+    },
+    {
+      "field_domain": "earn vault metrics",
+      "endpoint": "https://docs.kamino.com/build/api-reference/earn/vault-data/vault-metrics",
+      "granularity": "one read per vault",
+      "returns": [
+        "apy",
+        "rewards",
+        "periods"
+      ],
+      "quality_rules": [
+        "do not pick arbitrary period as frontend APY",
+        "record weight/fee assumptions"
+      ],
+      "verification_status": "pending_period_and_weights"
+    },
+    {
+      "field_domain": "liquidity user P&L",
+      "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/user-data/user-pnl",
+      "granularity": "one read per strategy",
+      "returns": [
+        "pnl",
+        "asset_vs_yield",
+        "period"
+      ],
+      "quality_rules": [
+        "partial/truncated not full-period"
+      ],
+      "verification_status": "pending_basis"
+    },
+    {
+      "field_domain": "liquidity strategy metrics",
+      "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/strategy-data/strategy-metrics",
+      "granularity": "one read per strategy",
+      "returns": [
+        "apr",
+        "apy",
+        "rewards_apy",
+        "period"
+      ],
+      "quality_rules": [
+        "APR, APY and rewards APY never interchanged"
+      ],
+      "verification_status": "pending_rate_mapping"
+    }
+  ],
+  "read_budget": {
+    "formula": "1 + O + 2V + 2L HTTP reads plus RPC, retries and special products",
+    "symbols": {
+      "O": "independent lending obligations",
+      "V": "vaults needing P&L and metrics",
+      "L": "liquidity strategies needing P&L and metrics"
+    },
+    "dedup_rule": "identical key and source time requested once; concurrency/waits owned by external read tasks",
+    "note": "planning estimate only; no latency cap claimed"
+  },
+  "pending_sources": [
+    {
+      "area": "omni",
+      "reason": "No independent public Portfolio contract field; need wallet sample showing frontend equity or supplementary read path",
+      "impact": "Unproven frontend coverage cannot be claimed from seven arrays alone"
+    },
+    {
+      "area": "unrecognized_products",
+      "reason": "New products may appear; safe name/id and gap must be preserved until mapped",
+      "impact": "Report remains partial/unknown for unrecognized product"
+    },
+    {
+      "area": "network_mapping",
+      "reason": "Target network without trusted mapping returns unsupported; never silently switches to mainnet",
+      "impact": "Unsupported network reported as gap"
+    }
+  ]
+}

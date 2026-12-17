@@ -1,0 +1,2050 @@
+{
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "contract_version": "wallet-positions/v1",
+  "reference_date": "2026-12-17",
+  "fields": [
+    {
+      "id": "common.wallet",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Common",
+      "display_name": "Wallet",
+      "applies_when": "binding exists or report freezes a query target",
+      "definition": "Full verified Base58 public address of the queried wallet; never a secret key",
+      "unit": "Identifier",
+      "source": {
+        "kind": "local_settings",
+        "endpoint": "crates/cli/src/store (task T2)",
+        "locator": "local binding config"
+      },
+      "source_time": "binding revision at query start",
+      "display_precision": "full address, never abbreviated",
+      "missing_semantics": "unbound report has no wallet",
+      "fixed_samples": [
+        "wallet_a_show"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "plans requirements R1-R3, R7",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "common.network",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Common",
+      "display_name": "Network",
+      "applies_when": "always for a scoped report",
+      "definition": "Network of the local setting scope",
+      "unit": "Identifier",
+      "source": {
+        "kind": "local_settings",
+        "endpoint": "crates/cli/src/store (task T2)",
+        "locator": "local binding config"
+      },
+      "source_time": "setting revision at query start",
+      "display_precision": "exact network name",
+      "missing_semantics": "setting error if unreadable",
+      "fixed_samples": [
+        "wallet_a_show"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "plans requirements R1, R7",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "common.observed_at",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Common",
+      "display_name": "Observed at",
+      "applies_when": "always when report is sealed",
+      "definition": "Host read time when the report was sealed",
+      "unit": "Timestamp",
+      "source": {
+        "kind": "host_clock",
+        "endpoint": "crates/cli/src/host (task T9)",
+        "locator": "host supplied read time"
+      },
+      "source_time": "host clock millis",
+      "display_precision": "ISO-8601 UTC with millis in projection",
+      "missing_semantics": "never fabricated",
+      "fixed_samples": [
+        "report_complete"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 6.1/7",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "common.slot_range",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Common",
+      "display_name": "Slot range",
+      "applies_when": "any source returned a slot or slot range",
+      "definition": "Actual data slot or slot range covered by available sources; not asserted as a single snapshot when sources differ",
+      "unit": "Slot",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "per-source data slot or range",
+      "display_precision": "exact integer slot or explicit range",
+      "missing_semantics": "absent when no source provides slot evidence",
+      "fixed_samples": [
+        "different_slots"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 7",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "common.completeness",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Common",
+      "display_name": "Completeness",
+      "applies_when": "always when report is sealed",
+      "definition": "complete, partial or error reduced once from evidence",
+      "unit": "Text",
+      "source": {
+        "kind": "evidence_reduction",
+        "endpoint": "crates/core/src/query (task T7)",
+        "locator": "sealed report reduction"
+      },
+      "source_time": "seal time",
+      "display_precision": "exact enum value",
+      "missing_semantics": "error when no usable facts and scope unproven",
+      "fixed_samples": [
+        "fault_complete_empty"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 7 table",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "common.scope_version",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Common",
+      "display_name": "Scope version",
+      "applies_when": "always",
+      "definition": "Field catalog/pages version frozen for the report",
+      "unit": "Text",
+      "source": {
+        "kind": "contract",
+        "endpoint": "contracts/positions/field-catalog.json",
+        "locator": "field catalog contract"
+      },
+      "source_time": "contract version used at build",
+      "display_precision": "exact version string",
+      "missing_semantics": "never omitted",
+      "fixed_samples": [
+        "report_complete"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "contracts/positions/versions.json",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "earn.asset",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "Asset",
+      "applies_when": "Earn section has at least one vault holding for the wallet",
+      "definition": "Mint/asset group preserving each vault separately when same mint appears in multiple vaults",
+      "unit": "Identifier",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "read time of earn section",
+      "display_precision": "exact mint plus symbol label when available",
+      "missing_semantics": "missing section reports gap not empty group",
+      "fixed_samples": [
+        "synthetic_wallet_a"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official Portfolio guide Earn section; screenshot Asset column",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "earn.position_count",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "Position count",
+      "applies_when": "Earn group is proven complete",
+      "definition": "Count of positions in the Earn group; only shown for complete groups",
+      "unit": "Count",
+      "source": {
+        "kind": "evidence_reduction",
+        "endpoint": "crates/core/src/query (task T7)",
+        "locator": "sealed report reduction"
+      },
+      "source_time": "seal time",
+      "display_precision": "integer",
+      "missing_semantics": "null if group incomplete; unknown not shown as 0",
+      "fixed_samples": [
+        "synthetic_wallet_a"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official screenshot Earn position count; architecture 4",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "earn.balance_token",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "Balance (token)",
+      "applies_when": "Earn vault holding exists and share/token conversion available",
+      "definition": "Underlying token balance derived from vault share balance and exchange rate; staked and unstaked split preserved",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "earn section data time",
+      "display_precision": "exact decimal string in token units; tiny non-zero never rounded to zero",
+      "missing_semantics": "missing conversion reports affected field gap, never zero",
+      "fixed_samples": [
+        "hand_vector_3"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official screenshot Balance; official earn/vault docs",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "earn.balance_usd",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "Balance (USD)",
+      "applies_when": "Earn vault holding exists and price available",
+      "definition": "Token balance multiplied by available USD price at source time",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "price update time if available else earn data time",
+      "display_precision": "exact decimal string with currency label",
+      "missing_semantics": "missing price marks price-unavailable, principal not zero",
+      "fixed_samples": [
+        "fault_price_unavailable"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official screenshot Balance USD column",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "earn.total_earned",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "Total Earned",
+      "applies_when": "Earn vault holding exists and vault P&L answer is complete for the displayed period",
+      "definition": "Accumulated earnings as defined by frontend period; currency and period must be confirmed before claiming parity",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/earn/user-data/user-vault-pnl",
+        "locator": "per-vault P&L"
+      },
+      "source_time": "vault P&L data time",
+      "display_precision": "pending: confirm token vs USD and period",
+      "missing_semantics": "truncated history or unknown period remains missing, not zero",
+      "fixed_samples": [
+        "fault_truncated_pnl"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official screenshot Total Earned + user-vault-pnl docs",
+        "note": "Definition period/currency of Total Earned not confirmed against a logged-in page; also affected by vault weights/fees"
+      }
+    },
+    {
+      "id": "earn.apy",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "APY",
+      "applies_when": "Earn vault holding exists and vault metrics answer is usable",
+      "definition": "Annualized yield ratio for the vault, including incentive yield if frontend includes it",
+      "unit": "Ratio",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/earn/vault-data/vault-metrics",
+        "locator": "vault APY/metrics"
+      },
+      "source_time": "metric data time",
+      "display_precision": "ratio decimal with 2 decimal percent display unless verified otherwise",
+      "missing_semantics": "rate-unavailable marks missing, never 0",
+      "fixed_samples": [
+        "fault_rate_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official screenshot APY + vault-metrics + earn-yield docs",
+        "note": "Period, reward inclusion and weighting are unverified; never default to 7d or 30d"
+      }
+    },
+    {
+      "id": "earn.pnl_usd",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "P&L (USD)",
+      "applies_when": "Earn vault holding exists and complete price and P&L history available",
+      "definition": "Full-period USD profit/loss including price movement where frontend shows it",
+      "unit": "Usd",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/earn/user-data/user-vault-pnl",
+        "locator": "per-vault P&L"
+      },
+      "source_time": "vault P&L data time",
+      "display_precision": "exact decimal with explicit sign",
+      "missing_semantics": "truncated history is partial, not zero",
+      "fixed_samples": [
+        "fault_truncated_pnl"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official screenshot Earn P&L / user-vault-pnl docs",
+        "note": "Price-movement vs yield-only definition, fees and period require frontend sample verification"
+      }
+    },
+    {
+      "id": "earn.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Earn",
+      "display_name": "Additional Earn columns",
+      "applies_when": "Earn section present; full public header sweep not completed",
+      "definition": "Placeholder catalog row listing unverified extra Earn display columns that must be reconciled before claiming full frontend coverage",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "any new column must produce an unmapped-field gap, never silently omitted",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "public guide/screenshot sweep limited to captured rows",
+        "note": "Explicit pending item: full Earn header set not verified on logged-in page"
+      }
+    },
+    {
+      "id": "multiply.position",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "Position",
+      "applies_when": "Multiply obligation exists for wallet",
+      "definition": "Obligation identity plus collateral/debt asset pair; same obligation found on chain and portfolio listed once with source recorded",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "obligation address with market label",
+      "missing_semantics": "duplicate source merges only identical content",
+      "fixed_samples": [
+        "synthetic_wallet_a"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official Portfolio guide Multiply; screenshot Position column",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "multiply.net_value",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "Net value",
+      "applies_when": "Multiply obligation exists and valuation available",
+      "definition": "Net value in USD of collateral minus debt for the obligation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "valuation time and slot",
+      "display_precision": "exact decimal USD",
+      "missing_semantics": "missing price/valuation marks gap, not zero",
+      "fixed_samples": [
+        "fault_price_unavailable"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official screenshot Multiply Net value",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "multiply.pnl",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "P&L",
+      "applies_when": "Multiply obligation exists and obligation P&L status is complete",
+      "definition": "Profit/loss for the obligation as displayed; negative and zero preserved",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/borrow/user-and-loans-data/obligation-pnl",
+        "locator": "per-obligation P&L with status/reasons/accountingVersion/truncatedHistory"
+      },
+      "source_time": "obligation P&L data time",
+      "display_precision": "pending: confirm currency and period",
+      "missing_semantics": "truncatedHistory/partial reports gap; never zero",
+      "fixed_samples": [
+        "fault_truncated_pnl"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official screenshot Multiply P&L + obligation-pnl docs",
+        "note": "Quote currency, staked exchange-rate option, history truncation and period require verification"
+      }
+    },
+    {
+      "id": "multiply.ltv",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "LTV",
+      "applies_when": "Multiply obligation has debt and collateral valuation",
+      "definition": "Loan-to-value ratio at the observed slot",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "multiply section data time/slot",
+      "display_precision": "raw ratio decimal; percent display multiplies by 100 once",
+      "missing_semantics": "missing valuation/parameter reports gap, not zero",
+      "fixed_samples": [
+        "negative_pnl_ratio"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official screenshot Multiply LTV",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "multiply.net_apy",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "Net APY",
+      "applies_when": "Multiply obligation exists and net APY metrics usable",
+      "definition": "Net annualized yield including borrow cost and rewards per frontend definition",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "metric data time",
+      "display_precision": "pending: confirm ratio source and period",
+      "missing_semantics": "unknown period/rewards marks pending, not zero",
+      "fixed_samples": [
+        "fault_rate_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official screenshot Multiply Net APY + metrics docs",
+        "note": "Reward inclusion, period and weighting require verification"
+      }
+    },
+    {
+      "id": "multiply.leverage",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "Leverage",
+      "applies_when": "Multiply obligation exists",
+      "definition": "Leverage ratio implied by collateral and debt; exact frontend display definition unverified",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "pending verification",
+      "missing_semantics": "missing inputs report gap, not zero",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table Multiply 槓桿",
+        "note": "Display formula and rounding of leverage require frontend sample"
+      }
+    },
+    {
+      "id": "multiply.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Multiply",
+      "display_name": "Additional Multiply columns",
+      "applies_when": "Multiply section present; full public header sweep not completed",
+      "definition": "Placeholder catalog row for unverified extra Multiply columns",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped column produces gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "public guide/screenshot limited rows",
+        "note": "Explicit pending item: full Multiply header set not verified on logged-in page"
+      }
+    },
+    {
+      "id": "borrowing.market",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Market",
+      "applies_when": "Borrowing obligation exists",
+      "definition": "KLend lending market of the obligation",
+      "unit": "Identifier",
+      "source": {
+        "kind": "klend_program",
+        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
+        "locator": "Obligation/Reserve account data and fixed-point conversion"
+      },
+      "source_time": "obligation account data slot",
+      "display_precision": "market address plus label",
+      "missing_semantics": "missing market is gap, not empty",
+      "fixed_samples": [
+        "synthetic_wallet_a"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2/6.3 KLend evidence",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "borrowing.account",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Account (Obligation)",
+      "applies_when": "Borrowing obligation exists",
+      "definition": "Obligation account address identifying one position; A1, A2 and A3 never merged by market or token",
+      "unit": "Identifier",
+      "source": {
+        "kind": "klend_program",
+        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
+        "locator": "Obligation/Reserve account data and fixed-point conversion"
+      },
+      "source_time": "obligation account data slot",
+      "display_precision": "full obligation address",
+      "missing_semantics": "decode failure reports gap, never as empty",
+      "fixed_samples": [
+        "synthetic_wallet_a"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture R4/R5",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "borrowing.deposit_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Deposit quantity",
+      "applies_when": "Obligation has a deposit/collateral reserve line and reserve conversion is available",
+      "definition": "Underlying deposited token quantity from certificate balance and reserve exchange rate, floored per protocol then exact decimal",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "klend_program",
+        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
+        "locator": "Obligation/Reserve account data and fixed-point conversion"
+      },
+      "source_time": "obligation and reserve data time/slot",
+      "display_precision": "exact decimal string; tiny non-zero preserved",
+      "missing_semantics": "missing exchange data marks gap; no fictitious 1:1 branch",
+      "fixed_samples": [
+        "hand_vector_1"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 7 fixed-point formula",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "borrowing.deposit_usd",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Deposit USD value",
+      "applies_when": "Deposit line exists and USD price available",
+      "definition": "Deposit token amount multiplied by available price at source time",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "price update time",
+      "display_precision": "exact decimal USD",
+      "missing_semantics": "price unavailable marks affected field, principal remains",
+      "fixed_samples": [
+        "fault_price_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official Portfolio guide Borrowing row + valuation docs",
+        "note": "Borrowing full public Positions header and exact USD column naming not verified"
+      }
+    },
+    {
+      "id": "borrowing.borrow_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Borrow quantity",
+      "applies_when": "Obligation has a debt reserve line and interest factors available",
+      "definition": "Underlying borrowed token quantity reflecting accrued interest at data time from debt and cumulative factors",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "klend_program",
+        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
+        "locator": "Obligation/Reserve account data and fixed-point conversion"
+      },
+      "source_time": "obligation and reserve data time/slot",
+      "display_precision": "exact decimal string; accrued interest not double-applied",
+      "missing_semantics": "factor regression/overflow/zero old factor reports gap",
+      "fixed_samples": [
+        "hand_vector_2_25"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 7 fixed-point formula",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "borrowing.borrow_usd",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Borrow USD value",
+      "applies_when": "Borrow line exists and USD price available",
+      "definition": "Borrow token amount multiplied by available price at source time",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "price update time",
+      "display_precision": "exact decimal USD",
+      "missing_semantics": "price unavailable marks gap, debt not zero",
+      "fixed_samples": [
+        "fault_price_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "Borrowing row + portfolio valuation docs",
+        "note": "Borrowing full public header and USD column naming not verified"
+      }
+    },
+    {
+      "id": "borrowing.net_value",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Net value",
+      "applies_when": "Borrowing obligation exists and all involved valuations available",
+      "definition": "USD net value of deposits minus borrows for that obligation without netting across accounts",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "valuation time",
+      "display_precision": "exact decimal USD",
+      "missing_semantics": "missing any component marks gap, not zero",
+      "fixed_samples": [
+        "fault_price_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official Portfolio guide Borrowing row",
+        "note": "Complete Borrowing header/grouping and net value definition not captured in public screenshot"
+      }
+    },
+    {
+      "id": "borrowing.ltv",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "LTV",
+      "applies_when": "Borrowing obligation has debt and collateral valuation",
+      "definition": "Loan-to-value ratio for the obligation",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "section data time/slot",
+      "display_precision": "raw ratio; display percent once",
+      "missing_semantics": "missing valuation reports gap",
+      "fixed_samples": [
+        "negative_pnl_ratio"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "Borrowing row + portfolio valuation",
+        "note": "Borrowing complete header and LTV column presence not verified"
+      }
+    },
+    {
+      "id": "borrowing.applicable_yield",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Applicable yield / net APY",
+      "applies_when": "Borrowing obligation exists and yield metrics usable",
+      "definition": "Yield or net annualized rate applicable to the obligation as shown by frontend",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "metric data time",
+      "display_precision": "pending: confirm rate type and period",
+      "missing_semantics": "unknown period reports gap",
+      "fixed_samples": [
+        "fault_rate_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "Borrowing row + earn-yield/vault-metrics",
+        "note": "Borrowing complete header and APY/APR definition, period and reward inclusion not verified"
+      }
+    },
+    {
+      "id": "borrowing.apr_apy_rewards",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "APR / APY / rewards APY split",
+      "applies_when": "Borrowing obligation exists; frontend shown rate columns not yet mapped",
+      "definition": "Distinguishes APR, APY and rewards APY rather than interchanging values",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/borrow/user-and-loans-data/obligation-pnl",
+        "locator": "per-obligation P&L with status/reasons/accountingVersion/truncatedHistory"
+      },
+      "source_time": "metric data time",
+      "display_precision": "pending verification",
+      "missing_semantics": "rate-unavailable or unknown period not converted to zero",
+      "fixed_samples": [
+        "fault_rate_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 4 source notes",
+        "note": "Explicit pending item: which rate columns Borrowing shows and how rewards are included"
+      }
+    },
+    {
+      "id": "borrowing.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Borrowing",
+      "display_name": "Additional Borrowing columns",
+      "applies_when": "Borrowing section present; public Positions screenshot has no complete Borrowing header",
+      "definition": "Placeholder catalog row for unverified Borrowing columns, ordering and grouping",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped column produces gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 4 Borrowing缺口",
+        "note": "Explicit pending item: Borrowing full header, grouping, extra columns and sorting"
+      }
+    },
+    {
+      "id": "liquidity.strategy",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Strategy",
+      "applies_when": "Liquidity strategy holding exists",
+      "definition": "Strategy identity of the liquidity position; strategies are separate even for same share mint",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "strategy address plus label",
+      "missing_semantics": "missing section reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official Portfolio guide Liquidity; portfolio source data",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "liquidity.share_mint",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Share mint",
+      "applies_when": "Liquidity strategy holding exists",
+      "definition": "Share mint identifying the strategy position",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact mint address",
+      "missing_semantics": "missing mint is gap, not merged by symbol",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table liquidity shareMint",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "liquidity.share_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Share balance",
+      "applies_when": "Liquidity strategy holding exists and share data available",
+      "definition": "Share quantity held by the wallet",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "unavailable reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "official Portfolio guide Liquidity + portfolio response",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "liquidity.token_a",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Token A",
+      "applies_when": "Liquidity strategy position exists and composition available",
+      "definition": "Token A component of the strategy; composition information not counted again as separate principal",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing composition marks field gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table liquidity token A/B",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "liquidity.token_b",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Token B",
+      "applies_when": "Liquidity strategy position exists and composition available",
+      "definition": "Token B component of the strategy; composition information not counted again as separate principal",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing composition marks field gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table liquidity token A/B",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "liquidity.net_value",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Net value",
+      "applies_when": "Liquidity strategy position exists and valuation available",
+      "definition": "USD net value of the strategy position",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "valuation time",
+      "display_precision": "exact decimal USD",
+      "missing_semantics": "missing price reports gap, not zero",
+      "fixed_samples": [
+        "fault_price_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "official Portfolio guide Liquidity + strategy metrics",
+        "note": "Complete Liquidity header and net value column naming not verified in public positions screenshot"
+      }
+    },
+    {
+      "id": "liquidity.strategy_pnl",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Strategy P&L",
+      "applies_when": "Liquidity strategy position exists and user-pnl complete",
+      "definition": "Profit/loss for the strategy position over frontend period; negative and zero preserved",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/user-data/user-pnl",
+        "locator": "per-strategy P&L"
+      },
+      "source_time": "liquidity P&L data time",
+      "display_precision": "pending: confirm period and asset-vs-yield split",
+      "missing_semantics": "partial/truncated reports gap, not zero",
+      "fixed_samples": [
+        "fault_truncated_pnl"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "liquidity user-pnl docs",
+        "note": "Fees, observation period and asset vs yield split require verification"
+      }
+    },
+    {
+      "id": "liquidity.yield_rate",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Yield rate",
+      "applies_when": "Liquidity strategy position exists and strategy metrics usable",
+      "definition": "Yield displayed for the strategy, distinguishing APR, APY and rewards APY",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/strategy-data/strategy-metrics",
+        "locator": "strategy APR/APY/rewards metrics"
+      },
+      "source_time": "metric data time",
+      "display_precision": "pending: confirm rate type",
+      "missing_semantics": "unknown period/rate type reports gap",
+      "fixed_samples": [
+        "fault_rate_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "liquidity strategy-metrics docs",
+        "note": "APR/APY/rewards inclusion and period not verified; never interchange rates"
+      }
+    },
+    {
+      "id": "liquidity.rewards_apy",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Rewards APY",
+      "applies_when": "Liquidity strategy metrics include rewards and frontend displays them",
+      "definition": "Reward component of strategy yield kept separate from base rate",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "metrics_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/strategy-data/strategy-metrics",
+        "locator": "strategy APR/APY/rewards metrics"
+      },
+      "source_time": "metric data time",
+      "display_precision": "pending verification",
+      "missing_semantics": "unavailable reported as gap",
+      "fixed_samples": [
+        "fault_rate_unavailable"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "liquidity strategy-metrics docs + architecture 4",
+        "note": "Reward inclusion and display definition unverified"
+      }
+    },
+    {
+      "id": "liquidity.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Liquidity",
+      "display_name": "Additional Liquidity columns",
+      "applies_when": "Liquidity section present; public Positions screenshot has no complete Liquidity header",
+      "definition": "Placeholder catalog row for unverified Liquidity columns, ordering and grouping",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped column produces gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 4 Liquidity缺口",
+        "note": "Explicit pending item: Liquidity full header, grouping and extra columns"
+      }
+    },
+    {
+      "id": "leverage.classification",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Leverage",
+      "display_name": "Leverage classification",
+      "applies_when": "Portfolio leverage section returns a record",
+      "definition": "Keeps source classification for leverage records until frontend grouping is verified; not hard-merged into Multiply",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "source label preserved",
+      "missing_semantics": "section missing reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table leverage",
+        "note": "Frontend grouping of Portfolio leverage section not verified"
+      }
+    },
+    {
+      "id": "leverage.obligation",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Leverage",
+      "display_name": "Obligation",
+      "applies_when": "Portfolio leverage record exists",
+      "definition": "Obligation identity and both asset sides preserved",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "full obligation address",
+      "missing_semantics": "duplicate with multiply/chain account listed once only when content matches",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table leverage",
+        "note": "Frontend grouping/display of leverage obligation unverified"
+      }
+    },
+    {
+      "id": "leverage.collateral_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Leverage",
+      "display_name": "Collateral quantity",
+      "applies_when": "Leverage obligation collateral side available",
+      "definition": "Collateral token quantity for the obligation side",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "klend_program",
+        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
+        "locator": "Obligation/Reserve account data and fixed-point conversion"
+      },
+      "source_time": "obligation data time/slot",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing conversion reports gap",
+      "fixed_samples": [
+        "hand_vector_1"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table leverage + KLend formula",
+        "note": "Frontend display of leverage side columns unverified"
+      }
+    },
+    {
+      "id": "leverage.debt_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Leverage",
+      "display_name": "Debt quantity",
+      "applies_when": "Leverage obligation debt side available",
+      "definition": "Borrowed token quantity including accrued interest",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "klend_program",
+        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
+        "locator": "Obligation/Reserve account data and fixed-point conversion"
+      },
+      "source_time": "obligation data time/slot",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing factor reports gap",
+      "fixed_samples": [
+        "hand_vector_2_25"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table leverage + KLend formula",
+        "note": "Frontend display of leverage side columns unverified"
+      }
+    },
+    {
+      "id": "leverage.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Leverage",
+      "display_name": "Additional Leverage columns",
+      "applies_when": "Leverage section present",
+      "definition": "Placeholder for unverified additional leverage display fields",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped field reports gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table leverage",
+        "note": "Explicit pending item: leverage frontend columns"
+      }
+    },
+    {
+      "id": "private_credit.product_label",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "PrivateCredit",
+      "display_name": "Product label",
+      "applies_when": "Portfolio privateCredit vault appears",
+      "definition": "Product label from source; same vault across labels identity must be checked",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "private_credit section data time",
+      "display_precision": "exact source label",
+      "missing_semantics": "missing label keeps vault id and gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table privateCredit",
+        "note": "Frontend grouping and label display not verified"
+      }
+    },
+    {
+      "id": "private_credit.vault",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "PrivateCredit",
+      "display_name": "Vault",
+      "applies_when": "Portfolio privateCredit vault appears",
+      "definition": "Vault identity; underlying loans not reported as direct user liability",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "private_credit section data time",
+      "display_precision": "full vault address",
+      "missing_semantics": "missing id is gap, not matched by name",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table privateCredit",
+        "note": "Frontend grouping/identity check of vault labels not verified"
+      }
+    },
+    {
+      "id": "private_credit.share_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "PrivateCredit",
+      "display_name": "Share quantity",
+      "applies_when": "PrivateCredit vault holding exists",
+      "definition": "Vault share balance held by wallet",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "private_credit section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "unavailable reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table privateCredit",
+        "note": "Frontend columns unverified"
+      }
+    },
+    {
+      "id": "private_credit.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "PrivateCredit",
+      "display_name": "Additional Private Credit columns",
+      "applies_when": "PrivateCredit section present",
+      "definition": "Placeholder for unverified privateCredit display fields",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped field reports gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table privateCredit",
+        "note": "Explicit pending item: privateCredit frontend columns"
+      }
+    },
+    {
+      "id": "staking.farm",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Staking",
+      "display_name": "Farm",
+      "applies_when": "Portfolio staking record exists",
+      "definition": "Farm identity at source granularity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "source farm identifier",
+      "missing_semantics": "missing granularity reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table staking",
+        "note": "Frontend staking display grouping unverified"
+      }
+    },
+    {
+      "id": "staking.mint",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Staking",
+      "display_name": "Mint",
+      "applies_when": "Portfolio staking record exists",
+      "definition": "Staked mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "exact mint",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table staking",
+        "note": "Frontend staking display grouping unverified"
+      }
+    },
+    {
+      "id": "staking.staked_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Staking",
+      "display_name": "Staked quantity",
+      "applies_when": "Staking record exists and quantity available",
+      "definition": "Staked quantity; if same shares already listed in a vault keep relation and never double count without evidence",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "unavailable reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table staking",
+        "note": "Frontend column definition unverified"
+      }
+    },
+    {
+      "id": "staking.sub_account",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Staking",
+      "display_name": "Sub-account identifier",
+      "applies_when": "Source provides a sub-account identifier",
+      "definition": "Available sub-account identifier at source granularity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "exact source identifier",
+      "missing_semantics": "absent identifier retained as gap marker, not guessed",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table staking",
+        "note": "Frontend display of sub-account unverified"
+      }
+    },
+    {
+      "id": "staking.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "Staking",
+      "display_name": "Additional Staking columns",
+      "applies_when": "Staking section present",
+      "definition": "Placeholder for unverified staking display fields",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped field reports gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table staking",
+        "note": "Explicit pending item: staking frontend columns"
+      }
+    },
+    {
+      "id": "withdraw_ticket.ticket_id",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Ticket",
+      "applies_when": "Portfolio withdrawTickets stream reports a ticket",
+      "definition": "Ticket identity; listed even when vault share balance is zero",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "exact ticket identifier",
+      "missing_semantics": "missing ticket key recorded as gap, not dropped",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table withdrawTickets + portfolio response docs",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "withdraw_ticket.remaining_shares",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Remaining shares/certificate",
+      "applies_when": "Withdraw ticket exists",
+      "definition": "Remaining ticket certificate quantity, not treated as underlying token",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "exact decimal string; zero share is a real zero",
+      "missing_semantics": "stream-held affects coverage; invalid ticket flagged",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table withdrawTickets",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "withdraw_ticket.underlying_quantity",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Underlying token quantity",
+      "applies_when": "Withdraw ticket exists and conversion available",
+      "definition": "Underlying token amount represented by remaining ticket according to source semantics",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing conversion reports gap, never ticket shares as underlying",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table withdrawTickets",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "withdraw_ticket.reserve",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Reserve",
+      "applies_when": "Withdraw ticket associates a reserve",
+      "definition": "Reserve identifier of the ticket when source provides it",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "exact reserve address",
+      "missing_semantics": "unlinked ticket keeps null with explicit unlinked marker",
+      "fixed_samples": [
+        "fault_stream_held"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table withdrawTickets",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "withdraw_ticket.vault_or_unlinked",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Vault or unlinked",
+      "applies_when": "Withdraw ticket exists",
+      "definition": "Vault association when available; otherwise explicit unlinked marker; unlinked does not mean nonexistent",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "vault address or explicit unlinked",
+      "missing_semantics": "unlinked/expired never silently omitted",
+      "fixed_samples": [
+        "fault_stream_held"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table withdrawTickets",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "withdraw_ticket.invalid_flag",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Invalid/expired flag",
+      "applies_when": "Withdraw ticket exists",
+      "definition": "Whether source flags the ticket invalid or expired; still reported with flag",
+      "unit": "Boolean",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "boolean with reason if flagged",
+      "missing_semantics": "false is real false; unavailable is missing",
+      "fixed_samples": [
+        "fault_stream_held"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 table withdrawTickets",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "withdraw_ticket.extra_columns",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "WithdrawTicket",
+      "display_name": "Additional Withdraw Ticket columns",
+      "applies_when": "Withdraw ticket exists; UI header not verified",
+      "definition": "Placeholder for unverified ticket display fields",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "unmapped field reports gap",
+      "fixed_samples": [
+        "pending_frontend_sample"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 table withdrawTickets",
+        "note": "Explicit pending item: withdraw ticket frontend columns/grouping"
+      }
+    },
+    {
+      "id": "unknown_product.name",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "UnknownProduct",
+      "display_name": "Unknown product name",
+      "applies_when": "Source returns an unrecognized product/equity kind",
+      "definition": "Safely rendered product name when recognized as unknown product",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "source data time",
+      "display_precision": "source name or explicit unknown marker",
+      "missing_semantics": "never silently dropped",
+      "fixed_samples": [
+        "fault_unknown_product"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 對齊的限制",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "unknown_product.id",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "UnknownProduct",
+      "display_name": "Unknown product id",
+      "applies_when": "Source returns an unrecognized product/equity kind",
+      "definition": "Safe identifier of unrecognized product for reconciliation",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
+        "locator": "section data / valuation"
+      },
+      "source_time": "source data time",
+      "display_precision": "exact source id",
+      "missing_semantics": "missing unique key reports gap",
+      "fixed_samples": [
+        "fault_unknown_product"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2 對齊的限制",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "unknown_product.gap",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "UnknownProduct",
+      "display_name": "Unrecognized product gap",
+      "applies_when": "Source returns an unrecognized product/equity kind",
+      "definition": "Gap marker carrying affected scope, reason and next step",
+      "unit": "Text",
+      "source": {
+        "kind": "evidence_reduction",
+        "endpoint": "crates/core/src/query (task T7)",
+        "locator": "sealed report reduction"
+      },
+      "source_time": "seal time",
+      "display_precision": "exact issue code and scope",
+      "missing_semantics": "always gap until mapped; never counted as complete coverage",
+      "fixed_samples": [
+        "fault_unknown_product"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "architecture 2/7",
+        "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
+      }
+    },
+    {
+      "id": "omni.eligibility",
+      "page_version": "portfolio-positions@2026-12-17.1",
+      "group": "PendingVerification",
+      "display_name": "Omni product mapping",
+      "applies_when": "Omni or other product appears in frontend but has no independent public Portfolio field",
+      "definition": "Pending verification whether frontend displays Omni equity and which source can prove it; absence of seven arrays is not proof of complete frontend coverage",
+      "unit": "PendingVerification",
+      "source": {
+        "kind": "public_docs",
+        "endpoint": "https://docs.kamino.com/learn/portfolio/how-to-view-your-portfolio",
+        "locator": "Portfolio Positions tab grouping"
+      },
+      "source_time": "n/a",
+      "display_precision": "n/a",
+      "missing_semantics": "report coverage gap until evidenced",
+      "fixed_samples": [
+        "fault_unproven_coverage"
+      ],
+      "verification": {
+        "status": "pending",
+        "source": "architecture 2 對齊的限制 + https://docs.kamino.com/products/omni",
+        "note": "Explicit pending item: Omni mapping/read path"
+      }
+    }
+  ],
+  "pending_verification": [
+    {
+      "field_id": "earn.total_earned",
+      "area": "Earn",
+      "reason": "Definition period/currency of Total Earned not confirmed against a logged-in page; also affected by vault weights/fees",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "earn.total_earned"
+      ]
+    },
+    {
+      "field_id": "earn.apy",
+      "area": "Earn",
+      "reason": "Period, reward inclusion and weighting are unverified; never default to 7d or 30d",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "earn.apy"
+      ]
+    },
+    {
+      "field_id": "earn.pnl_usd",
+      "area": "Earn",
+      "reason": "Price-movement vs yield-only definition, fees and period require frontend sample verification",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "earn.pnl_usd"
+      ]
+    },
+    {
+      "field_id": "earn.extra_columns",
+      "area": "Earn",
+      "reason": "Explicit pending item: full Earn header set not verified on logged-in page",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "earn.extra_columns"
+      ]
+    },
+    {
+      "field_id": "multiply.pnl",
+      "area": "Multiply",
+      "reason": "Quote currency, staked exchange-rate option, history truncation and period require verification",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "multiply.pnl"
+      ]
+    },
+    {
+      "field_id": "multiply.net_apy",
+      "area": "Multiply",
+      "reason": "Reward inclusion, period and weighting require verification",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "multiply.net_apy"
+      ]
+    },
+    {
+      "field_id": "multiply.leverage",
+      "area": "Multiply",
+      "reason": "Display formula and rounding of leverage require frontend sample",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "multiply.leverage"
+      ]
+    },
+    {
+      "field_id": "multiply.extra_columns",
+      "area": "Multiply",
+      "reason": "Explicit pending item: full Multiply header set not verified on logged-in page",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "multiply.extra_columns"
+      ]
+    },
+    {
+      "field_id": "borrowing.deposit_usd",
+      "area": "Borrowing",
+      "reason": "Borrowing full public Positions header and exact USD column naming not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.deposit_usd"
+      ]
+    },
+    {
+      "field_id": "borrowing.borrow_usd",
+      "area": "Borrowing",
+      "reason": "Borrowing full public header and USD column naming not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.borrow_usd"
+      ]
+    },
+    {
+      "field_id": "borrowing.net_value",
+      "area": "Borrowing",
+      "reason": "Complete Borrowing header/grouping and net value definition not captured in public screenshot",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.net_value"
+      ]
+    },
+    {
+      "field_id": "borrowing.ltv",
+      "area": "Borrowing",
+      "reason": "Borrowing complete header and LTV column presence not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.ltv"
+      ]
+    },
+    {
+      "field_id": "borrowing.applicable_yield",
+      "area": "Borrowing",
+      "reason": "Borrowing complete header and APY/APR definition, period and reward inclusion not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.applicable_yield"
+      ]
+    },
+    {
+      "field_id": "borrowing.apr_apy_rewards",
+      "area": "Borrowing",
+      "reason": "Explicit pending item: which rate columns Borrowing shows and how rewards are included",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.apr_apy_rewards"
+      ]
+    },
+    {
+      "field_id": "borrowing.extra_columns",
+      "area": "Borrowing",
+      "reason": "Explicit pending item: Borrowing full header, grouping, extra columns and sorting",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "borrowing.extra_columns"
+      ]
+    },
+    {
+      "field_id": "liquidity.net_value",
+      "area": "Liquidity",
+      "reason": "Complete Liquidity header and net value column naming not verified in public positions screenshot",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "liquidity.net_value"
+      ]
+    },
+    {
+      "field_id": "liquidity.strategy_pnl",
+      "area": "Liquidity",
+      "reason": "Fees, observation period and asset vs yield split require verification",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "liquidity.strategy_pnl"
+      ]
+    },
+    {
+      "field_id": "liquidity.yield_rate",
+      "area": "Liquidity",
+      "reason": "APR/APY/rewards inclusion and period not verified; never interchange rates",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "liquidity.yield_rate"
+      ]
+    },
+    {
+      "field_id": "liquidity.rewards_apy",
+      "area": "Liquidity",
+      "reason": "Reward inclusion and display definition unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "liquidity.rewards_apy"
+      ]
+    },
+    {
+      "field_id": "liquidity.extra_columns",
+      "area": "Liquidity",
+      "reason": "Explicit pending item: Liquidity full header, grouping and extra columns",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "liquidity.extra_columns"
+      ]
+    },
+    {
+      "field_id": "leverage.classification",
+      "area": "Leverage",
+      "reason": "Frontend grouping of Portfolio leverage section not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "leverage.classification"
+      ]
+    },
+    {
+      "field_id": "leverage.obligation",
+      "area": "Leverage",
+      "reason": "Frontend grouping/display of leverage obligation unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "leverage.obligation"
+      ]
+    },
+    {
+      "field_id": "leverage.collateral_quantity",
+      "area": "Leverage",
+      "reason": "Frontend display of leverage side columns unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "leverage.collateral_quantity"
+      ]
+    },
+    {
+      "field_id": "leverage.debt_quantity",
+      "area": "Leverage",
+      "reason": "Frontend display of leverage side columns unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "leverage.debt_quantity"
+      ]
+    },
+    {
+      "field_id": "leverage.extra_columns",
+      "area": "Leverage",
+      "reason": "Explicit pending item: leverage frontend columns",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "leverage.extra_columns"
+      ]
+    },
+    {
+      "field_id": "private_credit.product_label",
+      "area": "PrivateCredit",
+      "reason": "Frontend grouping and label display not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "private_credit.product_label"
+      ]
+    },
+    {
+      "field_id": "private_credit.vault",
+      "area": "PrivateCredit",
+      "reason": "Frontend grouping/identity check of vault labels not verified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "private_credit.vault"
+      ]
+    },
+    {
+      "field_id": "private_credit.share_quantity",
+      "area": "PrivateCredit",
+      "reason": "Frontend columns unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "private_credit.share_quantity"
+      ]
+    },
+    {
+      "field_id": "private_credit.extra_columns",
+      "area": "PrivateCredit",
+      "reason": "Explicit pending item: privateCredit frontend columns",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "private_credit.extra_columns"
+      ]
+    },
+    {
+      "field_id": "staking.farm",
+      "area": "Staking",
+      "reason": "Frontend staking display grouping unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "staking.farm"
+      ]
+    },
+    {
+      "field_id": "staking.mint",
+      "area": "Staking",
+      "reason": "Frontend staking display grouping unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "staking.mint"
+      ]
+    },
+    {
+      "field_id": "staking.staked_quantity",
+      "area": "Staking",
+      "reason": "Frontend column definition unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "staking.staked_quantity"
+      ]
+    },
+    {
+      "field_id": "staking.sub_account",
+      "area": "Staking",
+      "reason": "Frontend display of sub-account unverified",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "staking.sub_account"
+      ]
+    },
+    {
+      "field_id": "staking.extra_columns",
+      "area": "Staking",
+      "reason": "Explicit pending item: staking frontend columns",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "staking.extra_columns"
+      ]
+    },
+    {
+      "field_id": "withdraw_ticket.extra_columns",
+      "area": "WithdrawTicket",
+      "reason": "Explicit pending item: withdraw ticket frontend columns/grouping",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "withdraw_ticket.extra_columns"
+      ]
+    },
+    {
+      "field_id": "omni.eligibility",
+      "area": "PendingVerification",
+      "reason": "Explicit pending item: Omni mapping/read path",
+      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
+      "affected_fields": [
+        "omni.eligibility"
+      ]
+    },
+    {
+      "field_id": "borrowing.full_header",
+      "area": "Borrowing",
+      "reason": "Complete Borrowing header/columns/grouping/sorting not present in public Positions screenshot and no logged-in wallet connected.",
+      "impact": "Borrowing fields remain pending until a dated de-identified public or authorized sample establishes the header.",
+      "affected_fields": []
+    },
+    {
+      "field_id": "liquidity.full_header",
+      "area": "Liquidity",
+      "reason": "Complete Liquidity header/columns/grouping not present in public Positions screenshot.",
+      "impact": "Liquidity field names and extra columns remain pending.",
+      "affected_fields": []
+    },
+    {
+      "field_id": "metrics.yield_period",
+      "area": "Metrics",
+      "reason": "APY/APR observation period and weighting for Earn, Multiply, Borrowing and Liquidity not established.",
+      "impact": "Never default to 7d or 30d; unknown period must be reported as pending/unknown.",
+      "affected_fields": []
+    },
+    {
+      "field_id": "metrics.pnl_basis",
+      "area": "Metrics",
+      "reason": "P&L currency, truncation behavior and price-movement inclusion require frontend sample verification.",
+      "impact": "Partial or truncated P&L cannot be shown as full-period or zero.",
+      "affected_fields": []
+    },
+    {
+      "field_id": "grouping.special_products",
+      "area": "Grouping",
+      "reason": "Leverage/privateCredit/staking/Omni frontend grouping and dedup relations not verified.",
+      "impact": "Keep source classification and explicit gaps until verified.",
+      "affected_fields": []
+    },
+    {
+      "field_id": "frontend.logged_in_parity",
+      "area": "Verification",
+      "reason": "No live logged-in wallet comparison was performed; only public guide, screenshots and OpenAPI reviewed.",
+      "impact": "Published parity remains pending an authorized de-identified sample comparison.",
+      "affected_fields": []
+    }
+  ]
+}
