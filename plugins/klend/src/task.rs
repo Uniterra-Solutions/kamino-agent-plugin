@@ -130,7 +130,7 @@ impl KlendResultClass {
 /// Pure classification from shared evidence outcome to terminal class/event.
 /// `processing_undecidable` distinguishes a completed scan whose only accounts
 /// failed decoding/validation (undecidable evidence) from a source failure.
-pub fn classify_klend_outcome(
+pub(crate) fn classify_klend_outcome(
     outcome: EvidenceOutcome,
     processing_undecidable: bool,
 ) -> (KlendResultClass, klend_read_flow::Event) {

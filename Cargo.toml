@@ -14,7 +14,6 @@ kamino-agent-component-positions-query = { path = "components/positions-query" }
 kamino-agent-component-task-contract = { path = "components/task-contract" }
 kamino-agent-component-wallet-binding = { path = "components/wallet-binding" }
 kamino-agent-data = { path = "data/shared" }
-kamino-agent-host = { path = "host/cli" }
 kamino-agent-kernel = { path = "kernel/form" }
 kamino-agent-plugin-klend = { path = "plugins/klend" }
 kamino-agent-plugin-metrics = { path = "plugins/metrics" }

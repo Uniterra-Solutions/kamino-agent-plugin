@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 kamino-agent-component-task-contract.workspace = true
-kamino-agent-component-wallet-binding.workspace = true
 kamino-agent-data.workspace = true
 kamino-agent-kernel.workspace = true
 

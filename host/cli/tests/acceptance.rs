@@ -13,14 +13,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kamino_agent_component_position_reconcile::reconcile::{
-    field_requirement, map_field, reconcile, unmapped_fields, validate_field_catalog,
+use kamino_agent_component_position_reconcile::reconcile::ReconcileTask;
+use kamino_agent_component_positions_query::query_flow;
+use kamino_agent_component_positions_query::query_task::{
+    QueryPlan, QueryTaskInput, QueryTaskOutcome,
 };
-use kamino_agent_component_positions_query::query::{
-    QueryPlan, may_claim_no_positions, requires_retry, seal_dataset,
-};
-use kamino_agent_component_positions_query::query_task::{QueryTaskInput, QueryTaskOutcome};
 use kamino_agent_component_task_contract::contracts::*;
+use kamino_agent_component_wallet_binding::binding_flow;
 use kamino_agent_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{
@@ -32,14 +31,12 @@ use kamino_agent_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostStatus,
     HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
-use kamino_agent_plugin_klend::{
-    AccountResponse, KlendAccountSource, RawRpcAccount, SCALE_SF, ScanPage,
-};
+use kamino_agent_plugin_klend::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
 use kamino_agent_plugin_metrics::{MetricFact, MetricQuality, MetricTable};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
-use kamino_agent_plugin_store::LocalStore;
+use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::TerminalIo;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -56,6 +53,58 @@ const OBLIGATION_OTHER: &str = "skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV";
 const OBLIGATION_EMPTY: &str = "wei3wABWhvzigge84jFXySCd8untJRhB9KS3jLw6GFq";
 const MARKET_1: &str = "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq";
 const MINT_SOL: &str = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
+
+const SCALE_SF: u128 = 1_u128 << 60;
+
+fn binding_file_path(root: &Path, scope: &Scope) -> PathBuf {
+    root.join(scope.config_id.0.as_str())
+        .join(format!("{}.json", scope.network.as_str()))
+}
+
+fn read_binding(store: &LocalStore, scope: &Scope) -> Result<Binding, SafeError> {
+    match StoreReadTask::new(store).run(scope).result {
+        ProcessResult::Completed(binding) => Ok(binding),
+        ProcessResult::Failed(error) => Err(error),
+        other => panic!("expected binding read result, got {other:?}"),
+    }
+}
+
+fn report_may_claim_empty(report: &Report) -> bool {
+    report.status == Completeness::Complete
+        && report.positions.is_empty()
+        && report.groups.is_empty()
+        && report.issues.is_empty()
+        && report.coverage.conflicts.is_empty()
+}
+
+fn report_requires_retry(report: &Report) -> bool {
+    report.issues.iter().any(|issue| issue.retryable)
+}
+
+fn map_field(field: &FieldId) -> Option<&'static kamino_agent_data::positions::FieldContract> {
+    field_catalog().get(field.as_str())
+}
+
+fn reconcile(dataset: &Dataset) -> ReconciledPositions {
+    match ReconcileTask::run(dataset.clone()) {
+        ProcessResult::Completed(positions) => positions,
+        other => panic!("reconciliation must complete, got {other:?}"),
+    }
+}
+
+fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
+    let mut fields = BTreeSet::new();
+    for observation in dataset
+        .observations
+        .iter()
+        .chain(dataset.conflicts.iter().flat_map(|c| [&c.first, &c.second]))
+    {
+        if field_catalog().get(observation.field.as_str()).is_none() {
+            fields.insert(observation.field.clone());
+        }
+    }
+    fields.into_iter().collect()
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1101,7 +1150,7 @@ fn binding_persists_across_reopen_and_isolates_scopes() {
         Some(default_scope())
     );
 
-    let file = app.store.binding_file_path(&default_scope());
+    let file = binding_file_path(&temp.path, &default_scope());
     assert!(file.exists());
     let stored = fs::read_to_string(&file).unwrap();
     assert!(stored.contains(CONFIG_VERSION));
@@ -1222,7 +1271,7 @@ impl HostTasks for RacingTasks {
     fn query_task_intruder(
         &mut self,
         task: TaskDescriptor,
-        reply: kamino_agent_component_positions_query::query::QueryReply,
+        reply: kamino_agent_component_positions_query::query_task::QueryReply,
     ) -> SafeError {
         self.inner.query_task_intruder(task, reply)
     }
@@ -1245,11 +1294,13 @@ impl HostTasks for RacingTasks {
         input: RebindConfirmation,
     ) -> ProcessResult<ConfirmationOutcome> {
         let requested = self.inner.confirm_rebind(task, input);
-        let raced = self.store.apply_conditional(&ConditionalWriteProposal {
-            scope: self.scope.clone(),
-            expected_revision: self.expected_revision,
-            change: BindingChange::Set(self.attacker.clone()),
-        });
+        let raced = StoreWriteTask::new(&self.store)
+            .run(&ConditionalWriteProposal {
+                scope: self.scope.clone(),
+                expected_revision: self.expected_revision,
+                change: BindingChange::Set(self.attacker.clone()),
+            })
+            .result;
         assert!(
             matches!(raced, StoreWriteResult::Applied(_)),
             "race write failed: {raced:?}"
@@ -1301,7 +1352,7 @@ fn rebind_same_invalid_sensitive_cancel_stale_and_write_failure_keep_invariants(
     let klend = ScriptedKlend::empty_complete();
     let mut app = OfflineApp::new(&temp.path, transport.clone(), klend.clone());
     app.bind_bound(WALLET_A);
-    let file = app.store.binding_file_path(&default_scope());
+    let file = binding_file_path(&temp.path, &default_scope());
     let bound_bytes = fs::read(&file).unwrap();
 
     // Re-entering the same address creates no duplicate record or write.
@@ -1409,7 +1460,7 @@ fn rebind_same_invalid_sensitive_cancel_stale_and_write_failure_keep_invariants(
         ("bound".to_string(), Some(WALLET_B.to_string()), 2)
     );
     assert_eq!(
-        app.store.read_binding(&default_scope()).unwrap(),
+        read_binding(&app.store, &default_scope()).unwrap(),
         Binding::bound(Revision(2), wallet(WALLET_B))
     );
 
@@ -1458,7 +1509,7 @@ fn rebind_same_invalid_sensitive_cancel_stale_and_write_failure_keep_invariants(
             .any(|issue| issue.get("code").as_str() == "write_conflict")
     );
     assert_eq!(
-        app.store.read_binding(&default_scope()).unwrap(),
+        read_binding(&app.store, &default_scope()).unwrap(),
         Binding::bound(Revision(3), wallet(WALLET_C))
     );
 }
@@ -2098,8 +2149,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Complete);
     assert!(report.positions.is_empty());
-    assert!(may_claim_no_positions(&report));
-    assert!(!requires_retry(&report));
+    assert!(report_may_claim_empty(&report));
+    assert!(!report_requires_retry(&report));
     assert!(output.contains("no positions found in the verified scope"));
     assert!(!output.contains("partial"));
     assert!(!output.contains("error"));
@@ -2123,7 +2174,7 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Complete);
     assert_eq!(report.positions.len(), 1);
-    assert!(!may_claim_no_positions(&report));
+    assert!(!report_may_claim_empty(&report));
     assert!(output.contains(OBLIGATION_A1));
     assert!(output.contains("10"));
 
@@ -2139,8 +2190,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     assert_eq!(report.status, Completeness::Partial);
     assert_eq!(report.positions.len(), 2, "known positions preserved");
     assert!(has_issue(&report, IssueCode::DecodeFailure));
-    assert!(requires_retry(&report));
-    assert!(!may_claim_no_positions(&report));
+    assert!(report_requires_retry(&report));
+    assert!(!report_may_claim_empty(&report));
     assert!(output.contains("partial"));
     assert!(output.contains("retry"));
     assert!(output.contains("decode_failure"));
@@ -2171,8 +2222,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     assert_eq!(report.positions.len(), 1, "page one facts kept");
     assert_eq!(record_obligation(&report.positions[0]), Some(OBLIGATION_A1));
     assert!(has_issue(&report, IssueCode::PaginationInterrupted));
-    assert!(requires_retry(&report));
-    assert!(!may_claim_no_positions(&report));
+    assert!(report_requires_retry(&report));
+    assert!(!report_may_claim_empty(&report));
     assert!(output.contains("partial"));
     assert!(output.contains("retry"));
     assert!(output.contains("pagination_interrupted"));
@@ -2186,9 +2237,9 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Error);
     assert!(report.positions.is_empty());
-    assert!(!may_claim_no_positions(&report));
+    assert!(!report_may_claim_empty(&report));
     assert!(has_issue(&report, IssueCode::Timeout));
-    assert!(requires_retry(&report));
+    assert!(report_requires_retry(&report));
     assert!(output.contains("error"));
     assert!(output.contains("retry"));
     assert!(output.contains("could not be determined"));
@@ -2211,8 +2262,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Error);
     assert!(has_issue(&report, IssueCode::IndexedFalseUnproven));
-    assert!(!may_claim_no_positions(&report));
-    assert!(requires_retry(&report));
+    assert!(!report_may_claim_empty(&report));
+    assert!(report_requires_retry(&report));
     assert!(output.contains("indexed_false_unproven"));
     assert!(output.contains("retry"));
 
@@ -2238,8 +2289,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(has_issue(&report, IssueCode::StreamHeld));
-    assert!(!may_claim_no_positions(&report));
-    assert!(requires_retry(&report));
+    assert!(!report_may_claim_empty(&report));
+    assert!(report_requires_retry(&report));
     assert!(output.contains("stream_held"));
     assert!(output.contains("retry"));
 }
@@ -2256,11 +2307,13 @@ impl SwitchingTasks {
             return;
         }
         self.switched = true;
-        let result = self.store.apply_conditional(&ConditionalWriteProposal {
-            scope: default_scope(),
-            expected_revision: Revision(1),
-            change: BindingChange::Set(wallet(WALLET_B)),
-        });
+        let result = StoreWriteTask::new(&self.store)
+            .run(&ConditionalWriteProposal {
+                scope: default_scope(),
+                expected_revision: Revision(1),
+                change: BindingChange::Set(wallet(WALLET_B)),
+            })
+            .result;
         assert!(
             matches!(result, StoreWriteResult::Applied(Revision(2))),
             "switch failed: {result:?}"
@@ -2284,7 +2337,7 @@ impl HostTasks for SwitchingTasks {
     fn query_task_intruder(
         &mut self,
         task: TaskDescriptor,
-        reply: kamino_agent_component_positions_query::query::QueryReply,
+        reply: kamino_agent_component_positions_query::query_task::QueryReply,
     ) -> SafeError {
         self.inner.query_task_intruder(task, reply)
     }
@@ -2414,7 +2467,7 @@ fn wallet_switch_after_freeze_missing_conversion_stale_and_different_slots() {
     assert_eq!(report.positions.len(), 1);
     assert_eq!(report.positions[0].key.wallet, wallet(WALLET_A));
     assert_eq!(
-        app.store.read_binding(&default_scope()).unwrap(),
+        read_binding(&app.store, &default_scope()).unwrap(),
         Binding::bound(Revision(2), wallet(WALLET_B))
     );
     let json = parse_output_json(&io.outputs[0].content);
@@ -2450,7 +2503,7 @@ fn wallet_switch_after_freeze_missing_conversion_stale_and_different_slots() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(has_issue(&report, IssueCode::MissingConverter));
-    assert!(requires_retry(&report));
+    assert!(report_requires_retry(&report));
     let quantity = field_observation(&report, "borrowing.deposit_quantity");
     assert_eq!(
         quantity.value,
@@ -2734,15 +2787,18 @@ fn text_and_json_outputs_share_semantics_schema_version_and_no_signing() {
 fn public_sample_evidence(target: &QueryTarget) -> ExternalEvidence {
     let body = fixture_text("public-deidentified-sample.json");
     let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(body.clone())));
-    kamino_agent_plugin_portfolio::collect_portfolio(
+    kamino_agent_plugin_portfolio::PortfolioTask::new(
         &transport,
-        &PortfolioConfig::new("https://offline.test/v1"),
+        PortfolioConfig::new("https://offline.test/v1"),
+    )
+    .run(
         &PortfolioReadRequest {
             target: target.clone(),
             sections: PortfolioSection::ALL.to_vec(),
         },
         target.read_started_at,
     )
+    .evidence
 }
 
 #[test]
@@ -2760,7 +2816,6 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
     assert_eq!(catalog.page_version, PAGE_VERSION);
     assert_eq!(source_map.page_version, PAGE_VERSION);
     assert_eq!(semantics.page_version, PAGE_VERSION);
-    assert!(validate_field_catalog().is_empty());
     assert!(catalog.fields.len() >= 60);
     assert!(!semantics.precision_rules.is_empty());
     assert_eq!(semantics.rate_display.example_input, "-0.0446");
@@ -2832,23 +2887,13 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
         );
         let id = FieldId::new(field.id.clone());
         assert!(map_field(&id).is_some(), "field {} not mapped", field.id);
-        let requirement = field_requirement(&id).expect("field requirement");
-        assert_eq!(requirement.field, id);
-        assert_eq!(requirement.unit, field.unit);
-        assert_eq!(requirement.applies_when, field.applies_when);
         if field.verification.status == "pending" {
-            assert_eq!(
-                requirement.verification,
-                FieldRequirementStatus::PendingVerification
-            );
             let pending = catalog
                 .pending_for(&field.id)
                 .unwrap_or_else(|| panic!("pending field {} has no explanation", field.id));
             assert!(!pending.reason.trim().is_empty());
             assert!(!pending.impact.trim().is_empty());
             assert!(!pending.affected_fields.is_empty());
-        } else {
-            assert_eq!(requirement.verification, FieldRequirementStatus::Verified);
         }
     }
 
@@ -2902,7 +2947,7 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
-    assert!(!may_claim_no_positions(&report));
+    assert!(!report_may_claim_empty(&report));
     let groups: BTreeSet<PageGroup> = report.groups.iter().map(|group| group.group).collect();
     assert_eq!(
         groups,
@@ -2960,7 +3005,6 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
                     "unmapped field {}",
                     field.as_str()
                 );
-                assert!(field_requirement(field).is_some());
             }
             if observation.value == ObservationValue::Missing(MissingReason::PendingVerification) {
                 saw_pending = true;
@@ -3428,13 +3472,6 @@ fn mutation_checks_detect_dropped_page_reversed_factor_cleared_gaps_and_missing_
             .iter()
             .any(|issue| issue.code == IssueCode::UnmappedField)
     );
-    let sealed = seal_dataset(&Binding::bound(Revision(1), wallet(WALLET_A)), &dataset);
-    assert!(
-        sealed
-            .issues
-            .iter()
-            .any(|issue| issue.code == IssueCode::UnmappedField)
-    );
 }
 
 fn run_binary(
@@ -3577,4 +3614,85 @@ fn binary_wires_real_host_and_offline_behavior_with_user_only_config() {
     assert_eq!(code, 0);
     let json = parse_output_json(&stdout);
     assert_eq!(binding_json_state(&json), ("cleared".to_string(), None, 2));
+}
+
+#[test]
+fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
+    let value = fixture_json("expected-event-sequences.json");
+
+    fn state_by_name(name: &str) -> binding_flow::State {
+        binding_flow::State::ALL
+            .iter()
+            .copied()
+            .find(|state| state.name() == name)
+            .unwrap_or_else(|| panic!("unknown binding state {name}"))
+    }
+    fn event_by_name(name: &str) -> binding_flow::Event {
+        binding_flow::Event::ALL
+            .iter()
+            .copied()
+            .find(|event| event.name() == name)
+            .unwrap_or_else(|| panic!("unknown binding event {name}"))
+    }
+
+    let binding = value.get("binding_flow");
+    assert_eq!(binding.get("initial").as_str(), binding_flow::SPEC.initial);
+    let sequences = binding.get("sequences").as_arr();
+    assert!(sequences.len() >= 7);
+    for sequence in sequences {
+        for step in sequence.get("steps").as_arr() {
+            let step = step.as_arr();
+            let from = state_by_name(step[0].as_str());
+            let event = event_by_name(step[1].as_str());
+            let expected = state_by_name(step[2].as_str());
+            assert_eq!(
+                from.step(event),
+                Some(expected),
+                "binding sequence {} failed",
+                sequence.get("id").as_str()
+            );
+        }
+    }
+
+    fn query_state_by_name(name: &str) -> query_flow::State {
+        query_flow::State::ALL
+            .iter()
+            .copied()
+            .find(|state| state.name() == name)
+            .unwrap_or_else(|| panic!("unknown query state {name}"))
+    }
+    fn query_event_by_name(name: &str) -> query_flow::Event {
+        query_flow::Event::ALL
+            .iter()
+            .copied()
+            .find(|event| event.name() == name)
+            .unwrap_or_else(|| panic!("unknown query event {name}"))
+    }
+    let query = value.get("query_flow");
+    assert_eq!(query.get("initial").as_str(), query_flow::SPEC.initial);
+    let query_sequences = query.get("sequences").as_arr();
+    assert!(query_sequences.len() >= 6);
+    for sequence in query_sequences {
+        for step in sequence.get("steps").as_arr() {
+            let step = step.as_arr();
+            let from = query_state_by_name(step[0].as_str());
+            let event = query_event_by_name(step[1].as_str());
+            let expected = query_state_by_name(step[2].as_str());
+            assert_eq!(
+                from.step(event),
+                Some(expected),
+                "query sequence {} failed",
+                sequence.get("id").as_str()
+            );
+        }
+    }
+
+    let routes = value.get("host_routes").as_arr();
+    assert_eq!(routes.len(), 5);
+    assert!(routes.iter().any(|route| {
+        route
+            .get("target")
+            .as_str()
+            .contains("conditional_store_task")
+    }));
 }

@@ -4,11 +4,9 @@
 //! reports, dispatch ordering, reply correlation/source checks, sealing,
 //! cancellation, intruder classification and error report construction.
 
-use kamino_agent_component_positions_query::query::{
-    QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTerminal,
-};
 use kamino_agent_component_positions_query::query_task::{
-    QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
+    QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome,
+    QueryTaskSession,
 };
 use kamino_agent_component_task_contract::contracts::TaskKind;
 use kamino_agent_data::contracts::*;
@@ -415,6 +413,4 @@ fn query_terminal_cancelled_session_maps_to_cancelled_outcome() {
     // Cancel returns cancelled contract errors from the live session.
     let cancelled = session.advance(QueryTaskInput::Cancel);
     assert!(matches!(cancelled, QueryTaskOutcome::Cancelled { .. }));
-    // Terminal query enum still names cancelled explicitly for component users.
-    assert_eq!(QueryTerminal::Cancelled.report(), None);
 }

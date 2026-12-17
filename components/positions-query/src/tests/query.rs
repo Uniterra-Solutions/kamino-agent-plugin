@@ -3,12 +3,11 @@
 //! All evidence is synthetic and clock values come from fixed fixtures. No
 //! test performs network I/O, sleeps or reads a real user setting.
 
-mod support;
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_component_positions_query::query::query_flow;
-use kamino_agent_component_positions_query::query::*;
+use crate::query::query_flow;
+use crate::query::*;
+use crate::tests::support;
 use kamino_agent_component_task_contract::contracts::TaskKind;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
@@ -2210,4 +2209,10 @@ fn mutation_checks_fail_fixed_expectations() {
         control.terminal().unwrap().report().unwrap().status,
         Completeness::Complete
     );
+}
+
+#[test]
+fn query_terminal_cancelled_has_no_report() {
+    assert_eq!(QueryTerminal::Cancelled.report(), None);
+    assert_eq!(QueryTerminal::Cancelled.state_name(), "Cancelled");
 }

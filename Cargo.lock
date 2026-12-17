@@ -31,7 +31,6 @@ name = "kamino-agent-component-positions-query"
 version = "0.1.0"
 dependencies = [
  "kamino-agent-component-task-contract",
- "kamino-agent-component-wallet-binding",
  "kamino-agent-data",
  "kamino-agent-kernel",
  "serde_json",
@@ -41,9 +40,6 @@ dependencies = [
 name = "kamino-agent-component-task-contract"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-component-position-reconcile",
- "kamino-agent-component-positions-query",
- "kamino-agent-component-wallet-binding",
  "kamino-agent-data",
  "kamino-agent-kernel",
  "serde",
@@ -57,8 +53,6 @@ dependencies = [
  "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -96,7 +90,6 @@ version = "0.1.0"
 name = "kamino-agent-plugin-klend"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
 ]
@@ -105,7 +98,6 @@ dependencies = [
 name = "kamino-agent-plugin-metrics"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
 ]
@@ -122,16 +114,16 @@ dependencies = [
 name = "kamino-agent-plugin-store"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-component-wallet-binding",
  "kamino-agent-data",
  "kamino-agent-kernel",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "kamino-agent-plugin-terminal"
 version = "0.1.0"
 dependencies = [
- "kamino-agent-component-wallet-binding",
  "kamino-agent-data",
  "kamino-agent-kernel",
 ]

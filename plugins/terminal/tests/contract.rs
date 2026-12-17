@@ -2,14 +2,14 @@
 
 use std::collections::VecDeque;
 
+use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
 use kamino_agent_kernel::{MachineSpec, validate_machine};
-use kamino_agent_plugin_terminal::input::ConfirmationInputTask;
 use kamino_agent_plugin_terminal::{
-    OutputProjectionTask, TerminalIo, address_input_flow, confirmation_input_flow,
-    output_projection_flow, output_write_flow, read_address_candidate, write_rendered_output_task,
+    AddressInputTask, ConfirmationInputTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
+    address_input_flow, confirmation_input_flow, output_projection_flow, output_write_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -170,7 +170,7 @@ fn base_report() -> Report {
 #[test]
 fn terminal_tasks_expose_declared_terminal_classes_without_echo() {
     let mut accepted = MemoryIo::new(vec![Ok(Some(format!("{WALLET_A}\n")))]);
-    let candidate = read_address_candidate(&mut accepted);
+    let candidate = AddressInputTask::new(&mut accepted).run();
     assert_eq!(
         candidate.terminal,
         address_input_flow::State::AddressAccepted
@@ -179,19 +179,20 @@ fn terminal_tasks_expose_declared_terminal_classes_without_echo() {
     assert_eq!(accepted.prompts.len(), 1);
 
     let mut eof = MemoryIo::new(Vec::new());
-    let refused = read_address_candidate(&mut eof);
+    let refused = AddressInputTask::new(&mut eof).run();
     assert_eq!(refused.terminal, address_input_flow::State::Refused);
     assert!(matches!(refused.result, ProcessResult::Refused(_)));
 
     let mut failed = MemoryIo::new(Vec::new());
     failed.fail_prompt = true;
-    let prompt_failed = read_address_candidate(&mut failed);
+    let prompt_failed = AddressInputTask::new(&mut failed).run();
     assert_eq!(prompt_failed.terminal, address_input_flow::State::Failed);
     assert!(matches!(prompt_failed.result, ProcessResult::Failed(_)));
 
     let text = OutputProjectionTask::run(OutputRequest {
         report: base_report(),
         mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     assert_eq!(text.terminal, output_projection_flow::State::TextRendered);
     assert!(matches!(text.result, ProcessResult::Completed(_)));
@@ -199,6 +200,7 @@ fn terminal_tasks_expose_declared_terminal_classes_without_echo() {
     let json = OutputProjectionTask::run(OutputRequest {
         report: base_report(),
         mode: OutputMode::Json,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
     });
     assert_eq!(json.terminal, output_projection_flow::State::JsonRendered);
     let rendered = match json.result {
@@ -208,7 +210,7 @@ fn terminal_tasks_expose_declared_terminal_classes_without_echo() {
     assert_eq!(rendered.mode, OutputMode::Json);
 
     let mut io = MemoryIo::new(Vec::new());
-    let written = write_rendered_output_task(&mut io, &rendered);
+    let written = OutputWriteTask::new(&mut io).run(&rendered);
     assert_eq!(written.terminal, output_write_flow::State::Written);
     assert_eq!(written.result, ProcessResult::Completed(()));
     assert_eq!(io.outputs, vec![rendered.content]);

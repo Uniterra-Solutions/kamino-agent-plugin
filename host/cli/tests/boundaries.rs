@@ -251,6 +251,132 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
 }
 
 #[test]
+fn final_dependency_direction_and_contract_only_surfaces_hold() {
+    let component_impl_crates = [
+        "kamino-agent-component-wallet-binding",
+        "kamino-agent-component-positions-query",
+        "kamino-agent-component-position-reconcile",
+    ];
+    let component_dirs = [
+        "components/task-contract",
+        "components/wallet-binding",
+        "components/positions-query",
+        "components/position-reconcile",
+    ];
+    for crate_dir in component_dirs {
+        let cargo =
+            fs::read_to_string(workspace_root().join(crate_dir).join("Cargo.toml")).unwrap();
+        assert!(
+            !cargo.contains("kamino-agent-plugin"),
+            "{crate_dir} names a plugin"
+        );
+        assert!(
+            !cargo.contains("kamino-agent-host"),
+            "{crate_dir} names host"
+        );
+        for line in cargo.lines() {
+            let line = line.trim();
+            if !line.starts_with("kamino-agent-") {
+                continue;
+            }
+            let allowed = line.starts_with("kamino-agent-kernel")
+                || line.starts_with("kamino-agent-data")
+                || line.starts_with("kamino-agent-component-task-contract");
+            assert!(
+                allowed,
+                "{crate_dir}/Cargo.toml has forbidden dependency edge {line:?}"
+            );
+        }
+        for (path, text) in sources(&format!("{crate_dir}/src")) {
+            for token in [
+                "kamino_agent_plugin",
+                "kamino_agent_host",
+                "kamino_agent_component_wallet_binding",
+                "kamino_agent_component_positions_query",
+                "kamino_agent_component_position_reconcile",
+            ] {
+                let self_name = crate_dir
+                    .replace('-', "_")
+                    .replace("components/", "kamino_agent_component_");
+                if token == self_name {
+                    continue;
+                }
+                assert!(
+                    !text.contains(token),
+                    "{} must not import forbidden layered crate token {token:?}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    for plugin in ["klend", "metrics", "portfolio", "store", "terminal"] {
+        let crate_dir = format!("plugins/{plugin}");
+        let cargo =
+            fs::read_to_string(workspace_root().join(&crate_dir).join("Cargo.toml")).unwrap();
+        for line in cargo.lines() {
+            let line = line.trim();
+            if !line.starts_with("kamino-agent-") {
+                continue;
+            }
+            let allowed = line.starts_with("kamino-agent-kernel")
+                || line.starts_with("kamino-agent-data")
+                || line.starts_with("kamino-agent-component-task-contract");
+            assert!(
+                allowed,
+                "{crate_dir}/Cargo.toml has forbidden dependency edge {line:?}"
+            );
+        }
+        for (path, text) in sources(&format!("{crate_dir}/src")) {
+            for component_crate in component_impl_crates {
+                let underscore = component_crate.replace('-', "_");
+                assert!(
+                    !text.contains(&underscore),
+                    "{} must not import component implementation crate {component_crate}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    // Shared declaration crate keeps declarations only: no runtime judgement
+    // helpers and no non-declaration modules.
+    let task_contract_lib =
+        fs::read_to_string(workspace_root().join("components/task-contract/src/lib.rs")).unwrap();
+    assert_eq!(task_contract_lib.matches("pub mod ").count(), 1);
+    assert!(task_contract_lib.contains("pub mod contracts;"));
+    let contracts_source =
+        fs::read_to_string(workspace_root().join("components/task-contract/src/contracts.rs"))
+            .unwrap();
+    for token in [
+        "fn issue_from_safe_error",
+        "fn process_result_error",
+        "fn process_result_class",
+        "fn process_result_is_completed",
+        "fn exact_decimal_is_zero",
+        "fn exact_decimal_is_negative",
+        "fn slot_range_matches",
+    ] {
+        assert!(
+            !contracts_source.contains(token),
+            "task-contract declarations must not define judgement helper {token:?}"
+        );
+    }
+    assert!(!task_contract_lib.contains("pub mod results"));
+    assert!(!task_contract_lib.contains("pub mod values"));
+    assert!(
+        !workspace_root()
+            .join("components/task-contract/src/results.rs")
+            .exists()
+    );
+    assert!(
+        !workspace_root()
+            .join("components/task-contract/src/values.rs")
+            .exists()
+    );
+}
+
+#[test]
 fn data_shapes_use_kernel_forms_and_kernel_has_no_business_nouns() {
     // No hand-written BoundaryValue/BoundaryData impl outside kernel.
     let mut all_sources = Vec::new();

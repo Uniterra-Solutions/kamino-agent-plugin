@@ -19,6 +19,11 @@ fn scope() -> Scope {
     Scope::new("config-failure", Network::MainnetBeta)
 }
 
+fn setting_path(root: &std::path::Path, scope: &Scope) -> std::path::PathBuf {
+    root.join(scope.config_id.0.as_str())
+        .join(format!("{}.json", scope.network.as_str()))
+}
+
 struct TempDir {
     path: std::path::PathBuf,
 }
@@ -54,7 +59,7 @@ fn store_write_failure_never_overwrites_existing_setting() {
         StoreWriteTask::new(&store).run(&proposal_a).result,
         StoreWriteResult::Applied(Revision(1))
     );
-    let path = store.binding_file_path(&scope());
+    let path = setting_path(&dir.path, &scope());
     let before = std::fs::read(&path).unwrap();
 
     // Root replaced by a regular file: directory preparation fails before any

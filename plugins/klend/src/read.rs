@@ -140,6 +140,7 @@ pub fn run_klend_task(
 
 /// Collect one complete or partial KLend evidence set from a simulated or
 /// offline RPC source. All failures terminate as explicit evidence outcomes.
+#[cfg(test)]
 pub fn collect_klend_evidence(
     request: &KlendReadRequest,
     source: &mut dyn KlendAccountSource,

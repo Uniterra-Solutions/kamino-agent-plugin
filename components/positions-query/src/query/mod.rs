@@ -7,15 +7,14 @@
 //! injects the binding read result, evidence replies, cancellation and time
 //! values.
 
-pub mod seal;
+mod seal;
 mod session;
 
-pub use seal::{
-    CoverageAssessment, assess_dataset, may_claim_no_positions, requires_retry, seal_dataset,
-};
-pub(crate) use seal::{issue_for_evidence_outcome, issue_for_missing_value};
+pub use seal::{assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal_dataset};
+#[cfg(test)]
+pub use seal::{may_claim_no_positions, requires_retry};
 pub use session::{
-    QueryDispatch, QueryEdge, QueryPlan, QueryReply, QuerySession, QueryStart, QueryTerminal,
+    QueryDispatch, QueryPlan, QueryReply, QuerySession, QueryStart, QueryTerminal,
     ReplyDisposition, StartOutcome, start_query,
 };
 

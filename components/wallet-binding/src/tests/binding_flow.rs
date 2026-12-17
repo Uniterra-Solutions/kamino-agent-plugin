@@ -7,14 +7,13 @@
 //! assert only on outward answers (`BindingDecision`) and their declared
 //! answer class, never on lower-layer internal fields.
 
-mod support;
-
 use std::collections::VecDeque;
 
-use kamino_agent_component_wallet_binding::binding::{
+use crate::binding::{
     BindingDecision, BindingIntent, PendingRebind, answer_confirmation, binding_flow,
     decide_binding, parse_public_address,
 };
+use crate::tests::support;
 use kamino_agent_data::contracts::{BindingChange, ConfirmationOutcome, ProcessResult};
 use kamino_agent_data::shapes::*;
 use kamino_agent_kernel::{MachineSpec, validate_machine};

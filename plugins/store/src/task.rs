@@ -6,11 +6,10 @@
 //! revision marker), directory sync and verification. It never overwrites on
 //! failure and reports only the four terminal store answers.
 
-use kamino_agent_component_wallet_binding::binding::binding_is_bound;
 use kamino_agent_data::contracts::{
     BindingChange, ConditionalWriteProposal, StoreWriteResult, WriteConflict,
 };
-use kamino_agent_data::shapes::{Binding, Revision};
+use kamino_agent_data::shapes::{Binding, BindingState, Revision};
 
 kamino_agent_kernel::machine! {
     /// Conditional store write: lock -> check revision -> write/clear ->
@@ -112,13 +111,13 @@ impl StoreReadOutcome {
 
 /// Pure plan for a conditional write given the current binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConditionalWritePlan {
+pub(crate) enum ConditionalWritePlan {
     NoOp(Revision),
     Conflict(WriteConflict),
     Write(Binding),
 }
 
-pub fn plan_conditional_write(
+pub(crate) fn plan_conditional_write(
     current: &Binding,
     proposal: &ConditionalWriteProposal,
 ) -> ConditionalWritePlan {
@@ -132,7 +131,7 @@ pub fn plan_conditional_write(
         BindingChange::Set(wallet) if current.wallet() == Some(wallet) => {
             ConditionalWritePlan::NoOp(current.revision)
         }
-        BindingChange::Clear if !binding_is_bound(current) => {
+        BindingChange::Clear if !matches!(current.state, BindingState::Bound(_)) => {
             ConditionalWritePlan::NoOp(current.revision)
         }
         BindingChange::Set(wallet) => {

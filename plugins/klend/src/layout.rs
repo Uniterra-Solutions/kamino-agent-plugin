@@ -23,6 +23,7 @@ pub const RESERVE_DATA_LEN: usize = 8 + 8616;
 /// Layout identifier reported on verified obligation evidence.
 pub const OBLIGATION_LAYOUT: &str = "klend-obligation-v1.28.1";
 /// Layout identifier supported for reserves.
+#[allow(dead_code)]
 pub const RESERVE_LAYOUT: &str = "klend-reserve-v1.28.1";
 
 const OBLIGATION_SUPPORTED_MAX_TAG: u64 = u8::MAX as u64;

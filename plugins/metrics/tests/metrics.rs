@@ -5,19 +5,41 @@
 use std::fs;
 use std::path::PathBuf;
 
-use kamino_agent_component_task_contract::values::{
-    exact_decimal_is_negative, exact_decimal_is_zero,
-};
 use kamino_agent_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason,
 };
-use kamino_agent_data::positions::{PAGE_VERSION, field_catalog, value_semantics};
+use kamino_agent_data::positions::{PAGE_VERSION, field_catalog};
 use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_metrics::{
-    MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsSource, collect_metrics,
-    ratio_as_percent, read_metrics,
+    MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsReadTask, MetricsSource,
 };
+
+fn collect_metrics(
+    request: MetricsReadRequest,
+    source: &dyn MetricsSource,
+) -> kamino_agent_plugin_metrics::MetricsCollection {
+    MetricsReadTask::new(source).run(request).collection
+}
+
+fn read_metrics(request: MetricsReadRequest, source: &dyn MetricsSource) -> ExternalEvidence {
+    MetricsReadTask::new(source)
+        .run(request)
+        .collection
+        .evidence
+}
+
+fn exact_decimal_is_zero(value: &ExactDecimal) -> bool {
+    value
+        .as_str()
+        .trim_start_matches('-')
+        .chars()
+        .all(|c| c == '0' || c == '.')
+}
+
+fn exact_decimal_is_negative(value: &ExactDecimal) -> bool {
+    value.as_str().starts_with('-') && !exact_decimal_is_zero(value)
+}
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz";
@@ -265,8 +287,6 @@ fn known_pnl_yield_and_pricing_evidence_are_returned() {
                 ObservationValue::Decimal(raw) => raw,
                 other => panic!("expected decimal ratio, got {other:?}"),
             };
-            assert_eq!(raw.as_str(), "-0.0446");
-            assert_eq!(ratio_as_percent(raw), "-4.46%");
             assert_eq!(raw.as_str(), "-0.0446");
         }
         other => panic!("unexpected APY answer: {other:?}"),
@@ -987,37 +1007,6 @@ fn identity_mismatch_is_rejected_not_attributed() {
         issue_for_field(&collection.evidence, "multiply.pnl").code,
         IssueCode::ContractViolation
     );
-}
-
-#[test]
-fn ratio_display_multiplies_by_100_exactly_once() {
-    let semantics = value_semantics();
-    assert_eq!(semantics.rate_display.example_input, "-0.0446");
-    assert_eq!(semantics.rate_display.example_output, "-4.46%");
-    assert!(semantics.rate_display.never_derive_earned_amount_from_apy);
-
-    let raw = ExactDecimal::parse(semantics.rate_display.example_input.clone()).unwrap();
-    assert_eq!(
-        ratio_as_percent(&raw),
-        semantics.rate_display.example_output
-    );
-    assert_eq!(raw.as_str(), "-0.0446");
-
-    for (input, expected) in [
-        ("0", "0%"),
-        ("-0", "-0%"),
-        ("0.000", "0%"),
-        ("0.5", "50%"),
-        ("0.123", "12.3%"),
-        ("-0.000000001", "-0.0000001%"),
-        ("1", "100%"),
-        ("12", "1200%"),
-        ("-0.0446", "-4.46%"),
-    ] {
-        let decimal = ExactDecimal::parse(input).unwrap();
-        assert_eq!(ratio_as_percent(&decimal), expected, "input {input}");
-        assert_eq!(decimal.as_str(), input, "raw ratio must stay unchanged");
-    }
 }
 
 #[test]

@@ -8,11 +8,10 @@
 
 use std::collections::VecDeque;
 
-pub use crate::query::{QueryDispatch, QueryPlan, QueryReply, QueryStart};
+pub use crate::query::{QueryDispatch, QueryPlan, QueryReply, QueryStart, query_flow};
 use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
-pub use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_component_task_contract::contracts::{TaskContract, WriteAuthority};
-use kamino_agent_component_task_contract::results::issue_from_safe_error;
+use crate::results::issue_from_safe_error;
+use kamino_agent_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::JSON_SCHEMA_VERSION;
 use kamino_agent_data::shapes::*;

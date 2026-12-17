@@ -9,7 +9,7 @@
 mod support;
 
 use kamino_agent_component_position_reconcile::reconcile::{
-    ReconcileTerminal, reconcile, reconcile_flow, reconcile_task, start_reconcile,
+    ReconcileSession, ReconcileTask, ReconcileTerminal, reconcile_flow,
 };
 use kamino_agent_data::contracts::{ProcessResult, ReconciledPositions};
 use kamino_agent_data::positions::PAGE_VERSION;
@@ -18,6 +18,13 @@ use kamino_agent_kernel::{MachineSpec, validate_machine};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const OBSERVED_AT: i64 = 1_700_000_000_000;
+
+fn reconcile_positions(data: &Dataset) -> ReconciledPositions {
+    match ReconcileTask::run(data.clone()) {
+        ProcessResult::Completed(positions) => positions,
+        other => panic!("reconciliation must complete, got {other:?}"),
+    }
+}
 
 fn wallet(text: &str) -> WalletAddress {
     WalletAddress::parse(text).unwrap()
@@ -207,7 +214,7 @@ fn trace_names(
 }
 
 fn assert_session(clean: bool, data: &Dataset, expected_terminal: &ReconcileTerminal) {
-    let mut session = start_reconcile(data.clone());
+    let mut session = ReconcileSession::new(data.clone());
     assert_eq!(session.stage(), reconcile_flow::State::Receive);
     assert!(session.terminal().is_none());
     assert!(session.trace().is_empty());
@@ -261,13 +268,13 @@ fn assert_session(clean: bool, data: &Dataset, expected_terminal: &ReconcileTerm
     );
 
     let positions = terminal.positions();
-    assert_eq!(&reconcile(data), positions);
+    assert_eq!(&reconcile_positions(data), positions);
     assert_eq!(
-        reconcile_task(data.clone()),
+        ReconcileTask::run(data.clone()),
         ProcessResult::Completed(positions.clone())
     );
 
-    let mut fresh = start_reconcile(data.clone());
+    let mut fresh = ReconcileSession::new(data.clone());
     fresh.run_to_terminal();
     let result: ProcessResult<ReconciledPositions> = fresh.into_result();
     assert_eq!(result, ProcessResult::Completed(positions.clone()));
@@ -277,7 +284,7 @@ fn assert_session(clean: bool, data: &Dataset, expected_terminal: &ReconcileTerm
 fn scripted_datasets_drive_reconcile_session_answers_and_terminal_classes() {
     // Clean dataset: no records and no gaps -> clean terminal class.
     let clean = dataset(vec![]);
-    let clean_result = reconcile(&clean);
+    let clean_result = reconcile_positions(&clean);
     assert!(clean_result.records.is_empty());
     assert!(clean_result.issues.is_empty());
     assert!(clean_result.conflicts.is_empty());
@@ -289,7 +296,7 @@ fn scripted_datasets_drive_reconcile_session_answers_and_terminal_classes() {
         "1",
         "portfolio:gap",
     )]);
-    let gap_result = reconcile(&gap);
+    let gap_result = reconcile_positions(&gap);
     assert_eq!(gap_result.records.len(), 1);
     assert_eq!(gap_result.records[0].observations.len(), 1);
     assert!(
@@ -321,7 +328,7 @@ fn scripted_datasets_drive_reconcile_session_answers_and_terminal_classes() {
     let mut first_conflict_result: Option<ReconciledPositions> = None;
     for order in orders {
         let conflicted = dataset(order);
-        let result = reconcile(&conflicted);
+        let result = reconcile_positions(&conflicted);
         assert_eq!(result.records.len(), 1);
         assert_eq!(
             result.records[0].observations.len(),

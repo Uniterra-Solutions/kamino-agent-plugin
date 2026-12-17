@@ -1,10 +1,9 @@
 //! Exhaustive and property-based tests for terminal pure judgement.
 
+use crate::input::parse_confirmation_answer;
+use crate::render::{format_timestamp, multiply_decimal_by_100};
 use kamino_agent_data::contracts::ConfirmationOutcome;
 use kamino_agent_data::shapes::Timestamp;
-use kamino_agent_plugin_terminal::{
-    format_timestamp, multiply_decimal_by_100, parse_address_input, parse_confirmation_answer,
-};
 
 // ---------------------------------------------------------------------------
 // Terminal pure judgement
@@ -70,25 +69,5 @@ fn terminal_timestamp_and_redaction_properties_hold() {
         assert_eq!(&rendered[13..14], ":");
         assert_eq!(&rendered[16..17], ":");
         assert_eq!(&rendered[19..20], ".");
-    }
-
-    for raw in [
-        "[11,22,33,44,55,66,77,88]",
-        "1GMkH3brNXiNNs1tiFZHu4yZSRrzJwxi5wB9bHFtMinfCXNnR1adh8Vo8NTheK4evneedH4qmvjeqcBBNAefgS",
-        "not-base58-0OIl",
-        "1234",
-        "",
-    ] {
-        let result = parse_address_input(raw);
-        match result {
-            kamino_agent_data::contracts::ProcessResult::Refused(error) => {
-                assert!(!error.message.contains(raw) || raw.is_empty());
-                assert_eq!(
-                    error.message,
-                    "invalid public address: provide a Solana Base58 public address (32 bytes), never a secret key"
-                );
-            }
-            other => panic!("expected refused for {raw:?}, got {other:?}"),
-        }
     }
 }

@@ -1,6 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use kamino_agent_component_task_contract::values::exact_decimal_is_negative;
+use crate::fixed::{
+    FixedPointError, SCALE_SF, ScaledFactor, WideUint, accrue_borrow_sf,
+    accrue_borrow_to_token_amount, certificate_to_token_amount, collateral_to_liquidity_atoms,
+    liquidity_sf, render_atoms,
+};
+use crate::layout::{
+    OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
+    decode_obligation, decode_reserve,
+};
+use crate::read::collect_klend_evidence;
+use crate::rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason,
 };
@@ -9,13 +19,6 @@ use kamino_agent_data::shapes::{
     AccountId, Direction, ExactDecimal, MissingReason, Network, Observation, ObservationValue,
     PageVersion, PositionSubject, QueryTarget, RequestId, Revision, Scope, Slot, Timestamp, Unit,
     WalletAddress,
-};
-use kamino_agent_plugin_klend::{
-    AccountResponse, FixedPointError, KlendAccountSource, OBLIGATION_DATA_LEN,
-    OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR, RawRpcAccount, SCALE_SF,
-    ScaledFactor, ScanPage, WideUint, accrue_borrow_sf, accrue_borrow_to_token_amount,
-    certificate_to_token_amount, collateral_to_liquidity_atoms, collect_klend_evidence,
-    decode_obligation, decode_reserve, liquidity_sf, render_atoms,
 };
 
 const PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -662,7 +665,10 @@ fn hand_calculated_vectors_match_exact_fixed_point_results() {
     // Missing/zero separation and negative ratio text stay distinct.
     assert_eq!(render_atoms(0, 6).as_str(), "0");
     assert!(
-        exact_decimal_is_negative(&ExactDecimal::parse("-0.0446").unwrap()),
+        ExactDecimal::parse("-0.0446")
+            .unwrap()
+            .as_str()
+            .starts_with('-'),
         "negative ratio text remains negative"
     );
     let semantics = by_id("missing_and_true_zero");

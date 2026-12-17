@@ -7,6 +7,23 @@
 //! null, absent and unavailable values stay distinct, and a field is never
 //! derived from another metric such as back-computing earnings from APY.
 
+//!
+//! Only the metrics task machine, task handle and declared input/answer types
+//! are public; source lookup, quality judgement and display helpers stay
+//! private:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::collect_metrics;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::ratio_as_percent;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::classify_metrics_outcome;
+//! ```
+
 use std::collections::BTreeMap;
 
 use kamino_agent_data::contracts::{
@@ -16,12 +33,14 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
 use kamino_agent_data::shapes::*;
 
+/// Metrics read task state machine and result classes.
 pub mod task;
 
-pub use task::{
-    MetricsResultClass, MetricsTaskOutcome, aggregate_metrics_outcome, classify_metrics_outcome,
-    evidence_outcome as metrics_evidence_outcome, metrics_read_flow,
-};
+#[cfg(test)]
+mod tests;
+
+pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};
+use task::{aggregate_metrics_outcome, classify_metrics_outcome};
 
 /// Quality attached to one metric fact by the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +197,7 @@ fn advance_state(
 }
 
 /// Run one metrics read task through its declared state machine.
-pub fn collect_metrics_task(
+pub(crate) fn collect_metrics_task(
     request: MetricsReadRequest,
     source: &dyn MetricsSource,
 ) -> MetricsTaskOutcome {
@@ -293,23 +312,11 @@ pub fn collect_metrics_task(
     MetricsTaskOutcome::new(flow, MetricsCollection { answers, evidence })
 }
 
-/// Read requested metric fields and return both typed field answers and shared evidence.
-pub fn collect_metrics(
-    request: MetricsReadRequest,
-    source: &dyn MetricsSource,
-) -> MetricsCollection {
-    collect_metrics_task(request, source).collection
-}
-
-/// Read requested metric fields and return the shared external-evidence shape.
-pub fn read_metrics(request: MetricsReadRequest, source: &dyn MetricsSource) -> ExternalEvidence {
-    collect_metrics_task(request, source).collection.evidence
-}
-
 /// Display a raw decimal ratio as a percentage by multiplying by 100 exactly once.
 ///
 /// The stored [`ExactDecimal`] is never modified and no floating point is used.
-pub fn ratio_as_percent(ratio: &ExactDecimal) -> String {
+#[cfg(test)]
+pub(crate) fn ratio_as_percent(ratio: &ExactDecimal) -> String {
     let text = ratio.as_str();
     let (negative, body) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),

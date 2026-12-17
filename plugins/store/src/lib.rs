@@ -7,23 +7,44 @@
 //! file, fsync it, atomically replace the target, fsync the directory and then
 //! re-read to confirm the replacement. Deletes write an address-free cleared
 //! tombstone carrying the next revision rather than removing the file.
+//!
+//! Only the read/write task machines, their task handles and declared
+//! input/answer types are public; file encoding, locking, atomic replacement
+//! and path helpers stay private:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::plan_conditional_write;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::encode_path_component;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::LocalStore::apply_conditional;
+//! ```
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_component_wallet_binding::binding::{
-    ConfigDecodeError, decode_binding_config, encode_binding_config,
-};
 use kamino_agent_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
 use kamino_agent_data::shapes::*;
+use task::{ConditionalWritePlan, plan_conditional_write};
 
+mod setting;
+
+#[cfg(test)]
+mod tests;
+
+use setting::{ConfigDecodeError, decode_binding_config, encode_binding_config};
+
+/// Store read/write task state machines and result classes.
 pub mod task;
 
 pub use task::{
-    ConditionalWritePlan, StoreReadOutcome, StoreResultClass, StoreTaskOutcome,
-    plan_conditional_write, store_read_flow, store_write_flow,
+    StoreReadOutcome, StoreResultClass, StoreTaskOutcome, store_read_flow, store_write_flow,
 };
 
 #[cfg(unix)]
@@ -58,17 +79,13 @@ impl LocalStore {
         Ok(Self::new(default_config_root()?))
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn scope_dir(&self, scope: &Scope) -> PathBuf {
         self.root.join(encode_path_component(&scope.config_id.0))
     }
 
     /// Versioned setting file for a scope. Exposed so callers and tests can
     /// locate the setting without guessing a path.
-    pub fn binding_file_path(&self, scope: &Scope) -> PathBuf {
+    fn binding_file_path(&self, scope: &Scope) -> PathBuf {
         self.scope_dir(scope)
             .join(format!("{}.json", scope.network.as_str()))
     }
@@ -80,7 +97,7 @@ impl LocalStore {
 
     /// Read the single binding for a scope. A missing file is the initial
     /// unbound state; unreadable, corrupt or unknown-version files are errors.
-    pub fn read_binding(&self, scope: &Scope) -> Result<Binding, SafeError> {
+    fn read_binding(&self, scope: &Scope) -> Result<Binding, SafeError> {
         let path = self.binding_file_path(scope);
         match fs::read(&path) {
             Ok(bytes) => decode_setting(scope, &bytes),
@@ -94,13 +111,8 @@ impl LocalStore {
         }
     }
 
-    /// Apply a revision-guarded change while holding the cross-process lock.
-    pub fn apply_conditional(&self, proposal: &ConditionalWriteProposal) -> StoreWriteResult {
-        self.apply_conditional_task(proposal).result
-    }
-
     /// Run the conditional write task through its declared state machine.
-    pub fn apply_conditional_task(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
+    fn apply_conditional_task(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
         let scope = &proposal.scope;
         let dir = self.scope_dir(scope);
         let mut flow = store_write_flow::State::Accepted;
@@ -328,14 +340,14 @@ fn decode_setting(scope: &Scope, bytes: &[u8]) -> Result<Binding, SafeError> {
 
 /// Resolve the default user configuration root. Relative candidates are
 /// ignored so the setting never depends on the repository working directory.
-pub fn default_config_root() -> Result<PathBuf, SafeError> {
+pub(crate) fn default_config_root() -> Result<PathBuf, SafeError> {
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     resolve_config_root(xdg.as_deref(), home.as_deref())
 }
 
 /// Pure path resolution helper for the default store location.
-pub fn resolve_config_root(
+pub(crate) fn resolve_config_root(
     xdg_config_home: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<PathBuf, SafeError> {
@@ -351,7 +363,7 @@ pub fn resolve_config_root(
     ))
 }
 
-pub fn encode_path_component(value: &str) -> String {
+pub(crate) fn encode_path_component(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.as_bytes() {
         match byte {

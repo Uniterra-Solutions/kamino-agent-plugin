@@ -1,11 +1,10 @@
 //! Record-and-replay tests for the metrics plugin.
 
+use crate::task::metrics_read_flow;
+use crate::{MetricFact, MetricQuality, MetricTable, MetricsReadTask, ratio_as_percent};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_metrics::{
-    MetricFact, MetricQuality, MetricTable, MetricsReadTask, metrics_read_flow, ratio_as_percent,
-};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const MARKET: &str = "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq";

@@ -102,7 +102,7 @@ impl MetricsResultClass {
 
 /// Pure aggregation of per-field stop reasons and usable facts into the
 /// evidence outcome, preserving the existing rules.
-pub fn aggregate_metrics_outcome(
+pub(crate) fn aggregate_metrics_outcome(
     first_stop: Option<StopReason>,
     usable_fact: bool,
 ) -> EvidenceOutcome {
@@ -113,7 +113,7 @@ pub fn aggregate_metrics_outcome(
     }
 }
 
-pub fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
+pub(crate) fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
     match stop {
         StopReason::Timeout => EvidenceOutcome::TimedOut,
         StopReason::Rejected => EvidenceOutcome::Rejected,
@@ -125,7 +125,7 @@ pub fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
 }
 
 /// Pure classification from shared evidence outcome to terminal class/event.
-pub fn classify_metrics_outcome(
+pub(crate) fn classify_metrics_outcome(
     outcome: EvidenceOutcome,
 ) -> (MetricsResultClass, metrics_read_flow::Event) {
     match outcome {

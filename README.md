@@ -6,7 +6,7 @@ Rust 工作區依五層責任拆分為 12 個 crate，路徑採 `<layer>/<crate>
 | --- | --- |
 | [kernel/form](kernel/form) | `kamino-agent-kernel` 形式層：`machine!` 宣告式狀態機與 `data!` 邊界資料巨集，只檢查形式，沒有具體業務名詞或狀態集 |
 | [data/shared](data/shared) | `kamino-agent-data` 資料層：跨邊界資料形狀、契約形狀與內嵌契約載入；使用 `data!` 宣告，不持有判斷方法 |
-| [components/task-contract](components/task-contract) | `kamino-agent-component-task-contract` 元件層共用契約：抽象任務宣告與寫入授權、流程結果分類與純值判斷 |
+| [components/task-contract](components/task-contract) | `kamino-agent-component-task-contract` 元件層共用契約：僅抽象任務宣告、寫入授權與結果分類型別（不含執行期判斷輔助函式） |
 | [components/wallet-binding](components/wallet-binding) | `kamino-agent-component-wallet-binding` 元件層：位址驗證、綁定決策與 host-facing binding 任務狀態機 |
 | [components/positions-query](components/positions-query) | `kamino-agent-component-positions-query` 元件層：查詢任務狀態機、覆蓋率縮減、報告封存與 host-facing query 任務 |
 | [components/position-reconcile](components/position-reconcile) | `kamino-agent-component-position-reconcile` 元件層：持倉歸屬、去重、衝突、欄位映射與核對任務狀態機 |
@@ -18,7 +18,11 @@ Rust 工作區依五層責任拆分為 12 個 crate，路徑採 `<layer>/<crate>
 | [host/cli](host/cli) | `kamino-agent-host` 主體層：表驅動 Host 行動者、唯一外部時鐘入口、獨占共用設定寫入授權、逆序資源生命週期、插件組裝 adapter，以及 `kamino-agent` 執行檔 |
 | [vendor/klend](vendor/klend) | KLend 原始碼快照，排除於工作區與建置之外。詳見[來源、BUSL-1.1 授權及核驗方式](vendor/README.md) |
 
-元件層與插件層皆以一個能力一個 crate 拆分，crate 邊界與模組可見性由套件相依關係表達；插件不依賴 host 或其他插件，元件不依賴或命名任何插件。
+元件層與插件層皆以一個能力一個 crate 拆分，crate 邊界與模組可見性由套件相依關係表達；插件不依賴 host 或其他插件，也不依賴任何元件實作 crate（僅可依賴共用宣告 crate `task-contract`）；元件只依賴 kernel、data 與 `task-contract`，不依賴或命名任何插件或 host。
+
+## 契約邊界
+
+元件與插件的對外契約只有其宣告的任務狀態機（`State`/`Event`/`SPEC`/`step`）、任務 session/handle 型別，以及其輸入、回答與結果分類型別；其餘 reader、decode、wire、http、json、fixed、layout、render、input 與純判斷輔助函式皆為 crate 內部實作，外部呼叫者只能透過任務機器使用。`compile_fail` doctest 驗證內部模組無法從 crate 外存取；batch 2 會進一步收緊內部可見性，並在各 crate 自己的 `tests/` 加入無外部依賴的原始碼掃描／allowlist 拒絕測試。
 
 ## 本機開發
 

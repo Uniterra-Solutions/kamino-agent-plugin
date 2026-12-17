@@ -119,7 +119,7 @@ impl PortfolioResultClass {
 
 /// Pure classification from the shared evidence outcome to the plugin's
 /// terminal class and the event that reaches it.
-pub fn classify_portfolio_outcome(
+pub(crate) fn classify_portfolio_outcome(
     outcome: EvidenceOutcome,
 ) -> (PortfolioResultClass, portfolio_read_flow::Event) {
     match outcome {
@@ -160,7 +160,7 @@ pub fn classify_portfolio_outcome(
 
 /// Pure aggregation of stop reasons and gap evidence into the final outcome.
 /// This mirrors the existing classification rules exactly.
-pub fn aggregate_portfolio_outcome(
+pub(crate) fn aggregate_portfolio_outcome(
     first_stop: Option<StopReason>,
     all_stops_equal: bool,
     had_responded: bool,

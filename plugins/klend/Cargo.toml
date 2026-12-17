@@ -8,5 +8,3 @@ publish.workspace = true
 kamino-agent-data.workspace = true
 kamino-agent-kernel.workspace = true
 
-[dev-dependencies]
-kamino-agent-component-task-contract.workspace = true
