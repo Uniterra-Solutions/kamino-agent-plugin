@@ -1,0 +1,647 @@
+//! Scripted query session: target acquisition, collection, field supplement
+//! and sealing with strict reply correlation.
+//!
+//! Every accepted reply must belong to a task dispatched by this session, for
+//! the frozen target and the current stage. Wrong-typed, stale-target,
+//! duplicate and post-terminal replies leave the stage unchanged and record a
+//! safe contract error without echoing any raw data.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::binding::create_query_target;
+use crate::contracts::*;
+use crate::data::*;
+use crate::query::query_flow;
+use crate::query::{
+    assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal::push_issue,
+    seal_dataset,
+};
+
+/// Input to the query task. The binding read result is injected by the Host;
+/// an unreadable setting is never treated as unbound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryStart {
+    pub scope: Scope,
+    pub request_id: RequestId,
+    pub page_version: PageVersion,
+    pub read_started_at: Timestamp,
+    pub binding_result: ProcessResult<Binding>,
+}
+
+/// Predefined sources and required fields for one query invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryPlan {
+    /// Portfolio sections requested from the portfolio source.
+    pub portfolio_sections: Vec<PortfolioSection>,
+    /// Program id passed to the direct KLend account scan.
+    pub klend_program_id: AccountId,
+    /// Fields that each mapped equity key must have answered, supplemented by
+    /// the metrics source when the initial collection did not supply them.
+    pub required_metrics_fields: Vec<FieldId>,
+    /// Pricing basis forwarded unchanged; periods are never defaulted.
+    pub pricing: PricingBasis,
+}
+
+impl QueryPlan {
+    /// Standard plan across all eight portfolio sections with explicit unknown
+    /// pricing period and no extra metrics fields.
+    pub fn all_sections(klend_program_id: AccountId) -> Self {
+        Self {
+            portfolio_sections: PortfolioSection::ALL.to_vec(),
+            klend_program_id,
+            required_metrics_fields: Vec::new(),
+            pricing: PricingBasis {
+                currency: Currency::Usd,
+                period: ObservationPeriod::Unknown,
+            },
+        }
+    }
+}
+
+/// One task dispatched by the query component for the Host to execute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryDispatch {
+    Portfolio(PortfolioReadRequest),
+    Klend(KlendReadRequest),
+    Metrics {
+        key: PositionKey,
+        request: MetricsReadRequest,
+    },
+}
+
+impl QueryDispatch {
+    pub fn kind(&self) -> TaskKind {
+        match self {
+            QueryDispatch::Portfolio(_) => TaskKind::CollectPortfolio,
+            QueryDispatch::Klend(_) => TaskKind::CollectKlend,
+            QueryDispatch::Metrics { .. } => TaskKind::CollectMetrics,
+        }
+    }
+
+    pub fn target(&self) -> &QueryTarget {
+        match self {
+            QueryDispatch::Portfolio(request) => &request.target,
+            QueryDispatch::Klend(request) => &request.target,
+            QueryDispatch::Metrics { request, .. } => &request.target,
+        }
+    }
+}
+
+/// Terminal answer injected by one dispatched external task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryReply {
+    pub kind: TaskKind,
+    pub evidence: ExternalEvidence,
+    /// Per-key correlation for field supplementation tasks.
+    pub subject_key: Option<PositionKey>,
+}
+
+impl QueryReply {
+    pub fn evidence(kind: TaskKind, evidence: ExternalEvidence) -> Self {
+        Self {
+            kind,
+            evidence,
+            subject_key: None,
+        }
+    }
+
+    pub fn metrics(subject_key: PositionKey, evidence: ExternalEvidence) -> Self {
+        Self {
+            kind: TaskKind::CollectMetrics,
+            evidence,
+            subject_key: Some(subject_key),
+        }
+    }
+
+    pub fn with_subject_key(mut self, key: PositionKey) -> Self {
+        self.subject_key = Some(key);
+        self
+    }
+}
+
+/// Effect of one injected reply on the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyDisposition {
+    Accepted,
+    IgnoredWrongType,
+    IgnoredStaleTarget,
+    IgnoredDuplicate,
+    IgnoredTerminal,
+}
+
+/// One declared edge traversed by the query flow machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QueryEdge {
+    pub from: query_flow::State,
+    pub event: query_flow::Event,
+    pub to: query_flow::State,
+}
+
+/// Terminal outcome of a started query session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryTerminal {
+    Complete(Report),
+    Partial(Report),
+    Error(Report),
+    Cancelled,
+}
+
+impl QueryTerminal {
+    pub fn state_name(&self) -> &'static str {
+        match self {
+            QueryTerminal::Complete(_) => "CompleteReport",
+            QueryTerminal::Partial(_) => "PartialReport",
+            QueryTerminal::Error(_) => "ErrorReport",
+            QueryTerminal::Cancelled => "Cancelled",
+        }
+    }
+
+    pub fn report(&self) -> Option<&Report> {
+        match self {
+            QueryTerminal::Complete(report)
+            | QueryTerminal::Partial(report)
+            | QueryTerminal::Error(report) => Some(report),
+            QueryTerminal::Cancelled => None,
+        }
+    }
+}
+
+/// Outcome of starting a query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// No binding target exists: prompt to bind first, dispatch zero queries.
+    Unbound(SafeError),
+    /// Reading local settings failed: report a setting error, dispatch zero
+    /// queries.
+    SettingError(SafeError),
+    /// Target frozen and collection tasks ready to be drained.
+    Started(Box<QuerySession>),
+}
+
+/// Start the query task from an injected binding read result.
+pub fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
+    let binding = match start.binding_result {
+        ProcessResult::Completed(binding) => binding,
+        ProcessResult::Refused(error)
+        | ProcessResult::Unavailable(error)
+        | ProcessResult::Failed(error) => return StartOutcome::SettingError(error),
+    };
+
+    let request = QueryTargetRequest {
+        request_id: start.request_id,
+        scope: start.scope,
+        binding: binding.clone(),
+        page_version: start.page_version,
+        read_started_at: start.read_started_at,
+    };
+    let target = match create_query_target(request) {
+        ProcessResult::Completed(target) => target,
+        ProcessResult::Refused(error)
+        | ProcessResult::Unavailable(error)
+        | ProcessResult::Failed(error) => {
+            if error.code == SafeErrorCode::Unbound {
+                return StartOutcome::Unbound(SafeError::new(
+                    SafeErrorCode::Unbound,
+                    "bind a public address first",
+                ));
+            }
+            return StartOutcome::SettingError(error);
+        }
+    };
+
+    let frozen_binding = Binding::bound(target.binding_revision, target.wallet.clone());
+    let mut pending_dispatches = VecDeque::new();
+    pending_dispatches.push_back(QueryDispatch::Portfolio(PortfolioReadRequest {
+        target: target.clone(),
+        sections: plan.portfolio_sections.clone(),
+    }));
+    pending_dispatches.push_back(QueryDispatch::Klend(KlendReadRequest {
+        target: target.clone(),
+        program_id: plan.klend_program_id.clone(),
+    }));
+
+    let mut session = QuerySession {
+        stage: query_flow::State::Collect,
+        target,
+        frozen_binding,
+        plan,
+        pending_collect: vec![TaskKind::CollectPortfolio, TaskKind::CollectKlend],
+        collect_portfolio: None,
+        collect_klend: None,
+        metrics_outstanding: BTreeMap::new(),
+        accepted_metrics: BTreeMap::new(),
+        pending_dispatches,
+        report: None,
+        terminal: None,
+        contract_errors: Vec::new(),
+        trace: Vec::new(),
+        reports_emitted: 0,
+    };
+    session.trace.push(QueryEdge {
+        from: query_flow::State::AcquireTarget,
+        event: query_flow::Event::TargetFrozen,
+        to: query_flow::State::Collect,
+    });
+    StartOutcome::Started(Box::new(session))
+}
+
+/// One running query session driven by injected external results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuerySession {
+    stage: query_flow::State,
+    target: QueryTarget,
+    frozen_binding: Binding,
+    plan: QueryPlan,
+    pending_collect: Vec<TaskKind>,
+    collect_portfolio: Option<ExternalEvidence>,
+    collect_klend: Option<ExternalEvidence>,
+    metrics_outstanding: BTreeMap<PositionKey, MetricsReadRequest>,
+    accepted_metrics: BTreeMap<PositionKey, ExternalEvidence>,
+    pending_dispatches: VecDeque<QueryDispatch>,
+    report: Option<Report>,
+    terminal: Option<QueryTerminal>,
+    contract_errors: Vec<SafeError>,
+    trace: Vec<QueryEdge>,
+    reports_emitted: usize,
+}
+
+impl QuerySession {
+    /// Frozen identity of this query. Settings changes cannot alter it.
+    pub fn target(&self) -> &QueryTarget {
+        &self.target
+    }
+
+    pub fn stage(&self) -> query_flow::State {
+        self.stage
+    }
+
+    pub fn terminal(&self) -> Option<&QueryTerminal> {
+        self.terminal.as_ref()
+    }
+
+    pub fn report(&self) -> Option<&Report> {
+        self.report.as_ref()
+    }
+
+    pub fn reports_emitted(&self) -> usize {
+        self.reports_emitted
+    }
+
+    pub fn contract_errors(&self) -> &[SafeError] {
+        &self.contract_errors
+    }
+
+    pub fn trace(&self) -> &[QueryEdge] {
+        &self.trace
+    }
+
+    pub fn pending_dispatches(&self) -> Vec<QueryDispatch> {
+        self.pending_dispatches.iter().cloned().collect()
+    }
+
+    /// Drain newly dispatched tasks for the Host to execute.
+    pub fn take_dispatches(&mut self) -> Vec<QueryDispatch> {
+        self.pending_dispatches.drain(..).collect()
+    }
+
+    /// Cancel an active query: no report is sealed and later replies are
+    /// ignored. Returns false if the session already terminated.
+    pub fn cancel(&mut self) -> bool {
+        if self.terminal.is_some() {
+            return false;
+        }
+        self.pending_dispatches.clear();
+        self.metrics_outstanding.clear();
+        self.terminal = Some(QueryTerminal::Cancelled);
+        true
+    }
+
+    /// Consume one external reply. Only expected, correlated, non-duplicate
+    /// replies for the current stage advance the session.
+    pub fn accept_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
+        if self.terminal.is_some() {
+            self.record_contract_error("reply arrived after the query reached a terminal state");
+            return ReplyDisposition::IgnoredTerminal;
+        }
+        match self.stage {
+            query_flow::State::Collect => self.accept_collect_reply(reply),
+            query_flow::State::FillFields => self.accept_metrics_reply(reply),
+            _ => {
+                self.record_contract_error("reply has no matching dispatched query task");
+                ReplyDisposition::IgnoredWrongType
+            }
+        }
+    }
+
+    fn record_contract_error(&mut self, message: &str) {
+        self.contract_errors.push(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            message.to_string(),
+        ));
+    }
+
+    fn advance(&mut self, event: query_flow::Event) {
+        if let Some(next) = self.stage.step(event) {
+            let from = self.stage;
+            self.stage = next;
+            self.trace.push(QueryEdge {
+                from,
+                event,
+                to: next,
+            });
+        }
+    }
+
+    fn accept_collect_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
+        let kind = reply.kind;
+        if kind != TaskKind::CollectPortfolio && kind != TaskKind::CollectKlend {
+            self.record_contract_error("reply task type is not expected while collecting evidence");
+            return ReplyDisposition::IgnoredWrongType;
+        }
+        if reply.subject_key.is_some() {
+            self.record_contract_error(
+                "collection reply carried an unexpected subject correlation",
+            );
+            return ReplyDisposition::IgnoredWrongType;
+        }
+        if reply.evidence.target != self.target {
+            self.record_contract_error("stale reply target does not match the frozen query target");
+            return ReplyDisposition::IgnoredStaleTarget;
+        }
+
+        let already_received = match kind {
+            TaskKind::CollectPortfolio => self.collect_portfolio.is_some(),
+            TaskKind::CollectKlend => self.collect_klend.is_some(),
+            _ => false,
+        };
+        if already_received {
+            self.record_contract_error("duplicate terminal result for a collected source");
+            return ReplyDisposition::IgnoredDuplicate;
+        }
+        if !self.pending_collect.contains(&kind) {
+            self.record_contract_error("reply has no matching dispatched collection task");
+            return ReplyDisposition::IgnoredWrongType;
+        }
+
+        self.pending_collect.retain(|pending| *pending != kind);
+        match kind {
+            TaskKind::CollectPortfolio => self.collect_portfolio = Some(reply.evidence),
+            TaskKind::CollectKlend => self.collect_klend = Some(reply.evidence),
+            _ => unreachable!(),
+        }
+
+        if self.pending_collect.is_empty() {
+            self.on_collected();
+        }
+        ReplyDisposition::Accepted
+    }
+
+    fn accept_metrics_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
+        if reply.kind != TaskKind::CollectMetrics {
+            if (reply.kind == TaskKind::CollectPortfolio && self.collect_portfolio.is_some())
+                || (reply.kind == TaskKind::CollectKlend && self.collect_klend.is_some())
+            {
+                self.record_contract_error(
+                    "duplicate terminal result for an already collected source",
+                );
+                return ReplyDisposition::IgnoredDuplicate;
+            }
+            self.record_contract_error(
+                "reply task type is not expected while supplementing fields",
+            );
+            return ReplyDisposition::IgnoredWrongType;
+        }
+        if reply.evidence.target != self.target {
+            self.record_contract_error("stale reply target does not match the frozen query target");
+            return ReplyDisposition::IgnoredStaleTarget;
+        }
+        let Some(key) = reply.subject_key else {
+            self.record_contract_error("field supplement reply has no subject correlation");
+            return ReplyDisposition::IgnoredWrongType;
+        };
+        if self.accepted_metrics.contains_key(&key) {
+            self.record_contract_error("duplicate terminal result for a supplemented field key");
+            return ReplyDisposition::IgnoredDuplicate;
+        }
+        if !self.metrics_outstanding.contains_key(&key) {
+            self.record_contract_error("field supplement reply has no matching dispatched request");
+            return ReplyDisposition::IgnoredWrongType;
+        }
+
+        self.metrics_outstanding.remove(&key);
+        self.accepted_metrics.insert(key, reply.evidence);
+
+        if self.metrics_outstanding.is_empty() {
+            self.advance(query_flow::Event::FieldsResolved);
+            let dataset = self.finish_field_dataset();
+            self.seal_and_terminal(dataset);
+        }
+        ReplyDisposition::Accepted
+    }
+
+    fn on_collected(&mut self) {
+        let dataset = self.collect_dataset();
+        let assessment = assess_dataset(&dataset);
+        if !assessment.usable_facts {
+            self.advance(query_flow::Event::NoUsableFacts);
+            let report = self.emit_report(&dataset);
+            let terminal = QueryTerminal::Error(report.clone());
+            self.report = Some(report);
+            self.terminal = Some(terminal);
+            return;
+        }
+        self.advance(query_flow::Event::FactsAvailable);
+
+        let keys = attributed_keys(&dataset);
+        let mut planned = Vec::new();
+        if !self.plan.required_metrics_fields.is_empty() {
+            for key in keys {
+                let missing: Vec<FieldId> = self
+                    .plan
+                    .required_metrics_fields
+                    .iter()
+                    .filter(|field| !has_known_field(&dataset, &key, field))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    planned.push((key, missing));
+                }
+            }
+        }
+
+        if planned.is_empty() {
+            self.advance(query_flow::Event::NoMoreFields);
+            self.seal_and_terminal(dataset);
+            return;
+        }
+
+        self.advance(query_flow::Event::NeedsFields);
+        for (key, missing) in planned {
+            let request = MetricsReadRequest {
+                target: self.target.clone(),
+                requests: vec![FieldRequest {
+                    target: self.target.clone(),
+                    key: key.clone(),
+                    fields: missing,
+                    pricing: self.plan.pricing.clone(),
+                }],
+            };
+            self.metrics_outstanding
+                .insert(key.clone(), request.clone());
+            self.pending_dispatches
+                .push_back(QueryDispatch::Metrics { key, request });
+        }
+    }
+
+    fn seal_and_terminal(&mut self, dataset: Dataset) {
+        let report = self.emit_report(&dataset);
+        let event = match report.status {
+            Completeness::Complete => query_flow::Event::SealedComplete,
+            Completeness::Partial => query_flow::Event::SealedPartial,
+            Completeness::Error => query_flow::Event::SealedError,
+        };
+        self.advance(event);
+        let terminal = match report.status {
+            Completeness::Complete => QueryTerminal::Complete(report.clone()),
+            Completeness::Partial => QueryTerminal::Partial(report.clone()),
+            Completeness::Error => QueryTerminal::Error(report.clone()),
+        };
+        self.report = Some(report);
+        self.terminal = Some(terminal);
+    }
+
+    fn emit_report(&mut self, dataset: &Dataset) -> Report {
+        let report = seal_dataset(&self.frozen_binding, dataset);
+        self.reports_emitted += 1;
+        report
+    }
+
+    fn collect_dataset(&self) -> Dataset {
+        let mut dataset = Dataset {
+            target: self.target.clone(),
+            observations: Vec::new(),
+            conflicts: Vec::new(),
+            sections: Vec::new(),
+            accounts: Vec::new(),
+            issues: Vec::new(),
+            slot_range: None,
+            observed_at: self.target.read_started_at,
+        };
+
+        if let Some(evidence) = &self.collect_portfolio {
+            merge_evidence(&mut dataset, evidence, None);
+        }
+        if let Some(evidence) = &self.collect_klend {
+            merge_evidence(&mut dataset, evidence, None);
+        }
+
+        dataset
+    }
+
+    fn finish_field_dataset(&self) -> Dataset {
+        let mut dataset = self.collect_dataset();
+        for (key, evidence) in &self.accepted_metrics {
+            merge_evidence(&mut dataset, evidence, Some(key));
+        }
+        add_missing_required_fields(&mut dataset, &self.plan.required_metrics_fields);
+        dataset
+    }
+}
+
+fn merge_evidence(
+    dataset: &mut Dataset,
+    evidence: &ExternalEvidence,
+    subject: Option<&PositionKey>,
+) {
+    dataset
+        .observations
+        .extend(evidence.observations.iter().cloned());
+    dataset.sections.extend(evidence.sections.iter().cloned());
+    dataset.accounts.extend(evidence.accounts.iter().cloned());
+    for issue in &evidence.issues {
+        push_issue(&mut dataset.issues, issue.clone());
+    }
+    if let Some(issue) = issue_for_evidence_outcome(evidence, subject)
+        && !evidence
+            .issues
+            .iter()
+            .any(|existing| existing.code == issue.code)
+    {
+        push_issue(&mut dataset.issues, issue);
+    }
+    dataset.slot_range =
+        crate::query::seal::combine_slot_range_with_range(dataset.slot_range, evidence.slot_range);
+    dataset.observed_at = dataset.observed_at.max(evidence.observed_at);
+    for section in &evidence.sections {
+        dataset.observed_at = dataset.observed_at.max(section.read_at);
+        dataset.slot_range =
+            crate::query::seal::combine_slot_ranges(dataset.slot_range, [section.applied_slot]);
+    }
+    for observation in &evidence.observations {
+        dataset.observed_at = dataset.observed_at.max(observation.observed_at);
+        dataset.slot_range =
+            crate::query::seal::combine_slot_ranges(dataset.slot_range, [observation.slot]);
+    }
+    for account in &evidence.accounts {
+        dataset.observed_at = dataset.observed_at.max(account.observed_at);
+        dataset.slot_range =
+            crate::query::seal::combine_slot_ranges(dataset.slot_range, [account.slot]);
+    }
+}
+
+fn attributed_keys(dataset: &Dataset) -> Vec<PositionKey> {
+    let target = &dataset.target;
+    let mut keys = BTreeSet::new();
+    for observation in &dataset.observations {
+        if observation.key.network == target.scope.network
+            && observation.key.wallet == target.wallet
+        {
+            keys.insert(observation.key.clone());
+        }
+    }
+    for conflict in &dataset.conflicts {
+        if conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet {
+            keys.insert(conflict.key.clone());
+        }
+    }
+    keys.into_iter().collect()
+}
+
+fn is_known_value(value: &ObservationValue) -> bool {
+    matches!(
+        value,
+        ObservationValue::Decimal(_) | ObservationValue::Boolean(_) | ObservationValue::Text(_)
+    )
+}
+
+fn has_known_field(dataset: &Dataset, key: &PositionKey, field: &FieldId) -> bool {
+    dataset.observations.iter().any(|observation| {
+        observation.key == *key && observation.field == *field && is_known_value(&observation.value)
+    })
+}
+
+fn add_missing_required_fields(dataset: &mut Dataset, required: &[FieldId]) {
+    if required.is_empty() {
+        return;
+    }
+    let keys = attributed_keys(dataset);
+    for key in keys {
+        for field in required {
+            let any_observation = dataset
+                .observations
+                .iter()
+                .any(|observation| observation.key == key && observation.field == *field);
+            let known = has_known_field(dataset, &key, field);
+            if any_observation || known {
+                continue;
+            }
+            if let Some(issue) = issue_for_missing_value(
+                &key,
+                field,
+                &ObservationValue::Missing(MissingReason::FieldAbsent),
+            ) {
+                push_issue(&mut dataset.issues, issue);
+            }
+        }
+    }
+}
