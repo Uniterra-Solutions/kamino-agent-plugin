@@ -13,11 +13,63 @@
 //! ```
 //!
 //! ```compile_fail
+//! use kamino_agent_plugin_klend::fixed::certificate_to_token_amount;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::fixed::render_atoms;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::fixed::WideUint;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::fixed::ScaledFactor;
+//! ```
+//!
+//! ```compile_fail
 //! use kamino_agent_plugin_klend::layout::decode_obligation;
 //! ```
 //!
 //! ```compile_fail
+//! use kamino_agent_plugin_klend::layout::decode_reserve;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::layout::DecodedReserve;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::layout::OBLIGATION_LAYOUT;
+//! ```
+//!
+//! ```compile_fail
 //! use kamino_agent_plugin_klend::collect_klend_evidence;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::run_klend_task;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::read::run_klend_task;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::read::KlendTask;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::rpc::KlendAccountSource;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::task::classify_klend_outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::fixed_error_gap;
 //! ```
 //!
 //! [`ExternalEvidence`]: kamino_agent_data::contracts::ExternalEvidence

@@ -3,7 +3,12 @@
 use std::collections::BTreeSet;
 
 use crate::fixed::{
-    FixedPointError, SCALE_SF, ScaledFactor, accrue_borrow_sf, liquidity_sf, render_atoms,
+    FixedPointError, SCALE_SF, ScaledFactor, accrue_borrow_sf, certificate_to_token_amount,
+    collateral_to_liquidity_atoms, liquidity_sf, render_atoms,
+};
+use crate::layout::{
+    DecodeError, OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN,
+    RESERVE_DISCRIMINATOR, decode_obligation, decode_reserve,
 };
 use crate::task::{KlendResultClass, classify_klend_outcome, klend_read_flow};
 use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
@@ -106,4 +111,85 @@ fn klend_fixed_point_properties_hold_over_deterministic_inputs() {
         assert!(!rendered.as_str().starts_with('.'));
         assert!(!rendered.as_str().ends_with('.'));
     }
+}
+
+#[test]
+fn klend_collateral_conversion_properties_hold_over_deterministic_inputs() {
+    let mut seed = 0x9e37_79b9_u64;
+    for _ in 0..2_000 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let supply = 1 + (seed >> 8) % 1_000_000;
+        let certificate = (seed >> 24) % 1_000_000;
+        let liquidity_atoms = u128::from((seed >> 40) % 1_000_000);
+        let fractional = u128::from(seed % 1024);
+        let liquidity = liquidity_atoms * SCALE_SF + fractional;
+
+        let atoms = collateral_to_liquidity_atoms(certificate, liquidity, supply).unwrap();
+        let expected = u128::from(certificate) * liquidity / u128::from(supply) / SCALE_SF;
+        assert_eq!(atoms, expected);
+        assert_eq!(
+            collateral_to_liquidity_atoms(certificate, liquidity, 0),
+            Err(FixedPointError::NonZeroWithoutSupply)
+        );
+        assert_eq!(
+            certificate_to_token_amount(certificate, liquidity, supply, 6).unwrap(),
+            render_atoms(atoms, 6)
+        );
+    }
+}
+
+#[test]
+fn klend_layout_decoders_reject_truncated_and_unsupported_accounts() {
+    for len in 0..OBLIGATION_DATA_LEN {
+        assert_eq!(
+            decode_obligation(&vec![0u8; len]),
+            Err(DecodeError::TooShort {
+                expected: OBLIGATION_DATA_LEN,
+                actual: len,
+            })
+        );
+    }
+    for len in 0..RESERVE_DATA_LEN {
+        assert_eq!(
+            decode_reserve(&vec![0u8; len]),
+            Err(DecodeError::TooShort {
+                expected: RESERVE_DATA_LEN,
+                actual: len,
+            })
+        );
+    }
+
+    let mut obligation = vec![0u8; OBLIGATION_DATA_LEN];
+    assert_eq!(
+        decode_obligation(&obligation),
+        Err(DecodeError::InvalidDiscriminator)
+    );
+    obligation[..8].copy_from_slice(&OBLIGATION_DISCRIMINATOR);
+    assert_eq!(
+        decode_obligation(&obligation),
+        Err(DecodeError::InvalidField {
+            detail: "obligation market",
+        })
+    );
+    obligation[8..16].copy_from_slice(&256u64.to_le_bytes());
+    assert!(matches!(
+        decode_obligation(&obligation),
+        Err(DecodeError::UnsupportedLayout { .. })
+    ));
+
+    let mut reserve = vec![0u8; RESERVE_DATA_LEN];
+    reserve[..8].copy_from_slice(&RESERVE_DISCRIMINATOR);
+    assert!(matches!(
+        decode_reserve(&reserve),
+        Err(DecodeError::UnsupportedLayout { .. })
+    ));
+    reserve[8..16].copy_from_slice(&1u64.to_le_bytes());
+    assert_eq!(
+        decode_reserve(&reserve),
+        Err(DecodeError::InvalidField {
+            detail: "reserve market",
+        })
+    );
 }
