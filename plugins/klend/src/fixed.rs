@@ -10,13 +10,13 @@ use std::fmt;
 use kamino_agent_data::shapes::ExactDecimal;
 
 /// Fractional bits used by KLend scaled fractions.
-pub const SCALE_EXPONENT: u8 = 60;
+pub(crate) const SCALE_EXPONENT: u8 = 60;
 /// `1.0` in scaled-fraction representation (`2^60`).
-pub const SCALE_SF: u128 = 1u128 << SCALE_EXPONENT;
+pub(crate) const SCALE_SF: u128 = 1u128 << SCALE_EXPONENT;
 
 /// Checked arithmetic failures surfaced as explicit gaps by the reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FixedPointError {
+pub(crate) enum FixedPointError {
     /// A division by an invalid zero denominator or zero supply.
     DivisionByZero,
     /// Subtraction would go below zero.
@@ -51,7 +51,7 @@ impl std::error::Error for FixedPointError {}
 
 /// Checked unsigned wide integer (512 bits, little-endian limbs).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct WideUint {
+pub(crate) struct WideUint {
     limbs: [u64; 8],
 }
 
@@ -84,17 +84,17 @@ impl Ord for WideUint {
 }
 
 impl WideUint {
-    pub const fn zero() -> Self {
+    pub(crate) const fn zero() -> Self {
         Self { limbs: [0; 8] }
     }
 
-    pub fn from_u64(value: u64) -> Self {
+    pub(crate) fn from_u64(value: u64) -> Self {
         let mut limbs = [0u64; 8];
         limbs[0] = value;
         Self { limbs }
     }
 
-    pub fn from_u128(value: u128) -> Self {
+    pub(crate) fn from_u128(value: u128) -> Self {
         let mut limbs = [0u64; 8];
         limbs[0] = value as u64;
         limbs[1] = (value >> 64) as u64;
@@ -102,24 +102,24 @@ impl WideUint {
     }
 
     /// Build from the four little-endian limbs of an on-chain 256-bit value.
-    pub fn from_limbs_256(limbs: [u64; 4]) -> Self {
+    pub(crate) fn from_limbs_256(limbs: [u64; 4]) -> Self {
         let mut wide = [0u64; 8];
         wide[..4].copy_from_slice(&limbs);
         Self { limbs: wide }
     }
 
-    pub fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.limbs.iter().all(|&limb| limb == 0)
     }
 
-    pub fn to_u128(self) -> Option<u128> {
+    pub(crate) fn to_u128(self) -> Option<u128> {
         if self.limbs[2..].iter().any(|&limb| limb != 0) {
             return None;
         }
         Some(u128::from(self.limbs[0]) | (u128::from(self.limbs[1]) << 64))
     }
 
-    pub fn checked_add(self, rhs: Self) -> Result<Self, FixedPointError> {
+    pub(crate) fn checked_add(self, rhs: Self) -> Result<Self, FixedPointError> {
         let mut limbs = [0u64; 8];
         let mut carry = 0u128;
         for i in 0..8 {
@@ -133,7 +133,7 @@ impl WideUint {
         Ok(Self { limbs })
     }
 
-    pub fn checked_sub(self, rhs: Self) -> Result<Self, FixedPointError> {
+    pub(crate) fn checked_sub(self, rhs: Self) -> Result<Self, FixedPointError> {
         if self < rhs {
             return Err(FixedPointError::Underflow);
         }
@@ -148,7 +148,7 @@ impl WideUint {
         Ok(Self { limbs })
     }
 
-    pub fn checked_mul(self, rhs: Self) -> Result<Self, FixedPointError> {
+    pub(crate) fn checked_mul(self, rhs: Self) -> Result<Self, FixedPointError> {
         let mut limbs = [0u64; 8];
         for i in 0..8 {
             if self.limbs[i] == 0 {
@@ -169,7 +169,7 @@ impl WideUint {
         Ok(Self { limbs })
     }
 
-    pub fn div_rem(self, divisor: Self) -> Result<(Self, Self), FixedPointError> {
+    pub(crate) fn div_rem(self, divisor: Self) -> Result<(Self, Self), FixedPointError> {
         if divisor.is_zero() {
             return Err(FixedPointError::DivisionByZero);
         }
@@ -216,31 +216,31 @@ impl WideUint {
 
 /// A scaled cumulative borrow factor carrying its explicit fractional scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScaledFactor {
+pub(crate) struct ScaledFactor {
     value: WideUint,
     scale_exponent: u8,
 }
 
 impl ScaledFactor {
     #[allow(dead_code)]
-    pub const fn scale_exponent_default() -> u8 {
+    pub(crate) const fn scale_exponent_default() -> u8 {
         SCALE_EXPONENT
     }
 
     #[cfg(test)]
-    pub fn one() -> Self {
+    pub(crate) fn one() -> Self {
         Self::from_u128_sf(SCALE_SF)
     }
 
     #[cfg(test)]
-    pub fn from_u128_sf(value: u128) -> Self {
+    pub(crate) fn from_u128_sf(value: u128) -> Self {
         Self {
             value: WideUint::from_u128(value),
             scale_exponent: SCALE_EXPONENT,
         }
     }
 
-    pub fn from_limbs(limbs: [u64; 4]) -> Self {
+    pub(crate) fn from_limbs(limbs: [u64; 4]) -> Self {
         Self {
             value: WideUint::from_limbs_256(limbs),
             scale_exponent: SCALE_EXPONENT,
@@ -248,29 +248,29 @@ impl ScaledFactor {
     }
 
     #[cfg(test)]
-    pub fn from_parts(value: WideUint, scale_exponent: u8) -> Self {
+    pub(crate) fn from_parts(value: WideUint, scale_exponent: u8) -> Self {
         Self {
             value,
             scale_exponent,
         }
     }
 
-    pub fn value(&self) -> WideUint {
+    pub(crate) fn value(&self) -> WideUint {
         self.value
     }
 
-    pub fn scale_exponent(&self) -> u8 {
+    pub(crate) fn scale_exponent(&self) -> u8 {
         self.scale_exponent
     }
 
-    pub fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.value.is_zero()
     }
 }
 
 /// Total reserve liquidity in scaled-fraction representation:
 /// `available_atoms*S + borrowed_sf - protocol_fee_sf - cumulative_referral_sf - pending_referral_sf`.
-pub fn liquidity_sf(
+pub(crate) fn liquidity_sf(
     available_atoms: u64,
     borrowed_amount_sf: u128,
     accumulated_protocol_fees_sf: u128,
@@ -299,7 +299,7 @@ pub fn liquidity_sf(
 /// Convert certificate atoms into underlying target-token atoms by the
 /// protocol's floored fraction conversion:
 /// `floor(certificate_atoms * liquidity_sf / supply_atoms) / S`.
-pub fn collateral_to_liquidity_atoms(
+pub(crate) fn collateral_to_liquidity_atoms(
     certificate_atoms: u64,
     liquidity_sf: u128,
     collateral_supply_atoms: u64,
@@ -315,7 +315,7 @@ pub fn collateral_to_liquidity_atoms(
 }
 
 /// Convert certificate atoms directly into an exact decimal target-token amount.
-pub fn certificate_to_token_amount(
+pub(crate) fn certificate_to_token_amount(
     certificate_atoms: u64,
     liquidity_sf: u128,
     collateral_supply_atoms: u64,
@@ -329,7 +329,7 @@ pub fn certificate_to_token_amount(
 /// Accrue a stored borrowed scaled fraction from the obligation's factor to
 /// the reserve's cumulative factor:
 /// `floor(stored_borrowed_sf * reserve_factor / account_factor)`.
-pub fn accrue_borrow_sf(
+pub(crate) fn accrue_borrow_sf(
     stored_borrowed_sf: u128,
     account_factor: ScaledFactor,
     reserve_factor: ScaledFactor,
@@ -352,7 +352,7 @@ pub fn accrue_borrow_sf(
 
 /// Convert an already-scaled fraction amount into exact target-token decimals:
 /// `floor(amount_sf / S) / 10^decimals`.
-pub fn scaled_fraction_to_token_amount(
+pub(crate) fn scaled_fraction_to_token_amount(
     amount_sf: u128,
     token_decimals: u8,
 ) -> Result<ExactDecimal, FixedPointError> {
@@ -361,7 +361,7 @@ pub fn scaled_fraction_to_token_amount(
 }
 
 /// Accrue a stored borrow and render it as an exact decimal token amount.
-pub fn accrue_borrow_to_token_amount(
+pub(crate) fn accrue_borrow_to_token_amount(
     stored_borrowed_sf: u128,
     account_factor: ScaledFactor,
     reserve_factor: ScaledFactor,
@@ -373,7 +373,7 @@ pub fn accrue_borrow_to_token_amount(
 
 /// Render an atomic integer amount as an exact decimal string with the given
 /// token decimals, trimming only trailing fractional zeros.
-pub fn render_atoms(atoms: u128, token_decimals: u8) -> ExactDecimal {
+pub(crate) fn render_atoms(atoms: u128, token_decimals: u8) -> ExactDecimal {
     let digits = atoms.to_string();
     let decimals = usize::from(token_decimals);
     let expanded = if decimals == 0 {

@@ -11,20 +11,20 @@ use kamino_agent_data::shapes::WalletAddress;
 use super::fixed::ScaledFactor;
 
 /// Anchor discriminator for `account:Obligation`.
-pub const OBLIGATION_DISCRIMINATOR: [u8; 8] = [168, 206, 141, 106, 88, 76, 172, 167];
+pub(crate) const OBLIGATION_DISCRIMINATOR: [u8; 8] = [168, 206, 141, 106, 88, 76, 172, 167];
 /// Anchor discriminator for `account:Reserve`.
-pub const RESERVE_DISCRIMINATOR: [u8; 8] = [43, 242, 204, 202, 26, 247, 59, 127];
+pub(crate) const RESERVE_DISCRIMINATOR: [u8; 8] = [43, 242, 204, 202, 26, 247, 59, 127];
 
 /// Minimum data length including the 8-byte discriminator.
-pub const OBLIGATION_DATA_LEN: usize = 8 + 3336;
+pub(crate) const OBLIGATION_DATA_LEN: usize = 8 + 3336;
 /// Minimum data length including the 8-byte discriminator.
-pub const RESERVE_DATA_LEN: usize = 8 + 8616;
+pub(crate) const RESERVE_DATA_LEN: usize = 8 + 8616;
 
 /// Layout identifier reported on verified obligation evidence.
-pub const OBLIGATION_LAYOUT: &str = "klend-obligation-v1.28.1";
+pub(crate) const OBLIGATION_LAYOUT: &str = "klend-obligation-v1.28.1";
 /// Layout identifier supported for reserves.
 #[allow(dead_code)]
-pub const RESERVE_LAYOUT: &str = "klend-reserve-v1.28.1";
+pub(crate) const RESERVE_LAYOUT: &str = "klend-reserve-v1.28.1";
 
 const OBLIGATION_SUPPORTED_MAX_TAG: u64 = u8::MAX as u64;
 const RESERVE_SUPPORTED_VERSION: u64 = 1;
@@ -63,7 +63,7 @@ const RES_COLLATERAL_SUPPLY: usize = 2592;
 
 /// Why a raw account could not be decoded as the expected layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DecodeError {
+pub(crate) enum DecodeError {
     TooShort { expected: usize, actual: usize },
     InvalidDiscriminator,
     UnsupportedLayout { detail: String },
@@ -73,11 +73,11 @@ pub enum DecodeError {
 impl DecodeError {
     /// True when the account is recognizably a KLend account whose layout or
     /// version is not supported, rather than random/truncated bytes.
-    pub fn is_unsupported_layout(&self) -> bool {
+    pub(crate) fn is_unsupported_layout(&self) -> bool {
         matches!(self, DecodeError::UnsupportedLayout { .. })
     }
 
-    pub fn description(&self) -> String {
+    pub(crate) fn description(&self) -> String {
         match self {
             DecodeError::TooShort { expected, actual } => {
                 format!("account data too short: expected at least {expected} bytes, got {actual}")
@@ -104,50 +104,50 @@ impl fmt::Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedDeposit {
-    pub reserve: String,
-    pub deposited_certificate_atoms: u64,
+pub(crate) struct DecodedDeposit {
+    pub(crate) reserve: String,
+    pub(crate) deposited_certificate_atoms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedBorrow {
-    pub reserve: String,
-    pub cumulative_borrow_rate_sf: ScaledFactor,
-    pub borrowed_amount_sf: u128,
+pub(crate) struct DecodedBorrow {
+    pub(crate) reserve: String,
+    pub(crate) cumulative_borrow_rate_sf: ScaledFactor,
+    pub(crate) borrowed_amount_sf: u128,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedObligation {
-    pub tag: u64,
-    pub last_update_slot: u64,
-    pub last_update_timestamp: u32,
-    pub lending_market: String,
-    pub owner: String,
-    pub pending_owner: String,
-    pub deposits: Vec<DecodedDeposit>,
-    pub borrows: Vec<DecodedBorrow>,
+pub(crate) struct DecodedObligation {
+    pub(crate) tag: u64,
+    pub(crate) last_update_slot: u64,
+    pub(crate) last_update_timestamp: u32,
+    pub(crate) lending_market: String,
+    pub(crate) owner: String,
+    pub(crate) pending_owner: String,
+    pub(crate) deposits: Vec<DecodedDeposit>,
+    pub(crate) borrows: Vec<DecodedBorrow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedReserve {
-    pub version: u64,
-    pub last_update_slot: u64,
-    pub last_update_timestamp: u32,
-    pub lending_market: String,
-    pub mint: String,
-    pub mint_decimals: u8,
-    pub total_available_amount: u64,
-    pub borrowed_amount_sf: u128,
-    pub cumulative_borrow_rate_sf: ScaledFactor,
-    pub accumulated_protocol_fees_sf: u128,
-    pub accumulated_referrer_fees_sf: u128,
-    pub pending_referrer_fees_sf: u128,
-    pub collateral_mint_total_supply: u64,
+pub(crate) struct DecodedReserve {
+    pub(crate) version: u64,
+    pub(crate) last_update_slot: u64,
+    pub(crate) last_update_timestamp: u32,
+    pub(crate) lending_market: String,
+    pub(crate) mint: String,
+    pub(crate) mint_decimals: u8,
+    pub(crate) total_available_amount: u64,
+    pub(crate) borrowed_amount_sf: u128,
+    pub(crate) cumulative_borrow_rate_sf: ScaledFactor,
+    pub(crate) accumulated_protocol_fees_sf: u128,
+    pub(crate) accumulated_referrer_fees_sf: u128,
+    pub(crate) pending_referrer_fees_sf: u128,
+    pub(crate) collateral_mint_total_supply: u64,
 }
 
 /// Decode an obligation account payload. Pending ownership transfer is
 /// returned separately and never treated as the current owner.
-pub fn decode_obligation(data: &[u8]) -> Result<DecodedObligation, DecodeError> {
+pub(crate) fn decode_obligation(data: &[u8]) -> Result<DecodedObligation, DecodeError> {
     check_header(data, OBLIGATION_DATA_LEN, &OBLIGATION_DISCRIMINATOR)?;
     let tag = read_u64(data, OBL_TAG);
     if tag > OBLIGATION_SUPPORTED_MAX_TAG {
@@ -206,7 +206,7 @@ pub fn decode_obligation(data: &[u8]) -> Result<DecodedObligation, DecodeError> 
 }
 
 /// Decode a reserve account payload used for conversion and accrual facts.
-pub fn decode_reserve(data: &[u8]) -> Result<DecodedReserve, DecodeError> {
+pub(crate) fn decode_reserve(data: &[u8]) -> Result<DecodedReserve, DecodeError> {
     check_header(data, RESERVE_DATA_LEN, &RESERVE_DISCRIMINATOR)?;
     let version = read_u64(data, RES_VERSION);
     if version != RESERVE_SUPPORTED_VERSION {
