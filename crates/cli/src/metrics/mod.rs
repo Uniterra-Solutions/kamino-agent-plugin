@@ -1,4 +1,1099 @@
-//! Reserved for the metrics implementation task.
+//! Metrics supplement read: field facts, pricing basis and quality.
 //!
-//! Shared boundary declarations and contracts live in `kamino_agent_core`;
-//! this module is intentionally empty until its task fills it.
+//! The read takes a frozen query target plus deduplicated position keys and
+//! field requests, asks an injected metrics source for each field fact, and
+//! returns the shared [`ExternalEvidence`] shape. Pricing currency and period
+//! are checked explicitly; unknown periods are never defaulted. Negative, zero,
+//! null, absent and unavailable values stay distinct, and a field is never
+//! derived from another metric such as back-computing earnings from APY.
+
+use std::collections::BTreeMap;
+
+use kamino_agent_core::contracts::positions::{FieldContract, PAGE_VERSION, field_catalog};
+use kamino_agent_core::contracts::{
+    Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
+    ObservationPeriod, PricingBasis, StopReason, UnexaminedScope,
+};
+use kamino_agent_core::data::*;
+
+/// Quality attached to one metric fact by the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetricQuality {
+    /// The source completed the metric read for this field.
+    Complete,
+    /// P&L history is truncated; the value cannot be called full-period.
+    TruncatedHistory,
+    /// The field is proven not defined for this condition, with a rule reference.
+    NotApplicable { rule: String },
+    /// The source itself marks the basis or definition as pending verification.
+    PendingVerification,
+}
+
+/// One metric fact returned by an injected metrics source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricFact {
+    pub observation: Observation,
+    pub basis: PricingBasis,
+    pub quality: MetricQuality,
+}
+
+/// Result of looking up one key and field in a metrics source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetricLookup {
+    /// The source returned a typed fact (its value may still carry a missing reason).
+    Fact(Box<MetricFact>),
+    /// The source does not provide this field; it must not be derived from others.
+    NotProvided { reason: String },
+    /// The source read stopped or failed for this key and field.
+    Failed { stop: StopReason, detail: String },
+}
+
+/// Abstract metrics source injected into the read.
+pub trait MetricsSource {
+    fn lookup(&self, key: &PositionKey, field: &FieldId) -> MetricLookup;
+}
+
+/// Offline or fixture-backed table implementing [`MetricsSource`].
+#[derive(Debug, Clone, Default)]
+pub struct MetricTable {
+    facts: BTreeMap<(PositionKey, FieldId), MetricFact>,
+    failures: BTreeMap<(PositionKey, FieldId), (StopReason, String)>,
+    not_provided: BTreeMap<(PositionKey, FieldId), String>,
+}
+
+impl MetricTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Insert one fact for its key and field, replacing any earlier answer for that pair.
+    pub fn insert(&mut self, fact: MetricFact) -> Option<MetricFact> {
+        let slot = (fact.observation.key.clone(), fact.observation.field.clone());
+        self.failures.remove(&slot);
+        self.not_provided.remove(&slot);
+        self.facts.insert(slot, fact)
+    }
+
+    /// Record a source failure for one key and field.
+    pub fn fail(
+        &mut self,
+        key: PositionKey,
+        field: FieldId,
+        stop: StopReason,
+        detail: impl Into<String>,
+    ) {
+        let slot = (key, field);
+        self.facts.remove(&slot);
+        self.not_provided.remove(&slot);
+        self.failures.insert(slot, (stop, detail.into()));
+    }
+
+    /// Record that the source explicitly does not provide a key and field.
+    pub fn mark_not_provided(
+        &mut self,
+        key: PositionKey,
+        field: FieldId,
+        reason: impl Into<String>,
+    ) {
+        let slot = (key, field);
+        self.facts.remove(&slot);
+        self.failures.remove(&slot);
+        self.not_provided.insert(slot, reason.into());
+    }
+}
+
+impl MetricsSource for MetricTable {
+    fn lookup(&self, key: &PositionKey, field: &FieldId) -> MetricLookup {
+        let slot = (key.clone(), field.clone());
+        if let Some(fact) = self.facts.get(&slot) {
+            return MetricLookup::Fact(Box::new(fact.clone()));
+        }
+        if let Some((stop, detail)) = self.failures.get(&slot) {
+            return MetricLookup::Failed {
+                stop: *stop,
+                detail: detail.clone(),
+            };
+        }
+        if let Some(reason) = self.not_provided.get(&slot) {
+            return MetricLookup::NotProvided {
+                reason: reason.clone(),
+            };
+        }
+        MetricLookup::NotProvided {
+            reason: "metrics source has no observation for this key and field".to_string(),
+        }
+    }
+}
+
+/// One field answer together with the pricing basis requested and the basis the
+/// source actually declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldMetricAnswer {
+    pub key: PositionKey,
+    pub field: FieldId,
+    pub requested_basis: PricingBasis,
+    pub source_basis: Option<PricingBasis>,
+    pub answer: FieldAnswer,
+}
+
+/// Combined typed field answers and the shared external-evidence projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsCollection {
+    pub answers: Vec<FieldMetricAnswer>,
+    pub evidence: ExternalEvidence,
+}
+
+/// Read requested metric fields and return both typed field answers and shared evidence.
+pub fn collect_metrics(
+    request: MetricsReadRequest,
+    source: &dyn MetricsSource,
+) -> MetricsCollection {
+    let catalog = field_catalog();
+    let mut seen: Vec<(PositionKey, FieldId, PricingBasis)> = Vec::new();
+    let mut processed: Vec<(PositionKey, FieldId, PricingBasis, Processed)> = Vec::new();
+
+    for field_request in &request.requests {
+        for field in &field_request.fields {
+            let duplicate = seen.iter().any(|(key, prior_field, basis)| {
+                key == &field_request.key && prior_field == field && basis == &field_request.pricing
+            });
+            if duplicate {
+                continue;
+            }
+            seen.push((
+                field_request.key.clone(),
+                field.clone(),
+                field_request.pricing.clone(),
+            ));
+            let outcome = process_field(&request.target, field_request, field, source, catalog);
+            processed.push((
+                field_request.key.clone(),
+                field.clone(),
+                field_request.pricing.clone(),
+                outcome,
+            ));
+        }
+    }
+
+    let mut answers = Vec::with_capacity(processed.len());
+    let mut observations = Vec::new();
+    let mut issues = Vec::new();
+    let mut stops = Vec::new();
+    let mut unexamined = Vec::new();
+
+    for (key, field, requested_basis, processed) in processed {
+        match &processed.answer {
+            FieldAnswer::Known(observation) => observations.push((**observation).clone()),
+            FieldAnswer::Partial(partial_observations, issue) => {
+                observations.extend(partial_observations.iter().cloned());
+                issues.push(issue.clone());
+            }
+            FieldAnswer::Unavailable(issue) | FieldAnswer::Undetermined(issue) => {
+                issues.push(issue.clone());
+            }
+        }
+        observations.extend(processed.extra_observations);
+        issues.extend(processed.extra_issues);
+        if let Some(stop) = processed.stop {
+            stops.push(stop);
+        }
+        if let Some(scope) = processed.unexamined {
+            unexamined.push(scope);
+        }
+        answers.push(FieldMetricAnswer {
+            key,
+            field,
+            requested_basis,
+            source_basis: processed.source_basis,
+            answer: processed.answer,
+        });
+    }
+
+    let usable_fact = observations.iter().any(|observation| {
+        matches!(
+            observation.value,
+            ObservationValue::Decimal(_) | ObservationValue::Boolean(_) | ObservationValue::Text(_)
+        )
+    });
+
+    let outcome = match stops.first() {
+        None => EvidenceOutcome::Complete,
+        Some(stop) if usable_fact => EvidenceOutcome::Partial(*stop),
+        Some(stop) => evidence_outcome(*stop),
+    };
+
+    let slot_range = slot_range_of(&observations);
+    let evidence = ExternalEvidence {
+        target: request.target.clone(),
+        source: SourceRef {
+            origin: SourceOrigin::MetricsApi,
+            locator: "metrics-plugin".to_string(),
+        },
+        outcome,
+        observations,
+        sections: Vec::new(),
+        accounts: Vec::new(),
+        issues,
+        unexamined,
+        observed_at: request.target.read_started_at,
+        slot_range,
+    };
+
+    MetricsCollection { answers, evidence }
+}
+
+/// Read requested metric fields and return the shared external-evidence shape.
+pub fn read_metrics(request: MetricsReadRequest, source: &dyn MetricsSource) -> ExternalEvidence {
+    collect_metrics(request, source).evidence
+}
+
+/// Display a raw decimal ratio as a percentage by multiplying by 100 exactly once.
+///
+/// The stored [`ExactDecimal`] is never modified and no floating point is used.
+pub fn ratio_as_percent(ratio: &ExactDecimal) -> String {
+    let text = ratio.as_str();
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (integer, fraction) = match body.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (body, ""),
+    };
+    let mut digits = String::with_capacity(integer.len() + fraction.len());
+    digits.push_str(integer);
+    digits.push_str(fraction);
+    let point = integer.len() + 2;
+    let (whole, fractional) = if point >= digits.len() {
+        let mut whole = digits.clone();
+        while whole.len() < point {
+            whole.push('0');
+        }
+        (whole, String::new())
+    } else {
+        (digits[..point].to_string(), digits[point..].to_string())
+    };
+    let whole_trimmed = whole.trim_start_matches('0');
+    let whole_display = if whole_trimmed.is_empty() {
+        "0"
+    } else {
+        whole_trimmed
+    };
+    let fractional_trimmed = fractional.trim_end_matches('0');
+    let mut rendered = String::new();
+    if negative {
+        rendered.push('-');
+    }
+    rendered.push_str(whole_display);
+    if !fractional_trimmed.is_empty() {
+        rendered.push('.');
+        rendered.push_str(fractional_trimmed);
+    }
+    rendered.push('%');
+    rendered
+}
+
+struct Processed {
+    answer: FieldAnswer,
+    extra_observations: Vec<Observation>,
+    extra_issues: Vec<Issue>,
+    source_basis: Option<PricingBasis>,
+    stop: Option<StopReason>,
+    unexamined: Option<UnexaminedScope>,
+}
+
+impl Processed {
+    fn known(observation: Observation) -> Self {
+        Self {
+            answer: FieldAnswer::Known(Box::new(observation)),
+            extra_observations: Vec::new(),
+            extra_issues: Vec::new(),
+            source_basis: None,
+            stop: None,
+            unexamined: None,
+        }
+    }
+
+    fn partial(observations: Vec<Observation>, issue: Issue) -> Self {
+        Self {
+            answer: FieldAnswer::Partial(observations, issue),
+            extra_observations: Vec::new(),
+            extra_issues: Vec::new(),
+            source_basis: None,
+            stop: None,
+            unexamined: None,
+        }
+    }
+
+    fn undetermined(issue: Issue, observations: Vec<Observation>) -> Self {
+        Self {
+            answer: FieldAnswer::Undetermined(issue),
+            extra_observations: observations,
+            extra_issues: Vec::new(),
+            source_basis: None,
+            stop: None,
+            unexamined: None,
+        }
+    }
+
+    fn unavailable(issue: Issue) -> Self {
+        Self {
+            answer: FieldAnswer::Unavailable(issue),
+            extra_observations: Vec::new(),
+            extra_issues: Vec::new(),
+            source_basis: None,
+            stop: None,
+            unexamined: None,
+        }
+    }
+
+    fn with_source_basis(mut self, basis: PricingBasis) -> Self {
+        self.source_basis = Some(basis);
+        self
+    }
+
+    fn with_stop(mut self, stop: StopReason) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    fn with_unexamined(mut self, scope: UnexaminedScope) -> Self {
+        self.unexamined = Some(scope);
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogUnit {
+    Usd,
+    Ratio,
+    Percent,
+    Count,
+    Boolean,
+    Text,
+    Identifier,
+    Slot,
+    Timestamp,
+    UnixMilliseconds,
+    TokenAmount,
+    PendingVerification,
+}
+
+fn parse_catalog_unit(text: &str) -> CatalogUnit {
+    match text {
+        "Usd" => CatalogUnit::Usd,
+        "Ratio" => CatalogUnit::Ratio,
+        "Percent" => CatalogUnit::Percent,
+        "Count" => CatalogUnit::Count,
+        "Boolean" => CatalogUnit::Boolean,
+        "Text" => CatalogUnit::Text,
+        "Identifier" => CatalogUnit::Identifier,
+        "Slot" => CatalogUnit::Slot,
+        "Timestamp" => CatalogUnit::Timestamp,
+        "UnixMilliseconds" => CatalogUnit::UnixMilliseconds,
+        "TokenAmount(decimals)" => CatalogUnit::TokenAmount,
+        _ => CatalogUnit::PendingVerification,
+    }
+}
+
+fn unit_matches_catalog(unit: &Unit, expected: CatalogUnit) -> bool {
+    match expected {
+        CatalogUnit::Usd => matches!(unit, Unit::Usd),
+        CatalogUnit::Ratio => matches!(unit, Unit::Ratio),
+        CatalogUnit::Percent => matches!(unit, Unit::Percent),
+        CatalogUnit::Count => matches!(unit, Unit::Count),
+        CatalogUnit::Boolean => matches!(unit, Unit::Boolean),
+        CatalogUnit::Text => matches!(unit, Unit::Text),
+        CatalogUnit::Identifier => matches!(unit, Unit::Identifier),
+        CatalogUnit::Slot => matches!(unit, Unit::Slot),
+        CatalogUnit::Timestamp => matches!(unit, Unit::Timestamp),
+        CatalogUnit::UnixMilliseconds => matches!(unit, Unit::UnixMilliseconds),
+        CatalogUnit::TokenAmount => matches!(unit, Unit::TokenAmount(_)),
+        CatalogUnit::PendingVerification => true,
+    }
+}
+
+fn unit_for_catalog(contract: &FieldContract, pricing: &PricingBasis) -> Unit {
+    match parse_catalog_unit(&contract.unit) {
+        CatalogUnit::Usd => Unit::Usd,
+        CatalogUnit::Ratio => Unit::Ratio,
+        CatalogUnit::Percent => Unit::Percent,
+        CatalogUnit::Count => Unit::Count,
+        CatalogUnit::Boolean => Unit::Boolean,
+        CatalogUnit::Text => Unit::Text,
+        CatalogUnit::Identifier => Unit::Identifier,
+        CatalogUnit::Slot => Unit::Slot,
+        CatalogUnit::Timestamp => Unit::Timestamp,
+        CatalogUnit::UnixMilliseconds => Unit::UnixMilliseconds,
+        CatalogUnit::TokenAmount => Unit::TokenAmount(0),
+        CatalogUnit::PendingVerification => {
+            if contract.id.contains("apy")
+                || contract.id.contains("apr")
+                || contract.id.contains("yield")
+            {
+                Unit::Ratio
+            } else if pricing.currency == Currency::Usd {
+                Unit::Usd
+            } else {
+                Unit::TokenAmount(0)
+            }
+        }
+    }
+}
+
+fn currency_matches_unit(unit: &Unit, currency: Currency) -> bool {
+    match unit {
+        Unit::Usd => currency == Currency::Usd,
+        Unit::TokenAmount(_) => currency == Currency::Token,
+        _ => true,
+    }
+}
+
+fn request_pricing_compatible(expected: CatalogUnit, pricing: &PricingBasis) -> Result<(), String> {
+    match expected {
+        CatalogUnit::Usd if pricing.currency != Currency::Usd => {
+            Err("USD field requested with a non-USD pricing currency".to_string())
+        }
+        CatalogUnit::TokenAmount if pricing.currency != Currency::Token => {
+            Err("token amount field requested with a non-token pricing currency".to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn field_requires_period(field: &str) -> bool {
+    field.contains("pnl")
+        || field.contains("apy")
+        || field.contains("apr")
+        || field.contains("yield")
+        || field.contains("earned")
+}
+
+fn section_for_field(field: &str) -> Option<PortfolioSection> {
+    if field.starts_with("earn.") {
+        Some(PortfolioSection::Earn)
+    } else if field.starts_with("multiply.") {
+        Some(PortfolioSection::Multiply)
+    } else if field.starts_with("borrowing.") {
+        Some(PortfolioSection::Lending)
+    } else if field.starts_with("leverage.") {
+        Some(PortfolioSection::Leverage)
+    } else if field.starts_with("private_credit.") {
+        Some(PortfolioSection::PrivateCredit)
+    } else if field.starts_with("liquidity.") {
+        Some(PortfolioSection::Liquidity)
+    } else if field.starts_with("staking.") {
+        Some(PortfolioSection::Staking)
+    } else if field.starts_with("withdraw_ticket.") {
+        Some(PortfolioSection::WithdrawTickets)
+    } else {
+        None
+    }
+}
+
+fn field_issue(
+    code: IssueCode,
+    key: &PositionKey,
+    field: &FieldId,
+    reason: impl Into<String>,
+    next_step: impl Into<String>,
+    retryable: bool,
+) -> Issue {
+    Issue {
+        code,
+        affected: vec![
+            AffectedItem::Field(field.clone()),
+            AffectedItem::Position(key.clone()),
+        ],
+        reason: reason.into(),
+        next_step: next_step.into(),
+        retryable,
+    }
+}
+
+fn pending_issue(key: &PositionKey, field: &FieldId) -> Issue {
+    field_issue(
+        IssueCode::PendingVerification,
+        key,
+        field,
+        format!(
+            "field {} is marked pending verification in field catalog {}",
+            field.as_str(),
+            PAGE_VERSION
+        ),
+        "verify the frontend definition against a dated sample before claiming parity",
+        false,
+    )
+}
+
+fn unexamined_field(field: &FieldId, key: &PositionKey) -> UnexaminedScope {
+    UnexaminedScope {
+        description: format!(
+            "metrics field {} for {:?} position",
+            field.as_str(),
+            key.kind
+        ),
+        section: section_for_field(field.as_str()),
+    }
+}
+
+fn synthesized_missing_observation(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    contract: &FieldContract,
+    reason: MissingReason,
+) -> Observation {
+    Observation {
+        key: field_request.key.clone(),
+        line: None,
+        field: field.clone(),
+        value: ObservationValue::Missing(reason),
+        unit: unit_for_catalog(contract, &field_request.pricing),
+        source: SourceRef {
+            origin: SourceOrigin::Contract,
+            locator: format!("field-catalog:{}#{}", PAGE_VERSION, field.as_str()),
+        },
+        observed_at: target.read_started_at,
+        data_time: None,
+        slot: None,
+    }
+}
+
+fn process_field(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    source: &dyn MetricsSource,
+    catalog: &kamino_agent_core::contracts::positions::FieldCatalog,
+) -> Processed {
+    if field_request.target != *target {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            "field request target does not match the metrics read target",
+            "re-issue the field request bound to the frozen query target",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    if field_request.key.network != target.scope.network
+        || field_request.key.wallet != target.wallet
+    {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            "position key identity does not match the frozen query target",
+            "read metrics only for positions owned by the frozen target",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    if target.page_version.as_str() != PAGE_VERSION {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            format!(
+                "query target page version {} does not match supported field catalog version {}",
+                target.page_version.as_str(),
+                PAGE_VERSION
+            ),
+            "freeze the query with the supported field catalog version",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    let Some(contract) = catalog.get(field.as_str()) else {
+        let issue = field_issue(
+            IssueCode::UnmappedField,
+            &field_request.key,
+            field,
+            format!(
+                "field {} is not present in field catalog {}",
+                field.as_str(),
+                PAGE_VERSION
+            ),
+            "map the field in the field catalog before reading it",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Unsupported)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    };
+    let expected_unit = parse_catalog_unit(&contract.unit);
+    if let Err(detail) = request_pricing_compatible(expected_unit, &field_request.pricing) {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            detail,
+            "request a pricing currency that matches the field unit",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    if field_requires_period(field.as_str())
+        && field_request.pricing.period == ObservationPeriod::Unknown
+    {
+        let issue = field_issue(
+            IssueCode::PeriodUnknown,
+            &field_request.key,
+            field,
+            format!(
+                "observation period is unknown for {}; periods are never defaulted",
+                field.as_str()
+            ),
+            "specify an explicit observation period for this field",
+            true,
+        );
+        let observation = synthesized_missing_observation(
+            target,
+            field_request,
+            field,
+            contract,
+            MissingReason::UnknownPeriod,
+        );
+        let mut processed = Processed::undetermined(issue, vec![observation]);
+        if contract.verification.status == "pending" {
+            processed
+                .extra_issues
+                .push(pending_issue(&field_request.key, field));
+        }
+        return processed;
+    }
+
+    match source.lookup(&field_request.key, field) {
+        MetricLookup::Failed { stop, detail } => {
+            let (code, next_step, retryable) = match stop {
+                StopReason::Timeout => (
+                    IssueCode::Timeout,
+                    "retry the metrics read with a bounded timeout",
+                    true,
+                ),
+                StopReason::Rejected => (
+                    IssueCode::SourceRejected,
+                    "check the source configuration before retrying",
+                    false,
+                ),
+                StopReason::LimitReached => (
+                    IssueCode::LimitReached,
+                    "retry after narrowing the requested metrics",
+                    true,
+                ),
+                StopReason::DuplicateCursor => (
+                    IssueCode::DuplicateCursor,
+                    "retry with a source that does not repeat cursors",
+                    true,
+                ),
+                StopReason::Unsupported => (
+                    IssueCode::UnmappedField,
+                    "use a source that supports this metric",
+                    false,
+                ),
+                StopReason::PaginationInterrupted => (
+                    IssueCode::PaginationInterrupted,
+                    "retry to finish reading the interrupted pages",
+                    true,
+                ),
+                StopReason::SourceFailed => {
+                    (IssueCode::SourceFailed, "retry the metrics read", true)
+                }
+            };
+            let issue = field_issue(
+                code,
+                &field_request.key,
+                field,
+                detail,
+                next_step,
+                retryable,
+            );
+            Processed::unavailable(issue)
+                .with_stop(stop)
+                .with_unexamined(unexamined_field(field, &field_request.key))
+        }
+        MetricLookup::NotProvided { reason } => {
+            let issue = field_issue(
+                IssueCode::UnmappedField,
+                &field_request.key,
+                field,
+                format!(
+                    "metrics source does not provide {}: {}",
+                    field.as_str(),
+                    reason
+                ),
+                "read this field from a source that provides it; do not derive it from another metric",
+                false,
+            );
+            Processed::unavailable(issue)
+                .with_stop(StopReason::Unsupported)
+                .with_unexamined(unexamined_field(field, &field_request.key))
+        }
+        MetricLookup::Fact(fact) => {
+            process_fact(field_request, field, contract, expected_unit, *fact)
+        }
+    }
+}
+
+fn process_fact(
+    field_request: &FieldRequest,
+    field: &FieldId,
+    contract: &FieldContract,
+    expected_unit: CatalogUnit,
+    fact: MetricFact,
+) -> Processed {
+    if fact.observation.key != field_request.key || fact.observation.field != *field {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            "metric source returned an observation for a different key or field",
+            "re-issue the metrics read bound to the frozen target and key",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    if !unit_matches_catalog(&fact.observation.unit, expected_unit) {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            format!(
+                "metric unit {:?} for {} does not match field catalog unit {}",
+                fact.observation.unit,
+                field.as_str(),
+                contract.unit
+            ),
+            "fix the source unit so it matches the field catalog",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    if !currency_matches_unit(&fact.observation.unit, fact.basis.currency) {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            format!(
+                "metric unit {:?} for {} is inconsistent with basis currency {:?}",
+                fact.observation.unit,
+                field.as_str(),
+                fact.basis.currency
+            ),
+            "fix the source basis currency so it matches the observed unit",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+    if fact.basis.currency != field_request.pricing.currency {
+        let issue = field_issue(
+            IssueCode::ContractViolation,
+            &field_request.key,
+            field,
+            format!(
+                "requested pricing currency {:?} differs from source basis currency {:?}",
+                field_request.pricing.currency, fact.basis.currency
+            ),
+            "request the pricing currency the source provides",
+            false,
+        );
+        return Processed::unavailable(issue)
+            .with_stop(StopReason::Rejected)
+            .with_unexamined(unexamined_field(field, &field_request.key));
+    }
+
+    let pending_needed = contract.verification.status == "pending"
+        || fact.quality == MetricQuality::PendingVerification;
+    let pending = pending_issue(&field_request.key, field);
+    let basis = fact.basis.clone();
+
+    if field_requires_period(field.as_str())
+        && (fact.basis.period == ObservationPeriod::Unknown
+            || fact.basis.period != field_request.pricing.period)
+    {
+        let reason = if fact.basis.period == ObservationPeriod::Unknown {
+            format!(
+                "source returned an unknown observation period for {}",
+                field.as_str()
+            )
+        } else {
+            format!(
+                "source period {:?} differs from requested period {:?}; no default period is substituted",
+                fact.basis.period, field_request.pricing.period
+            )
+        };
+        let issue = field_issue(
+            IssueCode::PeriodUnknown,
+            &field_request.key,
+            field,
+            reason,
+            "request the source with an explicit matching period",
+            true,
+        );
+        let mut observation = fact.observation.clone();
+        observation.value = ObservationValue::Missing(MissingReason::UnknownPeriod);
+        let mut processed =
+            Processed::undetermined(issue, vec![observation]).with_source_basis(basis);
+        if pending_needed {
+            processed.extra_issues.push(pending);
+        }
+        return processed;
+    }
+
+    match fact.quality {
+        MetricQuality::NotApplicable { rule } => {
+            let mut observation = fact.observation.clone();
+            observation.value = ObservationValue::Missing(MissingReason::NotApplicable);
+            observation.source = SourceRef {
+                origin: SourceOrigin::Contract,
+                locator: rule,
+            };
+            Processed::known(observation).with_source_basis(basis)
+        }
+        MetricQuality::TruncatedHistory => {
+            let mut observation = fact.observation.clone();
+            observation.value = ObservationValue::Missing(MissingReason::TruncatedHistory);
+            let issue = field_issue(
+                IssueCode::PnlTruncated,
+                &field_request.key,
+                field,
+                format!(
+                    "{} history is truncated and cannot claim a full-period value",
+                    field.as_str()
+                ),
+                "retry when the full P&L history is available",
+                true,
+            );
+            let mut processed =
+                Processed::partial(vec![observation], issue).with_source_basis(basis);
+            if pending_needed {
+                processed.extra_issues.push(pending);
+            }
+            processed
+        }
+        MetricQuality::Complete | MetricQuality::PendingVerification => {
+            let observation = fact.observation.clone();
+            let value = observation.value.clone();
+            let mut processed = match &value {
+                ObservationValue::Decimal(_)
+                | ObservationValue::Boolean(_)
+                | ObservationValue::Text(_)
+                | ObservationValue::Null => Processed::known(observation),
+                ObservationValue::Missing(reason) => {
+                    process_missing_reason(&field_request.key, field, observation, *reason)
+                }
+            }
+            .with_source_basis(basis);
+            if pending_needed {
+                apply_pending(&mut processed, pending);
+            }
+            processed
+        }
+    }
+}
+
+fn process_missing_reason(
+    key: &PositionKey,
+    field: &FieldId,
+    observation: Observation,
+    reason: MissingReason,
+) -> Processed {
+    match reason {
+        MissingReason::SourceNull => {
+            let mut normalized = observation;
+            normalized.value = ObservationValue::Null;
+            Processed::known(normalized)
+        }
+        MissingReason::FieldAbsent => Processed::known(observation),
+        MissingReason::NotApplicable => {
+            let mut unproven = observation;
+            unproven.value = ObservationValue::Missing(MissingReason::PendingVerification);
+            let issue = field_issue(
+                IssueCode::PendingVerification,
+                key,
+                field,
+                "not-applicable answer has no rule reference and cannot be asserted",
+                "provide a proven not-applicable rule or keep the field unknown",
+                false,
+            );
+            Processed::partial(vec![unproven], issue)
+        }
+        MissingReason::TruncatedHistory => {
+            let issue = field_issue(
+                IssueCode::PnlTruncated,
+                key,
+                field,
+                format!(
+                    "{} history is truncated and cannot claim a full-period value",
+                    field.as_str()
+                ),
+                "retry when the full P&L history is available",
+                true,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::UnknownPeriod => {
+            let issue = field_issue(
+                IssueCode::PeriodUnknown,
+                key,
+                field,
+                format!("observation period is unknown for {}", field.as_str()),
+                "request the source with an explicit observation period",
+                true,
+            );
+            Processed::undetermined(issue, vec![observation])
+        }
+        MissingReason::RateUnavailable => {
+            let issue = field_issue(
+                IssueCode::RateUnavailable,
+                key,
+                field,
+                "rate is unavailable; dependent amount or yield is not computed",
+                "retry when rate data is available",
+                true,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::PriceUnavailable => {
+            let issue = field_issue(
+                IssueCode::PriceUnavailable,
+                key,
+                field,
+                "price is unavailable; USD value is not computed and principal is not zero",
+                "retry when price data is available",
+                true,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::Stale => {
+            let issue = field_issue(
+                IssueCode::StaleData,
+                key,
+                field,
+                "metric data is stale relative to the query target",
+                "retry after the source refreshes",
+                true,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::StreamHeld => {
+            let issue = field_issue(
+                IssueCode::StreamHeld,
+                key,
+                field,
+                "source stream is held so coverage is unproven",
+                "retry after the stream resumes",
+                true,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::PendingVerification => {
+            let issue = field_issue(
+                IssueCode::PendingVerification,
+                key,
+                field,
+                format!(
+                    "field {} is pending verification and cannot be treated as accepted or zero",
+                    field.as_str()
+                ),
+                "verify the field definition before claiming parity",
+                false,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::Unsupported => {
+            let issue = field_issue(
+                IssueCode::UnmappedField,
+                key,
+                field,
+                "metric field is unsupported by the source",
+                "use a supported source or map the field",
+                false,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::NotComputed => {
+            let issue = field_issue(
+                IssueCode::UnmappedField,
+                key,
+                field,
+                "value was not computed by the source and is not derived from other metrics",
+                "obtain the metric from a source that computes it",
+                false,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+        MissingReason::Unavailable => {
+            let issue = field_issue(
+                IssueCode::SourceFailed,
+                key,
+                field,
+                "metric value is unavailable from the source",
+                "retry the metrics read",
+                true,
+            );
+            Processed::partial(vec![observation], issue)
+        }
+    }
+}
+
+fn apply_pending(processed: &mut Processed, pending: Issue) {
+    match &mut processed.answer {
+        FieldAnswer::Known(observation) => {
+            let observation = (**observation).clone();
+            processed.answer = FieldAnswer::Partial(vec![observation], pending);
+        }
+        FieldAnswer::Partial(_, issue)
+        | FieldAnswer::Unavailable(issue)
+        | FieldAnswer::Undetermined(issue) => {
+            if issue.code != IssueCode::PendingVerification {
+                processed.extra_issues.push(pending);
+            }
+        }
+    }
+}
+
+fn evidence_outcome(stop: StopReason) -> EvidenceOutcome {
+    match stop {
+        StopReason::Timeout => EvidenceOutcome::TimedOut,
+        StopReason::Rejected => EvidenceOutcome::Rejected,
+        StopReason::LimitReached => EvidenceOutcome::LimitReached,
+        StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
+        StopReason::Unsupported => EvidenceOutcome::Unsupported,
+        StopReason::PaginationInterrupted | StopReason::SourceFailed => EvidenceOutcome::Failed,
+    }
+}
+
+fn slot_range_of(observations: &[Observation]) -> Option<SlotRange> {
+    let mut min_slot: Option<Slot> = None;
+    let mut max_slot: Option<Slot> = None;
+    for observation in observations {
+        if let Some(slot) = observation.slot {
+            min_slot = Some(match min_slot {
+                Some(current) if current <= slot => current,
+                _ => slot,
+            });
+            max_slot = Some(match max_slot {
+                Some(current) if current >= slot => current,
+                _ => slot,
+            });
+        }
+    }
+    min_slot.map(|min| SlotRange::new(Some(min), max_slot))
+}
