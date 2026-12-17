@@ -214,6 +214,7 @@ fn base_report(status: Completeness) -> Report {
         schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
         command: CommandKind::Query,
         binding: Binding::bound(Revision(2), wallet_a.clone()),
+        scope: Some(target_for(&wallet_a).scope.clone()),
         target: Some(target_for(&wallet_a)),
         observed_at: Timestamp::from_millis(1_700_000_000_000),
         slot_range: Some(SlotRange::new(Some(Slot(1000)), Some(Slot(1001)))),

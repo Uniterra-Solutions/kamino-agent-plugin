@@ -544,6 +544,7 @@ fn positive_data_samples_and_report_roundtrip() {
         schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
         command: CommandKind::Query,
         binding,
+        scope: Some(scope.clone()),
         target: Some(target),
         observed_at: Timestamp::from_millis(1_700_000_000_000),
         slot_range: dataset.slot_range,
@@ -560,6 +561,39 @@ fn positive_data_samples_and_report_roundtrip() {
     let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(json["schema_version"], JSON_SCHEMA_VERSION);
     assert_eq!(json["status"], "partial");
+    assert_eq!(json["scope"]["network"], "mainnet_beta");
+    assert_eq!(json["scope"]["config_id"], "config-default");
+
+    // Binding reports have no target and still carry the scope identity.
+    let binding_report = Report {
+        schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
+        command: CommandKind::Bind,
+        binding: Binding::bound(Revision(3), wallet.clone()),
+        scope: Some(scope.clone()),
+        target: None,
+        observed_at: Timestamp::from_millis(1_700_000_000_000),
+        slot_range: None,
+        scope_version: PageVersion::new(PAGE_VERSION),
+        status: Completeness::Complete,
+        coverage: Coverage {
+            sections: Vec::new(),
+            accounts: Vec::new(),
+            conflicts: Vec::new(),
+            slot_range: None,
+        },
+        groups: Vec::new(),
+        positions: Vec::new(),
+        issues: Vec::new(),
+    };
+    let binding_json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&binding_report).unwrap()).unwrap();
+    assert!(binding_json["target"].is_null());
+    assert_eq!(binding_json["scope"]["network"], "mainnet_beta");
+    assert_eq!(binding_json["scope"]["config_id"], "config-default");
+    assert_eq!(binding_json["binding"]["state"]["Bound"], WALLET_A);
+    let decoded_binding: Report =
+        serde_json::from_str(&serde_json::to_string(&binding_report).unwrap()).unwrap();
+    assert_eq!(decoded_binding, binding_report);
     assert!(json["coverage"].is_object());
     assert!(json["positions"].is_array());
     assert!(json["groups"].is_array());
@@ -788,6 +822,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
             schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
             command: CommandKind::Query,
             binding: seal_request.binding.clone(),
+            scope: Some(target.scope.clone()),
             target: Some(target),
             observed_at: Timestamp::from_millis(1_700_000_000_000),
             slot_range: None,

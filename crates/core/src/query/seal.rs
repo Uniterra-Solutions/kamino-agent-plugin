@@ -838,6 +838,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
         schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
         command: CommandKind::Query,
         binding: report_binding,
+        scope: Some(dataset.target.scope.clone()),
         target: Some(dataset.target.clone()),
         observed_at: dataset.observed_at,
         slot_range,

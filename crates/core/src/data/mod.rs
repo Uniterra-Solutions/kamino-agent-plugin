@@ -1001,11 +1001,17 @@ pub enum CommandKind {
 impl BoundaryValue for CommandKind {}
 
 /// The single report produced once at sealing and shared by text and JSON.
+///
+/// `scope` carries the config identity and network the report was produced
+/// for, so binding and error reports with no `target` can still state their
+/// network. Query reports may keep it equal to `target.scope`; binding reports
+/// set `Some(scope)` when the scope is known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub schema_version: FormatVersion,
     pub command: CommandKind,
     pub binding: Binding,
+    pub scope: Option<Scope>,
     pub target: Option<QueryTarget>,
     pub observed_at: Timestamp,
     pub slot_range: Option<SlotRange>,
