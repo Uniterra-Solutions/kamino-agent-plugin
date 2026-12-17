@@ -68,7 +68,7 @@ fn run() -> Result<ExitCode, &'static str> {
     }
 
     if show_version {
-        println!("kamino-agent {}", kamino_agent_core::VERSION);
+        println!("kamino-agent {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
     }
 

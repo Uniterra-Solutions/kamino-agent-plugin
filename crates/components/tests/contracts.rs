@@ -5,16 +5,18 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use kamino_agent_components::address::validate_address_candidate;
+use kamino_agent_components::binding::binding_flow;
 use kamino_agent_components::binding::{binding_is_bound, binding_is_unbound};
-use kamino_agent_components::requirements::field_requirement_from_contract;
-use kamino_agent_components::results::{process_result_class, process_result_error};
-use kamino_agent_components::values::{exact_decimal_is_negative, exact_decimal_is_zero};
-use kamino_agent_core::contracts::{
+use kamino_agent_components::contracts::{
     CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ConfirmRebindTask,
     CreateQueryTargetTask, ProjectOutputTask, ReadBindingTask, ReconcilePositionsTask,
     SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, ValidateAddressTask,
     WriteAuthority,
 };
+use kamino_agent_components::query::query_flow;
+use kamino_agent_components::requirements::field_requirement_from_contract;
+use kamino_agent_components::results::{process_result_class, process_result_error};
+use kamino_agent_components::values::{exact_decimal_is_negative, exact_decimal_is_zero};
 use kamino_agent_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
     EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequirementStatus, KlendReadRequest,
@@ -51,72 +53,6 @@ machine! {
             Working {
                 Fail => Rejected,
                 Finish => Done,
-            }
-        }
-    }
-}
-
-machine! {
-    pub binding_flow {
-        initial: CheckInput;
-        states { CheckInput, ReadBinding, AwaitConfirmation }
-        terminal { Rejected, SettingError, Current, SubmitProposal }
-        events {
-            InputRejected, InputValid, BindingUnreadable, BindingCurrent,
-            BindingClearedOrAbsent, BindingDifferent, Confirmed, Cancelled, Unconfirmed
-        }
-        open { CheckInput, ReadBinding, AwaitConfirmation }
-        transitions {
-            CheckInput {
-                InputRejected => Rejected,
-                InputValid => ReadBinding,
-            }
-            ReadBinding {
-                BindingUnreadable => SettingError,
-                BindingCurrent => Current,
-                BindingClearedOrAbsent => SubmitProposal,
-                BindingDifferent => AwaitConfirmation,
-            }
-            AwaitConfirmation {
-                Confirmed => SubmitProposal,
-                Cancelled => Current,
-                Unconfirmed => Current,
-            }
-        }
-    }
-}
-
-machine! {
-    pub query_flow {
-        initial: AcquireTarget;
-        states { AcquireTarget, Collect, MapEquity, FillFields, Seal }
-        terminal { Unbound, SettingError, ErrorReport, PartialReport, CompleteReport }
-        events {
-            UnboundFound, ReadFailed, TargetFrozen, NoUsableFacts, FactsAvailable,
-            NeedsFields, NoMoreFields, FieldsResolved, SealedComplete, SealedPartial, SealedError
-        }
-        open { AcquireTarget, Collect, MapEquity, FillFields, Seal }
-        transitions {
-            AcquireTarget {
-                UnboundFound => Unbound,
-                ReadFailed => SettingError,
-                TargetFrozen => Collect,
-            }
-            Collect {
-                NoUsableFacts => ErrorReport,
-                FactsAvailable => MapEquity,
-            }
-            MapEquity {
-                NeedsFields => FillFields,
-                NoMoreFields => Seal,
-            }
-            FillFields {
-                FieldsResolved => Seal,
-            }
-            Seal {
-                SealedComplete => CompleteReport,
-                SealedPartial => PartialReport,
-                SealedError => ErrorReport,
             }
         }
     }

@@ -24,10 +24,14 @@ kamino_agent_kernel::machine! {
     pub query_flow {
         initial: AcquireTarget;
         states { AcquireTarget, Collect, MapEquity, FillFields, Seal }
-        terminal { Unbound, SettingError, ErrorReport, PartialReport, CompleteReport }
+        terminal {
+            Unbound, SettingError, ErrorReport, PartialReport, CompleteReport,
+            Cancelled
+        }
         events {
             UnboundFound, ReadFailed, TargetFrozen, NoUsableFacts, FactsAvailable,
-            NeedsFields, NoMoreFields, FieldsResolved, SealedComplete, SealedPartial, SealedError
+            NeedsFields, NoMoreFields, FieldsResolved, SealedComplete, SealedPartial,
+            SealedError, Cancelled
         }
         open { AcquireTarget, Collect, MapEquity, FillFields, Seal }
         transitions {
@@ -39,6 +43,7 @@ kamino_agent_kernel::machine! {
             Collect {
                 NoUsableFacts => ErrorReport,
                 FactsAvailable => MapEquity,
+                Cancelled => Cancelled,
             }
             MapEquity {
                 NeedsFields => FillFields,
@@ -46,6 +51,7 @@ kamino_agent_kernel::machine! {
             }
             FillFields {
                 FieldsResolved => Seal,
+                Cancelled => Cancelled,
             }
             Seal {
                 SealedComplete => CompleteReport,

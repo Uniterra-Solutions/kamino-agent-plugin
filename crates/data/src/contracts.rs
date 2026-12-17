@@ -1,8 +1,8 @@
 //! Cross-boundary request, result and evidence data shapes.
 //!
-//! Task declarations (task kinds, write authority and marker structs) stay in
-//! the core crate; this module holds only the pure data and result shapes
-//! exchanged across task boundaries.
+//! Task declarations (task kinds, write authority and marker structs) live in
+//! the components crate; this module holds only the pure data and result
+//! shapes exchanged across task boundaries.
 
 use std::fmt;
 

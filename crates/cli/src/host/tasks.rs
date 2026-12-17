@@ -5,11 +5,11 @@
 //! only dispatches declared tasks by value and never reads files, sockets or
 //! the hidden clock.
 
-use kamino_agent_core::binding::{
+use kamino_agent_components::binding::{
     BindingDecision, BindingIntent, PendingRebind, answer_confirmation, decide_binding,
     validate_public_address,
 };
-use kamino_agent_core::contracts::*;
+use kamino_agent_components::contracts::*;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 

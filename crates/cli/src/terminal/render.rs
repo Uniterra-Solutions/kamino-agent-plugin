@@ -5,7 +5,7 @@
 //! ratio display multiplies by 100 exactly once, and missing values never turn
 //! into numeric zero.
 
-use kamino_agent_core::binding::READ_ONLY_PURPOSE;
+use kamino_agent_components::binding::READ_ONLY_PURPOSE;
 use kamino_agent_data::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
 use kamino_agent_data::shapes::*;
 

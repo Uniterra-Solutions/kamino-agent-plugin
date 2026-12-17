@@ -3,11 +3,13 @@
 //! All evidence is synthetic and clock values come from fixed fixtures. No
 //! test performs network I/O, sleeps or reads a real user setting.
 
+mod support;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_core::contracts::TaskKind;
-use kamino_agent_core::query::query_flow;
-use kamino_agent_core::query::*;
+use kamino_agent_components::contracts::TaskKind;
+use kamino_agent_components::query::query_flow;
+use kamino_agent_components::query::*;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use kamino_agent_data::shapes::*;
@@ -366,6 +368,82 @@ fn unbound_cleared_and_unreadable_bindings_prompt_with_zero_queries() {
             assert_eq!(error.code, SafeErrorCode::SettingCorrupt);
         }
         other => panic!("expected setting error, got {other:?}"),
+    }
+}
+
+fn query_state_from_spec(name: &str) -> query_flow::State {
+    query_flow::State::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == name)
+        .unwrap_or_else(|| panic!("unknown query state {name}"))
+}
+
+fn query_event_from_spec(name: &str) -> query_flow::Event {
+    query_flow::Event::ALL
+        .iter()
+        .copied()
+        .find(|event| event.name() == name)
+        .unwrap_or_else(|| panic!("unknown query event {name}"))
+}
+
+#[test]
+fn query_flow_is_bounded_exhaustively_reachable() {
+    use kamino_agent_kernel::{MachineSpec, validate_machine};
+
+    assert_eq!(validate_machine(&query_flow::SPEC), Ok(()));
+    let spec: &MachineSpec = &query_flow::SPEC;
+    let declared: Vec<(query_flow::State, query_flow::Event, query_flow::State)> = spec
+        .transitions
+        .iter()
+        .map(|transition| {
+            (
+                query_state_from_spec(transition.from),
+                query_event_from_spec(transition.event),
+                query_state_from_spec(transition.target),
+            )
+        })
+        .collect();
+    let report = support::walk_machine(
+        query_state_from_spec(spec.initial),
+        query_flow::State::ALL,
+        spec.terminal,
+        query_flow::Event::ALL,
+        &declared,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
+        16,
+    );
+
+    let expected_states: BTreeSet<String> = query_flow::State::ALL
+        .iter()
+        .map(|state| state.name().to_string())
+        .collect();
+    assert_eq!(report.reachable_states, expected_states);
+    let declared_edges: BTreeSet<(String, String, String)> = spec
+        .transitions
+        .iter()
+        .map(|transition| {
+            (
+                transition.from.to_string(),
+                transition.event.to_string(),
+                transition.target.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(report.reachable_edges, declared_edges);
+    for state in query_flow::State::ALL {
+        let has_outgoing = query_flow::Event::ALL
+            .iter()
+            .any(|event| state.step(*event).is_some());
+        let is_terminal = spec.terminal.contains(&state.name());
+        assert_eq!(
+            has_outgoing,
+            !is_terminal,
+            "state {} terminal={is_terminal} outgoing={has_outgoing}",
+            state.name()
+        );
     }
 }
 
@@ -1267,23 +1345,33 @@ enum BoundaryFailure {
     None,
     Unbound,
     ReadFailed,
+    ReadRefused,
+    ReadUnavailable,
     Cancelled,
+    CancelledDuringFillFields,
     PortfolioTimeout,
+    PortfolioRejected,
     KlendTimeout,
     PaginationInterrupt,
     MetricsTimeout,
+    MetricsUndecidable,
     UnsupportedOutcome,
 }
 
-const FAILURES: [BoundaryFailure; 9] = [
+const FAILURES: [BoundaryFailure; 14] = [
     BoundaryFailure::None,
     BoundaryFailure::Unbound,
     BoundaryFailure::ReadFailed,
+    BoundaryFailure::ReadRefused,
+    BoundaryFailure::ReadUnavailable,
     BoundaryFailure::Cancelled,
+    BoundaryFailure::CancelledDuringFillFields,
     BoundaryFailure::PortfolioTimeout,
+    BoundaryFailure::PortfolioRejected,
     BoundaryFailure::KlendTimeout,
     BoundaryFailure::PaginationInterrupt,
     BoundaryFailure::MetricsTimeout,
+    BoundaryFailure::MetricsUndecidable,
     BoundaryFailure::UnsupportedOutcome,
 ];
 
@@ -1353,6 +1441,14 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
             SafeErrorCode::SettingUnreadable,
             "settings unreadable",
         )),
+        BoundaryFailure::ReadRefused => ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::SettingCorrupt,
+            "settings refused",
+        )),
+        BoundaryFailure::ReadUnavailable => ProcessResult::Unavailable(SafeError::new(
+            SafeErrorCode::SettingUnreadable,
+            "settings unavailable",
+        )),
         _ => ProcessResult::Completed(Binding::bound(Revision(1), wallet(queried))),
     };
     let required = if case.accounts > 0 {
@@ -1374,7 +1470,11 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
             return (None, "Unbound".to_string(), None);
         }
         StartOutcome::SettingError(error) => {
-            assert_eq!(error.code, SafeErrorCode::SettingUnreadable);
+            let expected = match case.failure {
+                BoundaryFailure::ReadRefused => SafeErrorCode::SettingCorrupt,
+                _ => SafeErrorCode::SettingUnreadable,
+            };
+            assert_eq!(error.code, expected);
             return (None, "SettingError".to_string(), None);
         }
         StartOutcome::Started(session) => *session,
@@ -1438,6 +1538,16 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
         BoundaryFailure::PortfolioTimeout => evidence(
             session.target(),
             EvidenceOutcome::TimedOut,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            None,
+        ),
+        BoundaryFailure::PortfolioRejected => evidence(
+            session.target(),
+            EvidenceOutcome::Rejected,
             vec![],
             vec![],
             vec![],
@@ -1534,6 +1644,24 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
     }
 
     let metric_dispatches = session.take_dispatches();
+    if case.failure == BoundaryFailure::CancelledDuringFillFields
+        && session.stage() == query_flow::State::FillFields
+    {
+        assert!(!metric_dispatches.is_empty());
+        assert!(session.cancel());
+        assert_eq!(session.terminal(), Some(&QueryTerminal::Cancelled));
+        assert_eq!(session.reports_emitted(), 0);
+        assert!(session.report().is_none());
+        let late = QueryReply::evidence(
+            TaskKind::CollectPortfolio,
+            empty_complete_evidence(session.target()),
+        );
+        assert_eq!(
+            session.accept_reply(late),
+            ReplyDisposition::IgnoredTerminal
+        );
+        return (Some(session.clone()), "Cancelled".to_string(), None);
+    }
     if !metric_dispatches.is_empty() {
         assert_eq!(session.stage(), query_flow::State::FillFields);
         let mut ordered = metric_dispatches;
@@ -1549,6 +1677,22 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
                     session.target(),
                     EvidenceOutcome::TimedOut,
                     vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![],
+                    None,
+                ),
+                BoundaryFailure::MetricsUndecidable => evidence(
+                    session.target(),
+                    EvidenceOutcome::Complete,
+                    vec![observation(
+                        key.clone(),
+                        "borrowing.deposit_usd",
+                        ObservationValue::Missing(MissingReason::PendingVerification),
+                        Unit::Usd,
+                        2000,
+                    )],
                     vec![],
                     vec![],
                     vec![],
@@ -1625,16 +1769,21 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
                 assert_eq!(report.status, Completeness::Complete, "case {case:?}");
                 assert_eq!(report.positions.len(), case.accounts, "case {case:?}");
             }
-            BoundaryFailure::PortfolioTimeout | BoundaryFailure::UnsupportedOutcome => {
+            BoundaryFailure::PortfolioTimeout
+            | BoundaryFailure::PortfolioRejected
+            | BoundaryFailure::UnsupportedOutcome => {
                 assert_eq!(report.status, Completeness::Error, "case {case:?}");
                 assert!(report.positions.is_empty(), "case {case:?}");
             }
             BoundaryFailure::KlendTimeout
             | BoundaryFailure::PaginationInterrupt
-            | BoundaryFailure::MetricsTimeout => {
+            | BoundaryFailure::MetricsTimeout
+            | BoundaryFailure::MetricsUndecidable => {
                 let failure_injected = match case.failure {
                     BoundaryFailure::PaginationInterrupt => case.pages >= 2,
-                    BoundaryFailure::MetricsTimeout => case.accounts > 0,
+                    BoundaryFailure::MetricsTimeout | BoundaryFailure::MetricsUndecidable => {
+                        case.accounts > 0
+                    }
                     _ => true,
                 };
                 if failure_injected {
@@ -1642,6 +1791,10 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
                 } else {
                     assert_eq!(report.status, Completeness::Complete, "case {case:?}");
                 }
+            }
+            BoundaryFailure::CancelledDuringFillFields => {
+                assert_eq!(report.status, Completeness::Complete, "case {case:?}");
+                assert!(report.positions.is_empty(), "case {case:?}");
             }
             _ => {}
         }
@@ -1751,7 +1904,10 @@ fn bounded_exhaustive_scripted_walk_records_terminals_and_uncovered_cells() {
         }
     }
 
-    assert_eq!(tally.cases, 1152);
+    assert_eq!(
+        tally.cases,
+        NETWORKS.len() * WALLETS.len() * 2 * PAGE_ACCOUNT_CELLS.len() * 2 * 2 * FAILURES.len()
+    );
     let expected_terminals: BTreeSet<String> = [
         "Unbound",
         "SettingError",

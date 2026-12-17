@@ -7,7 +7,7 @@
 
 use std::io::{self, Write};
 
-use kamino_agent_core::binding::parse_public_address;
+use kamino_agent_components::binding::parse_public_address;
 use kamino_agent_data::contracts::{ConfirmationOutcome, ProcessResult, RebindConfirmation};
 use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, WalletAddress};
 
