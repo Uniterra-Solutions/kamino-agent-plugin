@@ -29,9 +29,14 @@ name = "kamino-agent-core"
 version = "0.1.0"
 dependencies = [
  "bs58",
+ "kamino-agent-kernel",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "kamino-agent-kernel"
+version = "0.1.0"
 
 [[package]]
 name = "memchr"

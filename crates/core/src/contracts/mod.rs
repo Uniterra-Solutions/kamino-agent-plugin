@@ -11,8 +11,6 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 
 use crate::data::*;
-use crate::kernel::BoundaryValue;
-
 pub mod positions;
 
 pub use positions::{
@@ -21,38 +19,38 @@ pub use positions::{
     source_map, value_semantics, versions,
 };
 
-/// Who may perform a task's write side effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WriteAuthority {
-    /// Reads settings or injects pure values only.
-    ReadOnly,
-    /// Returns a conditional proposal; never writes settings itself.
-    ProposeConditionalWrite,
-    /// Host-owned, cross-process locked conditional store with revision check.
-    HostExclusiveSharedWrite,
+crate::data! {
+    /// Who may perform a task's write side effect.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum WriteAuthority {
+        /// Reads settings or injects pure values only.
+        ReadOnly,
+        /// Returns a conditional proposal; never writes settings itself.
+        ProposeConditionalWrite,
+        /// Host-owned, cross-process locked conditional store with revision check.
+        HostExclusiveSharedWrite,
+    }
 }
 
-impl BoundaryValue for WriteAuthority {}
-
-/// Stable task identifiers used by table-driven host wiring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskKind {
-    ValidateAddress,
-    ReadBinding,
-    ConfirmRebind,
-    StoreBinding,
-    CreateQueryTarget,
-    CollectPortfolio,
-    CollectKlend,
-    CollectMetrics,
-    ReconcilePositions,
-    SealReport,
-    ProjectOutput,
+crate::data! {
+    /// Stable task identifiers used by table-driven host wiring.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TaskKind {
+        ValidateAddress,
+        ReadBinding,
+        ConfirmRebind,
+        StoreBinding,
+        CreateQueryTarget,
+        CollectPortfolio,
+        CollectKlend,
+        CollectMetrics,
+        ReconcilePositions,
+        SealReport,
+        ProjectOutput,
+    }
 }
-
-impl BoundaryValue for TaskKind {}
 
 /// Runtime declaration passed to the host by value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +78,10 @@ pub trait TaskContract {
     }
 }
 
-/// Raw address input wrapper whose debug/display never echoes the text.
-pub struct AddressCandidate(String);
+crate::data! {
+    /// Raw address input wrapper whose debug/display never echoes the text.
+    pub struct AddressCandidate(String);
+}
 
 impl AddressCandidate {
     pub fn from_input(raw: String) -> Self {
@@ -107,28 +107,28 @@ impl fmt::Display for AddressCandidate {
     }
 }
 
-/// Classification of a processed result before any report projection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProcessResultClass {
-    Completed,
-    Refused,
-    Unavailable,
-    Failed,
+crate::data! {
+    /// Classification of a processed result before any report projection.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ProcessResultClass {
+        Completed,
+        Refused,
+        Unavailable,
+        Failed,
+    }
 }
 
-impl BoundaryValue for ProcessResultClass {}
-
-/// Terminal result of one task invocation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProcessResult<T> {
-    Completed(T),
-    Refused(SafeError),
-    Unavailable(SafeError),
-    Failed(SafeError),
+crate::data! {
+    /// Terminal result of one task invocation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ProcessResult<T> {
+        Completed(T),
+        Refused(SafeError),
+        Unavailable(SafeError),
+        Failed(SafeError),
+    }
 }
-
-impl<T: BoundaryValue> BoundaryValue for ProcessResult<T> {}
 
 impl<T> ProcessResult<T> {
     pub fn class(&self) -> ProcessResultClass {
@@ -154,236 +154,236 @@ impl<T> ProcessResult<T> {
     }
 }
 
-/// Explicit rebind confirmation answer from interactive or stdin input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfirmationOutcome {
-    Confirmed,
-    Cancelled,
-    Unconfirmed,
+crate::data! {
+    /// Explicit rebind confirmation answer from interactive or stdin input.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ConfirmationOutcome {
+        Confirmed,
+        Cancelled,
+        Unconfirmed,
+    }
 }
 
-impl BoundaryValue for ConfirmationOutcome {}
-
-/// New and old verified addresses shown before asking for confirmation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RebindConfirmation {
-    pub scope: Scope,
-    pub current: WalletAddress,
-    pub proposed: WalletAddress,
+crate::data! {
+    /// New and old verified addresses shown before asking for confirmation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RebindConfirmation {
+        pub scope: Scope,
+        pub current: WalletAddress,
+        pub proposed: WalletAddress,
+    }
 }
 
-impl BoundaryValue for RebindConfirmation {}
-
-/// A proposed conditional change guarded by the old revision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConditionalWriteProposal {
-    pub scope: Scope,
-    pub expected_revision: Revision,
-    pub change: BindingChange,
+crate::data! {
+    /// A proposed conditional change guarded by the old revision.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ConditionalWriteProposal {
+        pub scope: Scope,
+        pub expected_revision: Revision,
+        pub change: BindingChange,
+    }
 }
 
-impl BoundaryValue for ConditionalWriteProposal {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BindingChange {
-    Set(WalletAddress),
-    Clear,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum BindingChange {
+        Set(WalletAddress),
+        Clear,
+    }
 }
 
-impl BoundaryValue for BindingChange {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WriteConflict {
-    pub expected: Revision,
-    pub actual: Revision,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct WriteConflict {
+        pub expected: Revision,
+        pub actual: Revision,
+    }
 }
 
-impl BoundaryValue for WriteConflict {}
-
-/// Four terminal store answers; an uncertain outcome must never claim old or
-/// new value without re-reading and verifying.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StoreWriteResult {
-    Applied(Revision),
-    Conflict(WriteConflict),
-    NotSubmitted(SafeError),
-    Uncertain(SafeError),
+crate::data! {
+    /// Four terminal store answers; an uncertain outcome must never claim old or
+    /// new value without re-reading and verifying.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StoreWriteResult {
+        Applied(Revision),
+        Conflict(WriteConflict),
+        NotSubmitted(SafeError),
+        Uncertain(SafeError),
+    }
 }
 
-impl BoundaryValue for StoreWriteResult {}
-
-/// Inputs to freeze a query target after reading the binding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueryTargetRequest {
-    pub request_id: RequestId,
-    pub scope: Scope,
-    pub binding: Binding,
-    pub page_version: PageVersion,
-    pub read_started_at: Timestamp,
+crate::data! {
+    /// Inputs to freeze a query target after reading the binding.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct QueryTargetRequest {
+        pub request_id: RequestId,
+        pub scope: Scope,
+        pub binding: Binding,
+        pub page_version: PageVersion,
+        pub read_started_at: Timestamp,
+    }
 }
 
-impl BoundaryValue for QueryTargetRequest {}
-
-/// Request to read the portfolio source for a frozen target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PortfolioReadRequest {
-    pub target: QueryTarget,
-    pub sections: Vec<PortfolioSection>,
+crate::data! {
+    /// Request to read the portfolio source for a frozen target.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PortfolioReadRequest {
+        pub target: QueryTarget,
+        pub sections: Vec<PortfolioSection>,
+    }
 }
 
-impl BoundaryValue for PortfolioReadRequest {}
-
-/// Request to scan KLend directly for accounts owned by the frozen wallet,
-/// independent of any market list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KlendReadRequest {
-    pub target: QueryTarget,
-    pub program_id: AccountId,
+crate::data! {
+    /// Request to scan KLend directly for accounts owned by the frozen wallet,
+    /// independent of any market list.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct KlendReadRequest {
+        pub target: QueryTarget,
+        pub program_id: AccountId,
+    }
 }
 
-impl BoundaryValue for KlendReadRequest {}
-
-/// One field answer class from a supplement/metrics source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FieldAnswer {
-    Known(Box<Observation>),
-    Partial(Vec<Observation>, Issue),
-    Unavailable(Issue),
-    Undetermined(Issue),
+crate::data! {
+    /// One field answer class from a supplement/metrics source.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum FieldAnswer {
+        Known(Box<Observation>),
+        Partial(Vec<Observation>, Issue),
+        Unavailable(Issue),
+        Undetermined(Issue),
+    }
 }
 
-impl BoundaryValue for FieldAnswer {}
-
-/// Pricing basis accepted by metric reads; periods are never defaulted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Currency {
-    Usd,
-    Token,
+crate::data! {
+    /// Pricing basis accepted by metric reads; periods are never defaulted.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Currency {
+        Usd,
+        Token,
+    }
 }
 
-impl BoundaryValue for Currency {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObservationPeriod {
-    SevenDays,
-    ThirtyDays,
-    AllTime,
-    SinceInception,
-    Unknown,
+crate::data! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ObservationPeriod {
+        SevenDays,
+        ThirtyDays,
+        AllTime,
+        SinceInception,
+        Unknown,
+    }
 }
 
-impl BoundaryValue for ObservationPeriod {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PricingBasis {
-    pub currency: Currency,
-    pub period: ObservationPeriod,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PricingBasis {
+        pub currency: Currency,
+        pub period: ObservationPeriod,
+    }
 }
 
-impl BoundaryValue for PricingBasis {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FieldRequest {
-    pub target: QueryTarget,
-    pub key: PositionKey,
-    pub fields: Vec<FieldId>,
-    pub pricing: PricingBasis,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct FieldRequest {
+        pub target: QueryTarget,
+        pub key: PositionKey,
+        pub fields: Vec<FieldId>,
+        pub pricing: PricingBasis,
+    }
 }
 
-impl BoundaryValue for FieldRequest {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MetricsReadRequest {
-    pub target: QueryTarget,
-    pub requests: Vec<FieldRequest>,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct MetricsReadRequest {
+        pub target: QueryTarget,
+        pub requests: Vec<FieldRequest>,
+    }
 }
 
-impl BoundaryValue for MetricsReadRequest {}
-
-/// Why an external read stopped early. Every variant still terminates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StopReason {
-    PaginationInterrupted,
-    Timeout,
-    Rejected,
-    LimitReached,
-    DuplicateCursor,
-    SourceFailed,
-    Unsupported,
+crate::data! {
+    /// Why an external read stopped early. Every variant still terminates.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StopReason {
+        PaginationInterrupted,
+        Timeout,
+        Rejected,
+        LimitReached,
+        DuplicateCursor,
+        SourceFailed,
+        Unsupported,
+    }
 }
 
-impl BoundaryValue for StopReason {}
-
-/// Terminal classification of one external evidence read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceOutcome {
-    Complete,
-    Partial(StopReason),
-    Unsupported,
-    Rejected,
-    TimedOut,
-    LimitReached,
-    DuplicateCursor,
-    Failed,
+crate::data! {
+    /// Terminal classification of one external evidence read.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum EvidenceOutcome {
+        Complete,
+        Partial(StopReason),
+        Unsupported,
+        Rejected,
+        TimedOut,
+        LimitReached,
+        DuplicateCursor,
+        Failed,
+    }
 }
 
-impl BoundaryValue for EvidenceOutcome {}
-
-/// Scope that was not examined because an external read stopped early.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnexaminedScope {
-    pub description: String,
-    pub section: Option<PortfolioSection>,
+crate::data! {
+    /// Scope that was not examined because an external read stopped early.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct UnexaminedScope {
+        pub description: String,
+        pub section: Option<PortfolioSection>,
+    }
 }
 
-impl BoundaryValue for UnexaminedScope {}
-
-/// All evidence returned by one external read task; errors are never swallowed
-/// by an empty observation list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalEvidence {
-    pub target: QueryTarget,
-    pub source: SourceRef,
-    pub outcome: EvidenceOutcome,
-    pub observations: Vec<Observation>,
-    pub sections: Vec<SectionEvidence>,
-    pub accounts: Vec<AccountEvidence>,
-    pub issues: Vec<Issue>,
-    pub unexamined: Vec<UnexaminedScope>,
-    pub observed_at: Timestamp,
-    pub slot_range: Option<SlotRange>,
+crate::data! {
+    /// All evidence returned by one external read task; errors are never swallowed
+    /// by an empty observation list.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ExternalEvidence {
+        pub target: QueryTarget,
+        pub source: SourceRef,
+        pub outcome: EvidenceOutcome,
+        pub observations: Vec<Observation>,
+        pub sections: Vec<SectionEvidence>,
+        pub accounts: Vec<AccountEvidence>,
+        pub issues: Vec<Issue>,
+        pub unexamined: Vec<UnexaminedScope>,
+        pub observed_at: Timestamp,
+        pub slot_range: Option<SlotRange>,
+    }
 }
 
-impl BoundaryValue for ExternalEvidence {}
-
-/// Requirement extracted from the page field catalog for one field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FieldRequirement {
-    pub field: FieldId,
-    pub group: String,
-    pub applies_when: String,
-    pub unit: String,
-    pub source: SourceOrigin,
-    pub source_time: String,
-    pub requires_metrics: bool,
-    pub verification: FieldRequirementStatus,
+crate::data! {
+    /// Requirement extracted from the page field catalog for one field.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct FieldRequirement {
+        pub field: FieldId,
+        pub group: String,
+        pub applies_when: String,
+        pub unit: String,
+        pub source: SourceOrigin,
+        pub source_time: String,
+        pub requires_metrics: bool,
+        pub verification: FieldRequirementStatus,
+    }
 }
 
-impl BoundaryValue for FieldRequirement {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FieldRequirementStatus {
-    Verified,
-    PendingVerification,
+crate::data! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FieldRequirementStatus {
+        Verified,
+        PendingVerification,
+    }
 }
-
-impl BoundaryValue for FieldRequirementStatus {}
 
 impl FieldRequirement {
     pub fn from_contract(contract: &positions::FieldContract) -> Self {
@@ -421,50 +421,50 @@ impl FieldRequirement {
     }
 }
 
-/// Reconciled records/groups before report sealing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReconciledPositions {
-    pub records: Vec<PositionRecord>,
-    pub groups: Vec<PositionGroup>,
-    pub conflicts: Vec<ConflictingObservation>,
-    pub issues: Vec<Issue>,
+crate::data! {
+    /// Reconciled records/groups before report sealing.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ReconciledPositions {
+        pub records: Vec<PositionRecord>,
+        pub groups: Vec<PositionGroup>,
+        pub conflicts: Vec<ConflictingObservation>,
+        pub issues: Vec<Issue>,
+    }
 }
 
-impl BoundaryValue for ReconciledPositions {}
-
-/// Input to the seal operation: frozen binding and evidence dataset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SealRequest {
-    pub binding: Binding,
-    pub dataset: Dataset,
+crate::data! {
+    /// Input to the seal operation: frozen binding and evidence dataset.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SealRequest {
+        pub binding: Binding,
+        pub dataset: Dataset,
+    }
 }
 
-impl BoundaryValue for SealRequest {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OutputMode {
-    Text,
-    Json,
+crate::data! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum OutputMode {
+        Text,
+        Json,
+    }
 }
 
-impl BoundaryValue for OutputMode {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputRequest {
-    pub report: Report,
-    pub mode: OutputMode,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct OutputRequest {
+        pub report: Report,
+        pub mode: OutputMode,
+    }
 }
 
-impl BoundaryValue for OutputRequest {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenderedOutput {
-    pub mode: OutputMode,
-    pub content: String,
+crate::data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RenderedOutput {
+        pub mode: OutputMode,
+        pub content: String,
+    }
 }
-
-impl BoundaryValue for RenderedOutput {}
 
 /// Raw address input must be validated before display; invalid or sensitive
 /// input is refused with a fixed reason that never repeats the input.

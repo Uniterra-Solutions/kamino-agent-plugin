@@ -5,6 +5,7 @@
 | 路徑 | 用途 |
 | --- | --- |
 | [crates/cli](crates/cli) | `kamino-agent-cli`，產生 `kamino-agent` 執行檔 |
+| [crates/kernel](crates/kernel) | `kamino-agent-kernel` 形式層：宣告式狀態機與邊界資料巨集 |
 | [crates/core](crates/core) | `kamino-agent-core` 共用函式庫 |
 | [vendor/klend](vendor/klend) | KLend 原始碼快照，排除於工作區與建置之外。詳見[來源、BUSL-1.1 授權及核驗方式](vendor/README.md) |
 

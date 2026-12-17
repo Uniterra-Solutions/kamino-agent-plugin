@@ -337,7 +337,7 @@ fn kernel_data_declaration_and_negative_samples() {
     assert_eq!(validate_data(&SampleChoice::DATA_SPEC), Ok(()));
     assert_eq!(validate_data(&SampleNewtype::DATA_SPEC), Ok(()));
 
-    let visibility_bad = DataSpec {
+    let private_field = DataSpec {
         name: "PrivateFieldSample",
         fields: &[DataFieldSpec {
             name: "secret",
@@ -346,13 +346,26 @@ fn kernel_data_declaration_and_negative_samples() {
             type_kind: FieldTypeKind::Supported,
         }],
     };
-    assert_eq!(
-        validate_data(&visibility_bad),
-        Err(KernelError::TypeMismatch {
-            subject: "PrivateFieldSample".to_string(),
-            detail: "field secret is not public".to_string(),
-        })
+    assert_eq!(validate_data(&private_field), Ok(()));
+
+    // Hand-written boundary shapes migrated into `data!` expose a valid spec,
+    // including private fields narrowed by their constructors.
+    assert_eq!(validate_data(&WalletAddress::DATA_SPEC), Ok(()));
+    assert_eq!(WalletAddress::DATA_SPEC.fields.len(), 2);
+    assert!(
+        WalletAddress::DATA_SPEC
+            .fields
+            .iter()
+            .all(|field| field.visibility == FieldVisibility::Private)
     );
+    assert_eq!(validate_data(&AddressError::DATA_SPEC), Ok(()));
+    assert_eq!(validate_data(&AddressCandidate::DATA_SPEC), Ok(()));
+    assert_eq!(
+        AddressCandidate::DATA_SPEC.fields[0].visibility,
+        FieldVisibility::Private
+    );
+    assert_eq!(validate_data(&ProcessResult::<u64>::DATA_SPEC), Ok(()));
+    assert_eq!(ProcessResult::<u64>::DATA_SPEC.fields.len(), 4);
 
     let type_bad = DataSpec {
         name: "FloatFieldSample",
