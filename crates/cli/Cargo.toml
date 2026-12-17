@@ -1,0 +1,12 @@
+[package]
+name = "kamino-agent-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kamino-agent"
+path = "src/main.rs"
+
+[dependencies]
+kamino-agent-core.workspace = true
