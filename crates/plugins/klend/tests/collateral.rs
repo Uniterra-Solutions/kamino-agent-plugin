@@ -278,6 +278,17 @@ fn parse_pk(text: &str) -> Pubkey {
     Pubkey::from_str(text).unwrap()
 }
 
+fn json_pubkey(value: &Json) -> Pubkey {
+    let items = value.as_arr();
+    assert_eq!(items.len(), 32, "public key must be a 32-byte array");
+    let mut bytes = [0u8; 32];
+    for (slot, item) in bytes.iter_mut().zip(items) {
+        let number = item.as_u64();
+        *slot = u8::try_from(number).unwrap_or_else(|_| panic!("byte out of range: {number}"));
+    }
+    Pubkey::new_from_array(bytes)
+}
+
 fn key_bytes(text: &str) -> [u8; 32] {
     parse_pk(text).to_bytes()
 }
@@ -436,17 +447,36 @@ fn derive_lma(market: &str) -> String {
         .to_string()
 }
 
-fn derive_reserve_pdas(reserve: &str) -> (String, String, String) {
+fn derive_reserve_pdas_current(reserve: &str) -> (String, String, String, String) {
     let program = parse_pk(PROGRAM);
     let key = parse_pk(reserve);
-    let supply = Pubkey::find_program_address(&[b"reserve_liq_supply", key.as_ref()], &program).0;
-    let mint = Pubkey::find_program_address(&[b"reserve_coll_mint", key.as_ref()], &program).0;
-    let coll_supply =
-        Pubkey::find_program_address(&[b"reserve_coll_supply", key.as_ref()], &program).0;
+    let derive = |seed: &[u8]| {
+        Pubkey::find_program_address(&[seed, key.as_ref()], &program)
+            .0
+            .to_string()
+    };
     (
-        supply.to_string(),
-        mint.to_string(),
-        coll_supply.to_string(),
+        derive(b"reserve_liq_supply"),
+        derive(b"fee_receiver"),
+        derive(b"reserve_coll_mint"),
+        derive(b"reserve_coll_supply"),
+    )
+}
+
+fn derive_reserve_pdas_legacy(market: &str, mint: &str) -> (String, String, String, String) {
+    let program = parse_pk(PROGRAM);
+    let market = parse_pk(market);
+    let mint = parse_pk(mint);
+    let derive = |seed: &[u8]| {
+        Pubkey::find_program_address(&[seed, market.as_ref(), mint.as_ref()], &program)
+            .0
+            .to_string()
+    };
+    (
+        derive(b"reserve_liq_supply"),
+        derive(b"fee_receiver"),
+        derive(b"reserve_coll_mint"),
+        derive(b"reserve_coll_supply"),
     )
 }
 
@@ -868,7 +898,8 @@ fn existing_deposit_plan_has_canonical_instructions_accounts_and_quote() {
         ]
     );
     let accounts = meta_pubkeys(main);
-    let (supply_vault, collateral_mint, collateral_supply) = derive_reserve_pdas(RESERVE_7U3);
+    let (supply_vault, _fee_vault, collateral_mint, collateral_supply) =
+        derive_reserve_pdas_legacy(MARKET_7U3, USDC_MINT);
     let source_ata = derive_ata(WALLET_CV4, token_program(), USDC_MINT);
     assert_eq!(
         accounts,
@@ -1307,7 +1338,8 @@ fn withdraw_plan_all_and_partial_quote_rounding_ata_and_close() {
     assert_eq!(main.data()[..8], [235, 52, 119, 152, 149, 197, 20, 7]);
     assert_eq!(main.data()[8..], 1_080_000_000u64.to_le_bytes());
     let accounts = meta_pubkeys(main);
-    let (supply_vault, collateral_mint, collateral_supply) = derive_reserve_pdas(RESERVE_BTU);
+    let (supply_vault, _fee_vault, collateral_mint, collateral_supply) =
+        derive_reserve_pdas_current(RESERVE_BTU);
     let destination = derive_ata(WALLET_CV4, token_program(), USDC_MINT);
     assert_eq!(
         accounts,
@@ -2304,6 +2336,7 @@ fn declared_fixtures_are_public_synthetic_and_manifested() {
         "no-obligation-7u3.json",
         "user-metadata.json",
         "rounding-vectors.json",
+        "pda-vectors.json",
     ] {
         let text = fs::read_to_string(fixture_dir().join(file)).unwrap();
         for forbidden in ["PRIVATE KEY", "passphrase", "secretKey", "seed_phrase"] {
@@ -2454,9 +2487,11 @@ fn transaction_size_guard_and_lookup_table_behaviour() {
         let reserve_key =
             Pubkey::find_program_address(&[b"t4-heavy-reserve", &[seed]], &parse_pk(PROGRAM)).0;
         let reserve_text = reserve_key.to_string();
-        let (supply_vault, collateral_mint, collateral_supply) = derive_reserve_pdas(&reserve_text);
+        let (supply_vault, fee_vault, collateral_mint, collateral_supply) =
+            derive_reserve_pdas_current(&reserve_text);
         let mut data = heavy.get(RESERVE_7U3).unwrap().data.clone();
         write_pubkey(&mut data, 160, &supply_vault);
+        write_pubkey(&mut data, 192, &fee_vault);
         write_pubkey(&mut data, 2560, &collateral_mint);
         write_pubkey(&mut data, 2600, &collateral_supply);
         data[4870] = 10;
@@ -2533,11 +2568,14 @@ fn transaction_size_guard_and_lookup_table_behaviour() {
     for oracle in extra_oracles {
         tables.push(AccountId::new(oracle));
     }
-    for reserve in [RESERVE_7U3, RESERVE_7U3_BORROW]
-        .into_iter()
-        .chain(extra_reserves.iter().map(String::as_str))
     {
-        let (supply, mint, supply_coll) = derive_reserve_pdas(reserve);
+        let (supply, _fee, mint, supply_coll) = derive_reserve_pdas_legacy(MARKET_7U3, USDC_MINT);
+        tables.push(AccountId::new(supply));
+        tables.push(AccountId::new(mint));
+        tables.push(AccountId::new(supply_coll));
+    }
+    for reserve in extra_reserves.iter().map(String::as_str) {
+        let (supply, _fee, mint, supply_coll) = derive_reserve_pdas_current(reserve);
         tables.push(AccountId::new(supply));
         tables.push(AccountId::new(mint));
         tables.push(AccountId::new(supply_coll));
@@ -2575,6 +2613,156 @@ fn public_surface_does_not_use_floating_point() {
             }
         }
     }
+}
+
+#[test]
+fn reserve_pda_vectors_accept_current_and_legacy_schemes_and_reject_mixed_or_wrong_fee() {
+    let vectors = fixture_json("pda-vectors.json");
+    let expected_program = json_pubkey(vectors.get("program_id"));
+    assert_eq!(expected_program, parse_pk(PROGRAM));
+    let base = fixture_accounts("existing-7u3.json");
+    let reserve_index = base.get(RESERVE_7U3).unwrap();
+    for vector in vectors.get("reserve_vectors").as_arr() {
+        let market = json_pubkey(vector.get("market"));
+        let mint = json_pubkey(vector.get("mint"));
+        let reserve = json_pubkey(vector.get("reserve"));
+        let expected_supply = json_pubkey(vector.get("liquidity_supply"));
+        let expected_fee = json_pubkey(vector.get("fee_receiver"));
+        let expected_mint = json_pubkey(vector.get("collateral_mint"));
+        let expected_supply_vault = json_pubkey(vector.get("collateral_supply"));
+        let scheme = vector.get("scheme").as_str();
+        let seeds: Vec<&[u8]> = if scheme == "legacy" {
+            vec![b"reserve_liq_supply", market.as_ref(), mint.as_ref()]
+        } else {
+            vec![b"reserve_liq_supply", reserve.as_ref()]
+        };
+        assert_eq!(
+            Pubkey::find_program_address(&seeds, &expected_program).0,
+            expected_supply
+        );
+        let fee_seeds: Vec<&[u8]> = if scheme == "legacy" {
+            vec![b"fee_receiver", market.as_ref(), mint.as_ref()]
+        } else {
+            vec![b"fee_receiver", reserve.as_ref()]
+        };
+        assert_eq!(
+            Pubkey::find_program_address(&fee_seeds, &expected_program).0,
+            expected_fee
+        );
+        let mint_seeds: Vec<&[u8]> = if scheme == "legacy" {
+            vec![b"reserve_coll_mint", market.as_ref(), mint.as_ref()]
+        } else {
+            vec![b"reserve_coll_mint", reserve.as_ref()]
+        };
+        assert_eq!(
+            Pubkey::find_program_address(&mint_seeds, &expected_program).0,
+            expected_mint
+        );
+        let supply_seeds: Vec<&[u8]> = if scheme == "legacy" {
+            vec![b"reserve_coll_supply", market.as_ref(), mint.as_ref()]
+        } else {
+            vec![b"reserve_coll_supply", reserve.as_ref()]
+        };
+        assert_eq!(
+            Pubkey::find_program_address(&supply_seeds, &expected_program).0,
+            expected_supply_vault
+        );
+    }
+    // Fixture 7u3 reserve stores the legacy scheme vectors exactly.
+    for (offset, field) in [
+        (160, "liquidity_supply"),
+        (192, "fee_receiver"),
+        (2560, "collateral_mint"),
+        (2600, "collateral_supply"),
+    ] {
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&reserve_index.data[offset..offset + 32]);
+        assert_eq!(
+            Pubkey::new_from_array(bytes),
+            json_pubkey(vectors.get("reserve_vectors").as_arr()[0].get(field))
+        );
+    }
+    assert_eq!(
+        parse_pk(&derive_lma(MARKET_7U3)),
+        json_pubkey(vectors.get("address_vectors").get("market_authority_7u3"))
+    );
+    assert_eq!(
+        parse_pk(&derive_lma(MARKET_BTU)),
+        json_pubkey(vectors.get("address_vectors").get("market_authority_btu"))
+    );
+    let no_ob = fixture_json("no-obligation-7u3.json");
+    assert_eq!(
+        parse_pk(no_ob.get("expected_vanilla_obligation_pda").as_str()),
+        json_pubkey(
+            vectors
+                .get("address_vectors")
+                .get("vanilla_obligation_wallet_4vjm_market_7u3")
+        )
+    );
+    assert_eq!(
+        parse_pk(no_ob.get("expected_user_metadata_pda").as_str()),
+        json_pubkey(
+            vectors
+                .get("address_vectors")
+                .get("user_metadata_wallet_4vjm")
+        )
+    );
+
+    // Current vendor scheme fixture reads successfully.
+    let mut btu_source = ScriptedSource::from_accounts(fixture_accounts("existing-btu.json"));
+    KlendCollateralTask::new(&mut btu_source)
+        .read_reserve_target(&ReserveTargetRequest {
+            program_id: AccountId::new(PROGRAM),
+            market: AccountId::new(MARKET_BTU),
+            reserve: AccountId::new(RESERVE_BTU),
+        })
+        .unwrap();
+
+    let request = ReserveTargetRequest {
+        program_id: AccountId::new(PROGRAM),
+        market: AccountId::new(MARKET_7U3),
+        reserve: AccountId::new(RESERVE_7U3),
+    };
+    // Wrong fee receiver fails closed.
+    let mut wrong_fee = base.clone();
+    write_pubkey(
+        &mut wrong_fee.get_mut(RESERVE_7U3).unwrap().data,
+        192,
+        WALLET_NO_OB,
+    );
+    let mut source = ScriptedSource::from_accounts(wrong_fee);
+    assert_eq!(
+        KlendCollateralTask::new(&mut source)
+            .read_reserve_target(&request)
+            .unwrap_err(),
+        WriteErrorCode::ContractViolation
+    );
+    // Mixing legacy supply with current collateral mint fails closed.
+    let mut mixed = base.clone();
+    let (current_supply, _fee, current_mint, current_supply_vault) =
+        derive_reserve_pdas_current(RESERVE_7U3);
+    write_pubkey(
+        &mut mixed.get_mut(RESERVE_7U3).unwrap().data,
+        160,
+        &current_supply,
+    );
+    write_pubkey(
+        &mut mixed.get_mut(RESERVE_7U3).unwrap().data,
+        2560,
+        &current_mint,
+    );
+    write_pubkey(
+        &mut mixed.get_mut(RESERVE_7U3).unwrap().data,
+        2600,
+        &current_supply_vault,
+    );
+    let mut source = ScriptedSource::from_accounts(mixed);
+    assert_eq!(
+        KlendCollateralTask::new(&mut source)
+            .read_reserve_target(&request)
+            .unwrap_err(),
+        WriteErrorCode::ContractViolation
+    );
 }
 
 #[test]

@@ -231,19 +231,7 @@ fn validate_reserve_common(
         return Err(WriteErrorCode::SimulationFailed);
     }
     let reserve_key = parse_pubkey(&reserve.address)?;
-    let (expected_supply, expected_collateral_mint, expected_collateral_supply) =
-        derive_reserve_pdas(program_id, &reserve_key)?;
-    if decoded.supply_vault != expected_supply.to_string() {
-        return Err(code());
-    }
-    if decoded.collateral_mint.as_deref() != Some(expected_collateral_mint.to_string().as_str()) {
-        return Err(code());
-    }
-    if decoded.collateral_supply_vault.as_deref()
-        != Some(expected_collateral_supply.to_string().as_str())
-    {
-        return Err(code());
-    }
+    validate_reserve_pdas(decoded, program_id, market, &reserve_key)?;
     validated_token_program(decoded)
 }
 
@@ -269,7 +257,7 @@ fn collateral_to_liquidity_checked(
     u64::try_from(atoms).map_err(|_| WriteErrorCode::AmountOutOfBounds)
 }
 
-fn derive_lending_market_authority(
+pub(crate) fn derive_lending_market_authority(
     program_id: &Pubkey,
     market: &Pubkey,
 ) -> Result<Pubkey, WriteErrorCode> {
@@ -280,20 +268,91 @@ fn derive_lending_market_authority(
         .map_err(|_| code())
 }
 
-fn derive_reserve_pdas(
-    program_id: &Pubkey,
-    reserve: &Pubkey,
-) -> Result<(Pubkey, Pubkey, Pubkey), WriteErrorCode> {
-    let supply =
-        Pubkey::find_program_address(&[b"reserve_liq_supply", reserve.as_ref()], program_id).0;
-    let collateral_mint =
-        Pubkey::find_program_address(&[b"reserve_coll_mint", reserve.as_ref()], program_id).0;
-    let collateral_supply =
-        Pubkey::find_program_address(&[b"reserve_coll_supply", reserve.as_ref()], program_id).0;
-    Ok((supply, collateral_mint, collateral_supply))
+/// Reserve vault/mint PDA generation.
+///
+/// KLend `release/v1.28.1` derives reserve accounts from the reserve key
+/// (`[seed, reserve]`). Reserves created by earlier mainnet program versions
+/// retain the legacy `[seed, market, mint]` addresses stored in the Reserve
+/// account. Both schemes coexist on mainnet, so validation accepts either
+/// complete, internally consistent scheme and the canonical plan always uses
+/// the addresses stored in the verified Reserve account (the same addresses
+/// the V2 handler checks with `address = reserve.load()?.liquidity...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReservePdaScheme {
+    Current,
+    Legacy,
 }
 
-fn derive_vanilla_obligation_pda(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReservePdas {
+    pub(crate) liquidity_supply: Pubkey,
+    pub(crate) fee_receiver: Pubkey,
+    pub(crate) collateral_mint: Pubkey,
+    pub(crate) collateral_supply: Pubkey,
+}
+
+pub(crate) fn derive_reserve_pdas(
+    program_id: &Pubkey,
+    market: &Pubkey,
+    mint: &Pubkey,
+    reserve: &Pubkey,
+    scheme: ReservePdaScheme,
+) -> ReservePdas {
+    let pda = |seed: &[u8]| match scheme {
+        ReservePdaScheme::Current => {
+            Pubkey::find_program_address(&[seed, reserve.as_ref()], program_id).0
+        }
+        ReservePdaScheme::Legacy => {
+            Pubkey::find_program_address(&[seed, market.as_ref(), mint.as_ref()], program_id).0
+        }
+    };
+    ReservePdas {
+        liquidity_supply: pda(b"reserve_liq_supply"),
+        fee_receiver: pda(b"fee_receiver"),
+        collateral_mint: pda(b"reserve_coll_mint"),
+        collateral_supply: pda(b"reserve_coll_supply"),
+    }
+}
+
+fn validate_reserve_pdas(
+    decoded: &DecodedReserve,
+    program_id: &Pubkey,
+    market: &AccountId,
+    reserve: &Pubkey,
+) -> Result<(), WriteErrorCode> {
+    let market_key = parse_pubkey(market)?;
+    let mint_key = parse_pubkey_text(&decoded.mint)?;
+    let schemes = [
+        derive_reserve_pdas(
+            program_id,
+            &market_key,
+            &mint_key,
+            reserve,
+            ReservePdaScheme::Current,
+        ),
+        derive_reserve_pdas(
+            program_id,
+            &market_key,
+            &mint_key,
+            reserve,
+            ReservePdaScheme::Legacy,
+        ),
+    ];
+    let matches = |pdas: &ReservePdas| {
+        decoded.supply_vault == pdas.liquidity_supply.to_string()
+            && decoded.fee_vault == pdas.fee_receiver.to_string()
+            && decoded.collateral_mint.as_deref() == Some(pdas.collateral_mint.to_string().as_str())
+            && decoded.collateral_supply_vault.as_deref()
+                == Some(pdas.collateral_supply.to_string().as_str())
+    };
+    if schemes.iter().any(matches) {
+        Ok(())
+    } else {
+        Err(code())
+    }
+}
+
+pub(crate) fn derive_vanilla_obligation_pda(
     program_id: &Pubkey,
     owner: &Pubkey,
     market: &Pubkey,
@@ -313,11 +372,14 @@ fn derive_vanilla_obligation_pda(
     .0)
 }
 
-fn derive_user_metadata_pda(program_id: &Pubkey, owner: &Pubkey) -> Result<Pubkey, WriteErrorCode> {
+pub(crate) fn derive_user_metadata_pda(
+    program_id: &Pubkey,
+    owner: &Pubkey,
+) -> Result<Pubkey, WriteErrorCode> {
     Ok(Pubkey::find_program_address(&[b"user_meta", owner.as_ref()], program_id).0)
 }
 
-fn derive_referrer_token_state(
+pub(crate) fn derive_referrer_token_state(
     program_id: &Pubkey,
     referrer: &Pubkey,
     reserve: &Pubkey,

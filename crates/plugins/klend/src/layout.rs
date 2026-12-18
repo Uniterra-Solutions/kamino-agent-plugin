@@ -78,6 +78,7 @@ const RES_FARM_COLLATERAL: usize = 64;
 const RES_FARM_DEBT: usize = 96;
 const RES_MINT: usize = 128;
 const RES_SUPPLY_VAULT: usize = 160;
+const RES_FEE_VAULT: usize = 192;
 const RES_TOTAL_AVAILABLE: usize = 224;
 const RES_BORROWED_SF: usize = 232;
 const RES_MARKET_PRICE_SF: usize = 248;
@@ -234,6 +235,7 @@ pub(crate) struct DecodedReserve {
     pub(crate) farm_debt: Option<String>,
     pub(crate) mint: String,
     pub(crate) supply_vault: String,
+    pub(crate) fee_vault: String,
     pub(crate) mint_decimals: u8,
     pub(crate) total_available_amount: u64,
     pub(crate) borrowed_amount_sf: u128,
@@ -386,6 +388,7 @@ pub(crate) fn decode_reserve(data: &[u8]) -> Result<DecodedReserve, DecodeError>
         farm_debt: read_optional_pubkey(data, RES_FARM_DEBT),
         mint,
         supply_vault: read_pubkey(data, RES_SUPPLY_VAULT),
+        fee_vault: read_pubkey(data, RES_FEE_VAULT),
         mint_decimals,
         total_available_amount: read_u64(data, RES_TOTAL_AVAILABLE),
         borrowed_amount_sf: read_u128(data, RES_BORROWED_SF),
