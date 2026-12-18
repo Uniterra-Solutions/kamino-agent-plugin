@@ -87,11 +87,15 @@ mod render;
 /// Terminal task state machines and answer classes.
 pub mod task;
 
-pub use input::{AddressInputTask, ConfirmationInputTask, StdioTerminal, TerminalIo};
-pub use render::OutputProjectionTask;
+pub use input::{
+    AddressInputTask, ConfirmationInputTask, StdioTerminal, TerminalIo, WriteConfirmationInputTask,
+};
+pub use render::{OutputProjectionTask, WritePreviewProjectionTask, WriteReportProjectionTask};
 pub use task::{
     AddressInputOutcome, ConfirmationInputOutcome, OutputProjectionOutcome, OutputWriteOutcome,
-    address_input_flow, confirmation_input_flow, output_projection_flow, output_write_flow,
+    WriteConfirmationAnswer, WriteConfirmationInputOutcome, address_input_flow,
+    confirmation_input_flow, output_projection_flow, output_write_flow,
+    write_confirmation_input_flow,
 };
 
 use kamino_agent_data::contracts::{ProcessResult, RenderedOutput};

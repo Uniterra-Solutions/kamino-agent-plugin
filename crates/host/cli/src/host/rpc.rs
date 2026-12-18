@@ -19,6 +19,10 @@ use kamino_agent_plugin_rpc::{
     RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass,
     RpcTask, RpcTransport, RpcTransportError,
 };
+use kamino_agent_plugin_tx_submit::{
+    RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
+    RpcTransportError as SolRpcTransportError, SolanaRpcTransport,
+};
 
 use super::{HostRetryPolicy, HostSleeper};
 
@@ -105,6 +109,93 @@ fn classify_transport_error(transport: &ureq::Transport) -> RpcTransportError {
 
 pub(super) fn ureq_transport(timeout: Duration) -> Box<dyn RpcTransport> {
     Box::new(UreqRpcTransport::new(timeout))
+}
+
+/// Solana JSON-RPC transport for the tx-submit plugin using the same bounded
+/// blocking HTTPS adapter. The Host only schedules calls; the plugin owns
+/// wire encoding and classification.
+struct UreqSolanaRpcTransport {
+    agent: ureq::Agent,
+}
+
+impl UreqSolanaRpcTransport {
+    fn new(timeout: Duration) -> Self {
+        let timeout = bounded_timeout(timeout);
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(timeout)
+            .timeout_read(timeout)
+            .timeout_write(timeout)
+            .timeout(timeout)
+            .build();
+        Self { agent }
+    }
+}
+
+impl SolanaRpcTransport for UreqSolanaRpcTransport {
+    fn post(
+        &self,
+        request: &SolRpcHttpRequest,
+    ) -> Result<SolRpcHttpResponse, SolRpcTransportError> {
+        match self
+            .agent
+            .post(&request.url)
+            .set("Content-Type", "application/json")
+            .send_string(&request.body)
+        {
+            Ok(response) => {
+                let status = response.status();
+                response
+                    .into_string()
+                    .map(|body| SolRpcHttpResponse { status, body })
+                    .map_err(|error| classify_sol_io_error(&error))
+            }
+            Err(ureq::Error::Status(status, response)) => response
+                .into_string()
+                .map(|body| SolRpcHttpResponse { status, body })
+                .map_err(|error| classify_sol_io_error(&error)),
+            Err(ureq::Error::Transport(transport)) => Err(classify_sol_transport_error(&transport)),
+        }
+    }
+}
+
+fn classify_sol_io_error(error: &io::Error) -> SolRpcTransportError {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => SolRpcTransportError::Timeout,
+        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => {
+            SolRpcTransportError::ConnectionReset
+        }
+        _ => SolRpcTransportError::ConnectionFailed,
+    }
+}
+
+fn classify_sol_transport_error(transport: &ureq::Transport) -> SolRpcTransportError {
+    let mut source = transport.source();
+    while let Some(error) = source {
+        if let Some(io_error) = error.downcast_ref::<io::Error>() {
+            match io_error.kind() {
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                    return SolRpcTransportError::Timeout;
+                }
+                io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted => {
+                    return SolRpcTransportError::ConnectionReset;
+                }
+                _ => {}
+            }
+        }
+        source = error.source();
+    }
+    let message = transport.to_string().to_ascii_lowercase();
+    if message.contains("timed out") || message.contains("timeout") {
+        SolRpcTransportError::Timeout
+    } else if message.contains("reset") {
+        SolRpcTransportError::ConnectionReset
+    } else {
+        SolRpcTransportError::ConnectionFailed
+    }
+}
+
+pub(super) fn ureq_solana_transport(timeout: Duration) -> Box<dyn SolanaRpcTransport> {
+    Box::new(UreqSolanaRpcTransport::new(timeout))
 }
 
 struct SystemSleeper;

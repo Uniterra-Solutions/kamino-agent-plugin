@@ -10,6 +10,9 @@ use kamino_agent_data::shapes::*;
 
 use super::task::{OutputProjectionOutcome, advance_projection, output_projection_flow};
 
+mod write;
+pub use write::{WritePreviewProjectionTask, WriteReportProjectionTask};
+
 const MILLIS_PER_SECOND: i64 = 1_000;
 const MILLIS_PER_DAY: i64 = 86_400_000;
 

@@ -465,6 +465,9 @@ dependencies = [
 name = "kamino-agent-host"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "bs58",
+ "ed25519-dalek",
  "kamino-agent-component-position-reconcile",
  "kamino-agent-component-positions-query",
  "kamino-agent-component-task-contract",
@@ -482,6 +485,7 @@ dependencies = [
  "kamino-agent-plugin-terminal",
  "kamino-agent-plugin-tx-submit",
  "serde_json",
+ "solana-pubkey",
  "ureq",
 ]
 

@@ -15,8 +15,17 @@ use kamino_agent_component_wallet_binding::binding_task::{
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 
+use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
+use kamino_agent_data::write::{
+    MAX_SIGNER_FRAME_BYTES, MessageDigest, ObligationResolution, ObligationSnapshot, Preview,
+    RentEstimate, ReserveSnapshot, SignatureBytes, SignedTransaction, SignerPublicKey,
+    SignerSocketPath, SimulationOutcome, TransactionPlan, UnsignedMessage, WriteErrorCode,
+    WriteReport,
+};
 use kamino_agent_plugin_klend::{
-    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
+    AccountResponse, AccountScanQuery, DepositPlanRequest, KlendAccountSource, KlendCollateralTask,
+    KlendTask, ObligationDiscoveryRequest, ObligationTargetRequest, ReserveTargetRequest, ScanPage,
+    WithdrawPlanRequest,
 };
 use kamino_agent_plugin_metrics::{
     HttpTransport as MetricsHttpTransport, MetricLookup, MetricTable, MetricsConfig,
@@ -26,9 +35,18 @@ use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
 use kamino_agent_plugin_rpc::RpcTransport;
+use kamino_agent_plugin_signer_client::{SignerClient, prepare_sign_request};
+use kamino_agent_plugin_solana_tx::{
+    AssembleRequest, CompileRequest, TransactionAssembler, TransactionCompiler,
+};
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
+};
+use kamino_agent_plugin_terminal::{WritePreviewProjectionTask, WriteReportProjectionTask};
+use kamino_agent_plugin_tx_submit::{
+    Blockhash, Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig,
+    TxSubmitTask,
 };
 
 use super::http;
@@ -45,6 +63,10 @@ pub struct RealTaskRunner {
     terminal: Box<dyn TerminalIo>,
     binding_session: BindingTaskSession,
     query_session: QueryTaskSession,
+    write_transport: Box<dyn SolanaRpcTransport>,
+    write_rpc_url: Option<String>,
+    signer_socket: Option<SignerSocketPath>,
+    frozen_signed: Option<SignedTransaction>,
 }
 
 impl RealTaskRunner {
@@ -61,6 +83,10 @@ impl RealTaskRunner {
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
             query_session: QueryTaskSession::new(),
+            write_transport: Box::new(OfflineSolanaTransport),
+            write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
+            signer_socket: None,
+            frozen_signed: None,
         }
     }
 
@@ -127,6 +153,10 @@ impl RealTaskRunner {
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
             query_session: QueryTaskSession::new(),
+            write_transport: rpc::ureq_solana_transport(config.rpc_timeout),
+            write_rpc_url: config.rpc_url.clone(),
+            signer_socket: config.signer_socket.clone(),
+            frozen_signed: None,
         }
     }
 
@@ -148,7 +178,38 @@ impl RealTaskRunner {
             terminal,
             binding_session: BindingTaskSession::new(),
             query_session: QueryTaskSession::new(),
+            write_transport: Box::new(OfflineSolanaTransport),
+            write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
+            signer_socket: None,
+            frozen_signed: None,
         }
+    }
+
+    /// Inject the tx-submit Solana RPC transport used by write commands.
+    pub fn with_write_transport(mut self, transport: Box<dyn SolanaRpcTransport>) -> Self {
+        self.write_transport = transport;
+        self
+    }
+
+    /// Override the RPC endpoint string used by tx-submit write tasks.
+    pub fn with_write_rpc_url(mut self, url: impl Into<String>) -> Self {
+        self.write_rpc_url = Some(url.into());
+        self
+    }
+
+    /// Override the signer Unix socket used by write commands.
+    pub fn with_signer_socket(mut self, signer_socket: SignerSocketPath) -> Self {
+        self.signer_socket = Some(signer_socket);
+        self
+    }
+
+    fn write_tx_config(&self) -> Result<TxSubmitConfig, WriteErrorCode> {
+        let url = self
+            .write_rpc_url
+            .clone()
+            .ok_or(WriteErrorCode::ContractViolation)?;
+        TxSubmitConfig::new(Network::MainnetBeta, url, Commitment::Confirmed)
+            .map_err(|_| WriteErrorCode::ContractViolation)
     }
 }
 
@@ -266,6 +327,265 @@ impl HostTasks for RealTaskRunner {
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput> {
         OutputProjectionTask::run(input).result
+    }
+
+    fn signer_identity(
+        &mut self,
+        socket: &SignerSocketPath,
+    ) -> Result<SignerIdentity, WriteErrorCode> {
+        self.signer_socket = Some(socket.clone());
+        let config = kamino_agent_data::signer::SignerConnectionConfig::new(
+            socket.clone(),
+            u32::try_from(MAX_SIGNER_FRAME_BYTES).unwrap_or(u32::MAX),
+        )
+        .map_err(|_| WriteErrorCode::ContractViolation)?;
+        SignerClient::new(config).get_identity()
+    }
+
+    fn discover_klend_obligations(
+        &mut self,
+        _task: TaskDescriptor,
+        request: ObligationDiscoveryRequest,
+    ) -> Result<ObligationResolution, WriteErrorCode> {
+        KlendCollateralTask::new(self.klend_source.as_mut()).discover_obligations(&request)
+    }
+
+    fn read_reserve_target(
+        &mut self,
+        _task: TaskDescriptor,
+        request: ReserveTargetRequest,
+    ) -> Result<ReserveSnapshot, WriteErrorCode> {
+        KlendCollateralTask::new(self.klend_source.as_mut()).read_reserve_target(&request)
+    }
+
+    fn read_obligation_target(
+        &mut self,
+        _task: TaskDescriptor,
+        request: ObligationTargetRequest,
+    ) -> Result<ObligationSnapshot, WriteErrorCode> {
+        KlendCollateralTask::new(self.klend_source.as_mut()).read_obligation_target(&request)
+    }
+
+    fn read_rent_exemption(
+        &mut self,
+        bytes: u32,
+        slot: Slot,
+    ) -> Result<RentEstimate, WriteErrorCode> {
+        let config = self.write_tx_config()?;
+        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        let outcome = task
+            .get_minimum_balance_for_rent_exemption(bytes)
+            .into_result()
+            .map_err(|error| match error.write_error_code() {
+                WriteErrorCode::UnsupportedNetwork => WriteErrorCode::UnsupportedNetwork,
+                _ => WriteErrorCode::RentEstimateUnavailable,
+            })?;
+        RentEstimate::new(outcome.lamports, outcome.bytes, slot)
+            .map_err(|_| WriteErrorCode::RentEstimateUnavailable)
+    }
+
+    fn read_wallet_balance(&mut self, wallet: &WalletAddress) -> Option<u64> {
+        let url = self.write_rpc_url.clone()?;
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getBalance",
+            "params": [wallet.as_str(), { "commitment": "confirmed" }],
+        })
+        .to_string();
+        let response = self
+            .write_transport
+            .post(&kamino_agent_plugin_tx_submit::RpcHttpRequest { url, body })
+            .ok()?;
+        if !(200..=299).contains(&response.status) {
+            return None;
+        }
+        let root: serde_json::Value = serde_json::from_str(&response.body).ok()?;
+        root.get("result")?.get("value")?.as_u64()
+    }
+
+    fn plan_klend_deposit(
+        &mut self,
+        _task: TaskDescriptor,
+        request: DepositPlanRequest,
+    ) -> Result<TransactionPlan, WriteErrorCode> {
+        KlendCollateralTask::new(self.klend_source.as_mut()).plan_deposit(&request)
+    }
+
+    fn plan_klend_withdraw(
+        &mut self,
+        _task: TaskDescriptor,
+        request: WithdrawPlanRequest,
+    ) -> Result<TransactionPlan, WriteErrorCode> {
+        KlendCollateralTask::new(self.klend_source.as_mut()).plan_withdraw(&request)
+    }
+
+    fn latest_blockhash(&mut self) -> Result<Blockhash, WriteErrorCode> {
+        let config = self.write_tx_config()?;
+        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        task.get_latest_blockhash()
+            .into_result()
+            .map_err(|error| error.write_error_code())
+    }
+
+    fn compile_transaction(
+        &mut self,
+        _task: TaskDescriptor,
+        request: CompileRequest,
+    ) -> Result<(UnsignedMessage, MessageDigest), WriteErrorCode> {
+        let outcome = TransactionCompiler::new().compile(&request);
+        match (outcome.message, outcome.message_digest, outcome.error) {
+            (Some(message), Some(digest), _) => Ok((message, digest)),
+            (_, _, Some(error)) => Err(error.write_error_code()),
+            _ => Err(WriteErrorCode::ContractViolation),
+        }
+    }
+
+    fn simulate_transaction(
+        &mut self,
+        _task: TaskDescriptor,
+        message: &UnsignedMessage,
+    ) -> Result<SimulationOutcome, WriteErrorCode> {
+        let config = self.write_tx_config()?;
+        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        task.simulate_transaction(message)
+            .into_result()
+            .map_err(|error| match error.write_error_code() {
+                WriteErrorCode::UnsupportedNetwork => WriteErrorCode::UnsupportedNetwork,
+                WriteErrorCode::BlockhashExpired => WriteErrorCode::BlockhashExpired,
+                _ => WriteErrorCode::SimulationFailed,
+            })
+    }
+
+    fn fee_for_message(&mut self, message: &UnsignedMessage) -> Option<u64> {
+        let config = self.write_tx_config().ok()?;
+        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        task.get_fee_for_message(message)
+            .into_result()
+            .ok()
+            .map(|quote| quote.lamports)
+    }
+
+    fn sign_message(
+        &mut self,
+        _task: TaskDescriptor,
+        request_id: RequestId,
+        message: &UnsignedMessage,
+        context: &str,
+        expected_signer: &SignerPublicKey,
+    ) -> Result<SignedMessage, WriteErrorCode> {
+        let socket = self
+            .signer_socket
+            .clone()
+            .ok_or(WriteErrorCode::SignerUnavailable)?;
+        let config = kamino_agent_data::signer::SignerConnectionConfig::new(
+            socket,
+            u32::try_from(MAX_SIGNER_FRAME_BYTES).unwrap_or(u32::MAX),
+        )
+        .map_err(|_| WriteErrorCode::ContractViolation)?;
+        let request = prepare_sign_request(request_id, message.bytes(), context)?;
+        SignerClient::new(config).sign_message_expecting(expected_signer, &request)
+    }
+
+    fn assemble_signed_transaction(
+        &mut self,
+        request: AssembleRequest,
+    ) -> Result<SignedTransaction, WriteErrorCode> {
+        let outcome = TransactionAssembler::new().assemble(&request);
+        match (outcome.signed_transaction, outcome.error) {
+            (Some(signed), _) => Ok(signed),
+            (_, Some(error)) => Err(error.write_error_code()),
+            _ => Err(WriteErrorCode::SignerIdentityMismatch),
+        }
+    }
+
+    fn submit_transaction(
+        &mut self,
+        _task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, WriteErrorCode> {
+        match &self.frozen_signed {
+            Some(frozen) if frozen != signed => return Err(WriteErrorCode::ContractViolation),
+            None => self.frozen_signed = Some(signed.clone()),
+            Some(_) => {}
+        }
+        let config = self.write_tx_config()?;
+        let mut task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        task.send_transaction(signed)
+            .into_result()
+            .map_err(|error| error.write_error_code())
+    }
+
+    fn resend_transaction(
+        &mut self,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, WriteErrorCode> {
+        if self.frozen_signed.as_ref() != Some(signed) {
+            return Err(WriteErrorCode::ContractViolation);
+        }
+        let config = self.write_tx_config()?;
+        let mut task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        task.send_transaction(signed)
+            .into_result()
+            .map_err(|error| error.write_error_code())
+    }
+
+    fn signature_status(
+        &mut self,
+        _task: TaskDescriptor,
+        signature: &SignatureBytes,
+    ) -> Result<SignatureStatus, WriteErrorCode> {
+        let config = self.write_tx_config()?;
+        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        let statuses = task
+            .get_signature_statuses(&[*signature])
+            .into_result()
+            .map_err(|error| error.write_error_code())?;
+        statuses
+            .statuses
+            .into_iter()
+            .next()
+            .ok_or(WriteErrorCode::ContractViolation)
+    }
+
+    fn block_height(&mut self) -> Result<u64, WriteErrorCode> {
+        let config = self.write_tx_config()?;
+        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
+        task.get_block_height()
+            .into_result()
+            .map_err(|error| error.write_error_code())
+    }
+
+    fn project_write_preview(
+        &mut self,
+        _task: TaskDescriptor,
+        preview: Preview,
+        mode: OutputMode,
+    ) -> ProcessResult<RenderedOutput> {
+        WritePreviewProjectionTask::run(&preview, mode)
+    }
+
+    fn project_write_report(
+        &mut self,
+        _task: TaskDescriptor,
+        report: WriteReport,
+        mode: OutputMode,
+    ) -> ProcessResult<RenderedOutput> {
+        WriteReportProjectionTask::run(&report, mode)
+    }
+}
+
+struct OfflineSolanaTransport;
+
+impl SolanaRpcTransport for OfflineSolanaTransport {
+    fn post(
+        &self,
+        _request: &kamino_agent_plugin_tx_submit::RpcHttpRequest,
+    ) -> Result<
+        kamino_agent_plugin_tx_submit::RpcHttpResponse,
+        kamino_agent_plugin_tx_submit::RpcTransportError,
+    > {
+        Err(kamino_agent_plugin_tx_submit::RpcTransportError::ConnectionFailed)
     }
 }
 

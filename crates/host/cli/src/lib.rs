@@ -75,3 +75,9 @@
 pub mod host;
 
 pub use host::*;
+
+fn binding_wallet(
+    binding: &kamino_agent_data::shapes::Binding,
+) -> Option<kamino_agent_data::shapes::WalletAddress> {
+    binding.wallet().cloned()
+}

@@ -770,6 +770,14 @@ pub struct ObligationTargetRequest {
     pub obligation: AccountId,
 }
 
+/// Request for reading and verifying one reserve target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveTargetRequest {
+    pub program_id: AccountId,
+    pub market: AccountId,
+    pub reserve: AccountId,
+}
+
 /// Inputs supplied by the Host for one collateral plan: rent estimates,
 /// wallet SOL balance and optional verified lookup table entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -973,6 +981,53 @@ impl<'a> KlendCollateralTask<'a> {
             borrows,
             referrer,
             false,
+        ))
+    }
+
+    /// Read and verify one reserve target in the market.
+    pub fn read_reserve_target(
+        &mut self,
+        request: &ReserveTargetRequest,
+    ) -> Result<ReserveSnapshot, WriteErrorCode> {
+        let program_id = expected_program(&request.program_id)?;
+        ensure_market(self.source, &program_id, &request.market)?;
+        let loaded = load_reserve(self.source, &program_id, &request.reserve)?;
+        let token_program = validate_reserve_common(&loaded, &program_id, &request.market, None)?;
+        let _ = token_program;
+        let decoded = &loaded.decoded;
+        let slot = match lookup_account(self.source, &request.reserve) {
+            Lookup::Found(account) => account_slot(&account, decoded.last_update_slot),
+            _ => Slot(decoded.last_update_slot),
+        };
+        let liquidity_total_sf = reserve_total_liquidity_sf(decoded)?;
+        let total_liquidity = u64::try_from(liquidity_total_sf / SCALE_SF).unwrap_or(u64::MAX);
+        let queued = collateral_to_liquidity_atoms(
+            decoded.queued_collateral_amount,
+            liquidity_total_sf,
+            decoded.collateral_mint_total_supply,
+        )
+        .map_err(|_| WriteErrorCode::AmountOutOfBounds)?;
+        let queued = u64::try_from(queued).map_err(|_| WriteErrorCode::AmountOutOfBounds)?;
+        let freely_available = decoded.total_available_amount.saturating_sub(queued);
+        let collateral_mint = decoded.collateral_mint.as_deref().ok_or_else(code)?;
+        Ok(ReserveSnapshot::new(
+            request.reserve.clone(),
+            request.market.clone(),
+            MintId(decoded.mint.clone()),
+            MintId(collateral_mint.to_string()),
+            decoded.mint_decimals,
+            COLLATERAL_MINT_DECIMALS,
+            total_liquidity,
+            decoded.collateral_mint_total_supply,
+            freely_available,
+            queued,
+            Some(decoded.deposit_limit),
+            decoded.farm_collateral.clone().map(AccountId::new),
+            u8::try_from(decoded.version).unwrap_or(u8::MAX),
+            decoded.status != 0,
+            decoded.emergency_mode,
+            decoded.stale,
+            slot,
         ))
     }
 

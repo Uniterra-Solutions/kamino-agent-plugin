@@ -98,7 +98,8 @@ pub mod task;
 
 pub use collateral::{
     CollateralPlanContext, DepositPlanRequest, KlendCollateralTask, KlendSimulationClassifier,
-    ObligationDiscoveryRequest, ObligationTargetRequest, SimulationFailure, WithdrawPlanRequest,
+    ObligationDiscoveryRequest, ObligationTargetRequest, ReserveTargetRequest, SimulationFailure,
+    WithdrawPlanRequest,
 };
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};

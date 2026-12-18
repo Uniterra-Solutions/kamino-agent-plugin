@@ -166,6 +166,10 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/mod.rs", "pub use tasks::RealTaskRunner;"),
         (
             "host/mod.rs",
+            "pub use write::{WriteHostOutcome, WriteHostRequest};",
+        ),
+        (
+            "host/mod.rs",
             "pub const KLEND_PROGRAM_ID: &str = \"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD\";",
         ),
         (
@@ -205,6 +209,18 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         (
             "host/mod.rs",
             "pub fn with_retry_policy(mut self, retry_policy: HostRetryPolicy) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn with_signer_socket(mut self, signer_socket: SignerSocketPath) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn with_write_attempts(mut self, status_attempts: usize, resend_attempts: usize) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn with_write_confirmation_ttl(mut self, ttl: Duration) -> Self {",
         ),
         // Host-owned bounded retry/backoff policy and injected sleeper.
         ("host/mod.rs", "pub struct HostRetryPolicy {"),
@@ -253,6 +269,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/mod.rs", "pub store_write: Option<StoreWriteResult>,"),
         ("host/mod.rs", "pub struct Host<'a> {"),
         ("host/mod.rs", "pub fn new("),
+        ("host/mod.rs", "pub fn new_with_sleeper("),
         (
             "host/mod.rs",
             "pub fn run(&mut self, request: HostRequest) -> HostOutcome {",
@@ -285,6 +302,31 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/lifecycle.rs", "pub fn interrupt(&mut self) -> bool {"),
         // Declared concrete task runner handle.
         ("host/tasks.rs", "pub struct RealTaskRunner {"),
+        ("host/write.rs", "pub acquired_resources: Vec<String>,"),
+        ("host/write.rs", "pub amount: AmountSpec,"),
+        ("host/write.rs", "pub confirm_digest: Option<ConfirmationDigest>,"),
+        ("host/write.rs", "pub contract_errors: Vec<SafeError>,"),
+        (
+            "host/write.rs",
+            "pub fn run_write(&mut self, request: WriteHostRequest) -> WriteHostOutcome {",
+        ),
+        ("host/write.rs", "pub market: AccountId,"),
+        ("host/write.rs", "pub mode: OutputMode,"),
+        ("host/write.rs", "pub obligation: Option<AccountId>,"),
+        ("host/write.rs", "pub operation: WriteOperation,"),
+        ("host/write.rs", "pub output_written: bool,"),
+        ("host/write.rs", "pub preview: Option<Preview>,"),
+        ("host/write.rs", "pub released_resources: Vec<String>,"),
+        ("host/write.rs", "pub rendered: Option<RenderedOutput>,"),
+        ("host/write.rs", "pub report: Option<WriteReport>,"),
+        ("host/write.rs", "pub request_id: RequestId,"),
+        ("host/write.rs", "pub reserve: AccountId,"),
+        ("host/write.rs", "pub scope: Scope,"),
+        ("host/write.rs", "pub status: HostStatus,"),
+        ("host/write.rs", "pub struct WriteHostOutcome {"),
+        ("host/write.rs", "pub struct WriteHostRequest {"),
+        ("host/write.rs", "pub task_order: Vec<TaskKind>,"),
+        ("host/write.rs", "pub wallet: Option<WalletAddress>,"),
         (
             "host/tasks.rs",
             "pub fn offline(store: LocalStore) -> Self {",
@@ -296,6 +338,18 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/tasks.rs", "pub fn live_with("),
         ("host/tasks.rs", "pub fn live_with_sources("),
         ("host/tasks.rs", "pub fn new("),
+        (
+            "host/tasks.rs",
+            "pub fn with_signer_socket(mut self, signer_socket: SignerSocketPath) -> Self {",
+        ),
+        (
+            "host/tasks.rs",
+            "pub fn with_write_rpc_url(mut self, url: impl Into<String>) -> Self {",
+        ),
+        (
+            "host/tasks.rs",
+            "pub fn with_write_transport(mut self, transport: Box<dyn SolanaRpcTransport>) -> Self {",
+        ),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))
