@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "context": { "slot": 77 },
+    "value": {
+      "lamports": 1000,
+      "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "data": ["BwgJ", "base64"],
+      "executable": false,
+      "rentEpoch": 0
+    }
+  }
+}
