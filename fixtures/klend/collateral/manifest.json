@@ -1,0 +1,17 @@
+{
+  "plan_id": "20261218T1825Z-withdraw-stake-transactions",
+  "task": "T4/PR4 KLend collateral fixtures",
+  "source": "synthetic",
+  "synthesis_reason": "Raw on-chain account bytes were not fetched. Obligation (3344 bytes), Reserve (8624 bytes) and UserMetadata (1032 bytes) accounts are synthesized from vendor/klend v1.28.1 layouts using the public sample wallet, markets, obligations, reserves and mints from the 2026-12-18 plan/portfolio fixture. Market account bytes are an 8-byte stub because T4 does not decode LendingMarket. No private key, credential or secret material is present.",
+  "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+  "slot": 483058428,
+  "owner_note": "All accounts are owned by the public KLend program id; token accounts are owned by the public SPL Token program id.",
+  "files": [
+    {"file": "existing-7u3.json", "role": "existing obligation FWNc... in market 7u3... with one USDC deposit reserve and one cbBTC borrow reserve"},
+    {"file": "existing-btu.json", "role": "existing obligation 2Cep... in market Btu... with one USDC deposit reserve and no borrows"},
+    {"file": "no-obligation-7u3.json", "role": "wallet 4vJM... with no obligation in market 7u3...; expected Vanilla PDA and UserMetadata PDA recorded"},
+    {"file": "user-metadata.json", "role": "synthetic existing UserMetadata account for 4vJM..."},
+    {"file": "rounding-vectors.json", "role": "hand-calculated deposit floor/ceil and withdraw floor vectors"}
+  ],
+  "no_secrets": true
+}
