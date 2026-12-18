@@ -1,10 +1,11 @@
-//! OpenSSL signer plugin skeleton (T3 fills EVP decryption, unlocked key cache,
-//! zeroization and Ed25519 signing).
+//! OpenSSL signer plugin: encrypted PKCS#8 Ed25519 key handling, EVP
+//! decryption/signing, key-file permission checks and zeroization.
 //!
 //! Only the Signer Host links this crate. It is the sole crate allowed to
 //! depend on the OpenSSL binding; CLI-facing crates never depend on it.
-//! Control-protocol data lives here (not in the CLI-facing data crate) so CLI
-//! crates cannot import unlock/passphrase shapes:
+//! Control-protocol data lives in [`control`] (not in the CLI-facing data
+//! crate) so CLI crates cannot import unlock/passphrase shapes. Internal key
+//! parsing and task helpers stay crate-private:
 //!
 //! ```compile_fail
 //! use kamino_agent_plugin_openssl_signer::key_store::decrypt_key;
@@ -13,7 +14,9 @@
 //! ```compile_fail
 //! use kamino_agent_plugin_openssl_signer::task::open_private_key;
 //! ```
-use openssl as _;
+use std::path::Path;
+
+use kamino_agent_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
 
 mod key_store;
 mod task;
@@ -21,82 +24,55 @@ mod task;
 /// Pure data shapes for the signer-host control protocol (unlock/lock/status).
 pub mod control;
 
-use std::fmt;
+pub use control::{ControlRequest, ControlResponse, PassphraseBytes};
+pub use key_store::{KeyFileSnapshot, UnlockedKey};
+pub use task::{MIN_OPENSSL_NUMBER, OpenSslCapabilities};
 
-use zeroize::Zeroize;
-
-use kamino_agent_data::shapes::{SafeError, SafeErrorCode};
-use kamino_agent_data::write::WriteErrorCode;
-
-/// Passphrase bytes held only by the Signer Host control path. Debug output is
-/// always redacted and drop zeroes the buffer; no serialization is provided.
-pub struct PassphraseBytes {
-    bytes: Vec<u8>,
+/// Probe the linked OpenSSL library for version and Ed25519 capability support.
+pub fn probe_openssl() -> Result<OpenSslCapabilities, WriteErrorCode> {
+    task::probe_actual()
 }
 
-impl PassphraseBytes {
-    /// Copy a passphrase into the zeroizing buffer; rejects empty or oversized
-    /// input without echoing any content.
-    pub fn from_bytes(input: &[u8]) -> Result<Self, SafeError> {
-        if input.is_empty() || input.len() > 1_024 {
-            return Err(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                "invalid passphrase input",
-            ));
-        }
-        Ok(Self {
-            bytes: input.to_vec(),
-        })
-    }
-
-    pub fn zeroize_now(&mut self) {
-        self.bytes.zeroize();
-    }
-
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
+/// Pure version/capability evaluation used by the probe and injectable tests.
+pub fn probe_openssl_with(
+    version_number: i64,
+    ed25519_generation_ok: bool,
+) -> Result<OpenSslCapabilities, WriteErrorCode> {
+    task::probe_with(version_number, ed25519_generation_ok)
 }
 
-impl Drop for PassphraseBytes {
-    fn drop(&mut self) {
-        self.bytes.zeroize();
-    }
+/// Harden the Signer Host process: set `RLIMIT_CORE` to zero.
+pub fn harden_process() -> Result<(), WriteErrorCode> {
+    task::harden_process_actual()
 }
 
-impl fmt::Debug for PassphraseBytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PassphraseBytes(<redacted>)")
-    }
+/// Inspect the encrypted key file metadata without reading key bytes.
+pub fn key_file_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
+    task::key_file_snapshot_task(path)
 }
 
-impl fmt::Display for PassphraseBytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
+/// Decrypt the encrypted PKCS#8 Ed25519 PEM at `path` with the supplied
+/// passphrase, verify the derived public key equals `expected_public_key`, and
+/// return an opaque unlocked key cached in memory. The passphrase buffer is
+/// zeroized immediately on every path.
+pub fn unlock_key(
+    path: &Path,
+    expected_public_key: &SignerPublicKey,
+    passphrase: &mut PassphraseBytes,
+) -> Result<UnlockedKey, WriteErrorCode> {
+    task::unlock_key_task(path, expected_public_key, passphrase)
 }
 
-/// Control-socket request accepted only by the independent Signer Host.
-#[derive(Debug)]
-pub enum ControlRequest {
-    Unlock { passphrase: PassphraseBytes },
-    Lock,
-    Status,
+/// Sign the complete unsigned message bytes with a cached unlocked key.
+pub fn sign_message(key: &UnlockedKey, message: &[u8]) -> Result<SignatureBytes, WriteErrorCode> {
+    task::sign_message_task(key, message)
 }
 
-/// Control-socket response; carries only public state and fixed error codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ControlResponse {
-    Unlocked,
-    Locked,
-    Status { locked: bool },
-    Error(WriteErrorCode),
+/// Verify one Ed25519 signature over the complete message bytes.
+pub fn verify_message(
+    public_key: &SignerPublicKey,
+    message: &[u8],
+    signature: &SignatureBytes,
+) -> Result<(), WriteErrorCode> {
+    task::verify_message_task(public_key, message, signature)
 }
