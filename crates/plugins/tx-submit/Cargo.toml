@@ -9,3 +9,4 @@ base64.workspace = true
 kamino-agent-component-task-contract.workspace = true
 kamino-agent-data.workspace = true
 kamino-agent-kernel.workspace = true
+serde_json.workspace = true

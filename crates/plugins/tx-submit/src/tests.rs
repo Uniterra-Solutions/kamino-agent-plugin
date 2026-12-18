@@ -1,0 +1,773 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fs;
+use std::path::Path;
+
+use kamino_agent_component_task_contract::contracts::TaskKind;
+use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_data::shapes::{Network, Slot};
+use kamino_agent_data::write::{
+    MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
+    WriteErrorCode,
+};
+use kamino_agent_kernel::validate_machine;
+use serde_json::{Value, json};
+
+use crate::task::TxSubmitResultClass;
+use crate::{
+    CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, RpcHttpRequest, RpcHttpResponse,
+    RpcTransportError, SIMULATE_TRANSACTION_TASK_KIND, SUBMIT_TRANSACTION_TASK_KIND, SendOutcome,
+    SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask,
+    tx_submit_flow,
+};
+
+fn fixture(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fixtures/rpc")
+        .join(name);
+    let raw = fs::read_to_string(path).unwrap_or_else(|error| panic!("read fixture: {error}"));
+    serde_json::from_str(&raw).expect("parse fixture")
+}
+
+fn scripted_responses() -> Value {
+    fixture("scripted-responses.json")
+}
+
+fn response_from_fixture(doc: &Value, name: &str) -> Result<RpcHttpResponse, RpcTransportError> {
+    let entry = doc["responses"]
+        .get(name)
+        .unwrap_or_else(|| panic!("missing scripted response {name}"));
+    if let Some(kind) = entry.get("transportError").and_then(Value::as_str) {
+        return Err(match kind {
+            "timeout" => RpcTransportError::Timeout,
+            "connection_failed" => RpcTransportError::ConnectionFailed,
+            "connection_reset" => RpcTransportError::ConnectionReset,
+            other => panic!("unknown transport error fixture {other}"),
+        });
+    }
+    let status = entry["status"].as_u64().expect("fixture status") as u16;
+    let body = match entry.get("body").expect("fixture body") {
+        Value::String(text) => text.clone(),
+        value => serde_json::to_string(value).expect("serialize fixture body"),
+    };
+    Ok(RpcHttpResponse { status, body })
+}
+
+struct ScriptedTransport {
+    queued: RefCell<VecDeque<Result<RpcHttpResponse, RpcTransportError>>>,
+    requests: RefCell<Vec<RpcHttpRequest>>,
+}
+
+impl ScriptedTransport {
+    fn from_names(doc: &Value, names: &[&str]) -> Self {
+        let queued = names
+            .iter()
+            .map(|name| response_from_fixture(doc, name))
+            .collect();
+        Self {
+            queued: RefCell::new(queued),
+            requests: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn from_json_bodies(bodies: Vec<Value>) -> Self {
+        let queued = bodies
+            .into_iter()
+            .map(|body| {
+                Ok(RpcHttpResponse {
+                    status: 200,
+                    body: serde_json::to_string(&body).unwrap(),
+                })
+            })
+            .collect();
+        Self {
+            queued: RefCell::new(queued),
+            requests: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn requests(&self) -> Vec<RpcHttpRequest> {
+        self.requests.borrow().clone()
+    }
+}
+
+impl SolanaRpcTransport for ScriptedTransport {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        self.requests.borrow_mut().push(request.clone());
+        self.queued
+            .borrow_mut()
+            .pop_front()
+            .expect("scripted transport has a response for every request")
+    }
+}
+
+fn config(network: Network, commitment: Commitment) -> TxSubmitConfig {
+    TxSubmitConfig::new(network, "https://rpc.invalid.test", commitment).unwrap()
+}
+
+fn mainnet() -> TxSubmitConfig {
+    config(Network::MainnetBeta, Commitment::Confirmed)
+}
+
+fn unsigned() -> UnsignedMessage {
+    UnsignedMessage::new(vec![1, 2, 3, 4]).unwrap()
+}
+
+fn fixture_signature(doc: &Value) -> SignatureBytes {
+    SignatureBytes::parse_base58(doc["signatureBase58"].as_str().unwrap()).unwrap()
+}
+
+fn signed(doc: &Value) -> SignedTransaction {
+    SignedTransaction::new(
+        vec![1, 2, 3],
+        fixture_signature(doc),
+        MessageDigest::from_bytes([7u8; 32]),
+    )
+    .unwrap()
+}
+
+fn other_signed(doc: &Value) -> SignedTransaction {
+    let mut signature = fixture_signature(doc).bytes();
+    signature[0] ^= 0x01;
+    SignedTransaction::new(
+        vec![9, 9, 9],
+        SignatureBytes::from_bytes(signature),
+        MessageDigest::from_bytes([8u8; 32]),
+    )
+    .unwrap()
+}
+
+fn request_json(request: &RpcHttpRequest) -> Value {
+    serde_json::from_str(&request.body).expect("request body is JSON")
+}
+
+#[test]
+fn latest_blockhash_uses_explicit_commitment_and_parses_context() {
+    let doc = scripted_responses();
+    let transport = ScriptedTransport::from_names(&doc, &["latest_blockhash"]);
+    let cfg = mainnet();
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let outcome = task.get_latest_blockhash();
+    assert_eq!(outcome.terminal, tx_submit_flow::State::Complete);
+    assert_eq!(outcome.result_class, TxSubmitResultClass::Complete);
+    let blockhash = outcome.result.unwrap();
+    assert_eq!(
+        blockhash.blockhash,
+        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    );
+    assert_eq!(blockhash.last_valid_block_height, 1234);
+    assert_eq!(blockhash.context_slot, Slot(900));
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, "https://rpc.invalid.test");
+    let body = request_json(&requests[0]);
+    assert_eq!(body["method"], "getLatestBlockhash");
+    assert_eq!(body["params"][0]["commitment"], "confirmed");
+
+    let finalized_transport = ScriptedTransport::from_names(&doc, &["latest_blockhash"]);
+    let finalized = config(Network::MainnetBeta, Commitment::Finalized);
+    let task = TxSubmitTask::new(&finalized_transport, &finalized);
+    assert!(task.get_latest_blockhash().result.is_some());
+    assert_eq!(
+        request_json(&finalized_transport.requests()[0])["params"][0]["commitment"],
+        "finalized"
+    );
+}
+
+#[test]
+fn non_mainnet_is_rejected_with_zero_requests_for_every_method() {
+    let doc = scripted_responses();
+    let signed = signed(&doc);
+    let signature = fixture_signature(&doc);
+    for network in [Network::Devnet, Network::Testnet] {
+        let transport = ScriptedTransport::from_names(&doc, &[]);
+        let cfg = config(network, Commitment::Confirmed);
+        let mut task = TxSubmitTask::new(&transport, &cfg);
+        let outcomes = [
+            task.get_latest_blockhash().error,
+            task.simulate_transaction(&unsigned()).error,
+            task.send_transaction(&signed).error,
+            task.resend_same_bytes(&signed).error,
+            task.get_signature_statuses(&[signature]).error,
+            task.get_block_height().error,
+            task.get_minimum_balance_for_rent_exemption(1032).error,
+            task.get_fee_for_message(&unsigned()).error,
+        ];
+        for error in outcomes {
+            assert_eq!(error, Some(TxSubmitError::UnsupportedNetwork));
+        }
+        assert!(
+            transport.requests().is_empty(),
+            "non-mainnet must issue zero requests"
+        );
+    }
+}
+
+#[test]
+fn rpc_failure_classes_never_become_empty_success() {
+    let doc = scripted_responses();
+    let cases = [
+        (
+            "latest_blockhash_missing_context",
+            TxSubmitResultClass::Malformed,
+            TxSubmitError::MalformedResponse,
+        ),
+        (
+            "jsonrpc_error",
+            TxSubmitResultClass::Refused,
+            TxSubmitError::JsonRpcError { code: -32602 },
+        ),
+        (
+            "malformed_json",
+            TxSubmitResultClass::Malformed,
+            TxSubmitError::MalformedResponse,
+        ),
+        (
+            "http_rate_limited",
+            TxSubmitResultClass::RateLimited,
+            TxSubmitError::RateLimited,
+        ),
+        (
+            "http_server_error",
+            TxSubmitResultClass::ServerError,
+            TxSubmitError::ServerError,
+        ),
+        (
+            "http_rejected",
+            TxSubmitResultClass::Refused,
+            TxSubmitError::HttpRejected { status: 404 },
+        ),
+        (
+            "transport_timeout",
+            TxSubmitResultClass::TimedOut,
+            TxSubmitError::Timeout,
+        ),
+        (
+            "transport_connection_failed",
+            TxSubmitResultClass::ConnectionFailed,
+            TxSubmitError::ConnectionFailed,
+        ),
+        (
+            "transport_connection_reset",
+            TxSubmitResultClass::ConnectionReset,
+            TxSubmitError::ConnectionReset,
+        ),
+    ];
+    for (name, class, error) in cases {
+        let transport = ScriptedTransport::from_names(&doc, &[name]);
+        let cfg = mainnet();
+        let task = TxSubmitTask::new(&transport, &cfg);
+        let outcome = task.get_latest_blockhash();
+        assert_eq!(outcome.result_class, class, "{name}");
+        assert_eq!(outcome.terminal, class.terminal_state(), "{name}");
+        assert_eq!(outcome.error, Some(error), "{name}");
+        assert!(
+            outcome.result.is_none(),
+            "{name}: failure must not yield a result"
+        );
+        assert_eq!(transport.requests().len(), 1, "{name}");
+        assert!(matches!(
+            outcome.into_process_result(),
+            ProcessResult::Failed(_)
+        ));
+    }
+}
+
+#[test]
+fn simulate_transaction_sends_unsigned_flags_and_classifies_passed_failed_logs() {
+    let doc = scripted_responses();
+    let transport = ScriptedTransport::from_names(
+        &doc,
+        &[
+            "simulate_passed",
+            "simulate_withdraw_too_large",
+            "simulate_log_error",
+            "simulate_generic_failure",
+            "simulate_malformed_missing_err",
+        ],
+    );
+    let cfg = mainnet();
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let message = unsigned();
+
+    let passed = task.simulate_transaction(&message);
+    assert_eq!(passed.result_class, TxSubmitResultClass::Complete);
+    assert_eq!(passed.result, Some(SimulationOutcome::passed(Some(12345))));
+    let body = request_json(&transport.requests()[0]);
+    assert_eq!(body["method"], "simulateTransaction");
+    assert_eq!(body["params"][0], "AQIDBA==");
+    assert_eq!(body["params"][1]["encoding"], "base64");
+    assert_eq!(body["params"][1]["sigVerify"], false);
+    assert_eq!(body["params"][1]["replaceRecentBlockhash"], false);
+    assert_eq!(body["params"][1]["commitment"], "confirmed");
+
+    let too_large = task.simulate_transaction(&message);
+    assert_eq!(
+        too_large.result,
+        Some(SimulationOutcome::failed(
+            WriteErrorCode::WithdrawWouldViolateHealth,
+            Some(45000)
+        ))
+    );
+    let log_error = task.simulate_transaction(&message);
+    assert_eq!(
+        log_error.result,
+        Some(SimulationOutcome::failed(
+            WriteErrorCode::InsufficientLiquidity,
+            Some(21000)
+        ))
+    );
+    let generic = task.simulate_transaction(&message);
+    assert_eq!(
+        generic.result,
+        Some(SimulationOutcome::failed(
+            WriteErrorCode::SimulationFailed,
+            None
+        ))
+    );
+    let malformed = task.simulate_transaction(&message);
+    assert_eq!(malformed.result_class, TxSubmitResultClass::Malformed);
+    assert_eq!(malformed.error, Some(TxSubmitError::MalformedResponse));
+    assert!(malformed.result.is_none());
+}
+
+#[test]
+fn simulation_classification_table_covers_r7_error_names() {
+    let table = fixture("classification.json");
+    let cases = table["cases"].as_array().expect("classification cases");
+    assert!(cases.len() >= 30);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let expected = case["expectedCode"].as_str().unwrap();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "context": {"slot": 77},
+                "value": {
+                    "err": {"InstructionError": [0, {"Custom": 1}]},
+                    "logs": ["Program log: Error Code: ", name, " tail"],
+                    "unitsConsumed": 321
+                }
+            }
+        });
+        // Fold the error name into one log line.
+        let mut body = body;
+        body["result"]["value"]["logs"] = json!([format!("Program log: Error Code: {name}")]);
+        let transport = ScriptedTransport::from_json_bodies(vec![body]);
+        let cfg = mainnet();
+        let task = TxSubmitTask::new(&transport, &cfg);
+        let outcome = task.simulate_transaction(&unsigned());
+        let result = outcome.result.expect("simulation observation");
+        match result {
+            SimulationOutcome::Failed {
+                error,
+                units_consumed,
+            } => {
+                assert_eq!(units_consumed, Some(321), "{name}");
+                let actual = serde_json::to_value(error).unwrap();
+                assert_eq!(
+                    actual.as_str(),
+                    Some(expected),
+                    "{name}: error classification"
+                );
+            }
+            other => panic!("{name}: expected failed outcome, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn send_only_transmits_frozen_bytes_and_classifies_outcomes() {
+    let doc = scripted_responses();
+    let signed = signed(&doc);
+
+    let transport = ScriptedTransport::from_names(
+        &doc,
+        &[
+            "send_accepted",
+            "send_accepted",
+            "send_already_processed",
+            "send_blockhash_expired",
+            "send_preflight_insufficient_liquidity",
+            "send_signature_mismatch",
+            "send_unknown_rpc_error",
+        ],
+    );
+    let cfg = mainnet();
+    let mut task = TxSubmitTask::new(&transport, &cfg);
+
+    let accepted = task.send_transaction(&signed);
+    assert_eq!(accepted.result_class, TxSubmitResultClass::Complete);
+    assert_eq!(
+        accepted.result,
+        Some(SendOutcome::Accepted {
+            signature: signed.signature()
+        })
+    );
+    let first_request = transport.requests()[0].clone();
+    let first_body = request_json(&first_request);
+    assert_eq!(first_body["method"], "sendTransaction");
+    assert_eq!(first_body["params"][0], "AQID");
+    assert_eq!(first_body["params"][1]["encoding"], "base64");
+    assert_eq!(first_body["params"][1]["skipPreflight"], false);
+    assert_eq!(first_body["params"][1]["preflightCommitment"], "confirmed");
+    assert_eq!(first_body["params"][1]["maxRetries"], 0);
+
+    let resent = task.resend_same_bytes(&signed);
+    assert_eq!(
+        resent.result,
+        Some(SendOutcome::Accepted {
+            signature: signed.signature()
+        })
+    );
+    assert_eq!(
+        transport.requests()[1],
+        first_request,
+        "resend must send identical bytes"
+    );
+
+    let duplicate = task.send_transaction(&signed);
+    assert_eq!(
+        duplicate.result,
+        Some(SendOutcome::DuplicateAccepted {
+            signature: signed.signature()
+        })
+    );
+    let expired = task.send_transaction(&signed);
+    assert_eq!(
+        expired.result,
+        Some(SendOutcome::Rejected {
+            code: WriteErrorCode::BlockhashExpired
+        })
+    );
+    let preflight = task.send_transaction(&signed);
+    assert_eq!(
+        preflight.result,
+        Some(SendOutcome::Rejected {
+            code: WriteErrorCode::InsufficientLiquidity
+        })
+    );
+    let mismatch = task.send_transaction(&signed);
+    assert_eq!(mismatch.result_class, TxSubmitResultClass::Failed);
+    assert_eq!(mismatch.error, Some(TxSubmitError::SignatureMismatch));
+    assert!(mismatch.result.is_none());
+    let unknown = task.send_transaction(&signed);
+    assert_eq!(unknown.result_class, TxSubmitResultClass::Refused);
+    assert_eq!(
+        unknown.error,
+        Some(TxSubmitError::JsonRpcError { code: -32009 })
+    );
+    assert!(unknown.result.is_none());
+}
+
+#[test]
+fn resend_rejects_changed_bytes_without_any_request() {
+    let doc = scripted_responses();
+    let signed = signed(&doc);
+    let changed = other_signed(&doc);
+
+    // Resend before any send is refused locally.
+    let transport = ScriptedTransport::from_names(&doc, &[]);
+    let cfg = mainnet();
+    let mut task = TxSubmitTask::new(&transport, &cfg);
+    let early = task.resend_same_bytes(&signed);
+    assert_eq!(early.result_class, TxSubmitResultClass::Failed);
+    assert_eq!(early.error, Some(TxSubmitError::ResendMismatch));
+    assert!(early.result.is_none());
+    assert!(transport.requests().is_empty());
+
+    // After a frozen send, different bytes are refused locally.
+    let transport = ScriptedTransport::from_names(&doc, &["send_accepted"]);
+    let cfg = mainnet();
+    let mut task = TxSubmitTask::new(&transport, &cfg);
+    assert!(task.send_transaction(&signed).result.is_some());
+    let before = transport.requests().len();
+    let changed_resend = task.resend_same_bytes(&changed);
+    assert_eq!(changed_resend.error, Some(TxSubmitError::ResendMismatch));
+    let changed_send = task.send_transaction(&changed);
+    assert_eq!(changed_send.error, Some(TxSubmitError::ResendMismatch));
+    assert_eq!(transport.requests().len(), before);
+}
+
+#[test]
+fn ambiguous_send_keeps_frozen_bytes_for_same_bytes_resend() {
+    let doc = scripted_responses();
+    let signed = signed(&doc);
+    let changed = other_signed(&doc);
+    let transport = ScriptedTransport::from_names(
+        &doc,
+        &["transport_timeout", "send_accepted", "http_rate_limited"],
+    );
+    let cfg = mainnet();
+    let mut task = TxSubmitTask::new(&transport, &cfg);
+
+    let timeout = task.send_transaction(&signed);
+    assert_eq!(timeout.result_class, TxSubmitResultClass::TimedOut);
+    assert_eq!(timeout.error, Some(TxSubmitError::Timeout));
+    assert!(timeout.result.is_none());
+
+    let rejected_change = task.send_transaction(&changed);
+    assert_eq!(rejected_change.error, Some(TxSubmitError::ResendMismatch));
+    assert_eq!(transport.requests().len(), 1);
+
+    let resent = task.resend_same_bytes(&signed);
+    assert_eq!(
+        resent.result,
+        Some(SendOutcome::Accepted {
+            signature: signed.signature()
+        })
+    );
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(transport.requests()[0].body, transport.requests()[1].body);
+
+    let rate_limited = task.send_transaction(&signed);
+    assert_eq!(rate_limited.result_class, TxSubmitResultClass::RateLimited);
+    assert_eq!(rate_limited.error, Some(TxSubmitError::RateLimited));
+    assert!(rate_limited.result.is_none());
+
+    // Connection reset / server errors are classified on send too.
+    for (name, class, error) in [
+        (
+            "transport_connection_reset",
+            TxSubmitResultClass::ConnectionReset,
+            TxSubmitError::ConnectionReset,
+        ),
+        (
+            "http_server_error",
+            TxSubmitResultClass::ServerError,
+            TxSubmitError::ServerError,
+        ),
+    ] {
+        let transport = ScriptedTransport::from_names(&doc, &[name]);
+        let cfg = mainnet();
+        let mut task = TxSubmitTask::new(&transport, &cfg);
+        let outcome = task.send_transaction(&signed);
+        assert_eq!(outcome.result_class, class);
+        assert_eq!(outcome.error, Some(error));
+        assert!(outcome.result.is_none());
+    }
+}
+
+#[test]
+fn signature_statuses_classify_processed_confirmed_finalized_failed_absent_unknown() {
+    let doc = scripted_responses();
+    let signatures: Vec<SignatureBytes> = (0..6u8)
+        .map(|index| SignatureBytes::from_bytes([index + 1; 64]))
+        .collect();
+    let transport = ScriptedTransport::from_names(
+        &doc,
+        &[
+            "status_all",
+            "status_wrong_length",
+            "status_missing_context",
+        ],
+    );
+    let cfg = mainnet();
+    let task = TxSubmitTask::new(&transport, &cfg);
+
+    let outcome = task.get_signature_statuses(&signatures);
+    assert_eq!(outcome.result_class, TxSubmitResultClass::Complete);
+    let statuses = outcome.result.unwrap();
+    assert_eq!(statuses.context_slot, Slot(1000));
+    assert_eq!(
+        statuses.statuses,
+        vec![
+            SignatureStatus::Processed {
+                slot: Slot(990),
+                confirmations: Some(0)
+            },
+            SignatureStatus::Confirmed {
+                slot: Slot(991),
+                confirmations: Some(3)
+            },
+            SignatureStatus::Finalized {
+                slot: Slot(992),
+                confirmations: None
+            },
+            SignatureStatus::Failed {
+                slot: Slot(993),
+                error: WriteErrorCode::SimulationFailed
+            },
+            SignatureStatus::NotFound,
+            SignatureStatus::Unknown {
+                slot: Some(Slot(995))
+            },
+        ]
+    );
+    let body = request_json(&transport.requests()[0]);
+    assert_eq!(body["method"], "getSignatureStatuses");
+    assert_eq!(body["params"][0].as_array().unwrap().len(), 6);
+    assert_eq!(body["params"][1]["searchTransactionHistory"], true);
+
+    let wrong_len = task.get_signature_statuses(&signatures[..1]);
+    assert_eq!(wrong_len.result_class, TxSubmitResultClass::Malformed);
+    assert_eq!(wrong_len.error, Some(TxSubmitError::MalformedResponse));
+    assert!(wrong_len.result.is_none());
+
+    let missing_context = task.get_signature_statuses(&signatures[..1]);
+    assert_eq!(missing_context.result_class, TxSubmitResultClass::Malformed);
+    assert_eq!(
+        missing_context.error,
+        Some(TxSubmitError::MalformedResponse)
+    );
+
+    // Empty and oversized batches are rejected locally with zero requests.
+    let transport = ScriptedTransport::from_names(&doc, &[]);
+    let cfg = mainnet();
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let empty = task.get_signature_statuses(&[]);
+    assert_eq!(empty.result_class, TxSubmitResultClass::Failed);
+    assert_eq!(empty.error, Some(TxSubmitError::InvalidRequest));
+    assert!(empty.result.is_none());
+    let too_many = task.get_signature_statuses(&vec![signatures[0]; 257]);
+    assert_eq!(too_many.error, Some(TxSubmitError::InvalidRequest));
+    assert!(transport.requests().is_empty());
+}
+
+#[test]
+fn rent_block_height_and_fee_queries_parse_answers_and_reject_failures() {
+    let doc = scripted_responses();
+    let transport = ScriptedTransport::from_names(
+        &doc,
+        &[
+            "rent_1032",
+            "rent_3344",
+            "block_height",
+            "block_height_malformed",
+            "fee_message",
+            "fee_unavailable",
+        ],
+    );
+    let cfg = mainnet();
+    let task = TxSubmitTask::new(&transport, &cfg);
+
+    let rent_1032 = task.get_minimum_balance_for_rent_exemption(1032);
+    assert_eq!(
+        rent_1032.result,
+        Some(crate::RentExemption {
+            bytes: 1032,
+            lamports: 6_960_000
+        })
+    );
+    let body = request_json(&transport.requests()[0]);
+    assert_eq!(body["method"], "getMinimumBalanceForRentExemption");
+    assert_eq!(body["params"][0], 1032);
+    assert_eq!(body["params"][1]["commitment"], "confirmed");
+
+    let rent_3344 = task.get_minimum_balance_for_rent_exemption(3344);
+    assert_eq!(
+        rent_3344.result,
+        Some(crate::RentExemption {
+            bytes: 3344,
+            lamports: 22_561_920
+        })
+    );
+
+    let height = task.get_block_height();
+    assert_eq!(height.result, Some(12345));
+    assert_eq!(
+        request_json(&transport.requests()[2])["method"],
+        "getBlockHeight"
+    );
+
+    let malformed_height = task.get_block_height();
+    assert_eq!(
+        malformed_height.result_class,
+        TxSubmitResultClass::Malformed
+    );
+    assert_eq!(
+        malformed_height.error,
+        Some(TxSubmitError::MalformedResponse)
+    );
+    assert!(malformed_height.result.is_none());
+
+    let message = unsigned();
+    let fee = task.get_fee_for_message(&message);
+    assert_eq!(
+        fee.result,
+        Some(crate::FeeQuote {
+            lamports: 5000,
+            context_slot: Slot(1100)
+        })
+    );
+    let fee_body = request_json(&transport.requests()[4]);
+    assert_eq!(fee_body["method"], "getFeeForMessage");
+    assert_eq!(fee_body["params"][0], "AQIDBA==");
+    assert_eq!(fee_body["params"][1]["encoding"], "base64");
+
+    let unavailable = task.get_fee_for_message(&message);
+    assert_eq!(unavailable.result_class, TxSubmitResultClass::Failed);
+    assert_eq!(unavailable.error, Some(TxSubmitError::FeeUnavailable));
+    assert!(unavailable.result.is_none());
+
+    let transport = ScriptedTransport::from_names(&doc, &[]);
+    let cfg = mainnet();
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let zero = task.get_minimum_balance_for_rent_exemption(0);
+    assert_eq!(zero.result_class, TxSubmitResultClass::Failed);
+    assert_eq!(zero.error, Some(TxSubmitError::InvalidRequest));
+    assert!(zero.result.is_none());
+    assert!(transport.requests().is_empty());
+
+    let transport = ScriptedTransport::from_names(&doc, &["transport_timeout"]);
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let rent_timeout = task.get_minimum_balance_for_rent_exemption(1032);
+    assert_eq!(rent_timeout.result_class, TxSubmitResultClass::TimedOut);
+    assert_eq!(rent_timeout.error, Some(TxSubmitError::Timeout));
+    assert!(rent_timeout.result.is_none());
+}
+
+#[test]
+fn task_machine_and_error_mappings_are_consistent() {
+    validate_machine(&tx_submit_flow::SPEC).unwrap();
+    assert_eq!(
+        tx_submit_flow::State::Accepted.step(tx_submit_flow::Event::Accept),
+        Some(tx_submit_flow::State::Dispatching)
+    );
+    assert_eq!(
+        tx_submit_flow::State::Dispatching.step(tx_submit_flow::Event::Dispatch),
+        Some(tx_submit_flow::State::Receiving)
+    );
+    assert_eq!(
+        tx_submit_flow::State::Receiving.step(tx_submit_flow::Event::Receive),
+        Some(tx_submit_flow::State::Decoding)
+    );
+    assert_eq!(
+        tx_submit_flow::State::Decoding.step(tx_submit_flow::Event::DecodeOk),
+        Some(tx_submit_flow::State::Finalizing)
+    );
+    assert_eq!(
+        tx_submit_flow::State::Finalizing.step(tx_submit_flow::Event::ReachComplete),
+        Some(tx_submit_flow::State::Complete)
+    );
+    for state in tx_submit_flow::State::ALL {
+        if let Some(class) = TxSubmitResultClass::from_terminal(*state) {
+            assert_eq!(class.terminal_state(), *state);
+        }
+    }
+    assert_eq!(
+        SIMULATE_TRANSACTION_TASK_KIND,
+        TaskKind::SimulateTransaction
+    );
+    assert_eq!(SUBMIT_TRANSACTION_TASK_KIND, TaskKind::SubmitTransaction);
+    assert_eq!(
+        CHECK_SIGNATURE_STATUS_TASK_KIND,
+        TaskKind::CheckSignatureStatus
+    );
+    assert_eq!(
+        TxSubmitError::UnsupportedNetwork.write_error_code(),
+        WriteErrorCode::UnsupportedNetwork
+    );
+    assert_eq!(
+        TxSubmitError::BlockhashExpired.write_error_code(),
+        WriteErrorCode::BlockhashExpired
+    );
+    assert_eq!(
+        TxSubmitError::Timeout.write_error_code(),
+        WriteErrorCode::SubmitUnknown
+    );
+    assert!(TxSubmitConfig::new(Network::MainnetBeta, "", Commitment::Confirmed).is_err());
+    assert!(TxSubmitConfig::new(Network::MainnetBeta, "ws://bad", Commitment::Confirmed).is_err());
+}

@@ -1,5 +1,13 @@
-//! RPC transaction submit plugin skeleton (T2 fills blockhash, simulation,
-//! sendTransaction, status and rent queries behind an injected transport).
+//! Solana JSON-RPC transaction-submit plugin.
+//!
+//! Wraps `getLatestBlockhash`, `simulateTransaction`, `sendTransaction`,
+//! `getSignatureStatuses`, `getBlockHeight`, `getMinimumBalanceForRentExemption`
+//! and `getFeeForMessage` behind an injected [`SolanaRpcTransport`]. The plugin
+//! is mainnet-only (other networks issue zero requests), never sleeps, retries,
+//! polls or backs off, and only sends the exact frozen `SignedTransaction`
+//! bytes it is given.
+//!
+//! Wire, JSON and classification helpers stay crate private:
 //!
 //! ```compile_fail
 //! use kamino_agent_plugin_tx_submit::rpc::SolanaRpcTransport;
@@ -8,7 +16,468 @@
 //! ```compile_fail
 //! use kamino_agent_plugin_tx_submit::rpc::submit_frozen_bytes;
 //! ```
-use base64 as _;
-use kamino_agent_component_task_contract as _;
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_tx_submit::rpc::encode_request;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_tx_submit::rpc::parse_simulation;
+//! ```
+//!
+//! Private handle fields cannot be constructed from outside the crate:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_tx_submit::{TxSubmitTask, TxSubmitConfig};
+//! fn main(transport: &dyn kamino_agent_plugin_tx_submit::SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = TxSubmitTask { transport, config, frozen: None };
+//! }
+//! ```
+
+use kamino_agent_component_task_contract::contracts::{
+    CheckSignatureStatusTask, SimulateTransactionTask, SubmitTransactionTask, TaskContract,
+    TaskKind,
+};
+use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, Slot};
+use kamino_agent_data::write::{
+    SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage, WriteErrorCode,
+};
 
 mod rpc;
+
+#[cfg(test)]
+mod tests;
+
+/// Public RPC transaction-submit task machine and outcome shapes.
+pub mod task;
+
+pub use task::{TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
+
+/// T1 task-contract kind bindings for Host wiring.
+pub const SIMULATE_TRANSACTION_TASK_KIND: TaskKind =
+    <SimulateTransactionTask as TaskContract>::KIND;
+/// T1 task-contract kind bindings for Host wiring.
+pub const SUBMIT_TRANSACTION_TASK_KIND: TaskKind = <SubmitTransactionTask as TaskContract>::KIND;
+/// T1 task-contract kind bindings for Host wiring.
+pub const CHECK_SIGNATURE_STATUS_TASK_KIND: TaskKind =
+    <CheckSignatureStatusTask as TaskContract>::KIND;
+
+/// Commitment level sent explicitly on every RPC request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Commitment {
+    Processed,
+    Confirmed,
+    Finalized,
+}
+
+impl Commitment {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Processed => "processed",
+            Self::Confirmed => "confirmed",
+            Self::Finalized => "finalized",
+        }
+    }
+}
+
+/// One outbound HTTP POST issued through the injected RPC transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcHttpRequest {
+    pub url: String,
+    pub body: String,
+}
+
+/// One raw HTTP response returned by an RPC transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcHttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Transport-level failure classes kept free of third-party client types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcTransportError {
+    Timeout,
+    ConnectionFailed,
+    ConnectionReset,
+}
+
+/// Injected JSON-RPC HTTP transport; production wiring supplies the concrete
+/// client. The plugin never opens a socket itself.
+pub trait SolanaRpcTransport {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError>;
+}
+
+impl<T: SolanaRpcTransport + ?Sized> SolanaRpcTransport for &T {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        (**self).post(request)
+    }
+}
+
+/// RPC endpoint configuration. Construction allows any network so callers can
+/// verify the mainnet-only zero-request behaviour; every task method refuses a
+/// non-mainnet network before dispatching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxSubmitConfig {
+    network: Network,
+    rpc_url: String,
+    commitment: Commitment,
+}
+
+impl TxSubmitConfig {
+    pub fn new(
+        network: Network,
+        rpc_url: impl Into<String>,
+        commitment: Commitment,
+    ) -> Result<Self, SafeError> {
+        let rpc_url = rpc_url.into();
+        if rpc_url.is_empty()
+            || rpc_url.len() > 2048
+            || rpc_url.chars().any(char::is_whitespace)
+            || !(rpc_url.starts_with("http://") || rpc_url.starts_with("https://"))
+        {
+            return Err(SafeError::new(
+                SafeErrorCode::InvalidInput,
+                "invalid rpc endpoint",
+            ));
+        }
+        Ok(Self {
+            network,
+            rpc_url,
+            commitment,
+        })
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    pub fn rpc_url(&self) -> &str {
+        &self.rpc_url
+    }
+
+    pub fn commitment(&self) -> Commitment {
+        self.commitment
+    }
+}
+
+/// Fixed RPC failure classes. No variant carries raw RPC text or secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TxSubmitError {
+    UnsupportedNetwork,
+    InvalidRequest,
+    Timeout,
+    ConnectionFailed,
+    ConnectionReset,
+    RateLimited,
+    ServerError,
+    HttpRejected { status: u16 },
+    JsonRpcError { code: i64 },
+    MalformedResponse,
+    BlockhashExpired,
+    FeeUnavailable,
+    ResendMismatch,
+    SignatureMismatch,
+}
+
+impl TxSubmitError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedNetwork => "UnsupportedNetwork",
+            Self::InvalidRequest => "InvalidRequest",
+            Self::Timeout => "Timeout",
+            Self::ConnectionFailed => "ConnectionFailed",
+            Self::ConnectionReset => "ConnectionReset",
+            Self::RateLimited => "RateLimited",
+            Self::ServerError => "ServerError",
+            Self::HttpRejected { .. } => "HttpRejected",
+            Self::JsonRpcError { .. } => "JsonRpcError",
+            Self::MalformedResponse => "MalformedResponse",
+            Self::BlockhashExpired => "BlockhashExpired",
+            Self::FeeUnavailable => "FeeUnavailable",
+            Self::ResendMismatch => "ResendMismatch",
+            Self::SignatureMismatch => "SignatureMismatch",
+        }
+    }
+
+    pub const fn write_error_code(self) -> WriteErrorCode {
+        match self {
+            Self::UnsupportedNetwork => WriteErrorCode::UnsupportedNetwork,
+            Self::BlockhashExpired => WriteErrorCode::BlockhashExpired,
+            Self::SignatureMismatch => WriteErrorCode::SignerIdentityMismatch,
+            Self::InvalidRequest | Self::ResendMismatch | Self::FeeUnavailable => {
+                WriteErrorCode::ContractViolation
+            }
+            Self::Timeout
+            | Self::ConnectionFailed
+            | Self::ConnectionReset
+            | Self::RateLimited
+            | Self::ServerError
+            | Self::HttpRejected { .. }
+            | Self::JsonRpcError { .. }
+            | Self::MalformedResponse => WriteErrorCode::SubmitUnknown,
+        }
+    }
+
+    pub(crate) fn into_process_result<T>(self) -> ProcessResult<T> {
+        let code = match self {
+            Self::UnsupportedNetwork => SafeErrorCode::UnsupportedSource,
+            Self::Timeout => SafeErrorCode::TimedOut,
+            Self::InvalidRequest | Self::ResendMismatch => SafeErrorCode::InvalidInput,
+            _ => SafeErrorCode::SourceFailed,
+        };
+        ProcessResult::Failed(SafeError::new(code, self.as_str()))
+    }
+}
+
+impl std::fmt::Display for TxSubmitError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for TxSubmitError {}
+
+/// Latest blockhash answer with its context slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blockhash {
+    pub blockhash: String,
+    pub last_valid_block_height: u64,
+    pub context_slot: Slot,
+}
+
+/// Classified `sendTransaction` answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    Accepted { signature: SignatureBytes },
+    DuplicateAccepted { signature: SignatureBytes },
+    Rejected { code: WriteErrorCode },
+}
+
+/// One signature status entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureStatus {
+    Processed {
+        slot: Slot,
+        confirmations: Option<u64>,
+    },
+    Confirmed {
+        slot: Slot,
+        confirmations: Option<u64>,
+    },
+    Finalized {
+        slot: Slot,
+        confirmations: Option<u64>,
+    },
+    Failed {
+        slot: Slot,
+        error: WriteErrorCode,
+    },
+    NotFound,
+    Unknown {
+        slot: Option<Slot>,
+    },
+}
+
+/// Batched signature status answer preserving input order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureStatuses {
+    pub context_slot: Slot,
+    pub statuses: Vec<SignatureStatus>,
+}
+
+/// Rent exemption quote for one account size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RentExemption {
+    pub bytes: u32,
+    pub lamports: u64,
+}
+
+/// Fee quote for one unsigned message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeeQuote {
+    pub lamports: u64,
+    pub context_slot: Slot,
+}
+
+/// RPC transaction-submit task handle over an injected transport.
+pub struct TxSubmitTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+    frozen: Option<SignedTransaction>,
+}
+
+impl<'a> TxSubmitTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self {
+            transport,
+            config,
+            frozen: None,
+        }
+    }
+
+    pub fn get_latest_blockhash(&self) -> TxSubmitOutcome<Blockhash> {
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "getLatestBlockhash",
+                    rpc::latest_blockhash_params(commitment),
+                ))
+            },
+            rpc::parse_latest_blockhash,
+        )
+    }
+
+    pub fn simulate_transaction(
+        &self,
+        message: &UnsignedMessage,
+    ) -> TxSubmitOutcome<SimulationOutcome> {
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "simulateTransaction",
+                    rpc::simulate_params(message, commitment),
+                ))
+            },
+            rpc::parse_simulation,
+        )
+    }
+
+    pub fn send_transaction(&mut self, signed: &SignedTransaction) -> TxSubmitOutcome<SendOutcome> {
+        self.send_internal(signed, false)
+    }
+
+    /// Resend the exact frozen signed transaction recorded by this task. Any
+    /// different bytes are rejected locally with zero transport requests.
+    pub fn resend_same_bytes(
+        &mut self,
+        signed: &SignedTransaction,
+    ) -> TxSubmitOutcome<SendOutcome> {
+        self.send_internal(signed, true)
+    }
+
+    fn send_internal(
+        &mut self,
+        signed: &SignedTransaction,
+        require_frozen: bool,
+    ) -> TxSubmitOutcome<SendOutcome> {
+        if self.config.network() != Network::MainnetBeta {
+            return rpc::unsupported_outcome();
+        }
+        if require_frozen {
+            if self.frozen.as_ref() != Some(signed) {
+                return rpc::local_failure(TxSubmitError::ResendMismatch);
+            }
+        } else {
+            match &self.frozen {
+                Some(frozen) if frozen != signed => {
+                    return rpc::local_failure(TxSubmitError::ResendMismatch);
+                }
+                None => self.frozen = Some(signed.clone()),
+                Some(_) => {}
+            }
+        }
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        let signed_for_build = signed.clone();
+        let signed_for_parse = signed.clone();
+        rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "sendTransaction",
+                    rpc::send_params(&signed_for_build, commitment),
+                ))
+            },
+            move |root| rpc::parse_send(root, &signed_for_parse),
+        )
+    }
+
+    pub fn get_signature_statuses(
+        &self,
+        signatures: &[SignatureBytes],
+    ) -> TxSubmitOutcome<SignatureStatuses> {
+        let transport = self.transport;
+        let config = self.config;
+        let expected = signatures.len();
+        rpc::call(
+            transport,
+            config,
+            move || {
+                if signatures.is_empty() || signatures.len() > 256 {
+                    return Err(TxSubmitError::InvalidRequest);
+                }
+                Ok((
+                    "getSignatureStatuses",
+                    rpc::signature_statuses_params(signatures),
+                ))
+            },
+            move |root| rpc::parse_signature_statuses(root, expected),
+        )
+    }
+
+    pub fn get_block_height(&self) -> TxSubmitOutcome<u64> {
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        rpc::call(
+            transport,
+            config,
+            move || Ok(("getBlockHeight", rpc::block_height_params(commitment))),
+            rpc::parse_block_height,
+        )
+    }
+
+    pub fn get_minimum_balance_for_rent_exemption(
+        &self,
+        bytes: u32,
+    ) -> TxSubmitOutcome<RentExemption> {
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        rpc::call(
+            transport,
+            config,
+            move || {
+                if bytes == 0 {
+                    return Err(TxSubmitError::InvalidRequest);
+                }
+                Ok((
+                    "getMinimumBalanceForRentExemption",
+                    rpc::rent_exemption_params(bytes, commitment),
+                ))
+            },
+            move |root| rpc::parse_rent_exemption(root, bytes),
+        )
+    }
+
+    pub fn get_fee_for_message(&self, message: &UnsignedMessage) -> TxSubmitOutcome<FeeQuote> {
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "getFeeForMessage",
+                    rpc::fee_for_message_params(message, commitment),
+                ))
+            },
+            rpc::parse_fee_for_message,
+        )
+    }
+}

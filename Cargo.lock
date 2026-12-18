@@ -575,6 +575,7 @@ dependencies = [
  "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
+ "serde_json",
  "sha2",
  "solana-message",
  "solana-pubkey",
@@ -607,6 +608,7 @@ dependencies = [
  "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "source": "synthetic public transaction vectors generated offline from public-key-only plans; contains no secret keys or passphrases",
+  "vectors": [
+    {
+      "description": "legacy ComputeBudget + KLend deposit V2 message",
+      "expected_message_base64": "AQACBLEIWStkSpb5a1LuT5p9pOPzZq5K3Df2SdoRnJBN8aGhZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH8DBkZv5SEXMv/srbpyw5vnvIzlu8X3EmssQ5s6QAAAAASyrLESWMzjaCxBi6hy/z35EQJxLxWvEra+abNDWwAIxvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWECAgAFAkBCDwADAgABBAECAwQ=",
+      "expected_message_digest_hex": "cc834189d16011f2564355c96fb32610defd31aac9ba7fa7c7b1c5ca43d497f4",
+      "expected_message_len": 182,
+      "fee_payer": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "lookup_tables": [],
+      "name": "legacy_deposit",
+      "plan": {
+        "compute_unit_limit": 1000000,
+        "fee_bound": {
+          "max_lamports": 5000
+        },
+        "instructions": [
+          {
+            "accounts": [],
+            "data": [
+              2,
+              64,
+              66,
+              15,
+              0
+            ],
+            "kind": "compute_budget",
+            "program_id": "ComputeBudget111111111111111111111111111111"
+          },
+          {
+            "accounts": [
+              {
+                "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+                "is_signer": true,
+                "is_writable": true
+              },
+              {
+                "address": "7oGBJ2HXGT17Fs9QNxu6RbH68z4rJxHZyc9gqhLWoFp2",
+                "is_signer": false,
+                "is_writable": true
+              }
+            ],
+            "data": [
+              1,
+              2,
+              3,
+              4
+            ],
+            "kind": "deposit_collateral_v2",
+            "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+          }
+        ],
+        "lookup_table_addresses": [],
+        "obligation_resolution": {
+          "use_existing": {
+            "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r"
+          }
+        },
+        "quote": {
+          "deposit": {
+            "actual_liquidity": 100,
+            "bounds": {
+              "max_liquidity": 100,
+              "min_liquidity": 100
+            },
+            "collateral_decimals": 6,
+            "liquidity_decimals": 6,
+            "minted_collateral": 100,
+            "requested_liquidity": 100
+          }
+        },
+        "rent_estimates": [],
+        "requires_ata_creation": false
+      },
+      "recent_blockhash": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    },
+    {
+      "description": "v0 ComputeBudget + KLend refresh + withdraw V2 with two address lookup tables",
+      "expected_message_base64": "gAEAAgSxCFkrZEqW+WtS7k+afaTj82auStw39knaEZyQTfGhoWUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AwZGb+UhFzL/7K26csOb57yM5bvF9xJrLEObOkAAAAAEsqyxEljM42gsQYuocv89+RECcS8VrxK2vmmzQ1sACMb6evO+2606PWXzaqvJdDGxu+TC0vbg5HymAgNFL11hAwIABQJAQg8AAwUAAQQFAwMJCAcDAgABAgYFAm8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AAEAcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH8BAQA=",
+      "expected_message_digest_hex": "e8f671dd8a38f39f5d1c6fa993f25625fca7a2e44d3e5a77abf2f3bee514a84a",
+      "expected_message_len": 263,
+      "fee_payer": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "lookup_tables": [
+        {
+          "addresses": [
+            "8g1UhTictKSPZri4zXMu4dy4W7QsVJcMZtAEPENTAiQW"
+          ],
+          "key": "8UJFkyYNCoxFLnM9U1ZZNrjNj5iZNTJdpHEZseSU1JRU"
+        },
+        {
+          "addresses": [
+            "8jutLxShn9w6yYq3W2dLxZiHm7yeCFiG9kU7tRgStX4r",
+            "8c753xzXzUwgAAb6V26TAiDqF6r6nMWSz1rLt34TSukA"
+          ],
+          "key": "8YCfQUGT6eSxkUU7yWq1GnUbz6HL5QQYQ9YTNqkTj75p"
+        }
+      ],
+      "name": "v0_alt_refresh_withdraw",
+      "plan": {
+        "compute_unit_limit": 1000000,
+        "fee_bound": {
+          "max_lamports": 5000
+        },
+        "instructions": [
+          {
+            "accounts": [],
+            "data": [
+              2,
+              64,
+              66,
+              15,
+              0
+            ],
+            "kind": "compute_budget",
+            "program_id": "ComputeBudget111111111111111111111111111111"
+          },
+          {
+            "accounts": [
+              {
+                "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+                "is_signer": true,
+                "is_writable": true
+              },
+              {
+                "address": "7oGBJ2HXGT17Fs9QNxu6RbH68z4rJxHZyc9gqhLWoFp2",
+                "is_signer": false,
+                "is_writable": true
+              },
+              {
+                "address": "8c753xzXzUwgAAb6V26TAiDqF6r6nMWSz1rLt34TSukA",
+                "is_signer": false,
+                "is_writable": true
+              },
+              {
+                "address": "8g1UhTictKSPZri4zXMu4dy4W7QsVJcMZtAEPENTAiQW",
+                "is_signer": false,
+                "is_writable": false
+              },
+              {
+                "address": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+                "is_signer": false,
+                "is_writable": false
+              }
+            ],
+            "data": [
+              9,
+              8,
+              7
+            ],
+            "kind": "refresh_obligation",
+            "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+          },
+          {
+            "accounts": [
+              {
+                "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+                "is_signer": true,
+                "is_writable": true
+              },
+              {
+                "address": "7oGBJ2HXGT17Fs9QNxu6RbH68z4rJxHZyc9gqhLWoFp2",
+                "is_signer": false,
+                "is_writable": true
+              }
+            ],
+            "data": [
+              6,
+              5
+            ],
+            "kind": "withdraw_collateral_v2",
+            "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+          }
+        ],
+        "lookup_table_addresses": [
+          "8UJFkyYNCoxFLnM9U1ZZNrjNj5iZNTJdpHEZseSU1JRU",
+          "8YCfQUGT6eSxkUU7yWq1GnUbz6HL5QQYQ9YTNqkTj75p"
+        ],
+        "obligation_resolution": {
+          "use_existing": {
+            "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r"
+          }
+        },
+        "quote": {
+          "deposit": {
+            "actual_liquidity": 100,
+            "bounds": {
+              "max_liquidity": 100,
+              "min_liquidity": 100
+            },
+            "collateral_decimals": 6,
+            "liquidity_decimals": 6,
+            "minted_collateral": 100,
+            "requested_liquidity": 100
+          }
+        },
+        "rent_estimates": [],
+        "requires_ata_creation": false
+      },
+      "recent_blockhash": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    }
+  ]
+}
