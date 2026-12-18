@@ -974,6 +974,7 @@ impl KlendReader<'_> {
                 observed_at: self.request.target.read_started_at,
                 data_time,
                 slot,
+                corroborating_sources: Vec::new(),
             });
         }
     }
@@ -999,6 +1000,7 @@ impl KlendReader<'_> {
             observed_at: self.request.target.read_started_at,
             data_time,
             slot,
+            corroborating_sources: Vec::new(),
         });
     }
 
@@ -1023,6 +1025,7 @@ impl KlendReader<'_> {
             observed_at: self.request.target.read_started_at,
             data_time,
             slot,
+            corroborating_sources: Vec::new(),
         });
     }
 }

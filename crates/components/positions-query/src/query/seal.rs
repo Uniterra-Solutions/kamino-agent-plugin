@@ -357,6 +357,245 @@ pub(crate) fn combine_slot_range_with_range(
     )
 }
 
+type ObligationIdentity = (Network, WalletAddress, String, String);
+
+fn source_origin_key(origin: SourceOrigin) -> &'static str {
+    match origin {
+        SourceOrigin::PortfolioApi => "portfolio_api",
+        SourceOrigin::KlendProgram => "klend_program",
+        SourceOrigin::MetricsApi => "metrics_api",
+        SourceOrigin::LocalSettings => "local_settings",
+        SourceOrigin::HostClock => "host_clock",
+        SourceOrigin::EvidenceReduction => "evidence_reduction",
+        SourceOrigin::Contract => "contract",
+    }
+}
+
+fn source_sort_key(source: &SourceRef) -> (String, String) {
+    (
+        source_origin_key(source.origin).to_string(),
+        source.locator.clone(),
+    )
+}
+
+fn observation_meta_sort_key(observation: &Observation) -> String {
+    format!(
+        "{}|{}|{}|{}|{}",
+        source_origin_key(observation.source.origin),
+        observation.source.locator,
+        observation.observed_at.as_millis(),
+        observation
+            .data_time
+            .map(Timestamp::as_millis)
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        observation
+            .slot
+            .map(|slot| slot.get().to_string())
+            .unwrap_or_default()
+    )
+}
+
+fn merge_equal_observations(mut observations: Vec<Observation>) -> Observation {
+    let mut sources: Vec<SourceRef> = Vec::new();
+    for observation in &observations {
+        sources.push(observation.source.clone());
+        sources.extend(observation.corroborating_sources.iter().cloned());
+    }
+    sources.sort_by_key(source_sort_key);
+    sources.dedup();
+    observations.sort_by_key(observation_meta_sort_key);
+    let mut merged = observations
+        .into_iter()
+        .next()
+        .expect("merge_equal_observations requires at least one observation");
+    if let Some((primary, rest)) = sources.split_first() {
+        merged.source = primary.clone();
+        merged.corroborating_sources = rest.to_vec();
+    } else {
+        merged.corroborating_sources = Vec::new();
+    }
+    merged
+}
+
+fn obligation_identity(key: &PositionKey) -> Option<ObligationIdentity> {
+    match &key.subject {
+        PositionSubject::Obligation(locator) => Some((
+            key.network,
+            key.wallet.clone(),
+            locator.market.0.clone(),
+            locator.obligation.0.clone(),
+        )),
+        _ => None,
+    }
+}
+
+fn obligation_kind_rank(kind: EquityKind) -> u8 {
+    match kind {
+        EquityKind::Multiply => 3,
+        EquityKind::Leverage => 2,
+        EquityKind::Lending => 1,
+        _ => 0,
+    }
+}
+
+fn collect_obligation_kinds(
+    observations: impl Iterator<Item = Observation>,
+) -> BTreeMap<ObligationIdentity, EquityKind> {
+    let mut kinds = BTreeMap::new();
+    for observation in observations {
+        let Some(identity) = obligation_identity(&observation.key) else {
+            continue;
+        };
+        let kind = observation.key.kind;
+        kinds
+            .entry(identity)
+            .and_modify(|current| {
+                if obligation_kind_rank(kind) > obligation_kind_rank(*current) {
+                    *current = kind;
+                }
+            })
+            .or_insert(kind);
+    }
+    kinds
+}
+
+fn canonical_key(
+    key: &PositionKey,
+    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
+) -> PositionKey {
+    let Some(identity) = obligation_identity(key) else {
+        return key.clone();
+    };
+    let Some(kind) = obligation_kinds.get(&identity) else {
+        return key.clone();
+    };
+    PositionKey {
+        network: key.network,
+        wallet: key.wallet.clone(),
+        kind: *kind,
+        subject: key.subject.clone(),
+    }
+}
+
+fn rekey_issue(
+    issue: &Issue,
+    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
+) -> Issue {
+    let mut rekeyed = issue.clone();
+    for affected in &mut rekeyed.affected {
+        if let AffectedItem::Position(key) = affected {
+            *key = canonical_key(key, obligation_kinds);
+        }
+    }
+    rekeyed
+}
+
+fn rekey_conflict(
+    conflict: &ConflictingObservation,
+    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
+) -> ConflictingObservation {
+    let mut rekeyed = conflict.clone();
+    rekeyed.key = canonical_key(&conflict.key, obligation_kinds);
+    rekeyed.first.key = canonical_key(&conflict.first.key, obligation_kinds);
+    rekeyed.second.key = canonical_key(&conflict.second.key, obligation_kinds);
+    rekeyed
+}
+
+fn field_is_pending(field: &FieldId) -> bool {
+    let catalog = kamino_agent_data::positions::field_catalog();
+    match catalog.get(field.as_str()) {
+        None => true,
+        Some(contract) => {
+            contract.verification.status == "pending"
+                || catalog.pending_for(field.as_str()).is_some()
+        }
+    }
+}
+
+fn values_conflict(first: &Observation, second: &Observation) -> bool {
+    if matches!(first.value, ObservationValue::Missing(_))
+        || matches!(second.value, ObservationValue::Missing(_))
+    {
+        return false;
+    }
+    first.value != second.value || first.unit != second.unit
+}
+
+fn canonicalize_record_observations(
+    key: &PositionKey,
+    observations: Vec<Observation>,
+) -> (Vec<Observation>, Vec<ConflictingObservation>) {
+    let mut by_line_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
+        BTreeMap::new();
+    for observation in observations {
+        by_line_field
+            .entry((observation.line.clone(), observation.field.clone()))
+            .or_default()
+            .push(observation);
+    }
+    let mut canonical = Vec::new();
+    let mut conflicts = Vec::new();
+    for ((_, field), group) in by_line_field {
+        let mut partitions: Vec<Vec<Observation>> = Vec::new();
+        for observation in group {
+            if let Some(partition) = partitions.iter_mut().find(|partition| {
+                partition[0].value == observation.value && partition[0].unit == observation.unit
+            }) {
+                partition.push(observation);
+            } else {
+                partitions.push(vec![observation]);
+            }
+        }
+        let mut merged: Vec<Observation> = partitions
+            .into_iter()
+            .map(merge_equal_observations)
+            .collect();
+        merged.sort_by_key(observation_sort_key);
+        if !field_is_pending(&field) {
+            for i in 0..merged.len() {
+                for j in (i + 1)..merged.len() {
+                    if values_conflict(&merged[i], &merged[j]) {
+                        conflicts.push(canonical_conflict(ConflictingObservation {
+                            key: key.clone(),
+                            field: field.clone(),
+                            first: merged[i].clone(),
+                            second: merged[j].clone(),
+                            reason: format!(
+                                "sources {}:{} and {}:{} disagree for the same key and line/field",
+                                source_origin_key(merged[i].source.origin),
+                                merged[i].source.locator,
+                                source_origin_key(merged[j].source.origin),
+                                merged[j].source.locator
+                            ),
+                        }));
+                    }
+                }
+            }
+        }
+        canonical.extend(merged);
+    }
+    canonical.sort_by_key(observation_sort_key);
+    (canonical, conflicts)
+}
+
+fn canonical_conflict(mut conflict: ConflictingObservation) -> ConflictingObservation {
+    if observation_sort_key(&conflict.first) > observation_sort_key(&conflict.second) {
+        std::mem::swap(&mut conflict.first, &mut conflict.second);
+    }
+    conflict
+}
+
+fn conflict_sort_key(conflict: &ConflictingObservation) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}",
+        conflict.key,
+        conflict.field,
+        observation_sort_key(&conflict.first),
+        observation_sort_key(&conflict.second)
+    )
+}
+
 struct Reduction {
     report: Report,
     usable_facts: bool,
@@ -647,8 +886,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
     }
 
     // ---- observations, conflicts and missing values ---------------------
-    let mut attributed_observations: Vec<Observation> = Vec::new();
-    let mut known_observations = 0usize;
+    let mut candidate_observations: Vec<Observation> = Vec::new();
     for observation in &dataset.observations {
         if observation.key.network != target.scope.network
             || observation.key.wallet != target.wallet
@@ -667,7 +905,44 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
             );
             continue;
         }
-        let observation = observation.clone();
+        candidate_observations.push(observation.clone());
+    }
+    for conflict in &dataset.conflicts {
+        for observation in [&conflict.first, &conflict.second] {
+            if observation.key.network == target.scope.network
+                && observation.key.wallet == target.wallet
+                && !candidate_observations.contains(observation)
+            {
+                candidate_observations.push(observation.clone());
+            }
+        }
+    }
+    let obligation_kinds = collect_obligation_kinds(candidate_observations.iter().cloned());
+    let mut issues: Vec<Issue> = issues
+        .into_iter()
+        .map(|issue| rekey_issue(&issue, &obligation_kinds))
+        .collect();
+
+    let mut grouped_raw: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+    for mut observation in candidate_observations {
+        observation.key = canonical_key(&observation.key, &obligation_kinds);
+        grouped_raw
+            .entry(observation.key.clone())
+            .or_default()
+            .push(observation);
+    }
+
+    let mut attributed_observations: Vec<Observation> = Vec::new();
+    let mut detected_conflicts: Vec<ConflictingObservation> = Vec::new();
+    for (key, observations) in grouped_raw {
+        let (canonical, conflicts) = canonicalize_record_observations(&key, observations);
+        attributed_observations.extend(canonical);
+        detected_conflicts.extend(conflicts);
+    }
+    attributed_observations.sort_by_key(observation_sort_key);
+
+    let mut known_observations = 0usize;
+    for observation in &attributed_observations {
         if matches!(
             observation.value,
             ObservationValue::Decimal(_) | ObservationValue::Boolean(_) | ObservationValue::Text(_)
@@ -679,11 +954,9 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
         {
             push_issue(&mut issues, issue);
         }
-        if kamino_agent_data::positions::field_catalog()
-            .get(observation.field.as_str())
-            .is_none()
-        {
-            push_issue(
+        let catalog = kamino_agent_data::positions::field_catalog();
+        match catalog.get(observation.field.as_str()) {
+            None => push_issue(
                 &mut issues,
                 Issue {
                     code: IssueCode::UnmappedField,
@@ -699,7 +972,32 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
                         .to_string(),
                     retryable: false,
                 },
-            );
+            ),
+            Some(contract)
+                if contract.verification.status == "pending"
+                    || catalog.pending_for(contract.id.as_str()).is_some() =>
+            {
+                let reason = catalog
+                    .pending_for(contract.id.as_str())
+                    .map(|pending| pending.reason.clone())
+                    .unwrap_or_else(|| contract.verification.note.clone());
+                push_issue(
+                    &mut issues,
+                    Issue {
+                        code: IssueCode::PendingVerification,
+                        affected: vec![
+                            AffectedItem::Position(observation.key.clone()),
+                            AffectedItem::Field(observation.field.clone()),
+                        ],
+                        reason,
+                        next_step:
+                            "verify the field definition against a dated de-identified frontend sample"
+                                .to_string(),
+                        retryable: false,
+                    },
+                );
+            }
+            Some(_) => {}
         }
         if observation.key.kind == EquityKind::Unknown
             || matches!(observation.key.subject, PositionSubject::UnknownProduct(_))
@@ -715,52 +1013,28 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
                 },
             );
         }
-        attributed_observations.push(observation);
     }
 
-    let mut conflicts = dataset.conflicts.clone();
-    let mut grouped: BTreeMap<(PositionKey, Option<AssetLine>, FieldId), Vec<&Observation>> =
-        BTreeMap::new();
-    for observation in &attributed_observations {
-        grouped
-            .entry((
-                observation.key.clone(),
-                observation.line.clone(),
-                observation.field.clone(),
-            ))
-            .or_default()
-            .push(observation);
-    }
-    for ((key, _line, field), observations) in grouped {
-        if observations.len() < 2 {
-            continue;
-        }
-        let first = observations[0];
-        for other in observations.iter().skip(1) {
-            if (other.value != first.value || other.unit != first.unit)
-                && !conflicts.iter().any(|existing| {
-                    existing.key == key
-                        && existing.field == field
-                        && existing.first == *first
-                        && existing.second == **other
-                })
-            {
-                conflicts.push(ConflictingObservation {
-                    key: key.clone(),
-                    field: field.clone(),
-                    first: first.clone(),
-                    second: (*other).clone(),
-                    reason: "observations disagree for the same key and field".to_string(),
-                });
-            }
-        }
-    }
+    let mut conflicts: Vec<ConflictingObservation> = dataset
+        .conflicts
+        .iter()
+        .filter(|conflict| {
+            conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet
+        })
+        .map(|conflict| canonical_conflict(rekey_conflict(conflict, &obligation_kinds)))
+        .collect();
+    conflicts.extend(detected_conflicts);
+    conflicts.sort_by_key(conflict_sort_key);
+    conflicts.dedup_by(|a, b| conflict_sort_key(a) == conflict_sort_key(b));
     for conflict in &conflicts {
         push_issue(
             &mut issues,
             Issue {
                 code: IssueCode::ConflictingObservation,
-                affected: vec![AffectedItem::Position(conflict.key.clone())],
+                affected: vec![
+                    AffectedItem::Position(conflict.key.clone()),
+                    AffectedItem::Field(conflict.field.clone()),
+                ],
                 reason: "two sources disagree for the same key and field; both are preserved"
                     .to_string(),
                 next_step: "review the conflicting observations".to_string(),
@@ -834,7 +1108,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
     let (positions, groups) = if completeness == Completeness::Error {
         (Vec::new(), Vec::new())
     } else {
-        build_positions(completeness, &attributed_observations, &issues)
+        build_positions(dataset, &attributed_observations, &issues)
     };
 
     let report = Report {
@@ -891,8 +1165,104 @@ fn group_label(group: PageGroup) -> &'static str {
     }
 }
 
+fn group_for_section(section: PortfolioSection) -> PageGroup {
+    match section {
+        PortfolioSection::Lending => PageGroup::Borrowing,
+        PortfolioSection::Multiply => PageGroup::Multiply,
+        PortfolioSection::Leverage => PageGroup::Leverage,
+        PortfolioSection::Earn => PageGroup::Earn,
+        PortfolioSection::PrivateCredit => PageGroup::PrivateCredit,
+        PortfolioSection::Liquidity => PageGroup::Liquidity,
+        PortfolioSection::Staking => PageGroup::Staking,
+        PortfolioSection::WithdrawTickets => PageGroup::WithdrawTickets,
+    }
+}
+
+fn sections_for_group(group: PageGroup) -> Vec<PortfolioSection> {
+    PortfolioSection::ALL
+        .iter()
+        .copied()
+        .filter(|section| group_for_section(*section) == group)
+        .collect()
+}
+
+fn obligation_group(group: PageGroup) -> bool {
+    matches!(
+        group,
+        PageGroup::Borrowing | PageGroup::Multiply | PageGroup::Leverage
+    )
+}
+
+fn breaks_group_count(code: IssueCode) -> bool {
+    matches!(
+        code,
+        IssueCode::MissingSection
+            | IssueCode::IndexedFalseUnproven
+            | IssueCode::AppliedSlotUnknown
+            | IssueCode::SyncLag
+            | IssueCode::StreamHeld
+            | IssueCode::PaginationInterrupted
+            | IssueCode::DecodeFailure
+            | IssueCode::OwnerMismatch
+            | IssueCode::LayoutUnsupported
+            | IssueCode::MissingConverter
+            | IssueCode::InterestRegression
+            | IssueCode::Overflow
+            | IssueCode::MissingUniqueKey
+            | IssueCode::UnsupportedNetwork
+            | IssueCode::Timeout
+            | IssueCode::LimitReached
+            | IssueCode::DuplicateCursor
+            | IssueCode::SourceRejected
+            | IssueCode::SourceFailed
+    )
+}
+
+fn group_is_complete(group: PageGroup, dataset: &Dataset, issues: &[Issue]) -> bool {
+    let sections = sections_for_group(group);
+    if sections.is_empty() {
+        return false;
+    }
+    for section in &sections {
+        let mut found = false;
+        for evidence in dataset
+            .sections
+            .iter()
+            .filter(|evidence| evidence.section == *section)
+        {
+            found = true;
+            if evidence.outcome != SectionOutcome::Responded
+                || evidence.indexed == Some(false)
+                || evidence.stream_held
+                || evidence.applied_slot.is_none()
+                || evidence.issue.is_some()
+            {
+                return false;
+            }
+        }
+        if !found {
+            return false;
+        }
+    }
+    for issue in issues {
+        if !breaks_group_count(issue.code) {
+            continue;
+        }
+        for affected in &issue.affected {
+            match affected {
+                AffectedItem::All => return false,
+                AffectedItem::Section(section) if sections.contains(section) => return false,
+                AffectedItem::Account(_) if obligation_group(group) => return false,
+                AffectedItem::Position(key) if group_for_key(key) == group => return false,
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
 fn build_positions(
-    completeness: Completeness,
+    dataset: &Dataset,
     observations: &[Observation],
     issues: &[Issue],
 ) -> (Vec<PositionRecord>, Vec<PositionGroup>) {
@@ -930,15 +1300,14 @@ fn build_positions(
     }
     let groups = by_group
         .into_iter()
-        .map(|(group, records)| PositionGroup {
-            group,
-            label: group_label(group).to_string(),
-            position_count: if completeness == Completeness::Complete {
-                Some(records.len() as u64)
-            } else {
-                None
-            },
-            records,
+        .map(|(group, records)| {
+            let complete = group_is_complete(group, dataset, issues);
+            PositionGroup {
+                group,
+                label: group_label(group).to_string(),
+                position_count: complete.then_some(records.len() as u64),
+                records,
+            }
         })
         .collect();
 

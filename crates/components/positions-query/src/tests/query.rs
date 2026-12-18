@@ -82,6 +82,7 @@ fn observation(
         observed_at: ts(0),
         data_time: Some(ts(0)),
         slot: Some(Slot(slot)),
+        corroborating_sources: Vec::new(),
     }
 }
 
@@ -2227,4 +2228,271 @@ fn mutation_checks_fail_fixed_expectations() {
 fn query_terminal_cancelled_has_no_report() {
     assert_eq!(QueryTerminal::Cancelled.report(), None);
     assert_eq!(QueryTerminal::Cancelled.state_name(), "Cancelled");
+}
+
+#[test]
+fn seal_merges_cross_kind_obligation_records_dedups_equal_values_and_preserves_conflicts() {
+    let lending_key = obligation_key(
+        Network::MainnetBeta,
+        WALLET_A,
+        EquityKind::Lending,
+        MARKET_1,
+        OBLIGATION_A1,
+    );
+    let multiply_key = obligation_key(
+        Network::MainnetBeta,
+        WALLET_A,
+        EquityKind::Multiply,
+        MARKET_1,
+        OBLIGATION_A1,
+    );
+    let line = AssetLine {
+        direction: Direction::Deposit,
+        reserve: Some(AccountId::new(RESERVE_SOL)),
+        mint: MintId(MINT_SOL.to_string()),
+    };
+
+    let mut klend = observation(
+        lending_key.clone(),
+        "borrowing.deposit_quantity",
+        ObservationValue::Decimal(ExactDecimal::parse("10").unwrap()),
+        Unit::TokenAmount(9),
+        2000,
+    );
+    klend.line = Some(line.clone());
+    klend.source = SourceRef {
+        origin: SourceOrigin::KlendProgram,
+        locator: "klend:scan:account-1".to_string(),
+    };
+    let mut portfolio = observation(
+        multiply_key.clone(),
+        "borrowing.deposit_quantity",
+        ObservationValue::Decimal(ExactDecimal::parse("10").unwrap()),
+        Unit::TokenAmount(9),
+        2000,
+    );
+    portfolio.line = Some(line.clone());
+    portfolio.source = SourceRef {
+        origin: SourceOrigin::PortfolioApi,
+        locator: "portfolio:multiply:row0".to_string(),
+    };
+
+    let mut ds = dataset(
+        Network::MainnetBeta,
+        WALLET_A,
+        vec![
+            klend.clone(),
+            portfolio.clone(),
+            observation(
+                multiply_key.clone(),
+                "multiply.net_value",
+                ObservationValue::Decimal(ExactDecimal::parse("500").unwrap()),
+                Unit::Usd,
+                2000,
+            ),
+            observation(
+                multiply_key.clone(),
+                "multiply.ltv",
+                ObservationValue::Decimal(ExactDecimal::parse("0.5").unwrap()),
+                Unit::Ratio,
+                2000,
+            ),
+            observation(
+                multiply_key.clone(),
+                "multiply.net_apy",
+                ObservationValue::Decimal(ExactDecimal::parse("0.1").unwrap()),
+                Unit::Ratio,
+                2000,
+            ),
+        ],
+        complete_sections(2000),
+        Vec::new(),
+        Vec::new(),
+    );
+    // The multiply net_value/ltv/apy helpers attach a deposit line; strip it so
+    // they represent obligation-level fields like the real Portfolio wire.
+    for observation in ds.observations.iter_mut().skip(2) {
+        observation.line = None;
+    }
+    let binding = Binding::bound(Revision(1), wallet(WALLET_A));
+    let report = seal_dataset(&binding, &ds);
+    assert_eq!(report.status, Completeness::Complete);
+    assert!(report.issues.is_empty());
+    assert_eq!(
+        report.positions.len(),
+        1,
+        "one obligation is not duplicated"
+    );
+    let record = &report.positions[0];
+    assert_eq!(record.key.kind, EquityKind::Multiply);
+    assert_eq!(record.group, PageGroup::Multiply);
+    let quantities: Vec<&Observation> = record
+        .observations
+        .iter()
+        .filter(|observation| observation.field.as_str() == "borrowing.deposit_quantity")
+        .collect();
+    assert_eq!(quantities.len(), 1);
+    assert_eq!(
+        quantities[0].corroborating_sources.len(),
+        1,
+        "both KLend and Portfolio sources are retained with primary excluded"
+    );
+    assert!(
+        !quantities[0]
+            .corroborating_sources
+            .contains(&quantities[0].source)
+    );
+    assert!(
+        record
+            .observations
+            .iter()
+            .any(|observation| observation.field.as_str() == "multiply.net_value")
+    );
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.groups[0].group, PageGroup::Multiply);
+    assert_eq!(report.groups[0].position_count, Some(1));
+
+    // A disagreeing value keeps both observations and emits a conflict issue.
+    let mut conflicted = ds.clone();
+    let mut different = portfolio;
+    different.value = ObservationValue::Decimal(ExactDecimal::parse("11").unwrap());
+    different.source = SourceRef {
+        origin: SourceOrigin::MetricsApi,
+        locator: "metrics:valuation".to_string(),
+    };
+    conflicted.observations.push(different);
+    let report = seal_dataset(&binding, &conflicted);
+    assert_eq!(report.status, Completeness::Partial);
+    assert_eq!(report.positions.len(), 1);
+    let record = &report.positions[0];
+    let quantity_values: BTreeSet<String> = record
+        .observations
+        .iter()
+        .filter(|observation| observation.field.as_str() == "borrowing.deposit_quantity")
+        .filter_map(|observation| match &observation.value {
+            ObservationValue::Decimal(value) => Some(value.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        quantity_values,
+        BTreeSet::from(["10".to_string(), "11".to_string()]),
+        "never last-wins; both values preserved"
+    );
+    assert_eq!(report.coverage.conflicts.len(), 1);
+    assert!(report.issues.iter().any(|issue| {
+        issue.code == IssueCode::ConflictingObservation
+            && issue.affected.contains(&AffectedItem::Field(FieldId::new(
+                "borrowing.deposit_quantity",
+            )))
+    }));
+    assert_eq!(report.groups[0].position_count, Some(1));
+}
+
+#[test]
+fn seal_pending_field_disagreement_and_different_mints_are_not_false_conflicts() {
+    let earn_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet(WALLET_A),
+        kind: EquityKind::Earn,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: AccountId::new("vault-1"),
+            product_label: None,
+        }),
+    };
+    let share_line = AssetLine {
+        direction: Direction::Share,
+        reserve: None,
+        mint: MintId(MINT_SOL.to_string()),
+    };
+    let mut first = observation(
+        earn_key.clone(),
+        "earn.total_earned",
+        ObservationValue::Text("1".to_string()),
+        Unit::Text,
+        2000,
+    );
+    first.line = Some(share_line.clone());
+    let mut second = observation(
+        earn_key.clone(),
+        "earn.total_earned",
+        ObservationValue::Text("2".to_string()),
+        Unit::Text,
+        2000,
+    );
+    second.line = Some(share_line);
+    second.source = SourceRef {
+        origin: SourceOrigin::MetricsApi,
+        locator: "metrics:earn-total-earned".to_string(),
+    };
+
+    let obligation = obligation_key(
+        Network::MainnetBeta,
+        WALLET_A,
+        EquityKind::Lending,
+        MARKET_1,
+        OBLIGATION_A2,
+    );
+    let mut mint_a = observation(
+        obligation.clone(),
+        "borrowing.deposit_quantity",
+        ObservationValue::Decimal(ExactDecimal::parse("5").unwrap()),
+        Unit::TokenAmount(6),
+        2000,
+    );
+    mint_a.line = Some(AssetLine {
+        direction: Direction::Deposit,
+        reserve: Some(AccountId::new(RESERVE_SOL)),
+        mint: MintId(MINT_SOL.to_string()),
+    });
+    let mut mint_b = observation(
+        obligation.clone(),
+        "borrowing.deposit_quantity",
+        ObservationValue::Decimal(ExactDecimal::parse("5").unwrap()),
+        Unit::TokenAmount(6),
+        2000,
+    );
+    mint_b.line = Some(AssetLine {
+        direction: Direction::Deposit,
+        reserve: Some(AccountId::new(RESERVE_SOL)),
+        mint: MintId("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string()),
+    });
+
+    let ds = dataset(
+        Network::MainnetBeta,
+        WALLET_A,
+        vec![first, second, mint_a, mint_b],
+        complete_sections(2000),
+        Vec::new(),
+        Vec::new(),
+    );
+    let report = seal_dataset(&Binding::bound(Revision(1), wallet(WALLET_A)), &ds);
+    assert!(
+        report.coverage.conflicts.is_empty(),
+        "pending/different-line facts are not conflicts"
+    );
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::ConflictingObservation)
+    );
+    assert!(report.issues.iter().any(|issue| {
+        issue.code == IssueCode::PendingVerification
+            && issue
+                .affected
+                .contains(&AffectedItem::Field(FieldId::new("earn.total_earned")))
+    }));
+    let earn = report
+        .positions
+        .iter()
+        .find(|record| record.key == earn_key)
+        .unwrap();
+    assert_eq!(earn.observations.len(), 2);
+    let obligation_record = report
+        .positions
+        .iter()
+        .find(|record| record.key == obligation)
+        .unwrap();
+    assert_eq!(obligation_record.observations.len(), 2);
 }

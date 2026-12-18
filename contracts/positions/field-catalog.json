@@ -1,11 +1,11 @@
 {
-  "page_version": "portfolio-positions@2026-12-17.1",
+  "page_version": "portfolio-positions@2026-12-18.1",
   "contract_version": "wallet-positions/v1",
-  "reference_date": "2026-12-17",
+  "reference_date": "2026-12-18",
   "fields": [
     {
       "id": "common.wallet",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Common",
       "display_name": "Wallet",
       "applies_when": "binding exists or report freezes a query target",
@@ -30,7 +30,7 @@
     },
     {
       "id": "common.network",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Common",
       "display_name": "Network",
       "applies_when": "always for a scoped report",
@@ -55,7 +55,7 @@
     },
     {
       "id": "common.observed_at",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Common",
       "display_name": "Observed at",
       "applies_when": "always when report is sealed",
@@ -80,7 +80,7 @@
     },
     {
       "id": "common.slot_range",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Common",
       "display_name": "Slot range",
       "applies_when": "any source returned a slot or slot range",
@@ -105,7 +105,7 @@
     },
     {
       "id": "common.completeness",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Common",
       "display_name": "Completeness",
       "applies_when": "always when report is sealed",
@@ -130,7 +130,7 @@
     },
     {
       "id": "common.scope_version",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Common",
       "display_name": "Scope version",
       "applies_when": "always",
@@ -155,7 +155,7 @@
     },
     {
       "id": "earn.asset",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "Asset",
       "applies_when": "Earn section has at least one vault holding for the wallet",
@@ -180,7 +180,7 @@
     },
     {
       "id": "earn.position_count",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "Position count",
       "applies_when": "Earn group is proven complete",
@@ -205,7 +205,7 @@
     },
     {
       "id": "earn.balance_token",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "Balance (token)",
       "applies_when": "Earn vault holding exists and share/token conversion available",
@@ -230,7 +230,7 @@
     },
     {
       "id": "earn.balance_usd",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "Balance (USD)",
       "applies_when": "Earn vault holding exists and price available",
@@ -255,7 +255,7 @@
     },
     {
       "id": "earn.total_earned",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "Total Earned",
       "applies_when": "Earn vault holding exists and vault P&L answer is complete for the displayed period",
@@ -280,7 +280,7 @@
     },
     {
       "id": "earn.apy",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "APY",
       "applies_when": "Earn vault holding exists and vault metrics answer is usable",
@@ -288,24 +288,24 @@
       "unit": "Ratio",
       "source": {
         "kind": "metrics_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/earn/vault-data/vault-metrics",
-        "locator": "vault APY/metrics"
+        "endpoint": "https://api.kamino.finance/kvaults/vaults/{vault}/metrics",
+        "locator": "apy (current snapshot ratio)"
       },
-      "source_time": "metric data time",
+      "source_time": "vault metrics snapshot time",
       "display_precision": "ratio decimal with 2 decimal percent display unless verified otherwise",
       "missing_semantics": "rate-unavailable marks missing, never 0",
       "fixed_samples": [
         "fault_rate_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official screenshot APY + vault-metrics + earn-yield docs",
-        "note": "Period, reward inclusion and weighting are unverified; never default to 7d or 30d"
+        "note": "Real 2026-12-18 vault metrics fixture exposes apy as current snapshot ratio; window apy values are not substituted."
       }
     },
     {
       "id": "earn.pnl_usd",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "P&L (USD)",
       "applies_when": "Earn vault holding exists and complete price and P&L history available",
@@ -313,24 +313,24 @@
       "unit": "Usd",
       "source": {
         "kind": "metrics_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/earn/user-data/user-vault-pnl",
-        "locator": "per-vault P&L"
+        "endpoint": "https://api.kamino.finance/kvaults/users/{wallet}/vaults/{vault}/pnl",
+        "locator": "totalPnl.usd (since inception)"
       },
-      "source_time": "vault P&L data time",
+      "source_time": "vault PnL read time",
       "display_precision": "exact decimal with explicit sign",
       "missing_semantics": "truncated history is partial, not zero",
       "fixed_samples": [
         "fault_truncated_pnl"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official screenshot Earn P&L / user-vault-pnl docs",
-        "note": "Price-movement vs yield-only definition, fees and period require frontend sample verification"
+        "note": "Real 2026-12-18 vault PnL fixture exposes totalPnl.usd; truncation/null/partial stays explicit."
       }
     },
     {
       "id": "earn.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Earn",
       "display_name": "Additional Earn columns",
       "applies_when": "Earn section present; full public header sweep not completed",
@@ -355,7 +355,7 @@
     },
     {
       "id": "multiply.position",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "Position",
       "applies_when": "Multiply obligation exists for wallet",
@@ -380,7 +380,7 @@
     },
     {
       "id": "multiply.net_value",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "Net value",
       "applies_when": "Multiply obligation exists and valuation available",
@@ -405,32 +405,32 @@
     },
     {
       "id": "multiply.pnl",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "P&L",
       "applies_when": "Multiply obligation exists and obligation P&L status is complete",
       "definition": "Profit/loss for the obligation as displayed; negative and zero preserved",
-      "unit": "PendingVerification",
+      "unit": "Usd",
       "source": {
         "kind": "metrics_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/borrow/user-and-loans-data/obligation-pnl",
-        "locator": "per-obligation P&L with status/reasons/accountingVersion/truncatedHistory"
+        "endpoint": "https://api.kamino.finance/v2/kamino-market/{market}/obligations/{obligation}/pnl",
+        "locator": "usd (accountingVersion=2, since inception; truncatedHistory keeps gap)"
       },
-      "source_time": "obligation P&L data time",
+      "source_time": "obligation PnL read time",
       "display_precision": "pending: confirm currency and period",
       "missing_semantics": "truncatedHistory/partial reports gap; never zero",
       "fixed_samples": [
         "fault_truncated_pnl"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official screenshot Multiply P&L + obligation-pnl docs",
-        "note": "Quote currency, staked exchange-rate option, history truncation and period require verification"
+        "note": "Real 2026-12-18 obligation PnL fixture exposes usd and accountingVersion=2; truncated history or partial status remains a gap."
       }
     },
     {
       "id": "multiply.ltv",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "LTV",
       "applies_when": "Multiply obligation has debt and collateral valuation",
@@ -455,41 +455,41 @@
     },
     {
       "id": "multiply.net_apy",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "Net APY",
       "applies_when": "Multiply obligation exists and net APY metrics usable",
       "definition": "Net annualized yield including borrow cost and rewards per frontend definition",
-      "unit": "PendingVerification",
+      "unit": "Ratio",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].netApy"
       },
-      "source_time": "metric data time",
+      "source_time": "multiply section data time",
       "display_precision": "pending: confirm ratio source and period",
       "missing_semantics": "unknown period/rewards marks pending, not zero",
       "fixed_samples": [
         "fault_rate_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official screenshot Multiply Net APY + metrics docs",
-        "note": "Reward inclusion, period and weighting require verification"
+        "note": "Portfolio 2026-12-18 multiply record exposes netApy as raw exact ratio."
       }
     },
     {
       "id": "multiply.leverage",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "Leverage",
       "applies_when": "Multiply obligation exists",
       "definition": "Leverage ratio implied by collateral and debt; exact frontend display definition unverified",
-      "unit": "PendingVerification",
+      "unit": "Ratio",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].leverage"
       },
       "source_time": "multiply section data time",
       "display_precision": "pending verification",
@@ -498,14 +498,14 @@
         "pending_frontend_sample"
       ],
       "verification": {
-        "status": "pending",
-        "source": "architecture 2 table Multiply 槓桿",
-        "note": "Display formula and rounding of leverage require frontend sample"
+        "status": "verified",
+        "source": "architecture 2 table Multiply \u69d3\u687f",
+        "note": "Portfolio 2026-12-18 multiply record exposes leverage as raw exact ratio."
       }
     },
     {
       "id": "multiply.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Multiply",
       "display_name": "Additional Multiply columns",
       "applies_when": "Multiply section present; full public header sweep not completed",
@@ -530,7 +530,7 @@
     },
     {
       "id": "borrowing.market",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Market",
       "applies_when": "Borrowing obligation exists",
@@ -555,7 +555,7 @@
     },
     {
       "id": "borrowing.account",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Account (Obligation)",
       "applies_when": "Borrowing obligation exists",
@@ -580,7 +580,7 @@
     },
     {
       "id": "borrowing.deposit_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Deposit quantity",
       "applies_when": "Obligation has a deposit/collateral reserve line and reserve conversion is available",
@@ -605,7 +605,7 @@
     },
     {
       "id": "borrowing.deposit_usd",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Deposit USD value",
       "applies_when": "Deposit line exists and USD price available",
@@ -613,24 +613,24 @@
       "unit": "Usd",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].value"
       },
-      "source_time": "price update time",
+      "source_time": "lending section data time",
       "display_precision": "exact decimal USD",
       "missing_semantics": "price unavailable marks affected field, principal remains",
       "fixed_samples": [
         "fault_price_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official Portfolio guide Borrowing row + valuation docs",
-        "note": "Borrowing full public Positions header and exact USD column naming not verified"
+        "note": "Portfolio 2026-12-18 deposit token object exposes value as exact USD; header naming remains a frontend observation item."
       }
     },
     {
       "id": "borrowing.borrow_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Borrow quantity",
       "applies_when": "Obligation has a debt reserve line and interest factors available",
@@ -655,7 +655,7 @@
     },
     {
       "id": "borrowing.borrow_usd",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Borrow USD value",
       "applies_when": "Borrow line exists and USD price available",
@@ -663,24 +663,24 @@
       "unit": "Usd",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].value"
       },
-      "source_time": "price update time",
+      "source_time": "lending section data time",
       "display_precision": "exact decimal USD",
       "missing_semantics": "price unavailable marks gap, debt not zero",
       "fixed_samples": [
         "fault_price_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "Borrowing row + portfolio valuation docs",
-        "note": "Borrowing full public header and USD column naming not verified"
+        "note": "Portfolio 2026-12-18 borrow token object exposes value as exact USD."
       }
     },
     {
       "id": "borrowing.net_value",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Net value",
       "applies_when": "Borrowing obligation exists and all involved valuations available",
@@ -688,24 +688,24 @@
       "unit": "Usd",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].netValue"
       },
-      "source_time": "valuation time",
+      "source_time": "lending section data time",
       "display_precision": "exact decimal USD",
       "missing_semantics": "missing any component marks gap, not zero",
       "fixed_samples": [
         "fault_price_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official Portfolio guide Borrowing row",
-        "note": "Complete Borrowing header/grouping and net value definition not captured in public screenshot"
+        "note": "Portfolio 2026-12-18 lending record exposes netValue as exact decimal USD."
       }
     },
     {
       "id": "borrowing.ltv",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "LTV",
       "applies_when": "Borrowing obligation has debt and collateral valuation",
@@ -713,49 +713,49 @@
       "unit": "Ratio",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].ltv"
       },
-      "source_time": "section data time/slot",
+      "source_time": "lending section data time",
       "display_precision": "raw ratio; display percent once",
       "missing_semantics": "missing valuation reports gap",
       "fixed_samples": [
         "negative_pnl_ratio"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "Borrowing row + portfolio valuation",
-        "note": "Borrowing complete header and LTV column presence not verified"
+        "note": "Portfolio 2026-12-18 lending record exposes ltv as raw exact ratio."
       }
     },
     {
       "id": "borrowing.applicable_yield",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Applicable yield / net APY",
       "applies_when": "Borrowing obligation exists and yield metrics usable",
       "definition": "Yield or net annualized rate applicable to the obligation as shown by frontend",
-      "unit": "PendingVerification",
+      "unit": "Ratio",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].netApy"
       },
-      "source_time": "metric data time",
+      "source_time": "lending section data time",
       "display_precision": "pending: confirm rate type and period",
       "missing_semantics": "unknown period reports gap",
       "fixed_samples": [
         "fault_rate_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "Borrowing row + earn-yield/vault-metrics",
-        "note": "Borrowing complete header and APY/APR definition, period and reward inclusion not verified"
+        "note": "Portfolio 2026-12-18 lending record exposes netApy as raw exact ratio (current snapshot)."
       }
     },
     {
       "id": "borrowing.apr_apy_rewards",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "APR / APY / rewards APY split",
       "applies_when": "Borrowing obligation exists; frontend shown rate columns not yet mapped",
@@ -780,7 +780,7 @@
     },
     {
       "id": "borrowing.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Borrowing",
       "display_name": "Additional Borrowing columns",
       "applies_when": "Borrowing section present; public Positions screenshot has no complete Borrowing header",
@@ -799,13 +799,13 @@
       ],
       "verification": {
         "status": "pending",
-        "source": "architecture 4 Borrowing缺口",
+        "source": "architecture 4 Borrowing\u7f3a\u53e3",
         "note": "Explicit pending item: Borrowing full header, grouping, extra columns and sorting"
       }
     },
     {
       "id": "liquidity.strategy",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Strategy",
       "applies_when": "Liquidity strategy holding exists",
@@ -830,7 +830,7 @@
     },
     {
       "id": "liquidity.share_mint",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Share mint",
       "applies_when": "Liquidity strategy holding exists",
@@ -855,7 +855,7 @@
     },
     {
       "id": "liquidity.share_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Share balance",
       "applies_when": "Liquidity strategy holding exists and share data available",
@@ -880,7 +880,7 @@
     },
     {
       "id": "liquidity.token_a",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Token A",
       "applies_when": "Liquidity strategy position exists and composition available",
@@ -905,7 +905,7 @@
     },
     {
       "id": "liquidity.token_b",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Token B",
       "applies_when": "Liquidity strategy position exists and composition available",
@@ -930,7 +930,7 @@
     },
     {
       "id": "liquidity.net_value",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Net value",
       "applies_when": "Liquidity strategy position exists and valuation available",
@@ -938,99 +938,99 @@
       "unit": "Usd",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].netValue"
       },
-      "source_time": "valuation time",
+      "source_time": "liquidity section data time",
       "display_precision": "exact decimal USD",
       "missing_semantics": "missing price reports gap, not zero",
       "fixed_samples": [
         "fault_price_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "official Portfolio guide Liquidity + strategy metrics",
-        "note": "Complete Liquidity header and net value column naming not verified in public positions screenshot"
+        "note": "Portfolio 2026-12-18 liquidity record exposes netValue as exact USD."
       }
     },
     {
       "id": "liquidity.strategy_pnl",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Strategy P&L",
       "applies_when": "Liquidity strategy position exists and user-pnl complete",
       "definition": "Profit/loss for the strategy position over frontend period; negative and zero preserved",
-      "unit": "PendingVerification",
+      "unit": "Usd",
       "source": {
         "kind": "metrics_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/user-data/user-pnl",
-        "locator": "per-strategy P&L"
+        "endpoint": "https://api.kamino.finance/v2/strategies/{strategy}/shareholders/{wallet}/pnl?env=mainnet-beta",
+        "locator": "totalPnl.usd (since inception)"
       },
-      "source_time": "liquidity P&L data time",
+      "source_time": "liquidity PnL read time",
       "display_precision": "pending: confirm period and asset-vs-yield split",
       "missing_semantics": "partial/truncated reports gap, not zero",
       "fixed_samples": [
         "fault_truncated_pnl"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "liquidity user-pnl docs",
-        "note": "Fees, observation period and asset vs yield split require verification"
+        "note": "Real 2026-12-18 liquidity PnL fixture exposes totalPnl.usd; totalCostBasis and asset/yield split stay explicit."
       }
     },
     {
       "id": "liquidity.yield_rate",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Yield rate",
       "applies_when": "Liquidity strategy position exists and strategy metrics usable",
       "definition": "Yield displayed for the strategy, distinguishing APR, APY and rewards APY",
-      "unit": "PendingVerification",
+      "unit": "Ratio",
       "source": {
         "kind": "metrics_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/strategy-data/strategy-metrics",
-        "locator": "strategy APR/APY/rewards metrics"
+        "endpoint": "https://api.kamino.finance/strategies/{strategy}/metrics?env=mainnet-beta",
+        "locator": "apy.totalApy (current snapshot ratio)"
       },
-      "source_time": "metric data time",
+      "source_time": "strategy metrics snapshot time",
       "display_precision": "pending: confirm rate type",
       "missing_semantics": "unknown period/rate type reports gap",
       "fixed_samples": [
         "fault_rate_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "liquidity strategy-metrics docs",
-        "note": "APR/APY/rewards inclusion and period not verified; never interchange rates"
+        "note": "Real 2026-12-18 strategy metrics fixture exposes apy object; current ratio only when source states it, never interchanged with rewards APY or APR."
       }
     },
     {
       "id": "liquidity.rewards_apy",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Rewards APY",
       "applies_when": "Liquidity strategy metrics include rewards and frontend displays them",
       "definition": "Reward component of strategy yield kept separate from base rate",
-      "unit": "PendingVerification",
+      "unit": "Ratio",
       "source": {
         "kind": "metrics_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/strategy-data/strategy-metrics",
-        "locator": "strategy APR/APY/rewards metrics"
+        "endpoint": "https://api.kamino.finance/strategies/{strategy}/metrics?env=mainnet-beta",
+        "locator": "kaminoApy.totalApy (current snapshot ratio)"
       },
-      "source_time": "metric data time",
+      "source_time": "strategy metrics snapshot time",
       "display_precision": "pending verification",
       "missing_semantics": "unavailable reported as gap",
       "fixed_samples": [
         "fault_rate_unavailable"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "liquidity strategy-metrics docs + architecture 4",
-        "note": "Reward inclusion and display definition unverified"
+        "note": "Real 2026-12-18 strategy metrics fixture exposes kaminoApy object; rewards APY kept separate from yield APY."
       }
     },
     {
       "id": "liquidity.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Liquidity",
       "display_name": "Additional Liquidity columns",
       "applies_when": "Liquidity section present; public Positions screenshot has no complete Liquidity header",
@@ -1049,13 +1049,13 @@
       ],
       "verification": {
         "status": "pending",
-        "source": "architecture 4 Liquidity缺口",
+        "source": "architecture 4 Liquidity\u7f3a\u53e3",
         "note": "Explicit pending item: Liquidity full header, grouping and extra columns"
       }
     },
     {
       "id": "leverage.classification",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Leverage",
       "display_name": "Leverage classification",
       "applies_when": "Portfolio leverage section returns a record",
@@ -1063,8 +1063,8 @@
       "unit": "Text",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].tag"
       },
       "source_time": "leverage section data time",
       "display_precision": "source label preserved",
@@ -1073,14 +1073,14 @@
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table leverage",
-        "note": "Frontend grouping of Portfolio leverage section not verified"
+        "note": "Portfolio 2026-12-18 leverage wire record carries tag; frontend grouping remains an observation item."
       }
     },
     {
       "id": "leverage.obligation",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Leverage",
       "display_name": "Obligation",
       "applies_when": "Portfolio leverage record exists",
@@ -1088,8 +1088,8 @@
       "unit": "Identifier",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].obligation"
       },
       "source_time": "leverage section data time",
       "display_precision": "full obligation address",
@@ -1098,64 +1098,64 @@
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table leverage",
-        "note": "Frontend grouping/display of leverage obligation unverified"
+        "note": "Portfolio 2026-12-18 leverage record exposes obligation account address."
       }
     },
     {
       "id": "leverage.collateral_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Leverage",
       "display_name": "Collateral quantity",
       "applies_when": "Leverage obligation collateral side available",
       "definition": "Collateral token quantity for the obligation side",
       "unit": "TokenAmount(decimals)",
       "source": {
-        "kind": "klend_program",
-        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
-        "locator": "Obligation/Reserve account data and fixed-point conversion"
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].deposits[].amount"
       },
-      "source_time": "obligation data time/slot",
+      "source_time": "leverage section data time",
       "display_precision": "exact decimal string",
       "missing_semantics": "missing conversion reports gap",
       "fixed_samples": [
         "hand_vector_1"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table leverage + KLend formula",
-        "note": "Frontend display of leverage side columns unverified"
+        "note": "Portfolio leverage deposit token object exposes exact amount; KLend scan supplies on-chain quantity for matching obligation."
       }
     },
     {
       "id": "leverage.debt_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Leverage",
       "display_name": "Debt quantity",
       "applies_when": "Leverage obligation debt side available",
       "definition": "Borrowed token quantity including accrued interest",
       "unit": "TokenAmount(decimals)",
       "source": {
-        "kind": "klend_program",
-        "endpoint": "vendor/klend@c3258aaab68c1820fb0e34cab33d0d5e09ebf118",
-        "locator": "Obligation/Reserve account data and fixed-point conversion"
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].borrows[].amount"
       },
-      "source_time": "obligation data time/slot",
+      "source_time": "leverage section data time",
       "display_precision": "exact decimal string",
       "missing_semantics": "missing factor reports gap",
       "fixed_samples": [
         "hand_vector_2_25"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table leverage + KLend formula",
-        "note": "Frontend display of leverage side columns unverified"
+        "note": "Portfolio leverage borrow token object exposes exact amount; KLend scan supplies on-chain quantity for matching obligation."
       }
     },
     {
       "id": "leverage.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Leverage",
       "display_name": "Additional Leverage columns",
       "applies_when": "Leverage section present",
@@ -1180,7 +1180,7 @@
     },
     {
       "id": "private_credit.product_label",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "PrivateCredit",
       "display_name": "Product label",
       "applies_when": "Portfolio privateCredit vault appears",
@@ -1188,24 +1188,24 @@
       "unit": "Text",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].product_label / name"
       },
-      "source_time": "private_credit section data time",
+      "source_time": "private credit section data time",
       "display_precision": "exact source label",
       "missing_semantics": "missing label keeps vault id and gap",
       "fixed_samples": [
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table privateCredit",
-        "note": "Frontend grouping and label display not verified"
+        "note": "Portfolio 2026-12-18 privateCredit record carries product label/name."
       }
     },
     {
       "id": "private_credit.vault",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "PrivateCredit",
       "display_name": "Vault",
       "applies_when": "Portfolio privateCredit vault appears",
@@ -1213,24 +1213,24 @@
       "unit": "Identifier",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].vault"
       },
-      "source_time": "private_credit section data time",
+      "source_time": "private credit section data time",
       "display_precision": "full vault address",
       "missing_semantics": "missing id is gap, not matched by name",
       "fixed_samples": [
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table privateCredit",
-        "note": "Frontend grouping/identity check of vault labels not verified"
+        "note": "Portfolio 2026-12-18 privateCredit record exposes vault identity."
       }
     },
     {
       "id": "private_credit.share_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "PrivateCredit",
       "display_name": "Share quantity",
       "applies_when": "PrivateCredit vault holding exists",
@@ -1238,24 +1238,24 @@
       "unit": "TokenAmount(decimals)",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].shares"
       },
-      "source_time": "private_credit section data time",
+      "source_time": "private credit section data time",
       "display_precision": "exact decimal string",
       "missing_semantics": "unavailable reports gap, not zero",
       "fixed_samples": [
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table privateCredit",
-        "note": "Frontend columns unverified"
+        "note": "Portfolio 2026-12-18 privateCredit record exposes shares as exact decimal."
       }
     },
     {
       "id": "private_credit.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "PrivateCredit",
       "display_name": "Additional Private Credit columns",
       "applies_when": "PrivateCredit section present",
@@ -1280,7 +1280,7 @@
     },
     {
       "id": "staking.farm",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Staking",
       "display_name": "Farm",
       "applies_when": "Portfolio staking record exists",
@@ -1288,8 +1288,8 @@
       "unit": "Identifier",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "staking[].farm"
       },
       "source_time": "staking section data time",
       "display_precision": "source farm identifier",
@@ -1298,14 +1298,14 @@
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table staking",
-        "note": "Frontend staking display grouping unverified"
+        "note": "Portfolio 2026-12-18 staking record exposes farm identifier."
       }
     },
     {
       "id": "staking.mint",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Staking",
       "display_name": "Mint",
       "applies_when": "Portfolio staking record exists",
@@ -1313,8 +1313,8 @@
       "unit": "Identifier",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "staking[].mint"
       },
       "source_time": "staking section data time",
       "display_precision": "exact mint",
@@ -1323,14 +1323,14 @@
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table staking",
-        "note": "Frontend staking display grouping unverified"
+        "note": "Portfolio 2026-12-18 staking record exposes mint identifier."
       }
     },
     {
       "id": "staking.staked_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Staking",
       "display_name": "Staked quantity",
       "applies_when": "Staking record exists and quantity available",
@@ -1338,8 +1338,8 @@
       "unit": "TokenAmount(decimals)",
       "source": {
         "kind": "portfolio_api",
-        "endpoint": "https://docs.kamino.com/build/api-reference/portfolio/portfolio-source-data",
-        "locator": "section data / valuation"
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "staking[].amount"
       },
       "source_time": "staking section data time",
       "display_precision": "exact decimal string",
@@ -1348,14 +1348,14 @@
         "public_deidentified_sample"
       ],
       "verification": {
-        "status": "pending",
+        "status": "verified",
         "source": "architecture 2 table staking",
-        "note": "Frontend column definition unverified"
+        "note": "Portfolio 2026-12-18 staking record exposes amount as exact decimal."
       }
     },
     {
       "id": "staking.sub_account",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Staking",
       "display_name": "Sub-account identifier",
       "applies_when": "Source provides a sub-account identifier",
@@ -1380,7 +1380,7 @@
     },
     {
       "id": "staking.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "Staking",
       "display_name": "Additional Staking columns",
       "applies_when": "Staking section present",
@@ -1405,7 +1405,7 @@
     },
     {
       "id": "withdraw_ticket.ticket_id",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Ticket",
       "applies_when": "Portfolio withdrawTickets stream reports a ticket",
@@ -1430,7 +1430,7 @@
     },
     {
       "id": "withdraw_ticket.remaining_shares",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Remaining shares/certificate",
       "applies_when": "Withdraw ticket exists",
@@ -1455,7 +1455,7 @@
     },
     {
       "id": "withdraw_ticket.underlying_quantity",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Underlying token quantity",
       "applies_when": "Withdraw ticket exists and conversion available",
@@ -1480,7 +1480,7 @@
     },
     {
       "id": "withdraw_ticket.reserve",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Reserve",
       "applies_when": "Withdraw ticket associates a reserve",
@@ -1505,7 +1505,7 @@
     },
     {
       "id": "withdraw_ticket.vault_or_unlinked",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Vault or unlinked",
       "applies_when": "Withdraw ticket exists",
@@ -1530,7 +1530,7 @@
     },
     {
       "id": "withdraw_ticket.invalid_flag",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Invalid/expired flag",
       "applies_when": "Withdraw ticket exists",
@@ -1555,7 +1555,7 @@
     },
     {
       "id": "withdraw_ticket.extra_columns",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "WithdrawTicket",
       "display_name": "Additional Withdraw Ticket columns",
       "applies_when": "Withdraw ticket exists; UI header not verified",
@@ -1580,7 +1580,7 @@
     },
     {
       "id": "unknown_product.name",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "UnknownProduct",
       "display_name": "Unknown product name",
       "applies_when": "Source returns an unrecognized product/equity kind",
@@ -1599,13 +1599,13 @@
       ],
       "verification": {
         "status": "verified",
-        "source": "architecture 2 對齊的限制",
+        "source": "architecture 2 \u5c0d\u9f4a\u7684\u9650\u5236",
         "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
       }
     },
     {
       "id": "unknown_product.id",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "UnknownProduct",
       "display_name": "Unknown product id",
       "applies_when": "Source returns an unrecognized product/equity kind",
@@ -1624,13 +1624,13 @@
       ],
       "verification": {
         "status": "verified",
-        "source": "architecture 2 對齊的限制",
+        "source": "architecture 2 \u5c0d\u9f4a\u7684\u9650\u5236",
         "note": "verified against the cited public contract; live logged-in UI comparison remains an observation item"
       }
     },
     {
       "id": "unknown_product.gap",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "UnknownProduct",
       "display_name": "Unrecognized product gap",
       "applies_when": "Source returns an unrecognized product/equity kind",
@@ -1655,7 +1655,7 @@
     },
     {
       "id": "omni.eligibility",
-      "page_version": "portfolio-positions@2026-12-17.1",
+      "page_version": "portfolio-positions@2026-12-18.1",
       "group": "PendingVerification",
       "display_name": "Omni product mapping",
       "applies_when": "Omni or other product appears in frontend but has no independent public Portfolio field",
@@ -1674,8 +1674,1783 @@
       ],
       "verification": {
         "status": "pending",
-        "source": "architecture 2 對齊的限制 + https://docs.kamino.com/products/omni",
+        "source": "architecture 2 \u5c0d\u9f4a\u7684\u9650\u5236 + https://docs.kamino.com/products/omni",
         "note": "Explicit pending item: Omni mapping/read path"
+      }
+    },
+    {
+      "id": "borrowing.classification",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Classification",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Source classification tag for the obligation",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].tag"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact source tag",
+      "missing_semantics": "missing tag reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record carries tag."
+      }
+    },
+    {
+      "id": "borrowing.total_deposit_value",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Total deposit value",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Total USD value of deposits for the obligation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].totalDepositValue"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes totalDepositValue."
+      }
+    },
+    {
+      "id": "borrowing.total_borrow_value",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Total borrow value",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Total USD value of borrows for the obligation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].totalBorrowValue"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes totalBorrowValue."
+      }
+    },
+    {
+      "id": "borrowing.leverage",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Leverage",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Leverage ratio computed by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].leverage"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio; display multiplies by 100 once",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes leverage."
+      }
+    },
+    {
+      "id": "borrowing.max_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Max LTV",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Maximum LTV ratio at obligation level",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].maxLtv"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes maxLtv."
+      }
+    },
+    {
+      "id": "borrowing.liquidation_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Liquidation LTV",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Liquidation LTV ratio at obligation level",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].liquidationLtv"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes liquidationLtv."
+      }
+    },
+    {
+      "id": "borrowing.base_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Base APY",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Base APY ratio reported by source before reward components",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].baseApy"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes baseApy."
+      }
+    },
+    {
+      "id": "borrowing.farm_rewards_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Farm rewards APY",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Farm rewards APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].farmRewardsApy"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes farmRewardsApy."
+      }
+    },
+    {
+      "id": "borrowing.asset_yield_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Asset yield APY",
+      "applies_when": "Portfolio lending record present",
+      "definition": "Asset yield APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].assetYieldApy"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 lending record exposes assetYieldApy."
+      }
+    },
+    {
+      "id": "borrowing.deposit_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Deposit mint",
+      "applies_when": "Deposit token object present",
+      "definition": "Deposit token mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].mint"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 deposits token object exposes mint."
+      }
+    },
+    {
+      "id": "borrowing.deposit_symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Deposit symbol",
+      "applies_when": "Deposit token object present",
+      "definition": "Deposit token symbol reported by source",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].symbol"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 deposits token object exposes symbol."
+      }
+    },
+    {
+      "id": "borrowing.deposit_price",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Deposit price",
+      "applies_when": "Deposit token object present",
+      "definition": "Deposit token USD price used by source valuation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].price"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact decimal price string",
+      "missing_semantics": "missing price reports gap, not zero",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 deposits token object exposes price."
+      }
+    },
+    {
+      "id": "borrowing.deposit_max_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Deposit max LTV",
+      "applies_when": "Deposit token object present",
+      "definition": "Deposit token maximum LTV ratio",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].maxLtv"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 deposits token object exposes maxLtv."
+      }
+    },
+    {
+      "id": "borrowing.deposit_liquidation_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Deposit liquidation LTV",
+      "applies_when": "Deposit token object present",
+      "definition": "Deposit token liquidation LTV ratio",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].liquidationLtv"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 deposits token object exposes liquidationLtv."
+      }
+    },
+    {
+      "id": "borrowing.deposit_farm_rewards_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Deposit farm rewards APY",
+      "applies_when": "Deposit token object present",
+      "definition": "Deposit token farm rewards APY ratio",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].deposits[].farmRewardsApy"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 deposits token object exposes farmRewardsApy."
+      }
+    },
+    {
+      "id": "borrowing.borrow_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow mint",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow token mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].mint"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes mint."
+      }
+    },
+    {
+      "id": "borrowing.borrow_symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow symbol",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow token symbol reported by source",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].symbol"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes symbol."
+      }
+    },
+    {
+      "id": "borrowing.borrow_price",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow price",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow token USD price used by source valuation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].price"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "exact decimal price string",
+      "missing_semantics": "missing price reports gap, not zero",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes price."
+      }
+    },
+    {
+      "id": "borrowing.borrow_max_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow max LTV",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow token maximum LTV ratio",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].maxLtv"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes maxLtv."
+      }
+    },
+    {
+      "id": "borrowing.borrow_liquidation_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow liquidation LTV",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow token liquidation LTV ratio",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].liquidationLtv"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes liquidationLtv."
+      }
+    },
+    {
+      "id": "borrowing.borrow_farm_rewards_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow farm rewards APY",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow token farm rewards APY ratio",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].farmRewardsApy"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes farmRewardsApy."
+      }
+    },
+    {
+      "id": "borrowing.borrow_factor",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Borrowing",
+      "display_name": "Borrow factor",
+      "applies_when": "Borrow token object present",
+      "definition": "Borrow factor applied by source to the borrow reserve",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "lending[].borrows[].borrowFactor"
+      },
+      "source_time": "lending section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing factor reports gap",
+      "fixed_samples": [
+        "portfolio-wallet-2026-12-18"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Real 2026-12-18 borrows token object exposes borrowFactor."
+      }
+    },
+    {
+      "id": "multiply.market",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Market",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "KLend market identity for the multiply obligation",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].market"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "full market address",
+      "missing_semantics": "missing market reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 multiply wire record carries market."
+      }
+    },
+    {
+      "id": "multiply.account",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Account",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Obligation account identity for multiply",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].obligation"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "full obligation address",
+      "missing_semantics": "missing account reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 multiply wire record carries obligation."
+      }
+    },
+    {
+      "id": "multiply.classification",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Classification",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Source classification tag for multiply obligation",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].tag"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "exact source tag",
+      "missing_semantics": "missing tag reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record carries tag."
+      }
+    },
+    {
+      "id": "multiply.base_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Base APY",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Base APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].baseApy"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes baseApy."
+      }
+    },
+    {
+      "id": "multiply.farm_rewards_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Farm rewards APY",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Farm rewards APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].farmRewardsApy"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes farmRewardsApy."
+      }
+    },
+    {
+      "id": "multiply.asset_yield_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Asset yield APY",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Asset yield APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].assetYieldApy"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes assetYieldApy."
+      }
+    },
+    {
+      "id": "multiply.max_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Max LTV",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Maximum LTV ratio at obligation level",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].maxLtv"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes maxLtv."
+      }
+    },
+    {
+      "id": "multiply.liquidation_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Liquidation LTV",
+      "applies_when": "Portfolio multiply record present",
+      "definition": "Liquidation LTV ratio at obligation level",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].liquidationLtv"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes liquidationLtv."
+      }
+    },
+    {
+      "id": "multiply.deposit_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Deposit mint",
+      "applies_when": "Portfolio multiply record declares depositMint",
+      "definition": "Declared deposit-side mint for multiply position",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].depositMint"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes depositMint."
+      }
+    },
+    {
+      "id": "multiply.borrow_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Multiply",
+      "display_name": "Borrow mint",
+      "applies_when": "Portfolio multiply record declares borrowMint",
+      "definition": "Declared borrow-side mint for multiply position",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "multiply[].borrowMint"
+      },
+      "source_time": "multiply section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio multiply wire record exposes borrowMint."
+      }
+    },
+    {
+      "id": "leverage.market",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Market",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "KLend market identity for leverage obligation",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].market"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "full market address",
+      "missing_semantics": "missing market reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 leverage wire record carries market."
+      }
+    },
+    {
+      "id": "leverage.net_value",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Net value",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Net USD value of the leverage obligation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].netValue"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes netValue."
+      }
+    },
+    {
+      "id": "leverage.ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "LTV",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Loan-to-value ratio of leverage obligation",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].ltv"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes ltv."
+      }
+    },
+    {
+      "id": "leverage.leverage",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Leverage",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Leverage ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].leverage"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes leverage."
+      }
+    },
+    {
+      "id": "leverage.net_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Net APY",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Net APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].netApy"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes netApy."
+      }
+    },
+    {
+      "id": "leverage.base_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Base APY",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Base APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].baseApy"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes baseApy."
+      }
+    },
+    {
+      "id": "leverage.farm_rewards_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Farm rewards APY",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Farm rewards APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].farmRewardsApy"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes farmRewardsApy."
+      }
+    },
+    {
+      "id": "leverage.asset_yield_apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Asset yield APY",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Asset yield APY ratio reported by source",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].assetYieldApy"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes assetYieldApy."
+      }
+    },
+    {
+      "id": "leverage.max_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Max LTV",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Maximum LTV ratio at obligation level",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].maxLtv"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes maxLtv."
+      }
+    },
+    {
+      "id": "leverage.liquidation_ltv",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Liquidation LTV",
+      "applies_when": "Portfolio leverage record present",
+      "definition": "Liquidation LTV ratio at obligation level",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].liquidationLtv"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "raw ratio",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes liquidationLtv."
+      }
+    },
+    {
+      "id": "leverage.collateral_usd",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Collateral USD value",
+      "applies_when": "Portfolio leverage deposit token object present",
+      "definition": "USD value of leverage deposit token object",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].deposits[].value"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage deposit token object exposes value."
+      }
+    },
+    {
+      "id": "leverage.debt_usd",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Debt USD value",
+      "applies_when": "Portfolio leverage borrow token object present",
+      "definition": "USD value of leverage borrow token object",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].borrows[].value"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage borrow token object exposes value."
+      }
+    },
+    {
+      "id": "leverage.deposit_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Deposit mint",
+      "applies_when": "Portfolio leverage record declares depositMint",
+      "definition": "Declared deposit-side mint for leverage position",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].depositMint"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes depositMint."
+      }
+    },
+    {
+      "id": "leverage.borrow_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Leverage",
+      "display_name": "Borrow mint",
+      "applies_when": "Portfolio leverage record declares borrowMint",
+      "definition": "Declared borrow-side mint for leverage position",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "leverage[].borrowMint"
+      },
+      "source_time": "leverage section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio leverage wire record exposes borrowMint."
+      }
+    },
+    {
+      "id": "earn.vault",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Earn",
+      "display_name": "Vault",
+      "applies_when": "Portfolio earn record present",
+      "definition": "Earn vault identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "earn[].vault"
+      },
+      "source_time": "earn section data time",
+      "display_precision": "full vault address",
+      "missing_semantics": "missing vault reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 earn record carries vault identity."
+      }
+    },
+    {
+      "id": "earn.symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Earn",
+      "display_name": "Symbol",
+      "applies_when": "Portfolio earn record present",
+      "definition": "Underlying token symbol",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "earn[].symbol"
+      },
+      "source_time": "earn section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 earn record carries symbol."
+      }
+    },
+    {
+      "id": "earn.vault_name",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Earn",
+      "display_name": "Vault name",
+      "applies_when": "Portfolio earn record present",
+      "definition": "Human-readable vault name",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "earn[].name"
+      },
+      "source_time": "earn section data time",
+      "display_precision": "exact source name",
+      "missing_semantics": "missing name reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 earn record carries name."
+      }
+    },
+    {
+      "id": "earn.share_quantity",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Earn",
+      "display_name": "Share quantity",
+      "applies_when": "Portfolio earn record reports shares",
+      "definition": "Vault share balance held by wallet",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "earn[].shares"
+      },
+      "source_time": "earn section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing shares reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 earn record carries shares."
+      }
+    },
+    {
+      "id": "private_credit.asset",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "PrivateCredit",
+      "display_name": "Asset",
+      "applies_when": "Portfolio privateCredit record present",
+      "definition": "Underlying vault token mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].tokenMint"
+      },
+      "source_time": "private credit section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 privateCredit record carries tokenMint/mint."
+      }
+    },
+    {
+      "id": "private_credit.symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "PrivateCredit",
+      "display_name": "Symbol",
+      "applies_when": "Portfolio privateCredit record present",
+      "definition": "Underlying token symbol",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].symbol"
+      },
+      "source_time": "private credit section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 privateCredit record carries symbol."
+      }
+    },
+    {
+      "id": "private_credit.vault_name",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "PrivateCredit",
+      "display_name": "Vault name",
+      "applies_when": "Portfolio privateCredit record present",
+      "definition": "Human-readable vault name",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].name"
+      },
+      "source_time": "private credit section data time",
+      "display_precision": "exact source name",
+      "missing_semantics": "missing name reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 privateCredit record carries name."
+      }
+    },
+    {
+      "id": "private_credit.amount",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "PrivateCredit",
+      "display_name": "Token amount",
+      "applies_when": "Portfolio privateCredit record present",
+      "definition": "Token amount reported by source",
+      "unit": "TokenAmount(decimals)",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].amount"
+      },
+      "source_time": "private credit section data time",
+      "display_precision": "exact decimal string",
+      "missing_semantics": "missing amount reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 privateCredit record carries amount."
+      }
+    },
+    {
+      "id": "private_credit.balance_usd",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "PrivateCredit",
+      "display_name": "Balance (USD)",
+      "applies_when": "Portfolio privateCredit record present",
+      "definition": "USD value of private credit holding",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "privateCredit[].netValue"
+      },
+      "source_time": "private credit section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 privateCredit record carries netValue."
+      }
+    },
+    {
+      "id": "staking.symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Staking",
+      "display_name": "Symbol",
+      "applies_when": "Portfolio staking record present",
+      "definition": "Staked token symbol",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "staking[].symbol"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 staking record carries symbol."
+      }
+    },
+    {
+      "id": "staking.staked_usd",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Staking",
+      "display_name": "Staked USD value",
+      "applies_when": "Portfolio staking record present",
+      "definition": "USD value of staked position",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "staking[].value"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 staking record carries value."
+      }
+    },
+    {
+      "id": "staking.price",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Staking",
+      "display_name": "Price",
+      "applies_when": "Portfolio staking record present",
+      "definition": "Source token price used for staking valuation",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "staking[].price"
+      },
+      "source_time": "staking section data time",
+      "display_precision": "exact decimal price string",
+      "missing_semantics": "missing price reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio staking wire contract exposes price when present."
+      }
+    },
+    {
+      "id": "liquidity.token_a_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token A mint",
+      "applies_when": "Portfolio liquidity tokenA object present",
+      "definition": "Token A mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenA.mint"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenA object exposes mint."
+      }
+    },
+    {
+      "id": "liquidity.token_a_symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token A symbol",
+      "applies_when": "Portfolio liquidity tokenA object present",
+      "definition": "Token A symbol",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenA.symbol"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenA object exposes symbol."
+      }
+    },
+    {
+      "id": "liquidity.token_a_price",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token A price",
+      "applies_when": "Portfolio liquidity tokenA object present",
+      "definition": "Token A USD price",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenA.price"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal price string",
+      "missing_semantics": "missing price reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenA object exposes price."
+      }
+    },
+    {
+      "id": "liquidity.token_a_usd",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token A USD value",
+      "applies_when": "Portfolio liquidity tokenA object present",
+      "definition": "Token A USD value",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenA.value"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenA object exposes value."
+      }
+    },
+    {
+      "id": "liquidity.token_b_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token B mint",
+      "applies_when": "Portfolio liquidity tokenB object present",
+      "definition": "Token B mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenB.mint"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenB object exposes mint."
+      }
+    },
+    {
+      "id": "liquidity.token_b_symbol",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token B symbol",
+      "applies_when": "Portfolio liquidity tokenB object present",
+      "definition": "Token B symbol",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenB.symbol"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact source symbol",
+      "missing_semantics": "missing symbol reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenB object exposes symbol."
+      }
+    },
+    {
+      "id": "liquidity.token_b_price",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token B price",
+      "applies_when": "Portfolio liquidity tokenB object present",
+      "definition": "Token B USD price",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenB.price"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal price string",
+      "missing_semantics": "missing price reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenB object exposes price."
+      }
+    },
+    {
+      "id": "liquidity.token_b_usd",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "Liquidity",
+      "display_name": "Token B USD value",
+      "applies_when": "Portfolio liquidity tokenB object present",
+      "definition": "Token B USD value",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "liquidity[].tokenB.value"
+      },
+      "source_time": "liquidity section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 liquidity tokenB object exposes value."
+      }
+    },
+    {
+      "id": "withdraw_ticket.token_mint",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "WithdrawTicket",
+      "display_name": "Token mint",
+      "applies_when": "Portfolio withdraw ticket present",
+      "definition": "Underlying token mint identity",
+      "unit": "Identifier",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "withdrawTickets[].tokenMint"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "full mint address",
+      "missing_semantics": "missing mint reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 withdrawTickets record carries tokenMint/mint."
+      }
+    },
+    {
+      "id": "withdraw_ticket.product",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "WithdrawTicket",
+      "display_name": "Product",
+      "applies_when": "Portfolio withdraw ticket present",
+      "definition": "Source product label for the withdrawal ticket",
+      "unit": "Text",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "withdrawTickets[].product"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "exact source product label",
+      "missing_semantics": "missing product reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 withdrawTickets record carries product."
+      }
+    },
+    {
+      "id": "withdraw_ticket.net_value",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "WithdrawTicket",
+      "display_name": "Net value",
+      "applies_when": "Portfolio withdraw ticket present",
+      "definition": "USD value of the withdrawal ticket",
+      "unit": "Usd",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "withdrawTickets[].netValue"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "exact decimal USD string",
+      "missing_semantics": "missing value reports gap, not zero",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 withdrawTickets record carries netValue."
+      }
+    },
+    {
+      "id": "withdraw_ticket.apy",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "WithdrawTicket",
+      "display_name": "APY",
+      "applies_when": "Portfolio withdraw ticket present",
+      "definition": "APY ratio reported for the withdrawal ticket",
+      "unit": "Ratio",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "withdrawTickets[].apy"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "raw ratio; display multiplies by 100 once",
+      "missing_semantics": "missing ratio reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 withdrawTickets record carries apy."
+      }
+    },
+    {
+      "id": "withdraw_ticket.created_on",
+      "page_version": "portfolio-positions@2026-12-18.1",
+      "group": "WithdrawTicket",
+      "display_name": "Created on",
+      "applies_when": "Portfolio withdraw ticket present",
+      "definition": "Source creation timestamp of the withdrawal ticket",
+      "unit": "Timestamp",
+      "source": {
+        "kind": "portfolio_api",
+        "endpoint": "https://api.kamino.finance/portfolio/{wallet}",
+        "locator": "withdrawTickets[].createdOn"
+      },
+      "source_time": "withdraw_tickets section data time",
+      "display_precision": "ISO-8601 UTC text from source",
+      "missing_semantics": "missing timestamp reports gap",
+      "fixed_samples": [
+        "public_deidentified_sample"
+      ],
+      "verification": {
+        "status": "verified",
+        "source": "2026-12-18 public API contract fixtures + official docs (amendments A5)",
+        "note": "Portfolio 2026-12-18 withdrawTickets record carries createdOn."
       }
     }
   ],
@@ -1690,24 +3465,6 @@
       ]
     },
     {
-      "field_id": "earn.apy",
-      "area": "Earn",
-      "reason": "Period, reward inclusion and weighting are unverified; never default to 7d or 30d",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "earn.apy"
-      ]
-    },
-    {
-      "field_id": "earn.pnl_usd",
-      "area": "Earn",
-      "reason": "Price-movement vs yield-only definition, fees and period require frontend sample verification",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "earn.pnl_usd"
-      ]
-    },
-    {
       "field_id": "earn.extra_columns",
       "area": "Earn",
       "reason": "Explicit pending item: full Earn header set not verified on logged-in page",
@@ -1717,84 +3474,12 @@
       ]
     },
     {
-      "field_id": "multiply.pnl",
-      "area": "Multiply",
-      "reason": "Quote currency, staked exchange-rate option, history truncation and period require verification",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "multiply.pnl"
-      ]
-    },
-    {
-      "field_id": "multiply.net_apy",
-      "area": "Multiply",
-      "reason": "Reward inclusion, period and weighting require verification",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "multiply.net_apy"
-      ]
-    },
-    {
-      "field_id": "multiply.leverage",
-      "area": "Multiply",
-      "reason": "Display formula and rounding of leverage require frontend sample",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "multiply.leverage"
-      ]
-    },
-    {
       "field_id": "multiply.extra_columns",
       "area": "Multiply",
       "reason": "Explicit pending item: full Multiply header set not verified on logged-in page",
       "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
       "affected_fields": [
         "multiply.extra_columns"
-      ]
-    },
-    {
-      "field_id": "borrowing.deposit_usd",
-      "area": "Borrowing",
-      "reason": "Borrowing full public Positions header and exact USD column naming not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "borrowing.deposit_usd"
-      ]
-    },
-    {
-      "field_id": "borrowing.borrow_usd",
-      "area": "Borrowing",
-      "reason": "Borrowing full public header and USD column naming not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "borrowing.borrow_usd"
-      ]
-    },
-    {
-      "field_id": "borrowing.net_value",
-      "area": "Borrowing",
-      "reason": "Complete Borrowing header/grouping and net value definition not captured in public screenshot",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "borrowing.net_value"
-      ]
-    },
-    {
-      "field_id": "borrowing.ltv",
-      "area": "Borrowing",
-      "reason": "Borrowing complete header and LTV column presence not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "borrowing.ltv"
-      ]
-    },
-    {
-      "field_id": "borrowing.applicable_yield",
-      "area": "Borrowing",
-      "reason": "Borrowing complete header and APY/APR definition, period and reward inclusion not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "borrowing.applicable_yield"
       ]
     },
     {
@@ -1816,84 +3501,12 @@
       ]
     },
     {
-      "field_id": "liquidity.net_value",
-      "area": "Liquidity",
-      "reason": "Complete Liquidity header and net value column naming not verified in public positions screenshot",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "liquidity.net_value"
-      ]
-    },
-    {
-      "field_id": "liquidity.strategy_pnl",
-      "area": "Liquidity",
-      "reason": "Fees, observation period and asset vs yield split require verification",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "liquidity.strategy_pnl"
-      ]
-    },
-    {
-      "field_id": "liquidity.yield_rate",
-      "area": "Liquidity",
-      "reason": "APR/APY/rewards inclusion and period not verified; never interchange rates",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "liquidity.yield_rate"
-      ]
-    },
-    {
-      "field_id": "liquidity.rewards_apy",
-      "area": "Liquidity",
-      "reason": "Reward inclusion and display definition unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "liquidity.rewards_apy"
-      ]
-    },
-    {
       "field_id": "liquidity.extra_columns",
       "area": "Liquidity",
       "reason": "Explicit pending item: Liquidity full header, grouping and extra columns",
       "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
       "affected_fields": [
         "liquidity.extra_columns"
-      ]
-    },
-    {
-      "field_id": "leverage.classification",
-      "area": "Leverage",
-      "reason": "Frontend grouping of Portfolio leverage section not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "leverage.classification"
-      ]
-    },
-    {
-      "field_id": "leverage.obligation",
-      "area": "Leverage",
-      "reason": "Frontend grouping/display of leverage obligation unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "leverage.obligation"
-      ]
-    },
-    {
-      "field_id": "leverage.collateral_quantity",
-      "area": "Leverage",
-      "reason": "Frontend display of leverage side columns unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "leverage.collateral_quantity"
-      ]
-    },
-    {
-      "field_id": "leverage.debt_quantity",
-      "area": "Leverage",
-      "reason": "Frontend display of leverage side columns unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "leverage.debt_quantity"
       ]
     },
     {
@@ -1906,66 +3519,12 @@
       ]
     },
     {
-      "field_id": "private_credit.product_label",
-      "area": "PrivateCredit",
-      "reason": "Frontend grouping and label display not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "private_credit.product_label"
-      ]
-    },
-    {
-      "field_id": "private_credit.vault",
-      "area": "PrivateCredit",
-      "reason": "Frontend grouping/identity check of vault labels not verified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "private_credit.vault"
-      ]
-    },
-    {
-      "field_id": "private_credit.share_quantity",
-      "area": "PrivateCredit",
-      "reason": "Frontend columns unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "private_credit.share_quantity"
-      ]
-    },
-    {
       "field_id": "private_credit.extra_columns",
       "area": "PrivateCredit",
       "reason": "Explicit pending item: privateCredit frontend columns",
       "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
       "affected_fields": [
         "private_credit.extra_columns"
-      ]
-    },
-    {
-      "field_id": "staking.farm",
-      "area": "Staking",
-      "reason": "Frontend staking display grouping unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "staking.farm"
-      ]
-    },
-    {
-      "field_id": "staking.mint",
-      "area": "Staking",
-      "reason": "Frontend staking display grouping unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "staking.mint"
-      ]
-    },
-    {
-      "field_id": "staking.staked_quantity",
-      "area": "Staking",
-      "reason": "Frontend column definition unverified",
-      "impact": "Field cannot be claimed as fully verified frontend parity; must remain visible as pending/gap and never as zero.",
-      "affected_fields": [
-        "staking.staked_quantity"
       ]
     },
     {

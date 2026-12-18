@@ -70,6 +70,7 @@ fn observation(
         observed_at: Timestamp::from_millis(1_700_000_000_000),
         data_time: Some(Timestamp::from_millis(1_700_000_000_000)),
         slot: Some(Slot(1000)),
+        corroborating_sources: Vec::new(),
     }
 }
 
@@ -1192,4 +1193,55 @@ fn terminal_decimal_and_timestamp_judgement_is_exact() {
         assert_eq!(&rendered[16..17], ":");
         assert_eq!(&rendered[19..20], ".");
     }
+}
+
+#[test]
+fn merged_observations_expose_all_contributing_sources_in_text_and_json() {
+    let mut report = rich_report();
+    let extra = source(SourceOrigin::PortfolioApi, "portfolio:lending:row0");
+    report.positions[0].observations[0].corroborating_sources = vec![extra];
+    report.groups[0].records[0] = report.positions[0].clone();
+
+    let json = parse_json(
+        &expect_completed(project_output(OutputRequest {
+            report: report.clone(),
+            mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+        }))
+        .content,
+    );
+    let observation = &json.get("positions").as_array()[0]
+        .get("observations")
+        .as_array()[0];
+    let sources = observation.get("sources").as_array();
+    assert_eq!(sources.len(), 2, "both contributing sources rendered");
+    let origins: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .map(|source| source.get("origin").as_str())
+        .collect();
+    assert_eq!(
+        origins,
+        std::collections::BTreeSet::from(["klend_program", "portfolio_api"])
+    );
+    let keys = observation.keys();
+    assert!(
+        !keys.contains(&"corroboratingSources"),
+        "duplicate corroboratingSources key is not emitted"
+    );
+    assert_eq!(
+        observation.get("source").get("origin").as_str(),
+        "klend_program"
+    );
+
+    let text = expect_completed(project_output(OutputRequest {
+        report,
+        mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+    }))
+    .content;
+    assert!(
+        text.contains(
+            "sources=klend_program:fixture:terminal,portfolio_api:portfolio:lending:row0"
+        )
+    );
 }

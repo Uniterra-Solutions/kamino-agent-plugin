@@ -67,6 +67,7 @@ struct Deduplicated {
     raw_missing_keys: BTreeSet<PositionKey>,
     by_key: BTreeMap<PositionKey, Vec<Observation>>,
     detected_conflicts: Vec<ConflictingObservation>,
+    obligation_kinds: BTreeMap<ObligationIdentity, EquityKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,49 +239,42 @@ impl ReconcileSession {
         let mut detected_conflicts = Vec::new();
         let mut by_key = BTreeMap::new();
 
-        for (key, mut record_observations) in attributed.grouped {
-            record_observations.sort_by_key(observation_sort_key);
-            record_observations.dedup();
+        let obligation_kinds = collect_obligation_kinds(
+            attributed
+                .grouped
+                .values()
+                .flat_map(|observations| observations.iter().cloned()),
+        );
+        let issues: Vec<Issue> = attributed
+            .issues
+            .iter()
+            .map(|issue| rekey_issue(issue, &obligation_kinds))
+            .collect();
 
-            // Detect disagreeing observations for the same key/line/field
-            // while preserving every observation.
-            let mut by_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
-                BTreeMap::new();
-            for observation in &record_observations {
-                by_field
-                    .entry((observation.line.clone(), observation.field.clone()))
+        let mut grouped: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+        for (_, observations) in attributed.grouped {
+            for mut observation in observations {
+                observation.key = canonical_key(&observation.key, &obligation_kinds);
+                grouped
+                    .entry(observation.key.clone())
                     .or_default()
-                    .push(observation.clone());
+                    .push(observation);
             }
-            for ((_, field), group) in &by_field {
-                for i in 0..group.len() {
-                    for j in (i + 1)..group.len() {
-                        if group[i].value != group[j].value || group[i].unit != group[j].unit {
-                            detected_conflicts.push(canonical_conflict(ConflictingObservation {
-                                key: key.clone(),
-                                field: field.clone(),
-                                first: group[i].clone(),
-                                second: group[j].clone(),
-                                reason: format!(
-                                    "sources {}:{} and {}:{} disagree for the same key and field",
-                                    origin_label(group[i].source.origin),
-                                    group[i].source.locator,
-                                    origin_label(group[j].source.origin),
-                                    group[j].source.locator
-                                ),
-                            }));
-                        }
-                    }
-                }
-            }
-            by_key.insert(key, record_observations);
+        }
+
+        for (key, record_observations) in grouped {
+            let (canonical, conflicts) =
+                canonicalize_record_observations(&key, record_observations);
+            detected_conflicts.extend(conflicts);
+            by_key.insert(key, canonical);
         }
 
         self.deduplicated = Some(Deduplicated {
-            issues: attributed.issues,
+            issues,
             raw_missing_keys: attributed.raw_missing_keys,
             by_key,
             detected_conflicts,
+            obligation_kinds,
         });
     }
 
@@ -368,7 +362,7 @@ impl ReconcileSession {
             .conflicts
             .iter()
             .filter(|conflict| attributed(&conflict.key, target))
-            .cloned()
+            .map(|conflict| rekey_conflict(conflict, &deduplicated.obligation_kinds))
             .map(canonical_conflict)
             .collect();
         conflicts.extend(deduplicated.detected_conflicts);

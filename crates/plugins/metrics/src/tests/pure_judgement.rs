@@ -225,7 +225,7 @@ fn catalog_unit_resolution_and_pricing_compatibility_hold_for_all_fields() {
         .get("multiply.pnl")
         .expect("multiply.pnl in catalog");
     assert_eq!(unit_for_catalog(pnl, &usd), Unit::Usd);
-    assert_eq!(unit_for_catalog(pnl, &token), Unit::TokenAmount(0));
+    assert_eq!(unit_for_catalog(pnl, &token), Unit::Usd);
 
     for expected in [
         CatalogUnit::Usd,

@@ -51,12 +51,17 @@ mod tests {
         let field = catalog.get("multiply.pnl").unwrap();
         let requirement = field_requirement_from_contract(field);
         assert_eq!(requirement.field.as_str(), "multiply.pnl");
+        assert_eq!(requirement.verification, FieldRequirementStatus::Verified);
+        assert_eq!(requirement.source, SourceOrigin::MetricsApi);
+        assert!(requirement.requires_metrics);
+
+        let pending = catalog.get("earn.total_earned").unwrap();
+        let requirement = field_requirement_from_contract(pending);
         assert_eq!(
             requirement.verification,
             FieldRequirementStatus::PendingVerification
         );
         assert_eq!(requirement.source, SourceOrigin::MetricsApi);
-        assert!(requirement.requires_metrics);
 
         let network = catalog.get("common.network").unwrap();
         let requirement = field_requirement_from_contract(network);

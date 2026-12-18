@@ -69,6 +69,7 @@ fn metric_fact(field: &str, value: &str, unit: Unit) -> MetricFact {
             observed_at: Timestamp::from_millis(NOW),
             data_time: None,
             slot: None,
+            corroborating_sources: Vec::new(),
         },
         basis: PricingBasis {
             currency: Currency::Usd,

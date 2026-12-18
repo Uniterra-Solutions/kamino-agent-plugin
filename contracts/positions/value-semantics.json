@@ -1,5 +1,5 @@
 {
-  "page_version": "portfolio-positions@2026-12-17.1",
+  "page_version": "portfolio-positions@2026-12-18.1",
   "contract_version": "wallet-positions/v1",
   "value_kinds": [
     {
@@ -152,5 +152,6 @@
     "JSON keeps protocol-rounded exact decimal string, raw amount, ratio and unit separate.",
     "If a frontend source only gives a rounded value, mark its precision and never claim full on-chain precision.",
     "Tiny non-zero amount such as 0.000000001 must never be displayed or stored as zero."
-  ]
+  ],
+  "reference_date": "2026-12-18"
 }
