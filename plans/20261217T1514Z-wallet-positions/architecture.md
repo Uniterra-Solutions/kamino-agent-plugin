@@ -258,3 +258,57 @@ Host 的表只需「輸入 → 綁定任務、查詢任務或輸入錯誤報告�
 
 1. **單一預設地址或多錢包別名**。建議先用單一預設地址，讓每次查詢都有明確對象。若經常切換錢包，可增加別名、列表及指定查詢，不必覆蓋原地址。
 2. **KLend 直接持倉或 Kamino 全產品**。建議先做前者，能逐帳戶驗證負債是否遺漏。若要一併呈現 Vault、流動性及其他間接部位，須另定歸屬與消除重複計算的規則。
+
+---
+
+## 9　2026-12-18 實測缺口：範圍確認、五層歸屬與修訂設計（第二輪）
+
+基線：main `bf23589`（PR #18–#22 已合併），工作樹乾淨，實測錢包 `Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r`。2026-12-18 實測確認下列九項缺口；口徑修訂逐條記於 `amendments.md`（A1–A5，append-only），本節記錄其架構歸屬與邊界。此節不新增交易、簽名、私鑰、獎勵或 Omni 覆蓋，也不改變 P0 先於 P1、P2 的次序。
+
+### 9.1　實測缺口與現有實作歸屬
+
+| 缺口 | 實測現象／根因 | 歸屬層與檔案 | 設計處置 |
+| --- | --- | --- | --- |
+| P0-1 Portfolio 端點 | `PortfolioConfig::default` 為 `https://api.kamino.finance/v1/portfolio`，`Reader::section_url` 拼成 `/mainnet-beta/<wallet>/positions?section=<section>`，逐 8 個 section 送出 8 次 GET，全部 HTTP 404 → missing_section。`--portfolio-url` 只換 base，錯路徑不變。 | plugin 層：`crates/plugins/portfolio/src/{reader.rs,wire.rs,task.rs}`；host 只傳 base URL（`crates/host/cli/src/host/{mod.rs,tasks.rs}`）。 | 預設 base 改 `https://api.kamino.finance`；真正端點 `GET /portfolio/{wallet}` 一次回全部 sections（amendments A2）。URL 由 portfolio plugin 建，host 不拼路徑。 |
+| P0-2 Portfolio wire shape | 現時 parser 假設 `sections` 是陣列、records 有 `kind/type`、有 `records` 包裝及 cursor 分頁；真實回應 `sections` 是 key→status 物件 map，持倉在頂層 `lending`…`withdrawTickets` 陣列，record 欄位是 `obligation/market/tag/netValue/ltv/deposits/borrows...`（multiply/leverage 另有 `depositMint/borrowMint`，earn/privateCredit 是 vault shares，staking 是 farm/mint/amount/value，withdrawTickets 是 ticket/reserve/tokenMint/vault/product/collateralAmount/amount/netValue/apy/invalid/createdOn）。 | plugin 層：`portfolio/src/{wire.rs,json.rs,reader.rs,task.rs}`；data 層：共用 `Observation`/`SectionEvidence` 形狀；fixture 在 `fixtures/positions/contracts/`。 | 以真實回應重寫 wire parser 與 section 證據映射；移除分頁/cursor/max_pages 假設，Portfolio 任務改單次請求 → 翻譯 → 終止（amendments A2）。真實回應 fixture 驅動離線 contract test；未知頂層產品 key 保留 supplemental 缺口。 |
+| P0-3 預設 RPC | 不帶 `--rpc-url`／`KAMINO_RPC_URL` 時 `HostKlendSource::endpoint` 回 `StopReason::Unsupported`，KLend 零請求；加上 `https://api.mainnet-beta.solana.com` 後掃到 2 個 obligation 並通過 owner/market/layout 驗證。 | host 層：`crates/host/cli/src/host/mod.rs`（`HostConfig::standard`）、`src/main.rs`、host 測試與 README。 | mainnet-beta 預設公共 RPC `https://api.mainnet-beta.solana.com`；flag > env > 預設；devnet/testnet 仍零請求 Unsupported（amendments A3）。KLend 插件不認識端點。 |
+| P0-4 Deposit 換算時點 | `klend/src/read.rs` 的 `process_obligation` 對存款要求 `obligation_slot == reserve_slot`，不同即報 `StaleData` 並將 `borrowing.deposit_quantity` 設 Missing(Stale)。兩個未再動帳戶（obligation slot 477622556／471859185）與新 reserve slot（約 483052381）全部 deposit quantity missing。 | plugin 層：`crates/plugins/klend/src/read.rs`（`process_obligation`、存款換算判定）及 klend tests/fixture；口徑在 amendments A1。 | 存款用查詢時 reserve 匯率：`reserve_slot >= obligation_slot` 可換算，只有 reserve 較舊／缺 slot／load 失敗／market 不符才缺口；observation slot/time 取 reserve 匯率時點，account evidence 保留 obligation slot。借款 chronological 規則不變（A1）。 |
+| P1-5 Metrics 無預設來源與 query plan 空 | `MetricsConfig::default` base 為 `None`；Metrics 源無請求回 Unsupported；`HostConfig::standard().query_plan.required_metrics_fields` 空，query 永不派發 CollectMetrics；此外現時 metrics URL 路徑是舊 stub（`/borrow/user-and-loans-data/obligation-pnl` 等），真實 API 回 404。 | plugin 層：`crates/plugins/metrics/src/{http_source.rs,lib.rs,task.rs}` 及 fixtures；component 層：`crates/components/positions-query/src/query/session.rs`（`QueryPlan` 欄位需求與派發）；data 層：`ObservationPeriod`；host 層：`HostConfig`/`RealTaskRunner`/`main.rs`。 | Metrics base 改預設 `https://api.kamino.finance`；五類 endpoint 改用官方 OpenAPI 真路徑及真實回應 parser；`QueryPlan` 標準計劃按 equity key 類別給出 required fields 與每欄位 pricing（新增 `ObservationPeriod::Current` 表示 snapshot APY）；非適用 key 不派發、不因 NotProvided 成缺口（A3、A4）。 |
+| P1-6 分組、美元估值、LTV、APY 投影與 KLend 去重／衝突 | Portfolio 通了後，真實 rows 需投影到八個 group 與欄位；現時 CLI 在錯誤 wire shape 下分組為空；同一 obligation 若同時由 KLend（EquityKind::Lending）與 Portfolio 的 Multiply/Leverage/Lending 命中，`PositionKey.kind` 不同會列成兩個紀錄；相同值兩來源亦會保留重複 observation。 | plugin 層：`portfolio/src/wire.rs` 欄位翻譯、`terminal/src/render.rs` 投影；component 層：`position-reconcile/src/reconcile/{mod.rs,session.rs}`、`positions-query/src/query/{session.rs,seal.rs}`；data 層：`contracts/positions/field-catalog.json` 與 `Observation` provenance／`ObservationPeriod`；fixtures 與 acceptance tests。 | 真實欄位映射到 catalog：USD/LTV/APY/leverage 由 Portfolio，鏈上 token 數量由 KLend，line 由 mint/reserve/direction 對齊；同 obligation 跨 kind 合併為一個記錄（Portfolio 分類優先）並保留衝突；同 key+line+field 語義值/單位相同合併為一筆並記錄 sources，不同值保留兩筆並列 conflict。catalog 由實測/官方文件證實的欄位升 verified 並依 versions.json 升 page_version；未證 fields 保持 pending（A5）。 |
+| P1-7 真實契約測試與主網 smoke | 現有 portfolio/metrics/host tests 全部腳本替身、合成 `records` fixture；URL 404、JSON 形狀不符、stub 未接通都漏檢。 | plugin 層與 host 層 tests、`fixtures/positions/contracts/`；新增 opt-in `tests/mainnet_smoke.rs`。 | 真實 2026-12-18 回應錄製成 contract fixtures（來源 URL、擷取時間、HTTP status 寫入 manifest）；離線 replay tests 斷言真實路徑、shape、欄位值與 URL 無 404；另加 `#[ignore]` 的 opt-in 主網 smoke（env gate；不進 CI、不作發布門檻）。 |
+| P2-8 bind 文字輸出 | `render.rs::status_summary` 不分 `CommandKind`，bind/view/unbind 都印 `Status: complete` 及 `Result: complete — no positions found in the verified scope.`。 | plugin 層：`crates/plugins/terminal/src/render.rs` 及 render tests；不改 report 狀態模型。 | `status_summary` 依 `report.command` 與 binding state 分型：Bind/Rebind 報綁定結果、ViewBinding 報目前綁定、Unbind 報已解除、Query 才使用持倉措辭；文字/JSON 共用同一 report，JSON schema 不變。 |
+| P2-9 README | README 未說明三個 endpoint flags、`KAMINO_*` env、預設值與僅 mainnet。 | 文件：`README.md`（可輔以 host usage 字串）。 | 補 flags／env／預設／覆寫優先序／mainnet-only／無默換／smoke 使用說明；與程式預設逐項一致。 |
+
+### 9.2　修訂後的五層邊界與共用宣告
+
+| 層 | 保留／新增的宣告與責任 | 不可出現 |
+| --- | --- | --- |
+| kernel | 不改；既有 `machine!`/`data!` 仍負責狀態表與邊界形狀 | 具體 endpoint、欄位名、產品分支 |
+| data | 新增 `ObservationPeriod::Current`（snapshot 比率期間）；`Observation` 增加可序列化的來源集合（主來源＋同值佐證來源的 `SourceRef`，用以去重並保留出處；衝突仍保留兩筆）；`contracts/positions/*` 更新已證欄位的 unit/source/verification 及 page_version（A5）。其餘資料形狀沿用。 | 行為、HTTP 詳細、URL 拼接、完整性判定 |
+| components | `positions-query`: `QueryPlan` 以「key 類別 → 必要 metrics 欄位與每欄位 PricingBasis」表達標準查詢計劃；query session 按 key 選取並派發，避免對不適用 key 派發；`position-reconcile`: 同 obligation 跨 kind 合併、同值 provenance 合併、衝突保留與 group count；`positions-query/seal`: 依真實 section evidence 歸約，`indexed:false` 且 appliedSlot/evidence 齊全可證空；`wallet-binding` 不變。 | endpoint/路徑、HTTP、插件型別、重試與時鐘、`p0-*` 字樣 |
+| plugins | `portfolio`: 單次 `GET /portfolio/{wallet}`、真實 wire parser（sections map、頂層 8 arrays、errors/timestamps/section證據）、八類 record→catalog 欄位映射及 observation key/line，移除分頁狀態與 cursor；`klend`: 存款查詢時 reserve 匯率與 slot 時序判定（借款規則不變）；`metrics`: base 預設、五類真端點與真實 response parser、每欄位期間/品質/缺值、快取同 URL+read_at；`terminal`: 按 command 分型文字摘要；`store`/`rpc` 不改（rpc 插件仍通用）。插件互不命名、不依賴 host。 | 其他插件／host 型別、整體完整性判定、查詢計劃、產品分組決策 |
+| host | `HostConfig::standard`: 三個 mainnet 預設 base、flag/env 覆寫、查詢計劃帶標準 metrics 要求；`RealTaskRunner` 只按值注入真實 HTTP/RPC 埠；非 mainnet 零請求；既有表外 timeout/retry/backoff 不變；`main.rs` usage/解析與 README 對齊。 | 業務規則、wire 欄位解析、URL path 拼接、狀態機中的等待／重試 |
+
+**不新增 crate、不改 plugin 對外 schema 概念，也不把新的欄位解析推到 host。**
+
+### 9.3　三個關鍵資料流（修訂後）
+
+1. **Portfolio**：Host 交 `PortfolioReadRequest(target, sections)` → portfolio 任務以凍結 target 與設定 base 建唯一 `GET {base}/portfolio/{wallet}` → 解析頂層 `sections` map 及八個 arrays → 逐 section 產 `SectionEvidence`（indexed/appliedSlot/時間/errors/stream-held）及逐 record `Observation`（真實欄位映射）→ 單次 HTTP 成敗歸約為 terminal class。舊分頁/cursor 狀態不再存在，缺少 section key／errors／HTTP 非 2xx／shape 不符皆為缺口。
+2. **KLend deposit**：掃描得到 obligation（last_update_slot、owner、market、deposits/borrows）→ 逐 reserve `get_account` 得 reserve（slot、market、mint decimals、流動性/供應）→ 存款以 `certificate_atoms × L_sf / supply` 換算，前提 `reserve_slot >= obligation_slot`（不再要求相等）；observation.slot/data_time 用 reserve 時點，account evidence 保留 obligation slot。借款仍按累積因子 chronological 換算。
+3. **Metrics / 投影**：query session `FieldRequirement`（key 類別→欄位＋period/currency）派發到 metrics → metrics 以真端點（`/v2/kamino-market/.../pnl`、`/kvaults/...`、`/v2/strategies/.../pnl`、`/strategies/.../metrics`）查詢並以真實 response 映射欄位/品質/期間 → observation 併入 dataset → reconcile 合併同 obligation 跨來源記錄、同值 provenance 去重、異值衝突並列 → seal 產生唯一 Report → terminal 文字/JSON 依 command 投影。
+
+### 9.4　局部保證與可組合性（新增驗收）
+
+1. **端點正確性**：Portfolio 與 Metrics 的 URL、HTTP method、query 參數由 plugin 純函數產生；離線 contract fixture 以真實回應鎖定 path/shape；host 測試斷言沒有舊 stub 路徑（`/v1/portfolio`、`/borrow/user-and-loans-data/obligation-pnl`、`/earn/vault-data/vault-metrics` 等）被呼叫。
+2. **存款時點**：存款換算只依賴 `reserve_slot >= obligation_slot`、reserve 已驗 owner/market 與精確定點公式；不以「slot 不同」當 stale，也不以本地時間外推；同一 obligation 在兩個 slot 的測試資料有固定手算答案。
+3. **欄位與期間**：真實 response 的欄位→catalog field id/unit/quality/period 有對照表；`UnknownPeriod`、`pending`、`null`、`absent`、`unavailable`、`truncatedHistory`、`notApplicable` 各自保留，不默認期間、不補零；標準 query plan 對每類 key 的 required fields 與 pricing 可被測試列舉，且不會向不適用 key 派發。
+4. **去重與衝突**：同 obligation 跨來源（KLend Lending + Portfolio Multiply/Leverage/Lending）只出現一個 PositionRecord；同 key+line+field 只在 value/unit 相同時合併並保留來源集合，不同值必定保留兩個 Observation 與 ConflictingObservation/Issue，不以最後一筆覆蓋。
+5. **輸出與命令語義**：bind/view/rebind/unbind 的文字摘要只能描述綁定，不得出現 positions/no positions 措辭；文字與 JSON 共用同一 Report；JSON schema 仍可解析且有版本。
+6. **離線可重現**：所有預設 CI tests 不連網、不依賴本機時間或真實憑證；主網 smoke 是 ignore 的 opt-in 觀察，不作發布門檻。
+
+### 9.5　已明確不變的邊界
+
+- R1–R8 的唯讀、綁定凍結、完整性三分（complete/partial/error）、精確十進位、不補零、不簽名不送交易不變。
+- 只支援 mainnet-beta；devnet/testnet 不默換主網。
+- 兩個 Rust 套件維持五層目錄結構（kernel/data/components/plugins/host），既有 plugin 公共邊界（任務狀態機、session/handle、輸入輸出型別）不被 host 直接繞過。
+- 主網實際延遲、供應商限流、畫面登入後逐筆 parity、Omni 與未映射產品仍屬待觀察／待證，不因本次契約測試通過而宣稱全覆蓋。
