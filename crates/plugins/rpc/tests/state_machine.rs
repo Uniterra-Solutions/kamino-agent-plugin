@@ -1,0 +1,221 @@
+//! Bounded exhaustive contract check for the RPC exchange state machine.
+
+use kamino_agent_data::contracts::StopReason;
+use kamino_agent_plugin_rpc::rpc_exchange_flow::{Event, State};
+use kamino_agent_plugin_rpc::{RpcCallOutcome, RpcResultClass, RpcTaskOutcome, rpc_exchange_flow};
+
+fn state_by_name(name: &str) -> State {
+    *State::ALL
+        .iter()
+        .find(|state| state.name() == name)
+        .unwrap_or_else(|| panic!("unknown state {name}"))
+}
+
+fn event_by_name(name: &str) -> Event {
+    *Event::ALL
+        .iter()
+        .find(|event| event.name() == name)
+        .unwrap_or_else(|| panic!("unknown event {name}"))
+}
+
+#[test]
+fn every_state_event_cell_matches_the_declared_transition_table() {
+    let spec = &rpc_exchange_flow::SPEC;
+    kamino_agent_kernel::validate_machine(spec).unwrap();
+    // Exhaust the full finite state x event product.
+    for state in State::ALL {
+        for event in Event::ALL {
+            let declared = spec
+                .transitions
+                .iter()
+                .find(|transition| {
+                    transition.from == state.name() && transition.event == event.name()
+                })
+                .map(|transition| transition.target);
+            let actual = state.step(*event).map(State::name);
+            assert_eq!(
+                actual,
+                declared,
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn terminal_states_accept_no_events_and_no_event_waits_or_repeats() {
+    let spec = &rpc_exchange_flow::SPEC;
+    let terminals = spec.terminal;
+    for state in State::ALL {
+        for event in Event::ALL {
+            if terminals.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+            let lower_state = state.name().to_ascii_lowercase();
+            let lower_event = event.name().to_ascii_lowercase();
+            for forbidden in ["wait", "retry", "backoff", "sleep", "poll"] {
+                assert!(!lower_state.contains(forbidden), "{}", state.name());
+                assert!(!lower_event.contains(forbidden), "{}", event.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn all_declared_paths_are_acyclic_bounded_and_reach_every_state() {
+    let spec = &rpc_exchange_flow::SPEC;
+    let initial = state_by_name(spec.initial);
+    let mut visited = Vec::new();
+    let mut terminal_paths = 0usize;
+    let mut max_depth = 0usize;
+
+    fn walk(
+        state: State,
+        depth: usize,
+        path: &mut Vec<State>,
+        visited: &mut Vec<State>,
+        terminal_paths: &mut usize,
+        max_depth: &mut usize,
+    ) {
+        let spec = &rpc_exchange_flow::SPEC;
+        let is_terminal = spec.terminal.contains(&state.name());
+        // No cycles: a state may not repeat on a path.
+        assert!(
+            !path.contains(&state),
+            "cycle detected at {} in {:?}",
+            state.name(),
+            path.iter().map(|state| state.name()).collect::<Vec<_>>()
+        );
+        if !visited.contains(&state) {
+            visited.push(state);
+        }
+        if is_terminal {
+            *terminal_paths += 1;
+            *max_depth = (*max_depth).max(depth);
+            return;
+        }
+        path.push(state);
+        for event in Event::ALL {
+            if let Some(next) = state.step(*event) {
+                walk(next, depth + 1, path, visited, terminal_paths, max_depth);
+            }
+        }
+        path.pop();
+    }
+
+    let mut path = Vec::new();
+    walk(
+        initial,
+        0,
+        &mut path,
+        &mut visited,
+        &mut terminal_paths,
+        &mut max_depth,
+    );
+
+    assert_eq!(visited.len(), State::ALL.len(), "some state is unreachable");
+    for terminal in spec.terminal {
+        assert!(
+            visited.contains(&state_by_name(terminal)),
+            "terminal {terminal} unreachable"
+        );
+    }
+    assert!(terminal_paths > 0);
+    assert!(
+        max_depth <= State::ALL.len(),
+        "path length {max_depth} is not bounded by state count"
+    );
+    assert_eq!(max_depth, 5, "declared machine has fixed five-stage depth");
+}
+
+#[test]
+fn every_result_class_survives_outcome_construction() {
+    let cases = [
+        (
+            RpcResultClass::Complete,
+            RpcCallOutcome {
+                result_class: RpcResultClass::Complete,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: None,
+            },
+        ),
+        (
+            RpcResultClass::UnavailableTimeout,
+            RpcCallOutcome {
+                result_class: RpcResultClass::UnavailableTimeout,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: Some(StopReason::Timeout),
+            },
+        ),
+        (
+            RpcResultClass::Refused,
+            RpcCallOutcome {
+                result_class: RpcResultClass::Refused,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: Some(StopReason::Rejected),
+            },
+        ),
+        (
+            RpcResultClass::StoppedByBudget,
+            RpcCallOutcome {
+                result_class: RpcResultClass::StoppedByBudget,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: Some(StopReason::LimitReached),
+            },
+        ),
+        (
+            RpcResultClass::StoppedDuplicateCursor,
+            RpcCallOutcome {
+                result_class: RpcResultClass::StoppedDuplicateCursor,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: Some(StopReason::DuplicateCursor),
+            },
+        ),
+        (
+            RpcResultClass::Failed,
+            RpcCallOutcome {
+                result_class: RpcResultClass::Failed,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: Some(StopReason::SourceFailed),
+            },
+        ),
+        (
+            RpcResultClass::Unsupported,
+            RpcCallOutcome {
+                result_class: RpcResultClass::Unsupported,
+                context_slot: None,
+                accounts: Vec::new(),
+                next_cursor: None,
+                stop_reason: Some(StopReason::Unsupported),
+            },
+        ),
+    ];
+    for (class, outcome) in cases {
+        let terminal = state_by_name(class.terminal_state().name());
+        let _ = event_by_name("Accept");
+        let task = RpcTaskOutcome::new(terminal, outcome.clone());
+        assert_eq!(task.terminal, terminal);
+        assert_eq!(task.result_class, class);
+        assert_eq!(task.outcome, outcome);
+    }
+}

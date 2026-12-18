@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "context": { "slot": 4242 },
+    "value": [
+      {
+        "pubkey": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+        "account": {
+          "lamports": 2039280,
+          "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+          "data": ["AQIDBA==", "base64"],
+          "executable": false,
+          "rentEpoch": 18446744073709551615,
+          "space": 4
+        }
+      }
+    ],
+    "nextCursor": "page-2"
+  }
+}

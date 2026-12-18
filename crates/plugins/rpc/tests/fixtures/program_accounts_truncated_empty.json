@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "truncated": true,
+  "result": {
+    "context": { "slot": 4242 },
+    "value": []
+  }
+}
