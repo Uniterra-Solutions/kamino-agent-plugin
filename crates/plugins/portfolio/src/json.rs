@@ -74,35 +74,12 @@ impl Json {
         }
     }
 
-    pub(crate) fn as_i64(&self) -> Option<i64> {
-        match self {
-            Json::Number(text) => text.parse::<i64>().ok(),
-            Json::String(text) => text.parse::<i64>().ok(),
-            _ => None,
-        }
-    }
-
     pub(crate) fn scalar_text(&self) -> Option<String> {
         match self {
             Json::String(text) => Some(text.clone()),
             Json::Number(text) => Some(text.clone()),
             Json::Bool(value) => Some(value.to_string()),
             _ => None,
-        }
-    }
-
-    pub(crate) fn is_null(&self) -> bool {
-        matches!(self, Json::Null)
-    }
-
-    pub(crate) fn non_empty(&self) -> bool {
-        match self {
-            Json::Null => false,
-            Json::Bool(false) => false,
-            Json::String(text) => !text.is_empty(),
-            Json::Array(items) => !items.is_empty(),
-            Json::Object(entries) => !entries.is_empty(),
-            _ => true,
         }
     }
 }

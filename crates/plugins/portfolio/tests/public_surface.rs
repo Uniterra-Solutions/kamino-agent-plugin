@@ -188,10 +188,6 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "src/reader.rs",
             "pub fn new(base_url: impl Into<String>) -> Self {",
         ),
-        (
-            "src/reader.rs",
-            "pub fn with_max_pages(mut self, max_pages: usize) -> Self {",
-        ),
         ("src/reader.rs", "pub struct PortfolioTask<'a> {"),
         (
             "src/reader.rs",

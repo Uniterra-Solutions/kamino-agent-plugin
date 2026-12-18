@@ -57,22 +57,14 @@ fn portfolio_task_machine_has_declared_transition_paths() {
         &portfolio_read_flow::SPEC,
         &[
             "Begin",
-            "BeginSection",
-            "PageLoaded",
-            "NextPage",
-            "PageLoaded",
-            "SectionEnded",
-            "Finalize",
+            "ResponseReceived",
+            "SectionsChecked",
             "ReachComplete",
         ],
         &[
             "Accepted",
-            "ReadingSections",
-            "ReadingPages",
-            "ReadingPages",
-            "ReadingPages",
-            "ReadingPages",
-            "ReadingSections",
+            "Requesting",
+            "Translating",
             "Finalizing",
             "CompleteEvidence",
         ],
@@ -80,23 +72,14 @@ fn portfolio_task_machine_has_declared_transition_paths() {
     assert_machine(
         "portfolio_read_flow",
         &portfolio_read_flow::SPEC,
-        &[
-            "Begin",
-            "BeginSection",
-            "PageLoaded",
-            "DuplicateCursorStop",
-            "Finalize",
-            "ReachPartial",
-        ],
-        &[
-            "Accepted",
-            "ReadingSections",
-            "ReadingPages",
-            "ReadingPages",
-            "ReadingSections",
-            "Finalizing",
-            "PartialEvidence",
-        ],
+        &["Begin", "RequestFailed", "ReachFailed"],
+        &["Accepted", "Requesting", "Finalizing", "Failed"],
+    );
+    assert_machine(
+        "portfolio_read_flow",
+        &portfolio_read_flow::SPEC,
+        &["Begin", "RequestFailed", "ReachTimeout"],
+        &["Accepted", "Requesting", "Finalizing", "UnavailableTimeout"],
     );
     assert_machine(
         "portfolio_read_flow",
@@ -112,7 +95,10 @@ struct ScriptedTransport {
 
 impl HttpTransport for ScriptedTransport {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        assert!(request.url.contains("section=lending"));
+        assert_eq!(
+            request.url,
+            format!("https://contract.test/portfolio/{WALLET_A}")
+        );
         Ok(HttpResponse::ok(self.body.clone()))
     }
 }
@@ -129,12 +115,16 @@ impl HttpTransport for OtherTransport {
 
 #[test]
 fn portfolio_task_contract_is_implementation_independent() {
-    let body = r#"{"section":"lending","indexed":true,"appliedSlot":10,"minSlot":10,"records":[]}"#;
+    let body = r#"{
+      "timestamp":"2026-12-17T12:00:00.000Z",
+      "sections":{"lending":{"indexed":true,"positionsRefreshedOn":"2026-12-17T11:00:00.000Z","pricesRefreshedOn":"2026-12-17T11:30:00.000Z","errors":[],"appliedSlot":10}},
+      "lending":[]
+    }"#;
     let request = PortfolioReadRequest {
         target: target(),
         sections: vec![PortfolioSection::Lending],
     };
-    let config = PortfolioConfig::new("https://contract.test/v1");
+    let config = PortfolioConfig::new("https://contract.test");
     let first = PortfolioTask::new(
         &ScriptedTransport {
             body: body.to_string(),

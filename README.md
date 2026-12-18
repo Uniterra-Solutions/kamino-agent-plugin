@@ -47,7 +47,7 @@ CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，
 | 來源 | 端點設定 | 說明 |
 | --- | --- | --- |
 | RPC／KLend 帳戶掃描 | `--rpc-url <url>` 或 `KAMINO_RPC_URL` | 無內建預設端點；未設定時回報不支援且零請求。JSON-RPC POST、有界逾時，重試與指數退避由 Host 在任務狀態表外排程。 |
-| Portfolio API | `--portfolio-url <url>` 或 `KAMINO_PORTFOLIO_URL` | 預設沿用 `PortfolioConfig` 的 `https://api.kamino.finance/v1/portfolio`；只送 GET。HTTP 失敗、429、壞 JSON、分頁中斷與 stream-held 均保留為部分或失敗缺口，不會變成空集合。 |
+| Portfolio API | `--portfolio-url <url>` 或 `KAMINO_PORTFOLIO_URL` | 預設沿用 `PortfolioConfig` 的 `https://api.kamino.finance`，實際端點為 `GET /portfolio/{wallet}`（只覆寫 base URL，wallet path 由插件附加）。HTTP 失敗、404、429、壞 JSON、section errors 與 stream-held 均保留為部分或失敗缺口，不會變成空集合。 |
 | Metrics API | `--metrics-url <url>` 或 `KAMINO_METRICS_URL` | 沒有硬編碼或預設端點；未設定時回報不支援且零請求。依 source-map／field catalog 讀取逐帳戶損益、金庫損益、金庫指標、流動性損益與策略指標，保留 truncatedHistory、pending、not-applicable、null／缺值與未知期間，不捏造數字或默認期間。 |
 
 三個端點皆可各自覆寫，逾時採同一有界設定（`HostConfig::with_rpc_timeout`）。Portfolio 與 metrics 插件各自宣告注入的 HTTP 埠，不互相依賴，也不依賴 host 型別；測試全程以固定擷取 JSON 回放與故障注入執行，不連網、不使用真實憑證。`RealTaskRunner::offline` 仍提供明確失敗的離線來源，供既有離線測試使用。

@@ -1,0 +1,15 @@
+{
+  "fixtures": [
+    {
+      "file": "portfolio-wallet-2026-12-18.json",
+      "source": "portfolio",
+      "source_url": "https://api.kamino.finance/portfolio/Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "endpoint": "/portfolio/Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "http_status": 200,
+      "captured_at": "2026-12-18T15:45:22.341Z",
+      "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "public_wallet_note": "Public mainnet wallet address used for the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
+      "redaction_note": "Not redacted: the public on-chain wallet address and the public API response are preserved unchanged."
+    }
+  ]
+}

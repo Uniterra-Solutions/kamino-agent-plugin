@@ -447,10 +447,7 @@ impl ScriptedTransport {
     }
 
     fn empty_all(slot: u64) -> Self {
-        Self::new(move |request| {
-            let section = section_from_url(&request.url);
-            Ok(HttpResponse::ok(empty_section_body(&section, slot)))
-        })
+        Self::new(move |_| Ok(HttpResponse::ok(empty_all_portfolio_body(slot))))
     }
 
     fn call_count(&self) -> usize {
@@ -466,24 +463,38 @@ impl HttpTransport for ScriptedTransport {
     }
 }
 
-fn section_from_url(url: &str) -> String {
-    let rest = url
-        .split("section=")
-        .nth(1)
-        .unwrap_or_else(|| panic!("missing section query in {url}"));
-    rest.split('&').next().unwrap().to_string()
-}
-
-fn cursor_from_url(url: &str) -> Option<String> {
-    url.split("cursor=")
-        .nth(1)
-        .map(|rest| rest.split('&').next().unwrap_or(rest).to_string())
-}
-
-fn empty_section_body(section: &str, slot: u64) -> String {
+fn portfolio_section_status(indexed: bool, slot: u64, errors: &str) -> String {
     format!(
-        r#"{{"section":"{section}","indexed":true,"appliedSlot":{slot},"minSlot":{slot},"records":[]}}"#
+        r#"{{"indexed":{indexed},"positionsRefreshedOn":"2026-12-17T11:00:00.000Z","pricesRefreshedOn":"2026-12-17T11:30:00.000Z","errors":[{errors}],"appliedSlot":{slot}}}"#
     )
+}
+
+fn portfolio_response(sections: &[(&str, String)], arrays: &[(&str, &str)]) -> String {
+    let sections_json = sections
+        .iter()
+        .map(|(name, status)| format!(r#""{name}":{status}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let arrays_json = arrays
+        .iter()
+        .map(|(name, array)| format!(r#""{name}":{array}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"timestamp":"2026-12-17T12:00:00.000Z","sections":{{{sections_json}}},{arrays_json}}}"#
+    )
+}
+
+fn empty_all_portfolio_body(slot: u64) -> String {
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), portfolio_section_status(true, slot, "")))
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), "[]"))
+        .collect();
+    portfolio_response(&sections, &arrays)
 }
 
 #[derive(Clone)]
@@ -731,7 +742,7 @@ impl OfflineApp {
         let mut tasks = RealTaskRunner::new(
             self.store.clone(),
             Box::new(self.transport.clone()),
-            PortfolioConfig::new("https://offline.test/v1"),
+            PortfolioConfig::new("https://offline.test"),
             Box::new(self.klend.clone()),
             Box::new(self.metrics.clone()),
             Box::new(self.terminal.clone()),
@@ -1480,7 +1491,7 @@ fn rebind_same_invalid_sensitive_cancel_stale_and_write_failure_keep_invariants(
     let inner = RealTaskRunner::new(
         app.store.clone(),
         Box::new(app.transport.clone()),
-        PortfolioConfig::new("https://offline.test/v1"),
+        PortfolioConfig::new("https://offline.test"),
         Box::new(app.klend.clone()),
         Box::new(app.metrics.clone()),
         Box::new(terminal),
@@ -2228,20 +2239,16 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     assert!(output.contains("decode_failure"));
     assert!(!output.contains("no positions found"));
 
-    // Pagination interruption preserves page 1 and marks retry required.
-    let temp = TempDir::new("pagination");
-    let transport = ScriptedTransport::new(|request| {
-        let section = section_from_url(&request.url);
-        if section == "lending" {
-            if cursor_from_url(&request.url).is_some() {
-                return Err(TransportError::ConnectionFailed);
-            }
-            return Ok(HttpResponse::ok(format!(
-                r#"{{"wallet":"{WALLET_A}","section":"lending","indexed":true,"appliedSlot":1000,"minSlot":1000,"hasNextPage":true,"nextCursor":"page-2","records":[{{"market":"{MARKET_1}","obligation":"{OBLIGATION_A1}","lines":[{{"direction":"deposit","mint":"{MINT_SOL}","reserve":"reserve-page1","decimals":9,"amount":"10"}}]}}]}}"#
-            )));
-        }
-        Ok(HttpResponse::ok(empty_section_body(&section, 1000)))
-    });
+    // A missing portfolio section keeps known facts and marks retry required.
+    let temp = TempDir::new("missing-section");
+    let lending_array = format!(
+        r#"[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","netValue":"50","ltv":"0.5","netApy":"0.05","deposits":[{{"mint":"{MINT_SOL}","symbol":"SOL","amount":"10","value":"50","reserve":"reserve-page1"}}],"borrows":[]}}]"#
+    );
+    let body = portfolio_response(
+        &[("lending", portfolio_section_status(true, 1000, ""))],
+        &[("lending", lending_array.as_str())],
+    );
+    let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(body.clone())));
     let (outcome, output) = query_with(
         &temp.path,
         transport,
@@ -2250,14 +2257,14 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     );
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
-    assert_eq!(report.positions.len(), 1, "page one facts kept");
+    assert_eq!(report.positions.len(), 1);
     assert_eq!(record_obligation(&report.positions[0]), Some(OBLIGATION_A1));
-    assert!(has_issue(&report, IssueCode::PaginationInterrupted));
+    assert!(has_issue(&report, IssueCode::MissingSection));
     assert!(report_requires_retry(&report));
     assert!(!report_may_claim_empty(&report));
     assert!(output.contains("partial"));
     assert!(output.contains("retry"));
-    assert!(output.contains("pagination_interrupted"));
+    assert!(output.contains("missing_section"));
 
     // Full timeout with no usable facts is an error, never no positions.
     let temp = TempDir::new("timeout");
@@ -2283,12 +2290,21 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
 
     // Empty arrays with unproven index/scope coverage are not proven empty.
     let temp = TempDir::new("unproven");
-    let transport = ScriptedTransport::new(|request| {
-        let section = section_from_url(&request.url);
-        Ok(HttpResponse::ok(format!(
-            r#"{{"section":"{section}","indexed":false,"records":[]}}"#
-        )))
-    });
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| {
+            (
+                section.as_str(),
+                r#"{"indexed":false,"positionsRefreshedOn":null,"pricesRefreshedOn":null,"errors":[],"appliedSlot":null}"#.to_string(),
+            )
+        })
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), "[]"))
+        .collect();
+    let unproven_body = portfolio_response(&sections, &arrays);
+    let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(unproven_body.clone())));
     let (outcome, output) = query_with(
         &temp.path,
         transport,
@@ -2306,16 +2322,27 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     // Stream-held withdraw tickets make coverage partial even when all other
     // sections succeed with empty lists.
     let temp = TempDir::new("stream");
-    let transport = ScriptedTransport::new(|request| {
-        let section = section_from_url(&request.url);
-        if section == "withdrawTickets" {
-            return Ok(HttpResponse::ok(
-                r#"{"section":"withdrawTickets","indexed":true,"appliedSlot":1000,"minSlot":1000,"streamHeld":true,"records":[]}"#
-                    .to_string(),
-            ));
-        }
-        Ok(HttpResponse::ok(empty_section_body(&section, 1000)))
-    });
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| {
+            let status = if *section == PortfolioSection::WithdrawTickets {
+                portfolio_section_status(
+                    true,
+                    1000,
+                    r#"{"code":"klend-withdraw-ticket-stream-held"}"#,
+                )
+            } else {
+                portfolio_section_status(true, 1000, "")
+            };
+            (section.as_str(), status)
+        })
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), "[]"))
+        .collect();
+    let stream_body = portfolio_response(&sections, &arrays);
+    let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(stream_body.clone())));
     let (outcome, output) = query_with(
         &temp.path,
         transport,
@@ -2471,7 +2498,7 @@ fn wallet_switch_after_freeze_missing_conversion_stale_and_different_slots() {
     let inner = RealTaskRunner::new(
         app.store.clone(),
         Box::new(app.transport.clone()),
-        PortfolioConfig::new("https://offline.test/v1"),
+        PortfolioConfig::new("https://offline.test"),
         Box::new(app.klend.clone()),
         Box::new(app.metrics.clone()),
         Box::new(terminal),
@@ -2605,23 +2632,28 @@ fn wallet_switch_after_freeze_missing_conversion_stale_and_different_slots() {
     // without claiming one snapshot; coverage stays complete when each item is
     // independently decidable.
     let temp = TempDir::new("slots");
-    let transport = ScriptedTransport::new(|request| {
-        let section = section_from_url(&request.url);
-        let slot = match section.as_str() {
-            "lending" => 1000,
-            "multiply" => 1001,
-            "leverage" => 1002,
-            "earn" => 1003,
-            "privateCredit" => 1004,
-            "liquidity" => 1005,
-            "staking" => 1006,
-            "withdrawTickets" => 1007,
-            other => panic!("unexpected section {other}"),
-        };
-        Ok(HttpResponse::ok(format!(
-            r#"{{"section":"{section}","indexed":true,"appliedSlot":{slot},"minSlot":1000,"records":[]}}"#
-        )))
-    });
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| {
+            let slot = match section {
+                PortfolioSection::Lending => 1000,
+                PortfolioSection::Multiply => 1001,
+                PortfolioSection::Leverage => 1002,
+                PortfolioSection::Earn => 1003,
+                PortfolioSection::PrivateCredit => 1004,
+                PortfolioSection::Liquidity => 1005,
+                PortfolioSection::Staking => 1006,
+                PortfolioSection::WithdrawTickets => 1007,
+            };
+            (section.as_str(), portfolio_section_status(true, slot, ""))
+        })
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), "[]"))
+        .collect();
+    let slots_body = portfolio_response(&sections, &arrays);
+    let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(slots_body.clone())));
     let (outcome, output) = query_with(
         &temp.path,
         transport,
@@ -2649,7 +2681,7 @@ fn wallet_switch_after_freeze_missing_conversion_stale_and_different_slots() {
             .coverage
             .sections
             .iter()
-            .all(|section| section.min_slot == Some(Slot(1000)))
+            .all(|section| section.min_slot.is_none())
     );
     let json = parse_output_json(&output);
     assert_eq!(json.get("status").as_str(), "complete");
@@ -2828,7 +2860,7 @@ fn public_sample_evidence(target: &QueryTarget) -> ExternalEvidence {
     let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(body.clone())));
     kamino_agent_plugin_portfolio::PortfolioTask::new(
         &transport,
-        PortfolioConfig::new("https://offline.test/v1"),
+        PortfolioConfig::new("https://offline.test"),
     )
     .run(
         &PortfolioReadRequest {
@@ -2999,12 +3031,11 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
             PageGroup::Liquidity,
             PageGroup::Staking,
             PageGroup::WithdrawTickets,
+            PageGroup::Supplemental,
         ])
     );
-    // The public sample exposes one contract gap: `earn.staked_split` is
-    // emitted by the portfolio plugin but has no field-catalog row. It must be
-    // surfaced explicitly as an unmapped gap and never treated as zero; all
-    // other observed fields must have a catalog row and requirement.
+    // Every real-wire sample field is mapped in the page field catalog and
+    // pending fields stay explicit rather than silently dropped or zeroed.
     let catalog_unmapped: Vec<&Issue> = report
         .issues
         .iter()
@@ -3015,36 +3046,16 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
                     .contains("not mapped in the page field catalog")
         })
         .collect();
-    assert_eq!(catalog_unmapped.len(), 1);
-    assert!(
-        catalog_unmapped[0]
-            .affected
-            .contains(&AffectedItem::Field(FieldId::new("earn.staked_split")))
-    );
+    assert!(catalog_unmapped.is_empty());
     let mut saw_pending = false;
     for record in &report.positions {
         for observation in &record.observations {
             let field = &observation.field;
-            if field.as_str() == "earn.staked_split" {
-                assert!(map_field(field).is_none());
-                assert!(
-                    matches!(
-                        observation.value,
-                        ObservationValue::Missing(_) | ObservationValue::Null
-                    ),
-                    "unmapped field must never be treated as a numeric zero"
-                );
-                assert_ne!(
-                    observation.value,
-                    ObservationValue::Decimal(ExactDecimal::parse("0").unwrap())
-                );
-            } else {
-                assert!(
-                    map_field(field).is_some(),
-                    "unmapped field {}",
-                    field.as_str()
-                );
-            }
+            assert!(
+                map_field(field).is_some(),
+                "unmapped field {}",
+                field.as_str()
+            );
             if observation.value == ObservationValue::Missing(MissingReason::PendingVerification) {
                 saw_pending = true;
             }
@@ -3117,10 +3128,7 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
         slot_range: evidence.slot_range,
         observed_at: evidence.observed_at,
     };
-    assert_eq!(
-        unmapped_fields(&dataset),
-        vec![FieldId::new("earn.staked_split")]
-    );
+    assert!(unmapped_fields(&dataset).is_empty());
     let reconciled = reconcile(&dataset);
     assert!(
         reconciled
@@ -3130,8 +3138,7 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
     );
     for observation in &dataset.observations {
         let Some(contract) = map_field(&observation.field) else {
-            assert_eq!(observation.field.as_str(), "earn.staked_split");
-            continue;
+            panic!("unmapped field {}", observation.field.as_str());
         };
         if contract.verification.status == "pending" {
             assert!(
@@ -4109,7 +4116,7 @@ fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet()
 // T5 live portfolio and metrics HTTP assembly: replay, failures and overrides
 // ---------------------------------------------------------------------------
 
-const PORTFOLIO_BASE: &str = "https://portfolio.recorded.test/v1/portfolio";
+const PORTFOLIO_BASE: &str = "https://portfolio.recorded.test";
 const METRICS_BASE: &str = "https://metrics.recorded.test/v1";
 
 fn live_query_plan() -> QueryPlan {
@@ -4146,16 +4153,26 @@ fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
     );
     bind_app.bind_bound(WALLET_A);
 
-    let portfolio_transport = ScriptedTransport::new(|request| {
-        let section = section_from_url(&request.url);
-        if section == "multiply" {
-            Ok(HttpResponse::ok(format!(
-                r#"{{"section":"multiply","indexed":true,"appliedSlot":1003,"minSlot":1000,"records":[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","net_value_usd":"500","ltv":"0.25"}}]}}"#
-            )))
-        } else {
-            Ok(HttpResponse::ok(empty_section_body(&section, 1003)))
-        }
-    });
+    let multiply_array = format!(
+        r#"[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","netValue":"500","ltv":"0.25"}}]"#
+    );
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), portfolio_section_status(true, 1003, "")))
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| {
+            if *section == PortfolioSection::Multiply {
+                (section.as_str(), multiply_array.as_str())
+            } else {
+                (section.as_str(), "[]")
+            }
+        })
+        .collect();
+    let portfolio_body = portfolio_response(&sections, &arrays);
+    let portfolio_transport =
+        ScriptedTransport::new(move |_| Ok(HttpResponse::ok(portfolio_body.clone())));
     let expected_metrics_url = format!(
         "{METRICS_BASE}/borrow/user-and-loans-data/obligation-pnl?wallet={WALLET_A}&obligation={OBLIGATION_A1}"
     );
@@ -4206,14 +4223,10 @@ fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
         metric.data_time,
         Some(Timestamp::from_millis(1_700_000_000_400))
     );
-    assert_eq!(portfolio_transport.call_count(), 8);
-    assert!(
-        portfolio_transport
-            .state
-            .borrow()
-            .calls
-            .iter()
-            .all(|url| url.starts_with(&format!("{PORTFOLIO_BASE}/mainnet-beta/{WALLET_A}/")))
+    assert_eq!(portfolio_transport.call_count(), 1);
+    assert_eq!(
+        portfolio_transport.state.borrow().calls.as_slice(),
+        &[format!("{PORTFOLIO_BASE}/portfolio/{WALLET_A}")]
     );
     let metric_requests = metrics_transport.requests();
     assert_eq!(metric_requests.len(), 1);
@@ -4255,7 +4268,7 @@ fn live_sources_keep_http_failures_as_gaps_and_never_claim_empty() {
     assert_eq!(report.status, Completeness::Error);
     assert!(!report_may_claim_empty(&report));
     assert!(has_issue(&report, IssueCode::LimitReached));
-    assert_eq!(limited_portfolio.call_count(), 8);
+    assert_eq!(limited_portfolio.call_count(), 1);
 
     // Portfolio success plus metrics timeout: known portfolio facts survive and
     // the metrics gap keeps the report partial with a retryable timeout issue.
@@ -4266,16 +4279,26 @@ fn live_sources_keep_http_failures_as_gaps_and_never_claim_empty() {
         ScriptedKlend::empty_complete(),
     );
     bind_app.bind_bound(WALLET_A);
-    let portfolio_transport = ScriptedTransport::new(|request| {
-        let section = section_from_url(&request.url);
-        if section == "multiply" {
-            Ok(HttpResponse::ok(format!(
-                r#"{{"section":"multiply","indexed":true,"appliedSlot":1003,"minSlot":1000,"records":[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","net_value_usd":"500","ltv":"0.25"}}]}}"#
-            )))
-        } else {
-            Ok(HttpResponse::ok(empty_section_body(&section, 1003)))
-        }
-    });
+    let multiply_array = format!(
+        r#"[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","netValue":"500","ltv":"0.25"}}]"#
+    );
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), portfolio_section_status(true, 1003, "")))
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| {
+            if *section == PortfolioSection::Multiply {
+                (section.as_str(), multiply_array.as_str())
+            } else {
+                (section.as_str(), "[]")
+            }
+        })
+        .collect();
+    let portfolio_body = portfolio_response(&sections, &arrays);
+    let portfolio_transport =
+        ScriptedTransport::new(move |_| Ok(HttpResponse::ok(portfolio_body.clone())));
     let timeout_metrics = ScriptedMetricsTransport::new(|_| Err(MetricsTransportError::Timeout));
     let (outcome, _) = run_live_query(
         &temp.path,
