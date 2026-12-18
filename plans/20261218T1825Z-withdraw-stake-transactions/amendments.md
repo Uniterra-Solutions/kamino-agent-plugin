@@ -31,3 +31,21 @@
 - 由 P0 移出：Earn Vault withdraw、Farms stake／unstake／withdraw-unstaked、Liquidity withdraw-all、KLend reserve 單純 cToken redemption。KTX klend deposit／withdraw 因缺少 obligation 參數，P0 不用於建構交易，也不簽 opaque base64；只保留解碼驗證 adapter 評估。
 - 保留董事長 OpenSSL 方向與全部安全邊界：PKCS#8 v1 加密 PEM Ed25519、OpenSSL 解密／`pkeyutl -sign -rawin`、passphrase 只由 Signer Host 取得、獨立本地 Signer Host + Unix socket（建議基線；待董事長選 signer 形態／passphrase 政策／硬體錢包預留）、CLI／Host 不連結 OpenSSL、不讀金鑰、可證明邊界、preview＋不可變意圖＋二次確認（無 `--yes`）、必先 simulate、簽名後只重送同一 bytes／不自動重簽、金鑰與 passphrase 不入 args／env／log／磁碟／版本庫／fixture。
 - `requirements.md`、`architecture.md`、`tasks.md` 已按新範圍重寫；PR 拆分縮減為 PR1（contract／狀態機／骨架）、PR2（solana-tx＋tx-submit）、PR3（signer-client＋openssl-signer＋Signer Host）、PR4（KLend collateral 插件）、PR5（CLI／terminal 整合）、PR6（邊界審計／文件／opt-in 主網模擬）。stage 維持 `draft`；未開始實作、不改 main、不改版本號。
+
+
+## 2026-12-18T18:58:00Z — 董事長定案全部選項（plan 定稿）
+
+來源：董事長透過董事長辦公廳主任轉達六項決定：
+
+1. Signer 形態：獨立本地 Signer Host＋Unix socket（A）。
+2. Passphrase 政策：Signer Host 記憶體快取解鎖（B）：idle timeout／lock、zeroize；TTY／fd 解鎖入口。
+3. `initObligation`：P0 支援——`deposit-collateral` 在目標 market 沒有 wallet-owned obligation 時自動建立 obligation；preview 必須明示建立與 rent 並經二次確認，不得默默建立。示例錢包兩個既有 obligation 情況仍走不建立新 obligation 路徑，另加無 obligation 錢包自動建立案例。
+4. Withdraw 金額輸入語義：collateral cToken base units＋`--all`（A）。
+5. 主網真實寫入門檻：只允許手動 opt-in 主網模擬，不允許 P0 真主網寫入（A）。
+6. 硬體錢包：P0 起預留同一 signer protocol 的 provider 欄位與錯誤碼（只設計不實作）。
+
+影響：
+
+- `requirements.md`／`architecture.md`／`tasks.md`／`README.md` 同步更新定稿：新增 §2.7 obligation 目標選擇與自動建立（完整 account scan 0／1／多／失敗、Vanilla tag=0/id=0/seeds default、`initUserMetadata` 如需＋`initObligation`＋refresh＋`deposit V2` 同一交易原子次序、PDA／UserMetadata、rent 1032／3344 bytes、preview／digest／報告、失敗與競態）；新增 Signer Host 記憶體快取解鎖生命週期（`Locked`／`Unlocked`、`kamino-signer serve/unlock/lock/status`、TTY／fd、idle timeout 預設 300 秒、explicit lock、SIGTERM、key 檔變更、失敗計數、EVP_PKEY 快取與 zeroize、control socket 與 sign socket 分離、provider 欄位預留）；更新 R1–R12、fail-closed 表、狀態機、報告欄位／錯誤碼、測試與 6 個 PR 內容。
+- 說明：董事長原第 3 項提到「是否允許指定 id」由架構明確設計：P0 不允許指定 tag／id／seed，自動建立只支援 Vanilla tag=0、id=0、seed1=seed2=default；同一 market 多個 obligation 以 `--obligation` 選既有，不自動建立第二個；指定 id 或其他 tag 列未來 P1／另案。若董事長要 P0 支援指定 id 需另行裁決。
+- stage 仍 `draft`（待董事長批准 plan）；不開始實作、不改 main、不改版本號。
