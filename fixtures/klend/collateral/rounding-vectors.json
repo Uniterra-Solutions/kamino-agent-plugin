@@ -1,0 +1,43 @@
+{
+  "note": "Hand-calculated integer rounding vectors using the synthetic reserve fixture; exact fixed-point integers, no floating point.",
+  "deposit": [
+    {
+      "requested_liquidity": 1000001,
+      "total_liquidity_atoms": 3000000007,
+      "collateral_supply": 1000000000,
+      "expected_minted_collateral": 333333,
+      "expected_actual_liquidity": 1000000,
+      "expected_dust": 1
+    },
+    {
+      "requested_liquidity": 1500000,
+      "total_liquidity_atoms": 3000000007,
+      "collateral_supply": 1000000000,
+      "expected_minted_collateral": 499999,
+      "expected_actual_liquidity": 1499998,
+      "expected_dust": 2
+    },
+    {
+      "requested_liquidity": 1,
+      "total_liquidity_atoms": 3000000007,
+      "collateral_supply": 1000000000,
+      "expected_minted_collateral": 0,
+      "expected_actual_liquidity": 0,
+      "expected_dust": 1
+    }
+  ],
+  "withdraw": [
+    {
+      "collateral": 300000000,
+      "total_liquidity_atoms": 3000000007,
+      "collateral_supply": 1000000000,
+      "expected_liquidity": 900000002
+    },
+    {
+      "collateral": 1,
+      "total_liquidity_atoms": 3000000007,
+      "collateral_supply": 1000000000,
+      "expected_liquidity": 3
+    }
+  ]
+}

@@ -314,6 +314,109 @@ pub(crate) fn collateral_to_liquidity_atoms(
     atoms.to_u128().ok_or(FixedPointError::Overflow)
 }
 
+/// KLend `liquidity_to_collateral` floor:
+/// `floor(collateral_supply * liquidity_amount * S / liquidity_sf)`.
+pub(crate) fn liquidity_to_collateral_atoms(
+    liquidity_amount: u64,
+    liquidity_sf: u128,
+    collateral_supply: u64,
+) -> Result<u64, FixedPointError> {
+    if liquidity_sf == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    if collateral_supply == 0 {
+        return Err(FixedPointError::NonZeroWithoutSupply);
+    }
+    let numerator = WideUint::from_u64(collateral_supply)
+        .checked_mul(WideUint::from_u64(liquidity_amount))?
+        .checked_mul(WideUint::from_u128(SCALE_SF))?;
+    let (quotient, _) = numerator.div_rem(WideUint::from_u128(liquidity_sf))?;
+    let value = quotient.to_u128().ok_or(FixedPointError::Overflow)?;
+    u64::try_from(value).map_err(|_| FixedPointError::Overflow)
+}
+
+/// KLend `collateral_to_liquidity_ceil`:
+/// `ceil(collateral_amount * liquidity_sf / (collateral_supply * S))`.
+pub(crate) fn collateral_to_liquidity_ceil_atoms(
+    collateral_amount: u64,
+    liquidity_sf: u128,
+    collateral_supply: u64,
+) -> Result<u64, FixedPointError> {
+    if collateral_supply == 0 {
+        return Err(FixedPointError::NonZeroWithoutSupply);
+    }
+    let denominator =
+        WideUint::from_u64(collateral_supply).checked_mul(WideUint::from_u128(SCALE_SF))?;
+    let numerator =
+        WideUint::from_u64(collateral_amount).checked_mul(WideUint::from_u128(liquidity_sf))?;
+    let (quotient, remainder) = numerator.div_rem(denominator)?;
+    let mut value = quotient.to_u128().ok_or(FixedPointError::Overflow)?;
+    if !remainder.is_zero() {
+        value = value.checked_add(1).ok_or(FixedPointError::Overflow)?;
+    }
+    u64::try_from(value).map_err(|_| FixedPointError::Overflow)
+}
+
+/// Market value in KLend scaled-fraction (USD with 60 fractional bits):
+/// `floor(liquidity_atoms * market_price_sf / 10^decimals)`.
+pub(crate) fn market_value_sf(
+    liquidity_atoms: u64,
+    market_price_sf: u128,
+    mint_decimals: u8,
+) -> Result<u128, FixedPointError> {
+    let decimals = usize::from(mint_decimals);
+    if decimals > 38 {
+        return Err(FixedPointError::Overflow);
+    }
+    let denominator = WideUint::from_u128(10u128.pow(mint_decimals as u32));
+    let numerator =
+        WideUint::from_u64(liquidity_atoms).checked_mul(WideUint::from_u128(market_price_sf))?;
+    let (quotient, _) = numerator.div_rem(denominator)?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Checked `floor(a * b / c)` with a 512-bit intermediate.
+pub(crate) fn mul_div_u128(a: u128, b: u128, c: u128) -> Result<u128, FixedPointError> {
+    if c == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    let numerator = WideUint::from_u128(a).checked_mul(WideUint::from_u128(b))?;
+    let (quotient, _) = numerator.div_rem(WideUint::from_u128(c))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// KLend `MIN_NET_VALUE_IN_OBLIGATION` (0.000001 in scaled-fraction bits).
+pub(crate) const fn min_net_value_sf() -> u128 {
+    SCALE_SF / 1_000_000
+}
+
+/// Render an exact non-negative ratio (numerator / denominator) as a decimal
+/// with up to six fractional digits, floored. Returns `None` when undefined.
+pub(crate) fn ratio_decimal(numerator: u128, denominator: u128) -> Option<ExactDecimal> {
+    if denominator == 0 {
+        return None;
+    }
+    if numerator == 0 {
+        return Some(ExactDecimal::parse("0").expect("zero decimal is exact"));
+    }
+    let scale = 1_000_000u128;
+    let numerator = WideUint::from_u128(numerator)
+        .checked_mul(WideUint::from_u128(scale))
+        .ok()?;
+    let (quotient, _) = numerator.div_rem(WideUint::from_u128(denominator)).ok()?;
+    let value = quotient.to_u128()?;
+    let whole = value / scale;
+    let fraction = value % scale;
+    let text = if fraction == 0 {
+        whole.to_string()
+    } else {
+        let digits = format!("{fraction:06}");
+        let trimmed = digits.trim_end_matches('0');
+        format!("{whole}.{trimmed}")
+    };
+    ExactDecimal::parse(text).ok()
+}
+
 /// Convert certificate atoms directly into an exact decimal target-token amount.
 pub(crate) fn certificate_to_token_amount(
     certificate_atoms: u64,

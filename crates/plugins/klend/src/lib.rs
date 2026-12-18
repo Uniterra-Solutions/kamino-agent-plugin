@@ -1,12 +1,13 @@
-//! KLend direct-account read plugin.
+//! KLend direct-account read and collateral planning plugin.
 //!
 //! Pure fixed-point operations and independent obligation/reserve layout
 //! decoding are combined with an offline/simulated RPC source to return account
-//! facts, reserve conversions and unresolved gaps as [`ExternalEvidence`].
+//! facts, reserve conversions and unresolved gaps as [`ExternalEvidence`], and
+//! to discover obligations and plan canonical deposit/withdraw transactions.
 //!
-//! Only the KLend read task machine, task handle and declared input/answer
-//! types are public; fixed-point, layout, decoding and RPC internals stay
-//! private:
+//! Only the KLend read task machine, collateral planning task handle and
+//! declared input/answer types are public; fixed-point, layout, decoding,
+//! planning and RPC internals stay private:
 //!
 //! ```compile_fail
 //! use kamino_agent_plugin_klend::fixed::liquidity_sf;
@@ -72,8 +73,18 @@
 //! use kamino_agent_plugin_klend::fixed_error_gap;
 //! ```
 //!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::collateral::plan_deposit_impl;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_klend::KlendCollateralTask;
+//! let _ = KlendCollateralTask { source: unreachable!() };
+//! ```
+//!
 //! [`ExternalEvidence`]: kamino_agent_data::contracts::ExternalEvidence
 
+mod collateral;
 mod fixed;
 mod layout;
 mod read;
@@ -85,6 +96,10 @@ mod tests;
 /// KLend read task state machine and result classes.
 pub mod task;
 
+pub use collateral::{
+    CollateralPlanContext, DepositPlanRequest, KlendCollateralTask, KlendSimulationClassifier,
+    ObligationDiscoveryRequest, ObligationTargetRequest, SimulationFailure, WithdrawPlanRequest,
+};
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};
