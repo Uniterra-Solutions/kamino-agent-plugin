@@ -248,8 +248,13 @@ fn effective_scope(report: &Report) -> Option<&Scope> {
         .or(report.scope.as_ref())
 }
 
-/// Render one report as text. Status wording only claims "no positions" for a
-/// complete report with zero positions.
+fn is_query_report(report: &Report) -> bool {
+    matches!(report.command, CommandKind::Query)
+}
+
+/// Render one report as text. Query wording only claims "no positions" for a
+/// complete query with zero positions; binding commands project only binding
+/// action/result wording and never query completeness or position wording.
 fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
     let mut out = String::new();
     push_line(
@@ -297,70 +302,71 @@ fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
         &mut out,
         &format!("Observed at: {}", format_timestamp(report.observed_at)),
     );
-    push_line(
-        &mut out,
-        &format!("Slot range: {}", format_slot_range(report.slot_range)),
-    );
-    push_line(
-        &mut out,
-        &format!("Scope version: {}", report.scope_version.as_str()),
-    );
+    if is_query_report(report) {
+        push_line(
+            &mut out,
+            &format!("Slot range: {}", format_slot_range(report.slot_range)),
+        );
+        push_line(
+            &mut out,
+            &format!("Scope version: {}", report.scope_version.as_str()),
+        );
+    }
     push_line(&mut out, &format!("Read-only: {read_only_purpose}"));
-    push_line(
-        &mut out,
-        &format!("Status: {}", status_label(report.status)),
-    );
+    push_line(&mut out, &format!("Status: {}", status_line(report)));
     push_line(&mut out, &status_summary(report));
 
-    render_coverage_text(&mut out, report);
+    if is_query_report(report) {
+        render_coverage_text(&mut out, report);
 
-    if !report.groups.is_empty() {
-        push_line(&mut out, "Groups:");
-        for group in &report.groups {
-            let count = match group.position_count {
-                Some(count) => count.to_string(),
-                None => "unknown".to_string(),
-            };
-            push_line(
-                &mut out,
-                &format!(
-                    "  Group {} [{}] (positions: {})",
-                    group.label,
-                    group_label(group.group),
-                    count
-                ),
-            );
-        }
-    }
-
-    let records: Vec<&PositionRecord> = if !report.positions.is_empty() {
-        report.positions.iter().collect()
-    } else {
-        report
-            .groups
-            .iter()
-            .flat_map(|group| group.records.iter())
-            .collect()
-    };
-    if records.is_empty() {
-        match report.status {
-            Completeness::Complete => {
-                push_line(&mut out, "Positions: none (the verified scope is empty).");
-            }
-            Completeness::Partial => {
+        if !report.groups.is_empty() {
+            push_line(&mut out, "Groups:");
+            for group in &report.groups {
+                let count = match group.position_count {
+                    Some(count) => count.to_string(),
+                    None => "unknown".to_string(),
+                };
                 push_line(
                     &mut out,
-                    "Positions: none confirmed in the examined scope; coverage is incomplete.",
+                    &format!(
+                        "  Group {} [{}] (positions: {})",
+                        group.label,
+                        group_label(group.group),
+                        count
+                    ),
                 );
             }
-            Completeness::Error => {
-                push_line(&mut out, "Positions: unavailable in this error result.");
-            }
         }
-    } else {
-        push_line(&mut out, "Positions:");
-        for record in records {
-            render_record_text(&mut out, record);
+
+        let records: Vec<&PositionRecord> = if !report.positions.is_empty() {
+            report.positions.iter().collect()
+        } else {
+            report
+                .groups
+                .iter()
+                .flat_map(|group| group.records.iter())
+                .collect()
+        };
+        if records.is_empty() {
+            match report.status {
+                Completeness::Complete => {
+                    push_line(&mut out, "Positions: none (the verified scope is empty).");
+                }
+                Completeness::Partial => {
+                    push_line(
+                        &mut out,
+                        "Positions: none confirmed in the examined scope; coverage is incomplete.",
+                    );
+                }
+                Completeness::Error => {
+                    push_line(&mut out, "Positions: unavailable in this error result.");
+                }
+            }
+        } else {
+            push_line(&mut out, "Positions:");
+            for record in records {
+                render_record_text(&mut out, record);
+            }
         }
     }
 
@@ -376,7 +382,19 @@ fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
     out
 }
 
-fn status_summary(report: &Report) -> String {
+fn status_line(report: &Report) -> String {
+    if is_query_report(report) {
+        return status_label(report.status).to_string();
+    }
+    let state = binding_state_label(&report.binding);
+    match report.status {
+        Completeness::Complete => format!("binding {state}"),
+        Completeness::Partial => format!("binding {state} (action unfinished)"),
+        Completeness::Error => format!("binding {state} (action failed)"),
+    }
+}
+
+fn query_status_summary(report: &Report) -> String {
     match report.status {
         Completeness::Complete if report.positions.is_empty() => {
             "Result: complete — no positions found in the verified scope.".to_string()
@@ -391,6 +409,103 @@ fn status_summary(report: &Report) -> String {
         Completeness::Error => {
             "Result: error — positions could not be determined; do not treat this as an empty result or as no debt. Retry after resolving the issues below.".to_string()
         }
+    }
+}
+
+fn binding_state_phrase(binding: &Binding) -> String {
+    match &binding.state {
+        BindingState::Bound(wallet) => format!(
+            "public address {wallet} remains bound as the read-only query target for this configuration"
+        ),
+        BindingState::Unbound => {
+            "no wallet is bound; the read-only query target for this configuration is unset"
+                .to_string()
+        }
+        BindingState::Cleared => {
+            "the local binding is cleared; no wallet is bound as the read-only query target for this configuration"
+                .to_string()
+        }
+    }
+}
+
+fn binding_action_label(command: CommandKind) -> &'static str {
+    match command {
+        CommandKind::Bind => "bind",
+        CommandKind::Rebind => "rebind",
+        CommandKind::ViewBinding => "view binding",
+        CommandKind::Unbind => "unbind",
+        CommandKind::Query => "query",
+    }
+}
+
+fn binding_status_summary(report: &Report) -> String {
+    const NOTICE: &str = "binding does not prove ownership or grant signing authority.";
+    let state_phrase = binding_state_phrase(&report.binding);
+    let action = binding_action_label(report.command);
+    match report.status {
+        Completeness::Partial => format!(
+            "Result: {action} unfinished — {state_phrase}; retry after resolving the issues below; {NOTICE}"
+        ),
+        Completeness::Error => format!(
+            "Result: {action} failed — {state_phrase}; resolve the issues below before retrying; {NOTICE}"
+        ),
+        Completeness::Complete => match report.command {
+            CommandKind::Bind => match &report.binding.state {
+                BindingState::Bound(wallet) => format!(
+                    "Result: bound — public address {wallet} is saved as the read-only query target for this configuration; {NOTICE}"
+                ),
+                BindingState::Unbound => format!(
+                    "Result: not bound — no wallet is saved as the read-only query target for this configuration; {NOTICE}"
+                ),
+                BindingState::Cleared => format!(
+                    "Result: not bound — the local binding is cleared and no wallet is saved as the read-only query target for this configuration; {NOTICE}"
+                ),
+            },
+            CommandKind::Rebind => match &report.binding.state {
+                BindingState::Bound(wallet) => format!(
+                    "Result: rebound — public address {wallet} is saved as the read-only query target for this configuration; {NOTICE}"
+                ),
+                BindingState::Unbound => format!(
+                    "Result: not rebound — no wallet is saved as the read-only query target for this configuration; {NOTICE}"
+                ),
+                BindingState::Cleared => format!(
+                    "Result: not rebound — the local binding is cleared and no wallet is saved as the read-only query target for this configuration; {NOTICE}"
+                ),
+            },
+            CommandKind::ViewBinding => match &report.binding.state {
+                BindingState::Bound(wallet) => format!(
+                    "Result: viewed — public address {wallet} is bound as the read-only query target for this configuration; {NOTICE}"
+                ),
+                BindingState::Unbound => format!(
+                    "Result: viewed — no wallet is bound; the read-only query target for this configuration is unset; {NOTICE}"
+                ),
+                BindingState::Cleared => format!(
+                    "Result: viewed — the local binding is cleared; no wallet is bound as the read-only query target for this configuration; {NOTICE}"
+                ),
+            },
+            CommandKind::Unbind => match &report.binding.state {
+                BindingState::Cleared => format!(
+                    "Result: unbound — the local binding is cleared; no wallet is bound as the read-only query target for this configuration; {NOTICE}"
+                ),
+                BindingState::Unbound => format!(
+                    "Result: unbound — no wallet is bound; the read-only query target for this configuration is unset; {NOTICE}"
+                ),
+                BindingState::Bound(wallet) => format!(
+                    "Result: still bound — public address {wallet} remains bound as the read-only query target for this configuration; {NOTICE}"
+                ),
+            },
+            CommandKind::Query => query_status_summary(report),
+        },
+    }
+}
+
+fn status_summary(report: &Report) -> String {
+    match report.command {
+        CommandKind::Query => query_status_summary(report),
+        CommandKind::Bind
+        | CommandKind::Rebind
+        | CommandKind::ViewBinding
+        | CommandKind::Unbind => binding_status_summary(report),
     }
 }
 

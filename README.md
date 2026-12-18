@@ -38,16 +38,39 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，可加 `--json`、`--network <mainnet-beta|devnet|testnet>` 與 `--config <id>`。Host wiring 測試位於 `crates/host/cli/tests/wiring.rs`，以腳本化任務機器替身驗證派發順序、傳值與生命週期；元件與插件規則分別在其所屬層各 crate 測試，黑箱驗收位於 `crates/host/cli/tests/acceptance.rs`。
+CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，可加 `--json`、`--network <mainnet-beta|devnet|testnet>`、`--config <id>`，以及端點覆寫旗標 `--rpc-url`、`--portfolio-url`、`--metrics-url`。Host wiring 測試位於 `crates/host/cli/tests/wiring.rs`，以腳本化任務機器替身驗證派發順序、傳值與生命週期；元件與插件規則分別在其所屬層各 crate 測試，黑箱驗收位於 `crates/host/cli/tests/acceptance.rs`。
 
 ### 真實外部來源與端點參數
 
-`RealTaskRunner::live` 以 `ureq`（含 rustls TLS）注入三類外部讀取埠，全部唯讀、只支援 `mainnet-beta`；`devnet` 與 `testnet` 一律回報 `NetworkUnsupported`，且不送出任何 HTTP 或 RPC 請求，也不會默換主網：
+`RealTaskRunner::live` 以 `ureq`（含 rustls TLS）注入三類外部讀取埠，全部唯讀；只支援 `mainnet-beta`，`devnet` 與 `testnet` 一律回報 `UnsupportedNetwork`，在送出任何 HTTP 或 RPC 請求前終止（零請求），也不會默換主網。預設端點或明示覆寫端點連線失敗、逾時、429、截斷或壞回應仍按規則成為部分或失敗缺口，不改用其他端點。
 
-| 來源 | 端點設定 | 說明 |
-| --- | --- | --- |
-| RPC／KLend 帳戶掃描 | `--rpc-url <url>` 或 `KAMINO_RPC_URL` | 預設 `https://api.mainnet-beta.solana.com`；覆寫優先序 flag > 環境變數 > 預設，空白覆寫不覆蓋成空端點。連線失敗、逾時、429、截斷仍為缺口，不改用其他端點。JSON-RPC POST、有界逾時，重試與指數退避由 Host 在任務狀態表外排程。 |
-| Portfolio API | `--portfolio-url <url>` 或 `KAMINO_PORTFOLIO_URL` | 預設沿用 `PortfolioConfig` 的 `https://api.kamino.finance`，實際端點為 `GET /portfolio/{wallet}`（只覆寫 base URL，wallet path 由插件附加）。HTTP 失敗、404、429、壞 JSON、section errors 與 stream-held 均保留為部分或失敗缺口，不會變成空集合。 |
-| Metrics API | `--metrics-url <url>` 或 `KAMINO_METRICS_URL` | 預設 base `https://api.kamino.finance`；覆寫只換 base，空白覆寫不覆蓋預設，非 mainnet 零請求回報不支援。依 source-map／field catalog 讀取逐帳戶損益、金庫損益、金庫指標、流動性損益與策略指標，保留 truncatedHistory、pending、not-applicable、null／缺值與未知期間，不捏造數字或默認期間。 |
+端點的覆寫優先序三者一致：**CLI flag > 環境變數 > 內建預設**。空白（或只有空白字元）的 flag／環境變數不覆寫成空端點，會落到下一個優先序或內建預設。`--portfolio-url` 與 `--metrics-url` 只覆寫 base URL，實際 path 與 query 由插件附加。
 
-三個端點皆可各自覆寫，逾時採同一有界設定（`HostConfig::with_rpc_timeout`）。Portfolio 與 metrics 插件各自宣告注入的 HTTP 埠，不互相依賴，也不依賴 host 型別；測試全程以固定擷取 JSON 回放與故障注入執行，不連網、不使用真實憑證。`RealTaskRunner::offline` 仍提供明確失敗的離線來源，供既有離線測試使用。
+| 來源 | CLI flag | 環境變數 | 內建預設 | 端點與行為 |
+| --- | --- | --- | --- | --- |
+| RPC／KLend 帳戶掃描 | `--rpc-url <mainnet-rpc-url>` | `KAMINO_RPC_URL` | RPC URL `https://api.mainnet-beta.solana.com` | JSON-RPC POST、有界逾時；掃描 KLend 帳戶與 reserve。重試與指數退避由 Host 在任務狀態表外排程；連線失敗、逾時、429、截斷仍為缺口，不改用其他端點。 |
+| Portfolio API | `--portfolio-url <mainnet-portfolio-api-url>` | `KAMINO_PORTFOLIO_URL` | base URL `https://api.kamino.finance` | 單一 `GET /portfolio/{wallet}`，一次回應全部 8 個 sections（`lending`、`multiply`、`leverage`、`earn`、`privateCredit`、`liquidity`、`staking`、`withdrawTickets`）；無分頁、無 cursor。HTTP 失敗、404、429、壞 JSON、section errors 與 stream-held 均保留為部分或失敗缺口，不會變成空集合。 |
+| Metrics API | `--metrics-url <mainnet-metrics-api-url>` | `KAMINO_METRICS_URL` | base URL `https://api.kamino.finance` | 依 source-map／field catalog 以五個真實端點補讀 metrics（見下）；保留 truncatedHistory、pending、not-applicable、null／缺值與未知期間，不捏造數字或默認期間。 |
+
+Metrics 五個真實端點（全部為 `GET`，base 為 `https://api.kamino.finance` 或 `--metrics-url`／`KAMINO_METRICS_URL` 覆寫的 base）：
+
+- obligation PnL：`/v2/kamino-market/{market}/obligations/{obligation}/pnl`
+- vault PnL：`/kvaults/users/{wallet}/vaults/{vault}/pnl`
+- vault metrics：`/kvaults/vaults/{vault}/metrics`
+- liquidity user PnL：`/v2/strategies/{strategy}/shareholders/{wallet}/pnl?env=mainnet-beta`
+- strategy metrics：`/strategies/{strategy}/metrics?env=mainnet-beta`
+
+三個端點可各自覆寫，逾時採同一有界設定（`HostConfig::with_rpc_timeout`）。Portfolio 與 metrics 插件各自宣告注入的 HTTP 埠，不互相依賴，也不依賴 host 型別。`RealTaskRunner::offline` 仍提供明確失敗的離線來源，供既有離線測試使用。
+
+### 欄位目錄、契約 fixture 與離線測試
+
+- 欄位目錄的 page_version 為 `portfolio-positions@2026-12-18.1`（`contracts/positions/versions.json`；reference date `2026-12-18`），JSON schema 為 `cli-output/v1`。
+- 2026-12-18 實測 API 回應的原始 JSON shape 錄製於 `fixtures/positions/contracts/`：Portfolio 單一錢包回應與 Metrics 五個端點回應，並由 `manifest.json` 記錄來源 URL、endpoint、HTTP status、擷取時間（UTC）與公開地址／去識別說明；不儲存任何密鑰、簽名或認證 headers。
+- 離線測試政策：`cargo test --workspace --locked` 全程離線，以固定 `HttpTransport` replay 上述 fixture 與故障注入（HTTP 404/429/500／逾時、壞 shape、缺值、section errors），不連網、不使用真實憑證；CI 不執行網路測試。
+- Opt-in 主網 smoke：`crates/host/cli/tests/mainnet_smoke.rs` 預設為 `#[ignore]`，不屬 `cargo test` 或 CI；需要網路時手動執行：
+
+  ```sh
+  KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked -p kamino-agent-host --test mainnet_smoke -- --ignored --nocapture
+  ```
+
+  可用 `KAMINO_SMOKE_WALLET` 覆寫公開錢包；測試使用暫存設定目錄、只讀、不簽名、不送交易、不需 keychain 憑證，只斷言報告可解析且無舊 URL／404／認證失敗，不設市場數值或延遲 parity 門檻。
