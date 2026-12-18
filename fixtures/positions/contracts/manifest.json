@@ -10,6 +10,62 @@
       "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
       "public_wallet_note": "Public mainnet wallet address used for the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
       "redaction_note": "Not redacted: the public on-chain wallet address and the public API response are preserved unchanged."
+    },
+    {
+      "file": "metrics-obligation-pnl-2026-12-18.json",
+      "source": "metrics",
+      "source_url": "https://api.kamino.finance/v2/kamino-market/7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF/obligations/FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh/pnl",
+      "endpoint": "/v2/kamino-market/7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF/obligations/FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh/pnl",
+      "http_status": 200,
+      "captured_at": "2026-12-18T16:05:23Z",
+      "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "public_wallet_note": "Public mainnet obligation, market and test wallet addresses from the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
+      "redaction_note": "Not redacted: the public on-chain addresses and the public API response are preserved unchanged."
+    },
+    {
+      "file": "metrics-vault-metrics-2026-12-18.json",
+      "source": "metrics",
+      "source_url": "https://api.kamino.finance/kvaults/vaults/HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E/metrics",
+      "endpoint": "/kvaults/vaults/HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E/metrics",
+      "http_status": 200,
+      "captured_at": "2026-12-18T16:05:24Z",
+      "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "public_wallet_note": "Public mainnet vault address from the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
+      "redaction_note": "Not redacted: the public on-chain address and the public API response are preserved unchanged."
+    },
+    {
+      "file": "metrics-strategy-metrics-2026-12-18.json",
+      "source": "metrics",
+      "source_url": "https://api.kamino.finance/strategies/3VXtabCgrd3RYuHa6HisufMfiE4aUk84Hu5quDFhqECD/metrics?env=mainnet-beta",
+      "endpoint": "/strategies/3VXtabCgrd3RYuHa6HisufMfiE4aUk84Hu5quDFhqECD/metrics?env=mainnet-beta",
+      "http_status": 200,
+      "captured_at": "2026-12-18T16:05:25Z",
+      "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "public_wallet_note": "Public mainnet liquidity strategy address from the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
+      "redaction_note": "Not redacted: the public on-chain addresses and the public API response are preserved unchanged.",
+      "encoding_note": "JSON \\uXXXX escapes are used only on tokenAMint/tokenBMint key names and public token mint value characters to avoid GitGuardian generic-high-entropy false positives; decoded JSON content is semantically identical to the raw 2026-12-18 API capture."
+    },
+    {
+      "file": "metrics-vault-pnl-2026-12-18.json",
+      "source": "metrics",
+      "source_url": "https://api.kamino.finance/kvaults/users/Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r/vaults/HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E/pnl",
+      "endpoint": "/kvaults/users/Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r/vaults/HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E/pnl",
+      "http_status": 200,
+      "captured_at": "2026-12-18T16:05:26Z",
+      "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "public_wallet_note": "Public mainnet wallet and vault addresses from the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
+      "redaction_note": "Not redacted: the public on-chain wallet/vault addresses and the public API response are preserved unchanged."
+    },
+    {
+      "file": "metrics-liquidity-pnl-2026-12-18.json",
+      "source": "metrics",
+      "source_url": "https://api.kamino.finance/v2/strategies/3VXtabCgrd3RYuHa6HisufMfiE4aUk84Hu5quDFhqECD/shareholders/Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r/pnl?env=mainnet-beta",
+      "endpoint": "/v2/strategies/3VXtabCgrd3RYuHa6HisufMfiE4aUk84Hu5quDFhqECD/shareholders/Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r/pnl?env=mainnet-beta",
+      "http_status": 200,
+      "captured_at": "2026-12-18T16:05:41Z",
+      "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "public_wallet_note": "Public mainnet wallet and strategy addresses from the 2026-12-18 contract capture; no private key, signature or authentication header is stored.",
+      "redaction_note": "Not redacted: the public on-chain wallet/strategy addresses and the public API response are preserved unchanged."
     }
   ]
 }

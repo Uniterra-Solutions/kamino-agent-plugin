@@ -146,6 +146,30 @@ fn every_data_shape_is_declared_with_the_data_macro() {
 }
 
 #[test]
+fn observation_period_current_serializes_as_current_snapshot() {
+    assert_eq!(
+        serde_json::to_value(ObservationPeriod::Current).unwrap(),
+        serde_json::json!("current")
+    );
+    assert_eq!(
+        serde_json::from_str::<ObservationPeriod>("\"current\"").unwrap(),
+        ObservationPeriod::Current
+    );
+    for variant in [
+        ObservationPeriod::SevenDays,
+        ObservationPeriod::ThirtyDays,
+        ObservationPeriod::AllTime,
+        ObservationPeriod::SinceInception,
+        ObservationPeriod::Current,
+        ObservationPeriod::Unknown,
+    ] {
+        let encoded = serde_json::to_string(&variant).unwrap();
+        let decoded: ObservationPeriod = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, variant);
+    }
+}
+
+#[test]
 fn wallet_address_constructor_rejects_illegal_and_simulated_secret_input() {
     let parsed = WalletAddress::parse(WALLET_A).unwrap();
     assert_eq!(parsed.as_str(), WALLET_A);

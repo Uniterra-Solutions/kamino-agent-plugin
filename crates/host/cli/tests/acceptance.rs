@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kamino_agent_component_position_reconcile::reconcile::ReconcileTask;
 use kamino_agent_component_positions_query::query_flow;
 use kamino_agent_component_positions_query::query_task::{
-    QueryPlan, QueryTaskInput, QueryTaskOutcome,
+    MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome,
 };
 use kamino_agent_component_task_contract::contracts::*;
 use kamino_agent_component_wallet_binding::binding_flow;
@@ -3241,15 +3241,23 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
     );
     app.metrics = metric_table.clone();
     let mut plan = QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID));
-    plan.required_metrics_fields = vec![
-        FieldId::new("borrowing.deposit_usd"),
-        FieldId::new("borrowing.applicable_yield"),
-        FieldId::new("borrowing.apr_apy_rewards"),
-    ];
-    plan.pricing = PricingBasis {
-        currency: Currency::Usd,
-        period: ObservationPeriod::AllTime,
-    };
+    plan.metrics_requirements.insert(
+        EquityKind::Lending,
+        [
+            "borrowing.deposit_usd",
+            "borrowing.applicable_yield",
+            "borrowing.apr_apy_rewards",
+        ]
+        .into_iter()
+        .map(|field| MetricFieldRequirement {
+            field: FieldId::new(field),
+            pricing: PricingBasis {
+                currency: Currency::Usd,
+                period: ObservationPeriod::AllTime,
+            },
+        })
+        .collect(),
+    );
     app.config = app.config.with_query_plan(plan.clone());
     app.bind_bound(WALLET_A);
     let outcome = app.run(HostCommand::Query, OutputMode::Json);
@@ -3300,7 +3308,11 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
     );
     unknown.metrics = metric_table;
     let mut unknown_plan = plan;
-    unknown_plan.pricing.period = ObservationPeriod::Unknown;
+    for requirements in unknown_plan.metrics_requirements.values_mut() {
+        for requirement in requirements {
+            requirement.pricing.period = ObservationPeriod::Unknown;
+        }
+    }
     unknown.config = unknown.config.with_query_plan(unknown_plan);
     unknown.bind_bound(WALLET_A);
     let outcome = unknown.run(HostCommand::Query, OutputMode::Json);
@@ -4244,13 +4256,7 @@ const PORTFOLIO_BASE: &str = "https://portfolio.recorded.test";
 const METRICS_BASE: &str = "https://metrics.recorded.test/v1";
 
 fn live_query_plan() -> QueryPlan {
-    let mut plan = QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID));
-    plan.required_metrics_fields = vec![FieldId::new("multiply.pnl")];
-    plan.pricing = PricingBasis {
-        currency: Currency::Usd,
-        period: ObservationPeriod::AllTime,
-    };
-    plan
+    QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID))
 }
 
 fn empty_program_accounts_rpc() -> ScriptedRpcTransport {
@@ -4297,15 +4303,14 @@ fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
     let portfolio_body = portfolio_response(&sections, &arrays);
     let portfolio_transport =
         ScriptedTransport::new(move |_| Ok(HttpResponse::ok(portfolio_body.clone())));
-    let expected_metrics_url = format!(
-        "{METRICS_BASE}/borrow/user-and-loans-data/obligation-pnl?wallet={WALLET_A}&obligation={OBLIGATION_A1}"
-    );
+    let expected_metrics_url =
+        format!("{METRICS_BASE}/v2/kamino-market/{MARKET_1}/obligations/{OBLIGATION_A1}/pnl");
     let metrics_transport = ScriptedMetricsTransport::new({
         let expected_metrics_url = expected_metrics_url.clone();
         move |request| {
             assert_eq!(request.url, expected_metrics_url);
             Ok(MetricsHttpResponse::ok(
-                r#"{"status":"complete","reasons":[],"accountingVersion":"v1","truncatedHistory":false,"period":"all_time","currency":"usd","dataTime":1700000000400,"slot":1003,"pnl":"-125.50"}"#,
+                r#"{"sol":"5.4774819375123794994","usd":"-125.50","invested":{"usd":"580.9806318544943832","sol":"7.6052393825586122606"},"accountingVersion":2,"status":"complete","reasons":[]}"#,
             ))
         }
     });
@@ -4342,11 +4347,8 @@ fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
     );
     assert_eq!(metric.source.origin, SourceOrigin::MetricsApi);
     assert_eq!(metric.source.locator, expected_metrics_url);
-    assert_eq!(metric.slot, Some(Slot(1003)));
-    assert_eq!(
-        metric.data_time,
-        Some(Timestamp::from_millis(1_700_000_000_400))
-    );
+    assert_eq!(metric.slot, None);
+    assert_eq!(metric.data_time, None);
     assert_eq!(portfolio_transport.call_count(), 1);
     assert_eq!(
         portfolio_transport.state.borrow().calls.as_slice(),
@@ -4356,6 +4358,75 @@ fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
     assert_eq!(metric_requests.len(), 1);
     assert_eq!(metric_requests[0].url, expected_metrics_url);
     assert_eq!(rpc_transport.requests().len(), 1);
+}
+
+#[test]
+fn live_query_without_override_uses_default_mainnet_metrics_base() {
+    let temp = TempDir::new("live-default-metrics");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let multiply_array = format!(
+        r#"[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","netValue":"500","ltv":"0.25"}}]"#
+    );
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), portfolio_section_status(true, 1003, "")))
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| {
+            if *section == PortfolioSection::Multiply {
+                (section.as_str(), multiply_array.as_str())
+            } else {
+                (section.as_str(), "[]")
+            }
+        })
+        .collect();
+    let portfolio_body = portfolio_response(&sections, &arrays);
+    let portfolio_transport =
+        ScriptedTransport::new(move |_| Ok(HttpResponse::ok(portfolio_body.clone())));
+    let expected_metrics_url = format!(
+        "https://api.kamino.finance/v2/kamino-market/{MARKET_1}/obligations/{OBLIGATION_A1}/pnl"
+    );
+    let metrics_transport = ScriptedMetricsTransport::new({
+        let expected_metrics_url = expected_metrics_url.clone();
+        move |request| {
+            assert_eq!(request.url, expected_metrics_url);
+            Ok(MetricsHttpResponse::ok(
+                r#"{"sol":"5.4774819375123794994","usd":"-125.50","invested":{"usd":"580.9806318544943832","sol":"7.6052393825586122606"},"accountingVersion":2,"status":"complete","reasons":[]}"#,
+            ))
+        }
+    });
+    let config = HostConfig::standard()
+        .with_rpc_url(RPC_ENDPOINT)
+        .with_portfolio_url(PORTFOLIO_BASE);
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        empty_program_accounts_rpc(),
+        portfolio_transport.clone(),
+        metrics_transport.clone(),
+        RecordingSleeper::new(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("default metrics query report");
+    assert_eq!(report.status, Completeness::Partial);
+    assert!(has_issue(&report, IssueCode::PendingVerification));
+    let metric = field_observation(&report, "multiply.pnl");
+    assert_eq!(
+        metric.value,
+        ObservationValue::Decimal(ExactDecimal::parse("-125.50").unwrap())
+    );
+    assert_eq!(metric.source.locator, expected_metrics_url);
+    let metric_requests = metrics_transport.requests();
+    assert_eq!(metric_requests.len(), 1);
+    assert_eq!(metric_requests[0].url, expected_metrics_url);
 }
 
 #[test]

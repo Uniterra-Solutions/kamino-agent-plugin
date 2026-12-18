@@ -27,14 +27,28 @@ fn scope() -> Scope {
 }
 
 fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
+    let mut metrics_requirements = std::collections::BTreeMap::new();
+    if !required.is_empty() {
+        metrics_requirements.insert(
+            EquityKind::Lending,
+            required
+                .into_iter()
+                .map(|field| {
+                    kamino_agent_component_positions_query::query_task::MetricFieldRequirement {
+                        field,
+                        pricing: PricingBasis {
+                            currency: Currency::Usd,
+                            period,
+                        },
+                    }
+                })
+                .collect(),
+        );
+    }
     QueryPlan {
         portfolio_sections: PortfolioSection::ALL.to_vec(),
         klend_program_id: AccountId::new(PROGRAM),
-        required_metrics_fields: required,
-        pricing: PricingBasis {
-            currency: Currency::Usd,
-            period,
-        },
+        metrics_requirements,
     }
 }
 
@@ -291,7 +305,7 @@ fn source_origin_target_and_contract_mismatches_produce_error_reports() {
 }
 
 #[test]
-fn required_metrics_fields_dispatch_per_key_and_cancel_and_intruders_are_safe() {
+fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
     let key = PositionKey::obligation(
         Network::MainnetBeta,
         wallet(WALLET_A),
@@ -703,4 +717,242 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
     );
     assert!(seen_terminals.contains("sealed"));
     assert!(cases >= 72);
+}
+
+#[test]
+fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
+    use kamino_agent_component_positions_query::query_task::MetricFieldRequirement;
+    use std::collections::BTreeMap;
+
+    let plan = QueryPlan::all_sections(AccountId::new(PROGRAM));
+    assert_eq!(
+        plan.requirements_for(EquityKind::Multiply),
+        &[MetricFieldRequirement {
+            field: FieldId::new("multiply.pnl"),
+            pricing: PricingBasis {
+                currency: Currency::Usd,
+                period: ObservationPeriod::SinceInception,
+            },
+        }]
+    );
+    assert_eq!(
+        plan.requirements_for(EquityKind::Earn),
+        &[
+            MetricFieldRequirement {
+                field: FieldId::new("earn.pnl_usd"),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::SinceInception,
+                },
+            },
+            MetricFieldRequirement {
+                field: FieldId::new("earn.apy"),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::Current,
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        plan.requirements_for(EquityKind::Liquidity),
+        &[
+            MetricFieldRequirement {
+                field: FieldId::new("liquidity.strategy_pnl"),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::SinceInception,
+                },
+            },
+            MetricFieldRequirement {
+                field: FieldId::new("liquidity.yield_rate"),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::Current,
+                },
+            },
+            MetricFieldRequirement {
+                field: FieldId::new("liquidity.rewards_apy"),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::Current,
+                },
+            },
+        ]
+    );
+    assert!(plan.requirements_for(EquityKind::Lending).is_empty());
+    assert!(plan.requirements_for(EquityKind::Leverage).is_empty());
+    assert!(plan.requirements_for(EquityKind::PrivateCredit).is_empty());
+    assert!(plan.requirements_for(EquityKind::Staking).is_empty());
+    assert!(plan.requirements_for(EquityKind::WithdrawTicket).is_empty());
+    assert!(plan.requirements_for(EquityKind::Unknown).is_empty());
+
+    let wallet = wallet(WALLET_A);
+    let multiply_key = PositionKey::obligation(
+        Network::MainnetBeta,
+        wallet.clone(),
+        EquityKind::Multiply,
+        "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+        "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+    );
+    let earn_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Earn,
+        subject: PositionSubject::Vault(VaultLocator {
+            vault: AccountId::new("32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo"),
+            product_label: None,
+        }),
+    };
+    let liquidity_key = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet.clone(),
+        kind: EquityKind::Liquidity,
+        subject: PositionSubject::Strategy(StrategyLocator {
+            strategy: AccountId::new("365C2aTKVmZBb3FLUpVjLXDDxu6ckuVm13zbpnZGT499"),
+            share_mint: MintId("2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK".to_string()),
+        }),
+    };
+    let lending_key = PositionKey::obligation(
+        Network::MainnetBeta,
+        wallet.clone(),
+        EquityKind::Lending,
+        "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+        "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
+    );
+    let leverage_key = PositionKey::obligation(
+        Network::MainnetBeta,
+        wallet.clone(),
+        EquityKind::Leverage,
+        "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
+    );
+
+    let mut session = QueryTaskSession::new();
+    bound_start(&mut session, plan);
+    let (portfolio_dispatch, _klend_dispatch) = collect_dispatches(&mut session);
+    let target = portfolio_dispatch.target().clone();
+    let observation = |key: &PositionKey, field: &str| Observation {
+        key: key.clone(),
+        line: None,
+        field: FieldId::new(field),
+        value: ObservationValue::Decimal(ExactDecimal::parse("1").unwrap()),
+        unit: Unit::Usd,
+        source: SourceRef {
+            origin: SourceOrigin::PortfolioApi,
+            locator: "scripted".to_string(),
+        },
+        observed_at: target.read_started_at,
+        data_time: None,
+        slot: Some(Slot(2000)),
+    };
+    let portfolio_evidence = evidence(
+        &target,
+        SourceOrigin::PortfolioApi,
+        vec![
+            observation(&multiply_key, "multiply.net_value"),
+            observation(&earn_key, "earn.balance_usd"),
+            observation(&liquidity_key, "liquidity.net_value"),
+            observation(&lending_key, "borrowing.deposit_quantity"),
+            observation(&leverage_key, "leverage.net_value"),
+        ],
+        complete_sections(2000),
+    );
+    let klend_evidence = evidence(&target, SourceOrigin::KlendProgram, Vec::new(), Vec::new());
+    assert!(matches!(
+        session.advance(QueryTaskInput::AcceptReply(QueryReply {
+            kind: TaskKind::CollectPortfolio,
+            evidence: portfolio_evidence,
+            subject_key: None,
+        })),
+        QueryTaskOutcome::ReplyAccepted
+    ));
+    assert!(matches!(
+        session.advance(QueryTaskInput::AcceptReply(QueryReply {
+            kind: TaskKind::CollectKlend,
+            evidence: klend_evidence,
+            subject_key: None,
+        })),
+        QueryTaskOutcome::ReplyAccepted
+    ));
+
+    let mut dispatched = BTreeMap::new();
+    loop {
+        match session.advance(QueryTaskInput::Next) {
+            QueryTaskOutcome::DispatchRequired(QueryDispatch::Metrics { key, request }) => {
+                dispatched.insert(key, request);
+            }
+            QueryTaskOutcome::DispatchRequired(other) => {
+                panic!("unexpected post-collect dispatch {other:?}")
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(dispatched.len(), 3, "only Multiply/Earn/Liquidity dispatch");
+    assert!(!dispatched.contains_key(&lending_key));
+    assert!(!dispatched.contains_key(&leverage_key));
+
+    let multiply_request = &dispatched[&multiply_key];
+    assert_eq!(multiply_request.requests.len(), 1);
+    assert_eq!(
+        multiply_request.requests[0].fields,
+        vec![FieldId::new("multiply.pnl")]
+    );
+    assert_eq!(
+        multiply_request.requests[0].pricing,
+        PricingBasis {
+            currency: Currency::Usd,
+            period: ObservationPeriod::SinceInception,
+        }
+    );
+
+    let earn_request = &dispatched[&earn_key];
+    assert_eq!(earn_request.requests.len(), 2);
+    assert_eq!(
+        earn_request.requests[0].fields,
+        vec![FieldId::new("earn.pnl_usd")]
+    );
+    assert_eq!(
+        earn_request.requests[0].pricing,
+        PricingBasis {
+            currency: Currency::Usd,
+            period: ObservationPeriod::SinceInception,
+        }
+    );
+    assert_eq!(
+        earn_request.requests[1].fields,
+        vec![FieldId::new("earn.apy")]
+    );
+    assert_eq!(
+        earn_request.requests[1].pricing,
+        PricingBasis {
+            currency: Currency::Usd,
+            period: ObservationPeriod::Current,
+        }
+    );
+
+    let liquidity_request = &dispatched[&liquidity_key];
+    assert_eq!(liquidity_request.requests.len(), 2);
+    assert_eq!(
+        liquidity_request.requests[0].fields,
+        vec![FieldId::new("liquidity.strategy_pnl")]
+    );
+    assert_eq!(
+        liquidity_request.requests[0].pricing.period,
+        ObservationPeriod::SinceInception
+    );
+    assert_eq!(
+        liquidity_request.requests[1].fields,
+        vec![
+            FieldId::new("liquidity.yield_rate"),
+            FieldId::new("liquidity.rewards_apy")
+        ]
+    );
+    assert_eq!(
+        liquidity_request.requests[1].pricing,
+        PricingBasis {
+            currency: Currency::Usd,
+            period: ObservationPeriod::Current,
+        }
+    );
 }

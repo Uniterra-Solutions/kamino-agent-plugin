@@ -28,33 +28,103 @@ pub struct QueryStart {
     pub binding_result: ProcessResult<Binding>,
 }
 
-/// Predefined sources and required fields for one query invocation.
+/// One metrics field requirement with its explicit pricing basis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricFieldRequirement {
+    pub field: FieldId,
+    pub pricing: PricingBasis,
+}
+
+/// Predefined sources and per-key-class required metrics for one query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryPlan {
     /// Portfolio sections requested from the portfolio source.
     pub portfolio_sections: Vec<PortfolioSection>,
     /// Program id passed to the direct KLend account scan.
     pub klend_program_id: AccountId,
-    /// Fields that each mapped equity key must have answered, supplemented by
-    /// the metrics source when the initial collection did not supply them.
-    pub required_metrics_fields: Vec<FieldId>,
-    /// Pricing basis forwarded unchanged; periods are never defaulted.
-    pub pricing: PricingBasis,
+    /// Required metrics fields per equity key class. Keys whose class is not
+    /// listed receive no metrics dispatch and no not-provided gap.
+    pub metrics_requirements: BTreeMap<EquityKind, Vec<MetricFieldRequirement>>,
 }
 
 impl QueryPlan {
-    /// Standard plan across all eight portfolio sections with explicit unknown
-    /// pricing period and no extra metrics fields.
+    /// Standard plan across all eight portfolio sections with explicit
+    /// per-key-class metrics requirements. Multiply obligations request USD
+    /// since-inception P&L; Earn vaults request since-inception P&L and
+    /// current snapshot APY; Liquidity strategies request since-inception P&L
+    /// and current yield/reward APY. Other key classes are supplied by
+    /// Portfolio and dispatch no standard metrics request.
     pub fn all_sections(klend_program_id: AccountId) -> Self {
+        let mut metrics_requirements = BTreeMap::new();
+        metrics_requirements.insert(
+            EquityKind::Multiply,
+            vec![MetricFieldRequirement {
+                field: FieldId::new("multiply.pnl"),
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::SinceInception,
+                },
+            }],
+        );
+        metrics_requirements.insert(
+            EquityKind::Earn,
+            vec![
+                MetricFieldRequirement {
+                    field: FieldId::new("earn.pnl_usd"),
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period: ObservationPeriod::SinceInception,
+                    },
+                },
+                MetricFieldRequirement {
+                    field: FieldId::new("earn.apy"),
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period: ObservationPeriod::Current,
+                    },
+                },
+            ],
+        );
+        metrics_requirements.insert(
+            EquityKind::Liquidity,
+            vec![
+                MetricFieldRequirement {
+                    field: FieldId::new("liquidity.strategy_pnl"),
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period: ObservationPeriod::SinceInception,
+                    },
+                },
+                MetricFieldRequirement {
+                    field: FieldId::new("liquidity.yield_rate"),
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period: ObservationPeriod::Current,
+                    },
+                },
+                MetricFieldRequirement {
+                    field: FieldId::new("liquidity.rewards_apy"),
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period: ObservationPeriod::Current,
+                    },
+                },
+            ],
+        );
         Self {
             portfolio_sections: PortfolioSection::ALL.to_vec(),
             klend_program_id,
-            required_metrics_fields: Vec::new(),
-            pricing: PricingBasis {
-                currency: Currency::Usd,
-                period: ObservationPeriod::Unknown,
-            },
+            metrics_requirements,
         }
+    }
+
+    /// Required metrics for one equity key class; non-applicable classes
+    /// return an empty slice so no request or NotProvided gap is produced.
+    pub fn requirements_for(&self, kind: EquityKind) -> &[MetricFieldRequirement] {
+        self.metrics_requirements
+            .get(&kind)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -501,18 +571,32 @@ impl QuerySession {
 
         let keys = attributed_keys(&dataset);
         let mut planned = Vec::new();
-        if !self.plan.required_metrics_fields.is_empty() {
-            for key in keys {
-                let missing: Vec<FieldId> = self
-                    .plan
-                    .required_metrics_fields
-                    .iter()
-                    .filter(|field| !has_known_field(&dataset, &key, field))
-                    .cloned()
-                    .collect();
-                if !missing.is_empty() {
-                    planned.push((key, missing));
+        for key in keys {
+            let requirements = self.plan.requirements_for(key.kind);
+            if requirements.is_empty() {
+                continue;
+            }
+            // FieldRequest carries one PricingBasis, so missing fields for a
+            // key are grouped by their explicit field pricing into multiple
+            // FieldRequest entries inside one per-key MetricsReadRequest.
+            let mut grouped: Vec<(PricingBasis, Vec<FieldId>)> = Vec::new();
+            for requirement in requirements {
+                if has_known_field(&dataset, &key, &requirement.field) {
+                    continue;
                 }
+                if let Some((_, fields)) = grouped
+                    .iter_mut()
+                    .find(|(pricing, _)| *pricing == requirement.pricing)
+                {
+                    if !fields.contains(&requirement.field) {
+                        fields.push(requirement.field.clone());
+                    }
+                } else {
+                    grouped.push((requirement.pricing.clone(), vec![requirement.field.clone()]));
+                }
+            }
+            if !grouped.is_empty() {
+                planned.push((key, grouped));
             }
         }
 
@@ -523,15 +607,19 @@ impl QuerySession {
         }
 
         self.advance(query_flow::Event::NeedsFields);
-        for (key, missing) in planned {
-            let request = MetricsReadRequest {
-                target: self.target.clone(),
-                requests: vec![FieldRequest {
+        for (key, grouped) in planned {
+            let requests: Vec<FieldRequest> = grouped
+                .into_iter()
+                .map(|(pricing, fields)| FieldRequest {
                     target: self.target.clone(),
                     key: key.clone(),
-                    fields: missing,
-                    pricing: self.plan.pricing.clone(),
-                }],
+                    fields,
+                    pricing,
+                })
+                .collect();
+            let request = MetricsReadRequest {
+                target: self.target.clone(),
+                requests,
             };
             self.metrics_outstanding
                 .insert(key.clone(), request.clone());
@@ -590,7 +678,7 @@ impl QuerySession {
         for (key, evidence) in &self.accepted_metrics {
             merge_evidence(&mut dataset, evidence, Some(key));
         }
-        add_missing_required_fields(&mut dataset, &self.plan.required_metrics_fields);
+        add_missing_required_fields(&mut dataset, &self.plan);
         dataset
     }
 }
@@ -667,13 +755,15 @@ fn has_known_field(dataset: &Dataset, key: &PositionKey, field: &FieldId) -> boo
     })
 }
 
-fn add_missing_required_fields(dataset: &mut Dataset, required: &[FieldId]) {
-    if required.is_empty() {
-        return;
-    }
+fn add_missing_required_fields(dataset: &mut Dataset, plan: &QueryPlan) {
     let keys = attributed_keys(dataset);
     for key in keys {
-        for field in required {
+        let requirements = plan.requirements_for(key.kind);
+        if requirements.is_empty() {
+            continue;
+        }
+        for requirement in requirements {
+            let field = &requirement.field;
             let any_observation = dataset
                 .observations
                 .iter()
