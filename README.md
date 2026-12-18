@@ -46,7 +46,7 @@ CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，
 
 | 來源 | 端點設定 | 說明 |
 | --- | --- | --- |
-| RPC／KLend 帳戶掃描 | `--rpc-url <url>` 或 `KAMINO_RPC_URL` | 無內建預設端點；未設定時回報不支援且零請求。JSON-RPC POST、有界逾時，重試與指數退避由 Host 在任務狀態表外排程。 |
+| RPC／KLend 帳戶掃描 | `--rpc-url <url>` 或 `KAMINO_RPC_URL` | 預設 `https://api.mainnet-beta.solana.com`；覆寫優先序 flag > 環境變數 > 預設，空白覆寫不覆蓋成空端點。連線失敗、逾時、429、截斷仍為缺口，不改用其他端點。JSON-RPC POST、有界逾時，重試與指數退避由 Host 在任務狀態表外排程。 |
 | Portfolio API | `--portfolio-url <url>` 或 `KAMINO_PORTFOLIO_URL` | 預設沿用 `PortfolioConfig` 的 `https://api.kamino.finance`，實際端點為 `GET /portfolio/{wallet}`（只覆寫 base URL，wallet path 由插件附加）。HTTP 失敗、404、429、壞 JSON、section errors 與 stream-held 均保留為部分或失敗缺口，不會變成空集合。 |
 | Metrics API | `--metrics-url <url>` 或 `KAMINO_METRICS_URL` | 沒有硬編碼或預設端點；未設定時回報不支援且零請求。依 source-map／field catalog 讀取逐帳戶損益、金庫損益、金庫指標、流動性損益與策略指標，保留 truncatedHistory、pending、not-applicable、null／缺值與未知期間，不捏造數字或默認期間。 |
 
