@@ -1,0 +1,9 @@
+version: 2
+secret:
+  # Public Solana token mint addresses in the raw 2026-12-18 contract
+  # fixtures are flagged by generic high-entropy heuristics but are not secrets.
+  ignored_matches:
+    - name: Public Solana KMNO token mint in contract fixture
+      match: KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS
+    - name: Public Solana USDC token mint in contract fixture
+      match: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
