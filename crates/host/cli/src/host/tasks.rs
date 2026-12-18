@@ -18,7 +18,10 @@ use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
 };
-use kamino_agent_plugin_metrics::{MetricLookup, MetricTable, MetricsReadTask, MetricsSource};
+use kamino_agent_plugin_metrics::{
+    HttpTransport as MetricsHttpTransport, MetricLookup, MetricTable, MetricsConfig,
+    MetricsHttpSource, MetricsReadTask, MetricsSource,
+};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
@@ -28,6 +31,7 @@ use kamino_agent_plugin_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
 };
 
+use super::http;
 use super::rpc::{self, HostKlendSource};
 use super::{HostConfig, HostSleeper, HostTasks};
 
@@ -60,19 +64,43 @@ impl RealTaskRunner {
         }
     }
 
-    /// Real CLI assembly: real HTTPS RPC transport and KLend account source,
-    /// while portfolio and metrics keep their existing offline ports until T5.
+    /// Real CLI assembly: real HTTPS RPC transport, KLend account source, and
+    /// HTTP-backed portfolio and metrics sources. Bounded HTTP timeouts reuse
+    /// the configured external read timeout.
     pub fn live(store: LocalStore, config: &HostConfig) -> Self {
         let transport = rpc::ureq_transport(config.rpc_timeout);
         let sleeper = rpc::system_sleeper();
         Self::live_with(store, config, transport, sleeper)
     }
 
-    /// Live assembly with injected RPC transport and sleeper for offline tests.
+    /// Live assembly with injected RPC transport and sleeper for offline tests;
+    /// portfolio and metrics use their real ureq transports.
     pub fn live_with(
         store: LocalStore,
         config: &HostConfig,
         rpc_transport: Box<dyn RpcTransport>,
+        sleeper: Box<dyn HostSleeper>,
+    ) -> Self {
+        let portfolio_transport = http::ureq_portfolio_transport(config.rpc_timeout);
+        let metrics_transport = http::ureq_metrics_transport(config.rpc_timeout);
+        Self::live_with_sources(
+            store,
+            config,
+            rpc_transport,
+            portfolio_transport,
+            metrics_transport,
+            sleeper,
+        )
+    }
+
+    /// Live assembly with every external transport injected for offline tests.
+    #[allow(clippy::too_many_arguments)]
+    pub fn live_with_sources(
+        store: LocalStore,
+        config: &HostConfig,
+        rpc_transport: Box<dyn RpcTransport>,
+        portfolio_transport: Box<dyn HttpTransport>,
+        metrics_transport: Box<dyn MetricsHttpTransport>,
         sleeper: Box<dyn HostSleeper>,
     ) -> Self {
         let klend_source = HostKlendSource::new(
@@ -81,12 +109,21 @@ impl RealTaskRunner {
             config.retry_policy,
             sleeper,
         );
+        let portfolio_config = match config.portfolio_url.clone() {
+            Some(url) => PortfolioConfig::new(url),
+            None => PortfolioConfig::default(),
+        };
+        let metrics_config = match config.metrics_url.clone() {
+            Some(url) => MetricsConfig::new(url),
+            None => MetricsConfig::default(),
+        };
+        let metrics_source = MetricsHttpSource::new(metrics_transport, metrics_config);
         Self {
             store,
-            portfolio_transport: Box::new(OfflineHttpTransport),
-            portfolio_config: PortfolioConfig::default(),
+            portfolio_transport,
+            portfolio_config,
             klend_source: Box::new(klend_source),
-            metrics_source: Box::new(MetricTable::new()),
+            metrics_source: Box::new(metrics_source),
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
             query_session: QueryTaskSession::new(),
@@ -182,6 +219,12 @@ impl HostTasks for RealTaskRunner {
         input: PortfolioReadRequest,
     ) -> ExternalEvidence {
         let read_at = input.target.read_started_at;
+        if input.target.scope.network != Network::MainnetBeta {
+            let offline = OfflineHttpTransport;
+            return PortfolioTask::new(&offline, self.portfolio_config.clone())
+                .run(&input, read_at)
+                .evidence;
+        }
         let task = PortfolioTask::new(
             self.portfolio_transport.as_ref(),
             self.portfolio_config.clone(),

@@ -39,3 +39,15 @@ cargo test --workspace --locked
 ```
 
 CLI 指令為 `bind`、`view`/`show`、`unbind`/`clear`、`query`/`positions`，可加 `--json`、`--network <mainnet-beta|devnet|testnet>` 與 `--config <id>`。Host wiring 測試位於 `crates/host/cli/tests/wiring.rs`，以腳本化任務機器替身驗證派發順序、傳值與生命週期；元件與插件規則分別在其所屬層各 crate 測試，黑箱驗收位於 `crates/host/cli/tests/acceptance.rs`。
+
+### 真實外部來源與端點參數
+
+`RealTaskRunner::live` 以 `ureq`（含 rustls TLS）注入三類外部讀取埠，全部唯讀、只支援 `mainnet-beta`；`devnet` 與 `testnet` 一律回報 `NetworkUnsupported`，且不送出任何 HTTP 或 RPC 請求，也不會默換主網：
+
+| 來源 | 端點設定 | 說明 |
+| --- | --- | --- |
+| RPC／KLend 帳戶掃描 | `--rpc-url <url>` 或 `KAMINO_RPC_URL` | 無內建預設端點；未設定時回報不支援且零請求。JSON-RPC POST、有界逾時，重試與指數退避由 Host 在任務狀態表外排程。 |
+| Portfolio API | `--portfolio-url <url>` 或 `KAMINO_PORTFOLIO_URL` | 預設沿用 `PortfolioConfig` 的 `https://api.kamino.finance/v1/portfolio`；只送 GET。HTTP 失敗、429、壞 JSON、分頁中斷與 stream-held 均保留為部分或失敗缺口，不會變成空集合。 |
+| Metrics API | `--metrics-url <url>` 或 `KAMINO_METRICS_URL` | 沒有硬編碼或預設端點；未設定時回報不支援且零請求。依 source-map／field catalog 讀取逐帳戶損益、金庫損益、金庫指標、流動性損益與策略指標，保留 truncatedHistory、pending、not-applicable、null／缺值與未知期間，不捏造數字或默認期間。 |
+
+三個端點皆可各自覆寫，逾時採同一有界設定（`HostConfig::with_rpc_timeout`）。Portfolio 與 metrics 插件各自宣告注入的 HTTP 埠，不互相依賴，也不依賴 host 型別；測試全程以固定擷取 JSON 回放與故障注入執行，不連網、不使用真實憑證。`RealTaskRunner::offline` 仍提供明確失敗的離線來源，供既有離線測試使用。

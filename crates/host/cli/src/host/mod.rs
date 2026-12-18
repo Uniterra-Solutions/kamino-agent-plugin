@@ -7,6 +7,7 @@
 //! branch here is classified as wiring (choosing the declared event or passing
 //! values) or a lifecycle/contract guard documented beside the code.
 
+mod http;
 mod lifecycle;
 pub mod machine;
 mod rpc;
@@ -102,13 +103,17 @@ pub trait HostSleeper {
 
 /// Host configuration fixed for one invocation family.
 ///
-/// The RPC endpoint is a runtime parameter only: there is no built-in default
-/// mainnet endpoint and no substitution of another network when it is absent.
+/// RPC and metrics endpoints are runtime parameters only: there is no built-in
+/// default mainnet RPC/metrics endpoint and no substitution of another network
+/// when they are absent. The portfolio base URL follows the plugin default
+/// unless explicitly overridden.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
     query_plan: QueryPlan,
     rpc_url: Option<String>,
+    portfolio_url: Option<String>,
+    metrics_url: Option<String>,
     rpc_timeout: Duration,
     retry_policy: HostRetryPolicy,
 }
@@ -129,6 +134,8 @@ impl HostConfig {
                 },
             },
             rpc_url: None,
+            portfolio_url: None,
+            metrics_url: None,
             rpc_timeout: rpc::DEFAULT_RPC_TIMEOUT,
             retry_policy: HostRetryPolicy::standard(),
         }
@@ -148,6 +155,32 @@ impl HostConfig {
         let rpc_url = rpc_url.into();
         let trimmed = rpc_url.trim();
         self.rpc_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
+
+    /// Override the portfolio API base URL. When absent the portfolio plugin's
+    /// existing default mainnet endpoint is used; blank clears to that default.
+    pub fn with_portfolio_url(mut self, url: impl Into<String>) -> Self {
+        let url = url.into();
+        let trimmed = url.trim();
+        self.portfolio_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
+
+    /// Configure the metrics API base URL. No default metrics endpoint is
+    /// assumed; absent or blank reports unsupported and issues zero requests.
+    pub fn with_metrics_url(mut self, url: impl Into<String>) -> Self {
+        let url = url.into();
+        let trimmed = url.trim();
+        self.metrics_url = if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_string())

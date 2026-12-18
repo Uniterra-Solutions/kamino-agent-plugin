@@ -124,6 +124,18 @@
 //! use kamino_agent_plugin_metrics::CatalogUnit;
 //! ```
 //!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::http_source::MetricsHttpSource;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::http_source::parse_json;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_metrics::http_source::Endpoint;
+//! ```
+//!
 //! Private modules cannot be reached from outside the crate:
 //!
 //! ```compile_fail
@@ -161,12 +173,17 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
 use kamino_agent_data::shapes::*;
 
+mod http;
+mod http_source;
+
 /// Metrics read task state machine and result classes.
 pub mod task;
 
 #[cfg(test)]
 mod tests;
 
+pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
+pub use http_source::{MetricsConfig, MetricsHttpSource};
 pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};
 
 /// Quality attached to one metric fact by the source.
@@ -204,6 +221,18 @@ pub enum MetricLookup {
 /// Abstract metrics source injected into the read.
 pub trait MetricsSource {
     fn lookup(&self, key: &PositionKey, field: &FieldId) -> MetricLookup;
+
+    /// Lookup with the request pricing basis and frozen read time. Sources that
+    /// do not need them keep the default forwarding to [`MetricsSource::lookup`].
+    fn lookup_for(
+        &self,
+        key: &PositionKey,
+        field: &FieldId,
+        _pricing: &PricingBasis,
+        _read_at: Timestamp,
+    ) -> MetricLookup {
+        self.lookup(key, field)
+    }
 }
 
 /// Offline or fixture-backed table implementing [`MetricsSource`].
@@ -927,7 +956,12 @@ fn process_field(
         return processed;
     }
 
-    match source.lookup(&field_request.key, field) {
+    match source.lookup_for(
+        &field_request.key,
+        field,
+        &field_request.pricing,
+        target.read_started_at,
+    ) {
         MetricLookup::Failed { stop, detail } => {
             let (code, next_step, retryable) = match stop {
                 StopReason::Timeout => (

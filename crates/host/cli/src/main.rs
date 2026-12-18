@@ -21,7 +21,7 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> &'static str {
-    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>]\n       kamino-agent --version"
+    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       kamino-agent --version"
 }
 
 fn run() -> Result<ExitCode, &'static str> {
@@ -29,6 +29,8 @@ fn run() -> Result<ExitCode, &'static str> {
     let mut network = Network::MainnetBeta;
     let mut config_id = DEFAULT_CONFIG_ID.to_string();
     let mut rpc_url: Option<String> = None;
+    let mut portfolio_url: Option<String> = None;
+    let mut metrics_url: Option<String> = None;
     let mut command: Option<String> = None;
     let mut show_version = false;
     let mut args = std::env::args().skip(1);
@@ -56,6 +58,18 @@ fn run() -> Result<ExitCode, &'static str> {
                     return Err("missing mainnet RPC endpoint");
                 };
                 rpc_url = Some(value);
+            }
+            "--portfolio-url" => {
+                let Some(value) = args.next() else {
+                    return Err("missing mainnet portfolio API endpoint");
+                };
+                portfolio_url = Some(value);
+            }
+            "--metrics-url" => {
+                let Some(value) = args.next() else {
+                    return Err("missing mainnet metrics API endpoint");
+                };
+                metrics_url = Some(value);
             }
             "--help" | "-h" | "help" => {
                 println!("{}", usage());
@@ -95,9 +109,17 @@ fn run() -> Result<ExitCode, &'static str> {
     let store =
         LocalStore::at_default_location().map_err(|_| "local setting location is unavailable")?;
     let rpc_url = rpc_url.or_else(|| std::env::var("KAMINO_RPC_URL").ok());
+    let portfolio_url = portfolio_url.or_else(|| std::env::var("KAMINO_PORTFOLIO_URL").ok());
+    let metrics_url = metrics_url.or_else(|| std::env::var("KAMINO_METRICS_URL").ok());
     let mut config = HostConfig::standard();
     if let Some(url) = rpc_url {
         config = config.with_rpc_url(url);
+    }
+    if let Some(url) = portfolio_url {
+        config = config.with_portfolio_url(url);
+    }
+    if let Some(url) = metrics_url {
+        config = config.with_metrics_url(url);
     }
     let mut tasks = RealTaskRunner::live(store, &config);
     let terminal = StdioTerminal;
