@@ -95,3 +95,15 @@
 - `host/cli/Cargo.toml` additive 相依：正常相依新增 `serde_json.workspace = true`（讀取 `getBalance` 回應與 scripted RPC 測試；已由 T1 鎖定版本）；dev-dependencies 新增 `base64`／`bs58`／`ed25519-dalek`／`solana-pubkey`（皆為 T1/T2 已鎖定版本），僅用於離線 fake signer server／scripted RPC 測試在執行時動態產生測試金鑰與簽名，不提交任何密鑰或 passphrase。`Cargo.lock` 僅更新 `kamino-agent-host` package 依存清單，不改任何 crate 版本。
 - P0 主網真寫入界線：不新增任何真主網送出測試、`#[ignore]` 主網寫入流程、`--yes` 或真金鑰路徑；T5 全流程僅以 fake signer server＋scripted RPC／時間／config 離線驗收，mainnet opt-in smoke 仍屬 T6 且只做未簽模擬。CLI 不提供 `--obligation-id`／`--obligation-tag`（未知選項以固定錯誤拒絕），`deposit-collateral` 只接受 `--liquidity-base-units`、`withdraw-collateral` 只接受 `--collateral-base-units` 或 `--all`。
 - 測試：terminal 新增 preview／report 文字與 JSON 投影、TTY／非 TTY 確認任務；host 新增 scripted HostTasks wiring（順序／傳值／單次簽名／不重簽／唯讀不初始化寫入任務）、fake signer server＋scripted RPC／clock／sleeper 的 existing（兩個示例市場資料）與 create deposit／withdraw／obligation close／fail-closed 矩陣／simulation 分類／submit 終態 acceptance、CLI 不讀金鑰掃描（cargo tree、binary symbol、source scan、fake request、control socket 不在 CLI）；fixtures 仍為合成的公開帳戶資料，測試時將 owner 改寫為執行時產生的公開測試錢包以取得可驗簽的 fake signer 簽名，不存任何私鑰。
+
+## 2026-12-18T20:20:00Z — T6（PR6）實作澄清：文件、邊界審計與 opt-in 主網模擬 smoke
+
+來源：PR6（T6，文件／邊界審計／opt-in 主網模擬 smoke）實作。
+
+修訂（不改產品範圍、不改 T1–T5 定型契約、不改版本號）：
+
+- 主網模擬 smoke 與既有唯讀查詢 smoke 並存於 `crates/host/cli/tests/mainnet_smoke.rs`，兩者皆為 `#[ignore]`，需 `KAMINO_RUN_MAINNET_SMOKE=1` 且僅手動執行；模擬 smoke 只透過公開 `RealTaskRunner`／`HostTasks` 讀取公開主網帳戶、編譯 canonical 未簽 message 並呼叫 `simulateTransaction`，以 recording transport 斷言只出現讀取／模擬方法、沒有 `sendTransaction`／`getSignatureStatuses`，不讀金鑰、不連 signer、不簽名、不送出。公開錢包／market／obligation／reserve、operation 與金額皆可用環境變數覆寫，預設用公開 fixture 範例。
+- 因主網真實鏈上狀態可能觸發 fail-closed 前置條件（例如 reserve stale／farm collateral／帳戶 layout 驗證）或 RPC 失敗，模擬 smoke 在 discovery／read／plan／compile／simulate 被拒時印出固定錯誤碼 observation 後正常結束，不視為發布門檻失敗；成功到達模擬則印出 message／digest／指令摘要／`SimulationOutcome`／RPC 方法清單。此與「只作觀察、不設價格／延遲 parity 門檻」一致。
+- 新增 `crates/host/cli/tests/signer_boundary_audit.rs` 補強 T6 邊界審計：CLI／signer-client 相依樹與 binary 符號不含 OpenSSL／金鑰解析器／control protocol／Signer Host；CLI-facing crates 原始碼無秘密欄位或 control 型別；repo 追蹤檔無私鑰／passphrase／keypair 檔名、完整 PEM 私鑰 block 或 Solana keypair JSON 形狀。既有 `write_boundaries.rs` 保留。預設 `cargo test` 不執行任何網路測試；repo 目前沒有根 CI workflow，日後 CI 只跑預設離線測試，不跑 `#[ignore]` smoke。
+- `docs/signing/**` 記錄 OpenSSL 生成加密 PKCS#8 Ed25519 金鑰、格式與權限、`kamino-signer serve`／`unlock`／`lock`／`status`、control socket 權限／peer UID、passphrase TTY／fd 入口與失敗冷卻、idle timeout／lock 原因／zeroize／`RLIMIT_CORE=0`、provider `hardware` 預留與限制；P0 不新增 `kamino-signer init` 子命令，金鑰生成文件以 OpenSSL CLI 為準；`--openssl-path` 只作設定記錄，不執行 OpenSSL 子程序。
+- 手動 opt-in 觀察（網絡可用）：既有唯讀查詢 smoke 成功（wallet `Cv4Yf…9zo9r`，2 positions／8 sections）；主網模擬 smoke 以預設公開範例執行時在 `read_reserve_target` 被 fail-closed 拒絕（`CollateralStakedInFarm`／先前觀察到 `ReserveStale`），故只記錄 observation、未到達 simulate。另以主網其他公開 fresh obligation／reserve 參數嘗試時，read_reserve_target 因真實主網 reserve vault 位址與 T4 fixture／vendor PDA 推導不符而回 `ContractViolation`；此為已合併 T4 的鏈上相容性殘留問題，不在 PR6 範圍內修改 T4，留待另行處理。
