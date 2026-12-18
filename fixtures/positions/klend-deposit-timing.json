@@ -1,5 +1,5 @@
 {
-  "page_version": "portfolio-positions@2026-12-17.1",
+  "page_version": "portfolio-positions@2026-12-18.1",
   "description": "Deterministic KLend deposit timing fixture modelled on mainnet obligations last updated at slots 477622556 and 471859185 with a newer reserve at slot 483052381 (amendments A1). Deposits convert at the reserve query-time exchange rate.",
   "reserve": {
     "slot": 483052381,

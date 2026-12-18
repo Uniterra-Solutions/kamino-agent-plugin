@@ -3182,6 +3182,7 @@ fn metric_table_for_lending_key() -> MetricTable {
             observed_at: Timestamp::from_millis(NOW),
             data_time: None,
             slot: Some(Slot(1000)),
+            corroborating_sources: Vec::new(),
         },
         basis: PricingBasis {
             currency: Currency::Usd,
@@ -3200,6 +3201,7 @@ fn metric_table_for_lending_key() -> MetricTable {
             observed_at: Timestamp::from_millis(NOW),
             data_time: None,
             slot: Some(Slot(1000)),
+            corroborating_sources: Vec::new(),
         },
         basis: PricingBasis {
             currency: Currency::Usd,
@@ -3272,7 +3274,7 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
         json.get("issues")
             .as_arr()
             .iter()
-            .any(|issue| issue.get("code").as_str() == "pending_verification")
+            .all(|issue| issue.get("code").as_str() != "pending_verification")
     );
     assert!(
         json.get("issues")
@@ -3295,7 +3297,7 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
     let text = text_app.last_output();
     assert!(text.contains("value=-4.46%"));
     assert!(text.contains("value=100.25 USD"));
-    assert!(text.contains("pending_verification"));
+    assert!(!text.contains("pending_verification"));
     assert!(text.contains("unmapped_field"));
 
     // Unknown period is never defaulted: the ratio value is withheld with an
@@ -4331,8 +4333,8 @@ fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
     );
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.expect("live query report");
-    assert_eq!(report.status, Completeness::Partial);
-    assert!(has_issue(&report, IssueCode::PendingVerification));
+    assert_eq!(report.status, Completeness::Complete);
+    assert!(!has_issue(&report, IssueCode::PendingVerification));
 
     let portfolio_value = field_observation(&report, "multiply.net_value");
     assert_eq!(
@@ -4416,8 +4418,8 @@ fn live_query_without_override_uses_default_mainnet_metrics_base() {
     );
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.expect("default metrics query report");
-    assert_eq!(report.status, Completeness::Partial);
-    assert!(has_issue(&report, IssueCode::PendingVerification));
+    assert_eq!(report.status, Completeness::Complete);
+    assert!(!has_issue(&report, IssueCode::PendingVerification));
     let metric = field_observation(&report, "multiply.pnl");
     assert_eq!(
         metric.value,
@@ -4514,4 +4516,533 @@ fn live_sources_keep_http_failures_as_gaps_and_never_claim_empty() {
         ObservationValue::Decimal(ExactDecimal::parse("500").unwrap())
     );
     assert_eq!(timeout_metrics.requests().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// PR5 / T14: real field projection, eight groups, KLend dedup/conflict and
+// source provenance through the live host assembly (offline replay only).
+// ---------------------------------------------------------------------------
+
+const REAL_CONTRACT_WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+const REAL_CONTRACT_OBLIGATION_1: &str = "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh";
+const REAL_CONTRACT_OBLIGATION_2: &str = "2CepNy1SYr4eVAryUB8ReMoWTRMH6jCQX2EhpbhEBZpw";
+const REAL_CONTRACT_MARKET_1: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
+const REAL_CONTRACT_MARKET_2: &str = "Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk";
+const REAL_CONTRACT_RESERVE_1: &str = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
+const REAL_CONTRACT_RESERVE_2: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+const REAL_CONTRACT_USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const REAL_CONTRACT_VAULT: &str = "HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E";
+const REAL_CONTRACT_STRATEGY: &str = "3VXtabCgrd3RYuHa6HisufMfiE4aUk84Hu5quDFhqECD";
+
+fn real_contract_klend_rpc() -> ScriptedRpcTransport {
+    let reserve_slot = 483_058_428u64;
+    let obligation_1 = ObligationSpec {
+        address: REAL_CONTRACT_OBLIGATION_1.to_string(),
+        market: REAL_CONTRACT_MARKET_1.to_string(),
+        owner: REAL_CONTRACT_WALLET.to_string(),
+        deposits: vec![DepositSpec {
+            reserve: REAL_CONTRACT_RESERVE_1.to_string(),
+            certificate_atoms: decimal_to_atoms("1326.1120594980909914", 16),
+        }],
+        borrows: Vec::new(),
+        slot: 477_622_556,
+        timestamp: 1_760_000_000,
+    };
+    let obligation_2 = ObligationSpec {
+        address: REAL_CONTRACT_OBLIGATION_2.to_string(),
+        market: REAL_CONTRACT_MARKET_2.to_string(),
+        owner: REAL_CONTRACT_WALLET.to_string(),
+        deposits: vec![DepositSpec {
+            reserve: REAL_CONTRACT_RESERVE_2.to_string(),
+            certificate_atoms: decimal_to_atoms("1080.5100418007232008", 16),
+        }],
+        borrows: Vec::new(),
+        slot: 471_859_185,
+        timestamp: 1_760_000_000,
+    };
+    let mut reserve_1 = ReserveSpec::simple(
+        REAL_CONTRACT_RESERVE_1,
+        REAL_CONTRACT_MARKET_1,
+        REAL_CONTRACT_USDC_MINT,
+        16,
+        reserve_slot,
+    );
+    reserve_1.available_atoms = decimal_to_atoms("1326.1120594980909914", 16);
+    reserve_1.collateral_supply = reserve_1.available_atoms;
+    reserve_1.timestamp = 1_766_000_000;
+    let mut reserve_2 = ReserveSpec::simple(
+        REAL_CONTRACT_RESERVE_2,
+        REAL_CONTRACT_MARKET_2,
+        REAL_CONTRACT_USDC_MINT,
+        16,
+        reserve_slot,
+    );
+    reserve_2.available_atoms = decimal_to_atoms("1080.5100418007232008", 16);
+    reserve_2.collateral_supply = reserve_2.available_atoms;
+    reserve_2.timestamp = 1_766_000_000;
+
+    let obligation_1_raw = obligation_1.raw();
+    let obligation_2_raw = obligation_2.raw();
+    let reserve_1_raw = reserve_1.raw();
+    let reserve_2_raw = reserve_2.raw();
+    let program_accounts_json = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":{reserve_slot}}},"value":[{{"pubkey":"{}","account":{}}},{{"pubkey":"{}","account":{}}}]}}}}"#,
+        obligation_1_raw.address.as_str(),
+        rpc_account_object(&obligation_1_raw),
+        obligation_2_raw.address.as_str(),
+        rpc_account_object(&obligation_2_raw),
+    );
+    let account_info_1 = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":{reserve_slot}}},"value":{}}}}}"#,
+        rpc_account_object(&reserve_1_raw)
+    );
+    let account_info_2 = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":{reserve_slot}}},"value":{}}}}}"#,
+        rpc_account_object(&reserve_2_raw)
+    );
+    ScriptedRpcTransport::new(move |request| {
+        if request.body.contains(r#""method":"getProgramAccounts""#) {
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: program_accounts_json.clone(),
+            })
+        } else if request.body.contains(REAL_CONTRACT_RESERVE_1) {
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: account_info_1.clone(),
+            })
+        } else if request.body.contains(REAL_CONTRACT_RESERVE_2) {
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: account_info_2.clone(),
+            })
+        } else {
+            panic!("unexpected RPC request body: {}", request.body);
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_live_query_mode_with_id(
+    root: &Path,
+    scope: Scope,
+    config: &HostConfig,
+    rpc_transport: ScriptedRpcTransport,
+    portfolio_transport: ScriptedTransport,
+    metrics_transport: ScriptedMetricsTransport,
+    sleeper: RecordingSleeper,
+    mode: OutputMode,
+    request_id: &str,
+) -> (HostOutcome, TestIo) {
+    let store = LocalStore::new(root);
+    let mut tasks = RealTaskRunner::live_with_sources(
+        store,
+        config,
+        Box::new(rpc_transport),
+        Box::new(portfolio_transport),
+        Box::new(metrics_transport),
+        Box::new(sleeper),
+    );
+    let clock = FixedClock::new(Timestamp::from_millis(NOW));
+    let mut io = TestIo::new();
+    let request = HostRequest {
+        request_id: RequestId(request_id.to_string()),
+        scope,
+        command: HostCommand::Query,
+        mode,
+    };
+    let outcome = {
+        let mut host = Host::new(&mut tasks, &clock, &mut io, config.clone());
+        host.run(request)
+    };
+    (outcome, io)
+}
+
+#[test]
+fn real_portfolio_contract_reconciles_with_klend_slot_mismatch_and_metrics_pnl() {
+    let temp = TempDir::new("pr5-real-contract");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(REAL_CONTRACT_WALLET);
+
+    let body = fixture_text("contracts/portfolio-wallet-2026-12-18.json");
+    let expected_portfolio_url =
+        format!("https://api.kamino.finance/portfolio/{REAL_CONTRACT_WALLET}");
+    let portfolio_transport = ScriptedTransport::new({
+        let expected = expected_portfolio_url.clone();
+        move |request| {
+            assert_eq!(request.url, expected);
+            Ok(HttpResponse::ok(body.clone()))
+        }
+    });
+    let obligation_pnl_fixture = fixture_text("contracts/metrics-obligation-pnl-2026-12-18.json");
+    let metrics_transport = ScriptedMetricsTransport::new({
+        let fixture = obligation_pnl_fixture.clone();
+        move |request| {
+            assert!(
+                request.url.contains("/v2/kamino-market/")
+                    && request.url.contains("/obligations/")
+                    && request.url.ends_with("/pnl"),
+                "unexpected metrics url {}",
+                request.url
+            );
+            Ok(MetricsHttpResponse::ok(fixture.clone()))
+        }
+    });
+    let mut plan = QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID));
+    plan.metrics_requirements.insert(
+        EquityKind::Lending,
+        vec![MetricFieldRequirement {
+            field: FieldId::new("multiply.pnl"),
+            pricing: PricingBasis {
+                currency: Currency::Usd,
+                period: ObservationPeriod::SinceInception,
+            },
+        }],
+    );
+    let config = HostConfig::standard()
+        .with_rpc_url(RPC_ENDPOINT)
+        .with_query_plan(plan);
+
+    let (json_outcome, _) = run_live_query_mode_with_id(
+        &temp.path,
+        default_scope(),
+        &config,
+        real_contract_klend_rpc(),
+        portfolio_transport.clone(),
+        metrics_transport.clone(),
+        RecordingSleeper::new(),
+        OutputMode::Json,
+        "req-pr5-real",
+    );
+    assert_eq!(json_outcome.status, HostStatus::Reported);
+    let json_report = json_outcome.report.expect("real contract query report");
+    assert_eq!(
+        json_report.positions.len(),
+        2,
+        "two obligations, no duplicates"
+    );
+    let obligations: BTreeSet<String> = json_report
+        .positions
+        .iter()
+        .filter_map(|record| record_obligation(record).map(str::to_string))
+        .collect();
+    assert_eq!(
+        obligations,
+        BTreeSet::from([
+            REAL_CONTRACT_OBLIGATION_1.to_string(),
+            REAL_CONTRACT_OBLIGATION_2.to_string(),
+        ])
+    );
+    assert!(json_report.positions.iter().all(|record| {
+        record.group == PageGroup::Borrowing
+            && record.key.kind == EquityKind::Lending
+            && record
+                .observations
+                .iter()
+                .all(|observation| map_field(&observation.field).is_some())
+    }));
+
+    let record_1 = json_report
+        .positions
+        .iter()
+        .find(|record| record_obligation(record) == Some(REAL_CONTRACT_OBLIGATION_1))
+        .unwrap();
+    let find_decimal = |record: &PositionRecord, field: &str, value: &str| {
+        record.observations.iter().any(|observation| {
+            observation.field.as_str() == field
+                && observation.value
+                    == ObservationValue::Decimal(ExactDecimal::parse(value).unwrap())
+        })
+    };
+    assert!(find_decimal(
+        record_1,
+        "borrowing.net_value",
+        "737.60939324302273186"
+    ));
+    assert!(find_decimal(
+        record_1,
+        "borrowing.ltv",
+        "0.51022263998174182702"
+    ));
+    assert!(find_decimal(
+        record_1,
+        "borrowing.applicable_yield",
+        "0.063975835534544707253"
+    ));
+    assert!(find_decimal(
+        record_1,
+        "multiply.pnl",
+        "152.73311112951129319"
+    ));
+    let quantity_units: BTreeSet<u8> = record_1
+        .observations
+        .iter()
+        .filter(|observation| observation.field.as_str() == "borrowing.deposit_quantity")
+        .filter_map(|observation| match observation.unit {
+            Unit::TokenAmount(decimals) => Some(decimals),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        quantity_units,
+        BTreeSet::from([0u8, 16u8]),
+        "Portfolio and KLend exact quantity observations are both preserved"
+    );
+    assert!(record_1.observations.iter().any(|observation| {
+        observation.field.as_str() == "borrowing.deposit_quantity"
+            && observation.source.origin == SourceOrigin::KlendProgram
+            && observation.slot == Some(Slot(483_058_428))
+            && observation.value
+                == ObservationValue::Decimal(ExactDecimal::parse("1326.1120594980909914").unwrap())
+    }));
+    assert!(record_1.observations.iter().any(|observation| {
+        observation.field.as_str() == "borrowing.deposit_quantity"
+            && observation.source.origin == SourceOrigin::PortfolioApi
+            && observation.value
+                == ObservationValue::Decimal(ExactDecimal::parse("1326.1120594980909914").unwrap())
+    }));
+    assert!(record_1.observations.iter().any(|observation| {
+        observation.field.as_str() == "multiply.pnl"
+            && observation.source.origin == SourceOrigin::MetricsApi
+    }));
+    assert!(has_issue(&json_report, IssueCode::ConflictingObservation));
+    assert!(!has_issue(&json_report, IssueCode::ContractViolation));
+    assert!(!has_issue(&json_report, IssueCode::UnmappedField));
+
+    let record_2 = json_report
+        .positions
+        .iter()
+        .find(|record| record_obligation(record) == Some(REAL_CONTRACT_OBLIGATION_2))
+        .unwrap();
+    assert!(find_decimal(
+        record_2,
+        "borrowing.net_value",
+        "1080.2990506048607736"
+    ));
+    assert!(record_2.observations.iter().any(|observation| {
+        observation.field.as_str() == "borrowing.deposit_quantity"
+            && observation.source.origin == SourceOrigin::KlendProgram
+            && observation.slot == Some(Slot(483_058_428))
+            && observation.value
+                == ObservationValue::Decimal(ExactDecimal::parse("1080.5100418007232008").unwrap())
+    }));
+    let account_slots: BTreeSet<u64> = json_report
+        .coverage
+        .accounts
+        .iter()
+        .filter_map(|account| account.slot.map(Slot::get))
+        .collect();
+    assert_eq!(
+        account_slots,
+        BTreeSet::from([477_622_556u64, 471_859_185u64]),
+        "PR3 slot mismatch keeps obligation slots on account evidence"
+    );
+
+    let metrics_urls: Vec<String> = metrics_transport
+        .requests()
+        .into_iter()
+        .map(|request| request.url)
+        .collect();
+    assert!(metrics_urls.iter().any(|url| {
+        url
+            == &format!(
+                "https://api.kamino.finance/v2/kamino-market/{REAL_CONTRACT_MARKET_1}/obligations/{REAL_CONTRACT_OBLIGATION_1}/pnl"
+            )
+    }));
+
+    let portfolio_calls = portfolio_transport.state.borrow().calls.clone();
+    assert_eq!(portfolio_calls, vec![expected_portfolio_url]);
+
+    let (text_outcome, text_io) = run_live_query_mode_with_id(
+        &temp.path,
+        default_scope(),
+        &config,
+        real_contract_klend_rpc(),
+        portfolio_transport,
+        metrics_transport,
+        RecordingSleeper::new(),
+        OutputMode::Text,
+        "req-pr5-real",
+    );
+    let text_report = text_outcome.report.expect("real contract text report");
+    assert_eq!(
+        text_report, json_report,
+        "text and JSON project the same sealed report semantics"
+    );
+    let text = text_io.outputs.last().expect("text output").content.clone();
+    for expected in [
+        "Position [borrowing]",
+        REAL_CONTRACT_OBLIGATION_1,
+        REAL_CONTRACT_OBLIGATION_2,
+        "field=borrowing.net_value value=737.60939324302273186 USD",
+        "field=borrowing.ltv value=51.022263998174182702% unit=ratio",
+        "field=borrowing.applicable_yield value=6.3975835534544707253% unit=ratio",
+        "field=multiply.pnl value=152.73311112951129319 USD",
+        "field=borrowing.deposit_quantity value=1326.1120594980909914",
+        "field=borrowing.deposit_quantity value=1080.5100418007232008",
+        "sources=",
+        "conflicting_observation",
+    ] {
+        assert!(
+            text.contains(expected),
+            "text output missing {expected:?}\n{text}"
+        );
+    }
+    assert!(!text.contains("no positions found"));
+}
+
+#[test]
+fn all_eight_groups_and_supplemental_project_with_real_metrics_fixtures() {
+    let temp = TempDir::new("pr5-all-groups");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(REAL_CONTRACT_WALLET);
+
+    let mut body = fixture_text("public-deidentified-sample.json");
+    body = body
+        .replace(
+            "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+            REAL_CONTRACT_MARKET_1,
+        )
+        .replace(
+            "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
+            REAL_CONTRACT_OBLIGATION_1,
+        )
+        .replace(
+            "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
+            REAL_CONTRACT_VAULT,
+        )
+        .replace(
+            "365C2aTKVmZBb3FLUpVjLXDDxu6ckuVm13zbpnZGT499",
+            REAL_CONTRACT_STRATEGY,
+        );
+    let portfolio_transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(body.clone())));
+    let obligation_fixture = fixture_text("contracts/metrics-obligation-pnl-2026-12-18.json");
+    let vault_metrics_fixture = fixture_text("contracts/metrics-vault-metrics-2026-12-18.json");
+    let vault_pnl_fixture = fixture_text("contracts/metrics-vault-pnl-2026-12-18.json");
+    let liquidity_pnl_fixture = fixture_text("contracts/metrics-liquidity-pnl-2026-12-18.json");
+    let strategy_metrics_fixture =
+        fixture_text("contracts/metrics-strategy-metrics-2026-12-18.json");
+    let metrics_transport = ScriptedMetricsTransport::new(move |request| {
+        let url = request.url.as_str();
+        let body = if url.contains("/v2/kamino-market/") && url.ends_with("/pnl") {
+            &obligation_fixture
+        } else if url.contains("/kvaults/users/") && url.ends_with("/pnl") {
+            &vault_pnl_fixture
+        } else if url.contains("/kvaults/vaults/") && url.ends_with("/metrics") {
+            &vault_metrics_fixture
+        } else if url.contains("/v2/strategies/") && url.ends_with("/pnl?env=mainnet-beta") {
+            &liquidity_pnl_fixture
+        } else if url.contains("/strategies/") && url.ends_with("/metrics?env=mainnet-beta") {
+            &strategy_metrics_fixture
+        } else {
+            panic!("unexpected metrics url {url}");
+        };
+        Ok(MetricsHttpResponse::ok(body.clone()))
+    });
+    let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
+    let (outcome, io) = run_live_query_mode_with_id(
+        &temp.path,
+        default_scope(),
+        &config,
+        empty_program_accounts_rpc(),
+        portfolio_transport,
+        metrics_transport.clone(),
+        RecordingSleeper::new(),
+        OutputMode::Json,
+        "req-pr5-all-groups",
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("all-groups report");
+    let groups: BTreeSet<PageGroup> = report.groups.iter().map(|group| group.group).collect();
+    assert_eq!(
+        groups,
+        BTreeSet::from([
+            PageGroup::Borrowing,
+            PageGroup::Multiply,
+            PageGroup::Leverage,
+            PageGroup::Earn,
+            PageGroup::PrivateCredit,
+            PageGroup::Liquidity,
+            PageGroup::Staking,
+            PageGroup::WithdrawTickets,
+            PageGroup::Supplemental,
+        ])
+    );
+    let keys: BTreeSet<String> = report
+        .positions
+        .iter()
+        .map(|record| format!("{:?}", record.key))
+        .collect();
+    assert_eq!(keys.len(), report.positions.len(), "no duplicate positions");
+    assert!(report.positions.iter().all(|record| {
+        record
+            .observations
+            .iter()
+            .all(|observation| map_field(&observation.field).is_some())
+    }));
+
+    let values_for = |field: &str| -> Vec<ObservationValue> {
+        let values: Vec<ObservationValue> = report
+            .positions
+            .iter()
+            .flat_map(|record| record.observations.iter())
+            .filter(|observation| observation.field.as_str() == field)
+            .map(|observation| observation.value.clone())
+            .collect();
+        assert!(!values.is_empty(), "missing field {field}");
+        values
+    };
+    let contains_decimal = |field: &str, value: &str| {
+        values_for(field).contains(&ObservationValue::Decimal(
+            ExactDecimal::parse(value).unwrap(),
+        ))
+    };
+    assert!(contains_decimal("multiply.pnl", "152.73311112951129319"));
+    assert!(contains_decimal("earn.pnl_usd", "0"));
+    assert!(contains_decimal("earn.apy", "0.035256142639481514"));
+    assert!(contains_decimal("liquidity.strategy_pnl", "0"));
+    assert!(contains_decimal("liquidity.rewards_apy", "0"));
+    assert!(
+        values_for("liquidity.yield_rate")
+            .contains(&ObservationValue::Missing(MissingReason::FieldAbsent)),
+        "absent real contract field is preserved as missing, never zero"
+    );
+    assert!(
+        values_for("multiply.pnl")
+            .contains(&ObservationValue::Missing(MissingReason::TruncatedHistory)),
+        "Portfolio truncated status stays preserved alongside metrics evidence"
+    );
+    assert!(has_issue(&report, IssueCode::PendingVerification));
+    assert!(!has_issue(&report, IssueCode::ConflictingObservation));
+    assert!(!has_issue(&report, IssueCode::ContractViolation));
+    assert!(!io.outputs.is_empty());
+
+    let urls: BTreeSet<String> = metrics_transport
+        .requests()
+        .into_iter()
+        .map(|request| request.url)
+        .collect();
+    assert!(urls.contains(&format!(
+        "https://api.kamino.finance/v2/kamino-market/{REAL_CONTRACT_MARKET_1}/obligations/{REAL_CONTRACT_OBLIGATION_1}/pnl"
+    )));
+    assert!(urls.contains(&format!(
+        "https://api.kamino.finance/kvaults/users/{REAL_CONTRACT_WALLET}/vaults/{REAL_CONTRACT_VAULT}/pnl"
+    )));
+    assert!(urls.contains(&format!(
+        "https://api.kamino.finance/kvaults/vaults/{REAL_CONTRACT_VAULT}/metrics"
+    )));
+    assert!(urls.contains(&format!(
+        "https://api.kamino.finance/v2/strategies/{REAL_CONTRACT_STRATEGY}/shareholders/{REAL_CONTRACT_WALLET}/pnl?env=mainnet-beta"
+    )));
+    assert!(urls.contains(&format!(
+        "https://api.kamino.finance/strategies/{REAL_CONTRACT_STRATEGY}/metrics?env=mainnet-beta"
+    )));
 }

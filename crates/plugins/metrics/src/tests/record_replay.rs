@@ -62,7 +62,7 @@ fn metrics_replays_recorded_ratio_fixture_without_network() {
         observation: Observation {
             key: metric_key(),
             line: None,
-            field: FieldId::new("multiply.pnl"),
+            field: FieldId::new("multiply.leverage"),
             value: ObservationValue::Decimal(ExactDecimal::parse("-0.0446").unwrap()),
             unit: Unit::Ratio,
             source: SourceRef {
@@ -72,6 +72,7 @@ fn metrics_replays_recorded_ratio_fixture_without_network() {
             observed_at: Timestamp::from_millis(NOW),
             data_time: None,
             slot: Some(Slot(1000)),
+            corroborating_sources: Vec::new(),
         },
         basis: PricingBasis {
             currency: Currency::Usd,
@@ -84,7 +85,7 @@ fn metrics_replays_recorded_ratio_fixture_without_network() {
         requests: vec![FieldRequest {
             target: target(),
             key: metric_key(),
-            fields: vec![FieldId::new("multiply.pnl")],
+            fields: vec![FieldId::new("multiply.leverage")],
             pricing: PricingBasis {
                 currency: Currency::Usd,
                 period: ObservationPeriod::AllTime,
@@ -103,7 +104,7 @@ fn metrics_replays_recorded_ratio_fixture_without_network() {
         .evidence
         .observations
         .iter()
-        .find(|observation| observation.field.as_str() == "multiply.pnl")
+        .find(|observation| observation.field.as_str() == "multiply.leverage")
         .expect("recorded metric observation");
     let ObservationValue::Decimal(ratio) = &observation.value else {
         panic!("expected decimal ratio, got {:?}", observation.value);

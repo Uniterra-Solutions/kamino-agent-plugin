@@ -9,6 +9,7 @@ use std::rc::Rc;
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason,
 };
+use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
@@ -66,7 +67,7 @@ fn target(network: Network) -> QueryTarget {
         wallet: wallet(),
         binding_revision: Revision(1),
         read_started_at: Timestamp::from_millis(READ_AT),
-        page_version: PageVersion::new("portfolio-positions@2026-12-17.1"),
+        page_version: PageVersion::new(PAGE_VERSION),
     }
 }
 
@@ -276,13 +277,13 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         ObservationValue::Missing(MissingReason::TruncatedHistory)
     );
     assert!(evidence.observations.iter().any(|observation| {
-        observation.field.as_str() == "multiply.extra_columns"
+        observation.field.as_str() == "multiply.deposit_mint"
             && observation.line.as_ref().map(|line| line.direction) == Some(Direction::Deposit)
             && observation.line.as_ref().map(|line| line.mint.0.as_str())
                 == Some("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
     }));
     assert!(evidence.observations.iter().any(|observation| {
-        observation.field.as_str() == "multiply.extra_columns"
+        observation.field.as_str() == "multiply.borrow_mint"
             && observation.line.as_ref().map(|line| line.direction) == Some(Direction::Borrow)
             && observation.line.as_ref().map(|line| line.mint.0.as_str())
                 == Some("So11111111111111111111111111111111111111112")
@@ -646,8 +647,8 @@ fn invalid_and_stream_held_ticket_preserves_known_fields() {
         Some(ticket_mint)
     );
     assert!(evidence.observations.iter().any(|observation| {
-        observation.field.as_str() == "withdraw_ticket.extra_columns"
-            && observation.value == ObservationValue::Text(format!("tokenMint={ticket_mint}"))
+        observation.field.as_str() == "withdraw_ticket.token_mint"
+            && observation.value == ObservationValue::Text(ticket_mint.to_string())
     }));
     assert_eq!(
         observation_for(&evidence, "withdraw_ticket.reserve").value,

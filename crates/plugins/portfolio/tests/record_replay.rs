@@ -275,6 +275,106 @@ fn portfolio_default_endpoint_replays_real_contract_fixture() {
         ))
     );
 
+    // Every real fixture observation maps to a catalog field; real lending
+    // fields are projected as dedicated field ids (never hidden in composites).
+    let catalog = kamino_agent_data::positions::field_catalog();
+    for observation in &outcome.evidence.observations {
+        assert!(
+            catalog.get(observation.field.as_str()).is_some(),
+            "unmapped observation field {}",
+            observation.field.as_str()
+        );
+        assert!(
+            !observation.field.as_str().ends_with("extra_columns"),
+            "real fixture field hidden in {}",
+            observation.field.as_str()
+        );
+    }
+    let first_key = outcome
+        .evidence
+        .observations
+        .iter()
+        .find(|observation| {
+            observation.field.as_str() == "borrowing.account"
+                && observation.value
+                    == ObservationValue::Text(
+                        "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh".to_string(),
+                    )
+        })
+        .unwrap()
+        .key
+        .clone();
+    let field_value = |field: &str| {
+        outcome
+            .evidence
+            .observations
+            .iter()
+            .find(|observation| observation.key == first_key && observation.field.as_str() == field)
+            .unwrap_or_else(|| panic!("missing {field}"))
+            .value
+            .clone()
+    };
+    assert_eq!(
+        field_value("borrowing.classification"),
+        ObservationValue::Text("Vanilla".to_string())
+    );
+    assert_eq!(
+        field_value("borrowing.total_deposit_value"),
+        decimal("1325.8531095962327992")
+    );
+    assert_eq!(
+        field_value("borrowing.total_borrow_value"),
+        decimal("588.24371635321006734")
+    );
+    assert_eq!(
+        field_value("borrowing.max_ltv"),
+        decimal("0.80000000000000000003")
+    );
+    assert_eq!(
+        field_value("borrowing.liquidation_ltv"),
+        decimal("0.90000000000000000002")
+    );
+    assert_eq!(
+        field_value("borrowing.leverage"),
+        decimal("1.7975003053674499024")
+    );
+    assert_eq!(
+        field_value("borrowing.base_apy"),
+        decimal("0.063975835534544707253")
+    );
+    assert_eq!(field_value("borrowing.farm_rewards_apy"), decimal("0"));
+    assert_eq!(field_value("borrowing.asset_yield_apy"), decimal("0"));
+    assert_eq!(
+        field_value("borrowing.deposit_symbol"),
+        ObservationValue::Text("USDC".to_string())
+    );
+    assert_eq!(
+        field_value("borrowing.deposit_price"),
+        decimal("0.99980473")
+    );
+    assert_eq!(field_value("borrowing.deposit_max_ltv"), decimal("0.8"));
+    assert_eq!(
+        field_value("borrowing.deposit_liquidation_ltv"),
+        decimal("0.9")
+    );
+    assert_eq!(
+        field_value("borrowing.deposit_mint"),
+        ObservationValue::Text("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string())
+    );
+    assert_eq!(
+        field_value("borrowing.borrow_symbol"),
+        ObservationValue::Text("cbBTC".to_string())
+    );
+    assert_eq!(
+        field_value("borrowing.borrow_price"),
+        decimal("44862.07444778")
+    );
+    assert_eq!(field_value("borrowing.borrow_factor"), decimal("1.15"));
+    assert_eq!(
+        field_value("borrowing.borrow_farm_rewards_apy"),
+        decimal("0")
+    );
+
     // Replaying the same recorded response a second time gives identical evidence.
     let second_transport = RecordedTransport {
         body: fixture("contracts/portfolio-wallet-2026-12-18.json"),

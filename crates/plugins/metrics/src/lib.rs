@@ -840,6 +840,7 @@ fn synthesized_missing_observation(
         observed_at: target.read_started_at,
         data_time: None,
         slot: None,
+        corroborating_sources: Vec::new(),
     }
 }
 

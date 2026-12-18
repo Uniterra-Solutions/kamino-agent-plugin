@@ -164,6 +164,7 @@ fn fact(
             observed_at: Timestamp::from_millis(OBSERVED_AT),
             data_time: Some(Timestamp::from_millis(DATA_TIME)),
             slot: Some(Slot(SLOT)),
+            corroborating_sources: Vec::new(),
         },
         basis: pricing,
         quality,
@@ -253,10 +254,7 @@ fn known_pnl_yield_and_pricing_evidence_are_returned() {
         Some(usd(ObservationPeriod::AllTime))
     );
     match &pnl_answer.answer {
-        FieldAnswer::Partial(observations, issue) => {
-            assert_eq!(issue.code, IssueCode::PendingVerification);
-            assert_eq!(observations.len(), 1);
-            let observation = &observations[0];
+        FieldAnswer::Known(observation) => {
             assert_eq!(observation.field.as_str(), "multiply.pnl");
             assert_eq!(observation.value, decimal("-125.50"));
             assert_eq!(observation.unit, Unit::Usd);
@@ -278,9 +276,7 @@ fn known_pnl_yield_and_pricing_evidence_are_returned() {
         Some(usd(ObservationPeriod::AllTime))
     );
     match &apy_answer.answer {
-        FieldAnswer::Partial(observations, issue) => {
-            assert_eq!(issue.code, IssueCode::PendingVerification);
-            let observation = &observations[0];
+        FieldAnswer::Known(observation) => {
             assert_eq!(observation.unit, Unit::Ratio);
             assert_eq!(observation.value, decimal("-0.0446"));
             let raw = match &observation.value {
@@ -306,7 +302,7 @@ fn known_pnl_yield_and_pricing_evidence_are_returned() {
             .iter()
             .filter(|code| **code == IssueCode::PendingVerification)
             .count()
-            == 2
+            == 0
     );
     assert_eq!(field_catalog().page_version, PAGE_VERSION);
     assert_eq!(evidence.observations.len(), 2);

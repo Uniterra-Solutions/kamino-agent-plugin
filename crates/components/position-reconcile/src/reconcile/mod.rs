@@ -18,7 +18,7 @@
 //!   [`IssueCode::UnmappedField`], and pending catalog entries stay explicit
 //!   as [`IssueCode::PendingVerification`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kamino_agent_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
 use kamino_agent_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
@@ -746,6 +746,221 @@ fn is_known_catalog_group(group: &str) -> bool {
             | "UnknownProduct"
             | "PendingVerification"
     )
+}
+
+/// Canonical sort key for a source reference, independent of input order.
+fn source_sort_key(source: &SourceRef) -> (String, String) {
+    (
+        origin_label(source.origin).to_string(),
+        source.locator.clone(),
+    )
+}
+
+fn observation_meta_sort_key(observation: &Observation) -> String {
+    format!(
+        "{}|{}|{}|{}|{}",
+        origin_label(observation.source.origin),
+        observation.source.locator,
+        observation.observed_at.as_millis(),
+        observation
+            .data_time
+            .map(Timestamp::as_millis)
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        observation
+            .slot
+            .map(|slot| slot.get().to_string())
+            .unwrap_or_default()
+    )
+}
+
+/// Collapse semantically equal observations into one carrying every
+/// contributing source deterministically.
+fn merge_equal_observations(mut observations: Vec<Observation>) -> Observation {
+    let mut sources: Vec<SourceRef> = Vec::new();
+    for observation in &observations {
+        sources.push(observation.source.clone());
+        sources.extend(observation.corroborating_sources.iter().cloned());
+    }
+    sources.sort_by_key(source_sort_key);
+    sources.dedup();
+    observations.sort_by_key(observation_meta_sort_key);
+    let mut merged = observations
+        .into_iter()
+        .next()
+        .expect("merge_equal_observations requires at least one observation");
+    if let Some((primary, rest)) = sources.split_first() {
+        merged.source = primary.clone();
+        merged.corroborating_sources = rest.to_vec();
+    } else {
+        merged.corroborating_sources = Vec::new();
+    }
+    merged
+}
+
+type ObligationIdentity = (Network, WalletAddress, String, String);
+
+fn obligation_identity(key: &PositionKey) -> Option<ObligationIdentity> {
+    match &key.subject {
+        PositionSubject::Obligation(locator) => Some((
+            key.network,
+            key.wallet.clone(),
+            locator.market.0.clone(),
+            locator.obligation.0.clone(),
+        )),
+        _ => None,
+    }
+}
+
+fn obligation_kind_rank(kind: EquityKind) -> u8 {
+    match kind {
+        EquityKind::Multiply => 3,
+        EquityKind::Leverage => 2,
+        EquityKind::Lending => 1,
+        _ => 0,
+    }
+}
+
+fn collect_obligation_kinds(
+    observations: impl Iterator<Item = Observation>,
+) -> BTreeMap<ObligationIdentity, EquityKind> {
+    let mut kinds: BTreeMap<ObligationIdentity, EquityKind> = BTreeMap::new();
+    for observation in observations {
+        let Some(identity) = obligation_identity(&observation.key) else {
+            continue;
+        };
+        let kind = observation.key.kind;
+        kinds
+            .entry(identity)
+            .and_modify(|current| {
+                if obligation_kind_rank(kind) > obligation_kind_rank(*current) {
+                    *current = kind;
+                }
+            })
+            .or_insert(kind);
+    }
+    kinds
+}
+
+fn canonical_key(
+    key: &PositionKey,
+    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
+) -> PositionKey {
+    let Some(identity) = obligation_identity(key) else {
+        return key.clone();
+    };
+    let Some(kind) = obligation_kinds.get(&identity) else {
+        return key.clone();
+    };
+    PositionKey {
+        network: key.network,
+        wallet: key.wallet.clone(),
+        kind: *kind,
+        subject: key.subject.clone(),
+    }
+}
+
+fn rekey_issue(
+    issue: &Issue,
+    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
+) -> Issue {
+    let mut rekeyed = issue.clone();
+    for affected in &mut rekeyed.affected {
+        if let AffectedItem::Position(key) = affected {
+            *key = canonical_key(key, obligation_kinds);
+        }
+    }
+    rekeyed
+}
+
+fn rekey_conflict(
+    conflict: &ConflictingObservation,
+    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
+) -> ConflictingObservation {
+    let mut rekeyed = conflict.clone();
+    rekeyed.key = canonical_key(&conflict.key, obligation_kinds);
+    rekeyed.first.key = canonical_key(&conflict.first.key, obligation_kinds);
+    rekeyed.second.key = canonical_key(&conflict.second.key, obligation_kinds);
+    rekeyed
+}
+
+fn field_is_pending(field: &FieldId) -> bool {
+    let catalog = field_catalog();
+    match catalog.get(field.as_str()) {
+        None => true,
+        Some(contract) => {
+            contract.verification.status == "pending"
+                || catalog.pending_for(field.as_str()).is_some()
+        }
+    }
+}
+
+fn values_conflict(first: &Observation, second: &Observation) -> bool {
+    if matches!(first.value, ObservationValue::Missing(_))
+        || matches!(second.value, ObservationValue::Missing(_))
+    {
+        return false;
+    }
+    first.value != second.value || first.unit != second.unit
+}
+
+/// Merge equal observations and detect genuine conflicts for one record's
+/// observations under a canonical key.
+fn canonicalize_record_observations(
+    key: &PositionKey,
+    observations: Vec<Observation>,
+) -> (Vec<Observation>, Vec<ConflictingObservation>) {
+    let mut by_line_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
+        BTreeMap::new();
+    for observation in observations {
+        by_line_field
+            .entry((observation.line.clone(), observation.field.clone()))
+            .or_default()
+            .push(observation);
+    }
+    let mut canonical = Vec::new();
+    let mut conflicts = Vec::new();
+    for ((_, field), group) in by_line_field {
+        let mut partitions: Vec<Vec<Observation>> = Vec::new();
+        for observation in group {
+            if let Some(partition) = partitions.iter_mut().find(|partition| {
+                partition[0].value == observation.value && partition[0].unit == observation.unit
+            }) {
+                partition.push(observation);
+            } else {
+                partitions.push(vec![observation]);
+            }
+        }
+        let mut merged: Vec<Observation> = partitions
+            .into_iter()
+            .map(merge_equal_observations)
+            .collect();
+        merged.sort_by_key(observation_sort_key);
+        if !field_is_pending(&field) {
+            for i in 0..merged.len() {
+                for j in (i + 1)..merged.len() {
+                    if values_conflict(&merged[i], &merged[j]) {
+                        conflicts.push(canonical_conflict(ConflictingObservation {
+                            key: key.clone(),
+                            field: field.clone(),
+                            first: merged[i].clone(),
+                            second: merged[j].clone(),
+                            reason: format!(
+                                "sources {}:{} and {}:{} disagree for the same key and line/field",
+                                origin_label(merged[i].source.origin),
+                                merged[i].source.locator,
+                                origin_label(merged[j].source.origin),
+                                merged[j].source.locator
+                            ),
+                        }));
+                    }
+                }
+            }
+        }
+        canonical.extend(merged);
+    }
+    canonical.sort_by_key(observation_sort_key);
+    (canonical, conflicts)
 }
 
 fn canonical_conflict(mut conflict: ConflictingObservation) -> ConflictingObservation {

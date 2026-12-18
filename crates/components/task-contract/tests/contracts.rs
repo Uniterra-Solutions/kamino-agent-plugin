@@ -103,6 +103,7 @@ fn sample_observation(wallet: WalletAddress, field: &str, value: &str) -> Observ
         observed_at: Timestamp::from_millis(1_700_000_000_000),
         data_time: Some(Timestamp::from_millis(1_700_000_000_000)),
         slot: Some(Slot(1000)),
+        corroborating_sources: Vec::new(),
     }
 }
 
@@ -962,11 +963,11 @@ fn page_field_catalog_has_applicability_units_sources_and_explicit_pending() {
         "grouping.special_products",
         "frontend.logged_in_parity",
         "borrowing.extra_columns",
+        "borrowing.apr_apy_rewards",
         "liquidity.extra_columns",
-        "earn.apy",
         "earn.total_earned",
-        "multiply.pnl",
-        "liquidity.strategy_pnl",
+        "omni.eligibility",
+        "frontend.logged_in_parity",
     ] {
         assert!(
             pending_ids.contains(expected_pending),

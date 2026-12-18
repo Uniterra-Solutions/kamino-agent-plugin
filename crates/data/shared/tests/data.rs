@@ -323,6 +323,7 @@ fn sample_observation(wallet: WalletAddress) -> Observation {
         observed_at: Timestamp::from_millis(1_700_000_000_000),
         data_time: None,
         slot: Some(Slot(1000)),
+        corroborating_sources: Vec::new(),
     }
 }
 
@@ -411,7 +412,12 @@ fn embedded_contract_shapes_load_through_the_data_layer() {
     let catalog = load_field_catalog().unwrap();
     assert_eq!(catalog.page_version, PAGE_VERSION);
     assert!(catalog.get("common.wallet").is_some());
-    assert!(catalog.pending_for("earn.apy").is_some());
+    assert!(catalog.pending_for("earn.total_earned").is_some());
+    assert!(catalog.pending_for("earn.apy").is_none());
+    assert_eq!(
+        catalog.get("earn.apy").unwrap().verification.status,
+        "verified"
+    );
     assert_eq!(validate_data(&FieldCatalog::DATA_SPEC), Ok(()));
 
     let source_map = load_source_map().unwrap();
@@ -479,4 +485,33 @@ fn chain_account_and_account_filter_round_trip_and_reject_malformed_input() {
         serde_json::from_str::<AccountFilter>(r#"{"offset":0}"#).is_err(),
         "a filter without value must be rejected"
     );
+}
+
+#[test]
+fn observation_provenance_collection_round_trips_and_defaults_for_legacy_json() {
+    let wallet = WalletAddress::parse(WALLET_A).unwrap();
+    let mut observation = sample_observation(wallet);
+    let second_source = SourceRef {
+        origin: SourceOrigin::PortfolioApi,
+        locator: "portfolio:lending:row0".to_string(),
+    };
+    observation
+        .corroborating_sources
+        .push(second_source.clone());
+
+    let value = serde_json::to_value(&observation).unwrap();
+    assert_eq!(value["corroborating_sources"].as_array().unwrap().len(), 1);
+    assert!(
+        !observation
+            .corroborating_sources
+            .contains(&observation.source)
+    );
+    let decoded: Observation = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, observation);
+
+    let legacy =
+        serde_json::to_value(sample_observation(WalletAddress::parse(WALLET_A).unwrap())).unwrap();
+    assert!(legacy.get("corroborating_sources").is_none());
+    let decoded: Observation = serde_json::from_value(legacy).unwrap();
+    assert!(decoded.corroborating_sources.is_empty());
 }

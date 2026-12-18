@@ -14,13 +14,13 @@ use serde::Deserialize;
 /// Field catalog contract version.
 pub const CONTRACT_VERSION: &str = "wallet-positions/v1";
 /// Frozen Positions page field version.
-pub const PAGE_VERSION: &str = "portfolio-positions@2026-12-17.1";
+pub const PAGE_VERSION: &str = "portfolio-positions@2026-12-18.1";
 /// Local binding configuration format version.
 pub const CONFIG_VERSION: &str = "binding-config/v1";
 /// CLI JSON output schema version.
 pub const JSON_SCHEMA_VERSION: &str = "cli-output/v1";
 /// Date of the public source comparison.
-pub const REFERENCE_DATE: &str = "2026-12-17";
+pub const REFERENCE_DATE: &str = "2026-12-18";
 
 const VERSIONS_JSON: &str = include_str!("../../../../contracts/positions/versions.json");
 const FIELD_CATALOG_JSON: &str = include_str!("../../../../contracts/positions/field-catalog.json");
@@ -124,6 +124,7 @@ data! {
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
     pub struct ValueSemantics {
         pub page_version: String,
+        pub reference_date: String,
         pub contract_version: String,
         pub value_kinds: Vec<ValueKindDefinition>,
         pub unit_definitions: Vec<UnitDefinition>,

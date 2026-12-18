@@ -1,13 +1,13 @@
 {
-  "page_version": "portfolio-positions@2026-12-17.1",
-  "reference_date": "2026-12-17",
+  "page_version": "portfolio-positions@2026-12-18.1",
+  "reference_date": "2026-12-18",
   "sections": [
     {
       "portfolio_section": "lending",
       "page_group": "Borrowing",
       "primary_source": "portfolio lending + KLend obligation scan",
       "display_rule": "preserve market, obligation, both sides, per-reserve/mint lines; pure deposits kept",
-      "dedup_rule": "same obligation from chain and portfolio listed once only when content matches; conflicts preserved",
+      "dedup_rule": "same obligation across KLend Lending and Portfolio Lending/Multiply/Leverage is one record under the Portfolio Multiply/Leverage classification when present; same key+line+field equal values collapse with all sources recorded; differing values keep both observations and conflict",
       "verification_status": "pending_complete_header",
       "notes": "Borrowing public screenshot header absent; economic details verified against architecture requirements."
     },
@@ -16,7 +16,7 @@
       "page_group": "Multiply",
       "primary_source": "portfolio multiply + KLend obligation overlay",
       "display_rule": "obligation with leverage, collateral and debt; overlay avoids duplicate account",
-      "dedup_rule": "chain scan hit and multiply hit with same obligation listed once only on matching content",
+      "dedup_rule": "same obligation from KLend Lending and Portfolio Multiply is one Multiply record preserving KLend quantities and Portfolio valuation/APY/LTV; equal values collapse provenance, differing values stay as conflict",
       "verification_status": "pending_pnl_and_apy_basis",
       "notes": "Position/Net value/LTV present in official screenshot; P&L/Net APY definitions pending."
     },
@@ -25,7 +25,7 @@
       "page_group": "Leverage",
       "primary_source": "portfolio leverage",
       "display_rule": "retain original classification and obligation both sides until frontend grouping verified",
-      "dedup_rule": "do not hard-merge into Multiply without evidence",
+      "dedup_rule": "same obligation from KLend Lending and Portfolio Leverage is one Leverage record preserving both sources; equal values collapse provenance, differing values stay as conflict",
       "verification_status": "pending_grouping",
       "notes": "Architecture 2 table."
     },
@@ -35,8 +35,8 @@
       "primary_source": "portfolio earn + user-vault-pnl + vault-metrics",
       "display_rule": "group by mint while preserving vault detail; split staked/unstaked shares without adding back to total",
       "dedup_rule": "same-name different vault listed separately; same vault label identity verified",
-      "verification_status": "pending_total_earned_and_apy",
-      "notes": "Asset/Balance/Total Earned/APY from official screenshot; Total Earned basis pending."
+      "verification_status": "verified_apy_pnl_pending_total_earned",
+      "notes": "Asset/Balance/Total Earned/APY from official screenshot and 2026-12-18 portfolio/metrics contracts; Total Earned definition remains pending."
     },
     {
       "portfolio_section": "privateCredit",
@@ -72,86 +72,100 @@
       "display_rule": "list each ticket with remaining certificate, underlying, reserve/vault or unlinked, invalid flag; list even when vault share zero",
       "dedup_rule": "ticket key distinct; unlinked/expired not absent",
       "verification_status": "verified_economic_rules_pending_ui_columns",
-      "notes": "stream-held affects coverage even when other data succeeds."
+      "notes": "stream-held affects coverage even when other data succeeds; netValue/apy/createdOn/product/tokenMint verified against 2026-12-18 contract."
     }
   ],
   "supplemental": [
     {
       "field_domain": "borrow obligation P&L",
-      "endpoint": "https://docs.kamino.com/build/api-reference/borrow/user-and-loans-data/obligation-pnl",
+      "endpoint": "https://api.kamino.finance/v2/kamino-market/{market}/obligations/{obligation}/pnl",
       "granularity": "one read per obligation",
       "returns": [
+        "usd",
+        "invested",
+        "accountingVersion",
         "status",
         "reasons",
-        "accountingVersion",
-        "truncatedHistory",
-        "pnl"
+        "truncatedHistory"
       ],
       "quality_rules": [
         "partial or truncatedHistory cannot be called full-period",
-        "accountingVersion recorded",
+        "accountingVersion must be 2",
         "two sources with different basis kept as separate observations"
       ],
-      "verification_status": "pending_basis"
+      "verification_status": "verified_contract_fields_pending_parity"
     },
     {
       "field_domain": "earn vault P&L",
-      "endpoint": "https://docs.kamino.com/build/api-reference/earn/user-data/user-vault-pnl",
+      "endpoint": "https://api.kamino.finance/kvaults/users/{wallet}/vaults/{vault}/pnl",
       "granularity": "one read per vault",
       "returns": [
-        "pnl",
-        "period",
-        "status"
+        "totalPnl.usd",
+        "totalPnl.sol",
+        "totalPnl.token",
+        "totalCostBasis",
+        "queuedValue"
       ],
       "quality_rules": [
-        "period must be explicit",
+        "period since inception unless truncatedHistory",
         "truncated history is partial"
       ],
-      "verification_status": "pending_basis"
+      "verification_status": "verified_contract_fields_pending_parity"
     },
     {
       "field_domain": "earn vault metrics",
-      "endpoint": "https://docs.kamino.com/build/api-reference/earn/vault-data/vault-metrics",
+      "endpoint": "https://api.kamino.finance/kvaults/vaults/{vault}/metrics",
       "granularity": "one read per vault",
       "returns": [
         "apy",
-        "rewards",
-        "periods"
+        "apyTheoretical",
+        "apyActual",
+        "apy7d",
+        "apy30d",
+        "tokenPrice",
+        "solPrice"
       ],
       "quality_rules": [
-        "do not pick arbitrary period as frontend APY",
+        "apy is current snapshot ratio",
+        "never default unknown period to 7d/30d",
         "record weight/fee assumptions"
       ],
-      "verification_status": "pending_period_and_weights"
+      "verification_status": "verified_contract_fields_pending_parity"
     },
     {
       "field_domain": "liquidity user P&L",
-      "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/user-data/user-pnl",
+      "endpoint": "https://api.kamino.finance/v2/strategies/{strategy}/shareholders/{wallet}/pnl?env=mainnet-beta",
       "granularity": "one read per strategy",
       "returns": [
-        "pnl",
-        "asset_vs_yield",
-        "period"
+        "totalPnl.usd",
+        "totalPnl.sol",
+        "totalPnl.a",
+        "totalPnl.b",
+        "totalCostBasis"
       ],
       "quality_rules": [
+        "period since inception unless truncatedHistory",
         "partial/truncated not full-period"
       ],
-      "verification_status": "pending_basis"
+      "verification_status": "verified_contract_fields_pending_parity"
     },
     {
       "field_domain": "liquidity strategy metrics",
-      "endpoint": "https://docs.kamino.com/build/api-reference/liquidity/strategy-data/strategy-metrics",
+      "endpoint": "https://api.kamino.finance/strategies/{strategy}/metrics?env=mainnet-beta",
       "granularity": "one read per strategy",
       "returns": [
-        "apr",
-        "apy",
-        "rewards_apy",
-        "period"
+        "profitAndLoss",
+        "sharePrice",
+        "totalValueLocked",
+        "apy.totalApy",
+        "kaminoApy.totalApy",
+        "kaminoApy.vault"
       ],
       "quality_rules": [
-        "APR, APY and rewards APY never interchanged"
+        "APR, APY and rewards APY never interchanged",
+        "current snapshot ratio only when source states it"
       ],
-      "verification_status": "pending_rate_mapping"
+      "verification_status": "verified_contract_fields_pending_parity"
     }
   ],
   "read_budget": {

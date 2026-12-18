@@ -676,6 +676,7 @@ fn fact_lookup(
             observed_at: read_at,
             data_time,
             slot,
+            corroborating_sources: Vec::new(),
         },
         basis: PricingBasis { currency, period },
         quality,

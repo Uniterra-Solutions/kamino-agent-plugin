@@ -644,6 +644,7 @@ impl<'a> Translator<'a> {
             observed_at: self.ctx.read_at,
             data_time: self.ctx.data_time,
             slot: self.ctx.slot,
+            corroborating_sources: Vec::new(),
         });
     }
 
@@ -868,6 +869,69 @@ impl<'a> Translator<'a> {
         }
     }
 
+    fn push_optional_decimal_line(
+        &mut self,
+        line: Option<AssetLine>,
+        field: &str,
+        record: &Json,
+        keys: &[&str],
+        unit: Unit,
+        policy: MissingPolicy,
+    ) {
+        if let Some(raw) = record.get_any(keys) {
+            self.push_decimal_value(line, field, raw, unit, policy);
+        }
+    }
+
+    fn push_text_field_line(
+        &mut self,
+        line: Option<AssetLine>,
+        field: &str,
+        raw: Option<&Json>,
+        unit: Unit,
+        policy: MissingPolicy,
+    ) {
+        match raw {
+            None => self.push_text_obs(
+                line,
+                field,
+                ObservationValue::Missing(MissingReason::FieldAbsent),
+                unit,
+            ),
+            Some(Json::Null) => self.push_text_obs(line, field, ObservationValue::Null, unit),
+            Some(value) => {
+                if let Some(text) = value.as_str() {
+                    if let Some(decoded) = self.decode_token(text, field, policy) {
+                        self.push_text_obs(line, field, decoded, unit);
+                    } else {
+                        self.push_text_obs(
+                            line,
+                            field,
+                            ObservationValue::Text(text.to_string()),
+                            unit,
+                        );
+                    }
+                } else if let Some(text) = value.scalar_text() {
+                    self.push_text_obs(line, field, ObservationValue::Text(text), unit);
+                } else {
+                    self.push_text_obs(
+                        line,
+                        field,
+                        ObservationValue::Missing(MissingReason::Unavailable),
+                        unit,
+                    );
+                    self.push_issue(
+                        IssueCode::DecodeFailure,
+                        Some(field),
+                        "text field had an unexpected source shape",
+                        "retry after the source payload is corrected",
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
     fn push_bool_field(&mut self, field: &str, raw: Option<&Json>, unit: Unit) {
         match raw {
             None => self.push_text_obs(
@@ -1002,29 +1066,6 @@ impl<'a> Translator<'a> {
         Some(ObservationValue::Missing(reason))
     }
 
-    fn push_extra_pairs(
-        &mut self,
-        field: &str,
-        line: Option<AssetLine>,
-        pairs: &[(&str, Option<&Json>)],
-    ) {
-        let mut parts = Vec::new();
-        for (name, raw) in pairs {
-            if let Some(text) = raw.and_then(raw_scalar) {
-                parts.push(format!("{name}={text}"));
-            }
-        }
-        if parts.is_empty() {
-            return;
-        }
-        self.push_text_obs(
-            line,
-            field,
-            ObservationValue::Text(parts.join("; ")),
-            Unit::Text,
-        );
-    }
-
     fn translate_section_fields(&mut self, record: &Json) {
         match self.ctx.section {
             PortfolioSection::Lending => self.translate_lending(record),
@@ -1041,11 +1082,35 @@ impl<'a> Translator<'a> {
     fn translate_lending(&mut self, record: &Json) {
         self.push_identifier_from("borrowing.market", record, &["market"]);
         self.push_identifier_from("borrowing.account", record, &["obligation", "account"]);
+        if let Some(raw) = record.get("tag") {
+            self.push_text_field(
+                "borrowing.classification",
+                Some(raw),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
         self.push_optional_decimal(
             None,
             "borrowing.net_value",
             record,
             &["netValue", "net_value_usd", "netValueUsd", "net_value"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.total_deposit_value",
+            record,
+            &["totalDepositValue", "total_deposit_value"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.total_borrow_value",
+            record,
+            &["totalBorrowValue", "total_borrow_value"],
             Unit::Usd,
             MissingPolicy::Price,
         );
@@ -1059,6 +1124,30 @@ impl<'a> Translator<'a> {
         );
         self.push_optional_decimal(
             None,
+            "borrowing.max_ltv",
+            record,
+            &["maxLtv", "max_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.liquidation_ltv",
+            record,
+            &["liquidationLtv", "liquidation_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.leverage",
+            record,
+            &["leverage"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
             "borrowing.applicable_yield",
             record,
             &["netApy", "net_apy"],
@@ -1067,37 +1156,27 @@ impl<'a> Translator<'a> {
         );
         self.push_optional_decimal(
             None,
-            "borrowing.apr_apy_rewards",
+            "borrowing.base_apy",
+            record,
+            &["baseApy", "base_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.farm_rewards_apy",
             record,
             &["farmRewardsApy", "farm_rewards_apy"],
             Unit::Ratio,
             MissingPolicy::Rate,
         );
-        self.push_extra_pairs(
-            "borrowing.extra_columns",
+        self.push_optional_decimal(
             None,
-            &[
-                ("tag", record.get("tag")),
-                (
-                    "totalDepositValue",
-                    record.get_any(&["totalDepositValue", "total_deposit_value"]),
-                ),
-                (
-                    "totalBorrowValue",
-                    record.get_any(&["totalBorrowValue", "total_borrow_value"]),
-                ),
-                ("leverage", record.get_any(&["leverage"])),
-                ("baseApy", record.get_any(&["baseApy", "base_apy"])),
-                (
-                    "assetYieldApy",
-                    record.get_any(&["assetYieldApy", "asset_yield_apy"]),
-                ),
-                ("maxLtv", record.get_any(&["maxLtv", "max_ltv"])),
-                (
-                    "liquidationLtv",
-                    record.get_any(&["liquidationLtv", "liquidation_ltv"]),
-                ),
-            ],
+            "borrowing.asset_yield_apy",
+            record,
+            &["assetYieldApy", "asset_yield_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
         );
         self.translate_obligation_tokens(
             record,
@@ -1105,12 +1184,13 @@ impl<'a> Translator<'a> {
             "borrowing.deposit_usd",
             "borrowing.borrow_quantity",
             "borrowing.borrow_usd",
-            "borrowing.extra_columns",
             true,
         );
     }
 
     fn translate_multiply(&mut self, record: &Json) {
+        self.push_identifier_from("multiply.market", record, &["market"]);
+        self.push_identifier_from("multiply.account", record, &["obligation", "account"]);
         let market = record.get("market").and_then(Json::as_str);
         let obligation = record
             .get_any(&["obligation", "account"])
@@ -1127,6 +1207,14 @@ impl<'a> Translator<'a> {
                 Unit::Identifier,
             );
         }
+        if let Some(raw) = record.get("tag") {
+            self.push_text_field(
+                "multiply.classification",
+                Some(raw),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
         self.push_optional_decimal(
             None,
             "multiply.net_value",
@@ -1140,6 +1228,22 @@ impl<'a> Translator<'a> {
             "multiply.ltv",
             record,
             &["ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.max_ltv",
+            record,
+            &["maxLtv", "max_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.liquidation_ltv",
+            record,
+            &["liquidationLtv", "liquidation_ltv"],
             Unit::Ratio,
             MissingPolicy::Rate,
         );
@@ -1161,17 +1265,41 @@ impl<'a> Translator<'a> {
         );
         self.push_optional_decimal(
             None,
+            "multiply.base_apy",
+            record,
+            &["baseApy", "base_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.farm_rewards_apy",
+            record,
+            &["farmRewardsApy", "farm_rewards_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.asset_yield_apy",
+            record,
+            &["assetYieldApy", "asset_yield_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
             "multiply.pnl",
             record,
             &["pnl", "pnl_usd", "pnlUsd"],
-            Unit::Text,
+            Unit::Usd,
             MissingPolicy::Pnl,
         );
         self.translate_status_field(
             record,
             &["pnl_status", "pnlStatus"],
             "multiply.pnl",
-            Unit::Text,
+            Unit::Usd,
             MissingPolicy::Pnl,
         );
         self.translate_status_field(
@@ -1181,41 +1309,20 @@ impl<'a> Translator<'a> {
             Unit::Ratio,
             MissingPolicy::Period,
         );
-        self.push_extra_pairs(
-            "multiply.extra_columns",
-            None,
-            &[
-                ("tag", record.get("tag")),
-                ("baseApy", record.get_any(&["baseApy", "base_apy"])),
-                (
-                    "farmRewardsApy",
-                    record.get_any(&["farmRewardsApy", "farm_rewards_apy"]),
-                ),
-                (
-                    "assetYieldApy",
-                    record.get_any(&["assetYieldApy", "asset_yield_apy"]),
-                ),
-                ("maxLtv", record.get_any(&["maxLtv", "max_ltv"])),
-                (
-                    "liquidationLtv",
-                    record.get_any(&["liquidationLtv", "liquidation_ltv"]),
-                ),
-            ],
-        );
         self.translate_obligation_tokens(
             record,
             "borrowing.deposit_quantity",
             "borrowing.deposit_usd",
             "borrowing.borrow_quantity",
             "borrowing.borrow_usd",
-            "multiply.extra_columns",
             true,
         );
-        self.translate_declared_mints(record, "multiply.extra_columns");
+        self.translate_declared_mints(record, "multiply.deposit_mint", "multiply.borrow_mint");
     }
 
     fn translate_leverage(&mut self, record: &Json) {
         self.push_identifier_from("leverage.obligation", record, &["obligation", "account"]);
+        self.push_identifier_from("leverage.market", record, &["market"]);
         if let Some(raw) = record.get_any(&["classification", "tag", "label"]) {
             self.push_text_field(
                 "leverage.classification",
@@ -1224,44 +1331,87 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        self.push_extra_pairs(
-            "leverage.extra_columns",
+        self.push_optional_decimal(
             None,
-            &[
-                ("market", record.get("market")),
-                (
-                    "netValue",
-                    record.get_any(&["netValue", "net_value_usd", "netValueUsd"]),
-                ),
-                ("ltv", record.get("ltv")),
-                ("netApy", record.get_any(&["netApy", "net_apy"])),
-                ("leverage", record.get("leverage")),
-                ("baseApy", record.get_any(&["baseApy", "base_apy"])),
-                (
-                    "farmRewardsApy",
-                    record.get_any(&["farmRewardsApy", "farm_rewards_apy"]),
-                ),
-                (
-                    "assetYieldApy",
-                    record.get_any(&["assetYieldApy", "asset_yield_apy"]),
-                ),
-                ("maxLtv", record.get_any(&["maxLtv", "max_ltv"])),
-                (
-                    "liquidationLtv",
-                    record.get_any(&["liquidationLtv", "liquidation_ltv"]),
-                ),
-            ],
+            "leverage.net_value",
+            record,
+            &["netValue", "net_value_usd", "netValueUsd"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.ltv",
+            record,
+            &["ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.leverage",
+            record,
+            &["leverage"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.net_apy",
+            record,
+            &["netApy", "net_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.base_apy",
+            record,
+            &["baseApy", "base_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.farm_rewards_apy",
+            record,
+            &["farmRewardsApy", "farm_rewards_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.asset_yield_apy",
+            record,
+            &["assetYieldApy", "asset_yield_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.max_ltv",
+            record,
+            &["maxLtv", "max_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "leverage.liquidation_ltv",
+            record,
+            &["liquidationLtv", "liquidation_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
         );
         self.translate_obligation_tokens(
             record,
             "leverage.collateral_quantity",
-            "",
+            "leverage.collateral_usd",
             "leverage.debt_quantity",
-            "",
-            "leverage.extra_columns",
-            false,
+            "leverage.debt_usd",
+            true,
         );
-        self.translate_declared_mints(record, "leverage.extra_columns");
+        self.translate_declared_mints(record, "leverage.deposit_mint", "leverage.borrow_mint");
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1272,17 +1422,47 @@ impl<'a> Translator<'a> {
         deposit_usd_field: &str,
         borrow_field: &str,
         borrow_usd_field: &str,
-        extra_field: &str,
         include_usd: bool,
     ) {
-        for (key, direction, quantity_field, usd_field) in [
+        for (
+            key,
+            direction,
+            quantity_field,
+            usd_field,
+            mint_field,
+            symbol_field,
+            price_field,
+            max_ltv_field,
+            liquidation_ltv_field,
+            farm_field,
+            borrow_factor_field,
+        ) in [
             (
                 "deposits",
                 Direction::Deposit,
                 deposit_field,
                 deposit_usd_field,
+                "borrowing.deposit_mint",
+                "borrowing.deposit_symbol",
+                "borrowing.deposit_price",
+                "borrowing.deposit_max_ltv",
+                "borrowing.deposit_liquidation_ltv",
+                "borrowing.deposit_farm_rewards_apy",
+                None,
             ),
-            ("borrows", Direction::Borrow, borrow_field, borrow_usd_field),
+            (
+                "borrows",
+                Direction::Borrow,
+                borrow_field,
+                borrow_usd_field,
+                "borrowing.borrow_mint",
+                "borrowing.borrow_symbol",
+                "borrowing.borrow_price",
+                "borrowing.borrow_max_ltv",
+                "borrowing.borrow_liquidation_ltv",
+                "borrowing.borrow_farm_rewards_apy",
+                Some("borrowing.borrow_factor"),
+            ),
         ] {
             if let Some(items) = record.get(key).and_then(Json::as_array) {
                 for token in items {
@@ -1290,23 +1470,34 @@ impl<'a> Translator<'a> {
                         token,
                         direction,
                         quantity_field,
-                        usd_field,
-                        extra_field,
-                        include_usd,
+                        if include_usd { Some(usd_field) } else { None },
+                        mint_field,
+                        symbol_field,
+                        price_field,
+                        max_ltv_field,
+                        liquidation_ltv_field,
+                        farm_field,
+                        borrow_factor_field,
                     );
                 }
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn translate_obligation_token(
         &mut self,
         token: &Json,
         direction: Direction,
         quantity_field: &str,
-        usd_field: &str,
-        extra_field: &str,
-        include_usd: bool,
+        usd_field: Option<&str>,
+        mint_field: &str,
+        symbol_field: &str,
+        price_field: &str,
+        max_ltv_field: &str,
+        liquidation_ltv_field: &str,
+        farm_field: &str,
+        borrow_factor_field: Option<&str>,
     ) {
         let mint = token
             .get_any(&["mint", "tokenMint", "token_mint"])
@@ -1319,6 +1510,14 @@ impl<'a> Translator<'a> {
                 .map(AccountId::new),
             mint: MintId(mint.to_string()),
         });
+        if let Some(mint) = mint {
+            self.push_text_obs(
+                line.clone(),
+                mint_field,
+                ObservationValue::Text(mint.to_string()),
+                Unit::Identifier,
+            );
+        }
         if mint.is_none() {
             self.push_issue(
                 IssueCode::MissingUniqueKey,
@@ -1338,7 +1537,7 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        if include_usd
+        if let Some(usd_field) = usd_field
             && let Some(value) = token.get_any(&["value", "valueUsd", "value_usd", "netValue"])
         {
             self.push_decimal_value(
@@ -1349,40 +1548,73 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Price,
             );
         }
-        self.push_extra_pairs(
-            extra_field,
-            line,
-            &[
-                ("mint", token.get_any(&["mint", "tokenMint", "token_mint"])),
-                ("symbol", token.get("symbol")),
-                (
-                    "value",
-                    token.get_any(&["value", "valueUsd", "value_usd", "netValue"]),
-                ),
-                ("price", token.get("price")),
-                ("maxLtv", token.get_any(&["maxLtv", "max_ltv"])),
-                (
-                    "liquidationLtv",
-                    token.get_any(&["liquidationLtv", "liquidation_ltv"]),
-                ),
-                (
-                    "borrowFactor",
-                    token.get_any(&["borrowFactor", "borrow_factor"]),
-                ),
-                (
-                    "farmRewardsApy",
-                    token.get_any(&["farmRewardsApy", "farm_rewards_apy"]),
-                ),
-            ],
+        if let Some(symbol) = token.get("symbol") {
+            self.push_text_field_line(
+                line.clone(),
+                symbol_field,
+                Some(symbol),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        self.push_optional_decimal_line(
+            line.clone(),
+            price_field,
+            token,
+            &["price"],
+            Unit::Usd,
+            MissingPolicy::Generic,
         );
+        self.push_optional_decimal_line(
+            line.clone(),
+            max_ltv_field,
+            token,
+            &["maxLtv", "max_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal_line(
+            line.clone(),
+            liquidation_ltv_field,
+            token,
+            &["liquidationLtv", "liquidation_ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal_line(
+            line.clone(),
+            farm_field,
+            token,
+            &["farmRewardsApy", "farm_rewards_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        if let Some(borrow_factor_field) = borrow_factor_field {
+            self.push_optional_decimal_line(
+                line,
+                borrow_factor_field,
+                token,
+                &["borrowFactor", "borrow_factor"],
+                Unit::Ratio,
+                MissingPolicy::Generic,
+            );
+        }
     }
 
-    fn translate_declared_mints(&mut self, record: &Json, extra_field: &str) {
-        for (key, direction) in [
-            (["depositMint", "deposit_mint"], Direction::Deposit),
-            (["borrowMint", "borrow_mint"], Direction::Borrow),
+    fn translate_declared_mints(&mut self, record: &Json, deposit_field: &str, borrow_field: &str) {
+        for (keys, direction, field) in [
+            (
+                ["depositMint", "deposit_mint"],
+                Direction::Deposit,
+                deposit_field,
+            ),
+            (
+                ["borrowMint", "borrow_mint"],
+                Direction::Borrow,
+                borrow_field,
+            ),
         ] {
-            let Some(mint) = record.get_any(&key).and_then(Json::as_str) else {
+            let Some(mint) = record.get_any(&keys).and_then(Json::as_str) else {
                 continue;
             };
             if mint.trim().is_empty() {
@@ -1395,30 +1627,50 @@ impl<'a> Translator<'a> {
             });
             self.push_text_obs(
                 line,
-                extra_field,
-                ObservationValue::Text(format!("mint={mint}")),
-                Unit::Text,
+                field,
+                ObservationValue::Text(mint.to_string()),
+                Unit::Identifier,
             );
         }
     }
 
     fn translate_earn(&mut self, record: &Json) {
+        self.push_identifier_from("earn.vault", record, &["vault"]);
         self.push_identifier_from(
             "earn.asset",
             record,
             &["tokenMint", "token_mint", "mint", "asset"],
         );
-        let balance = record.get_any(&[
-            "amount",
-            "balance",
-            "balance_token",
-            "balanceToken",
-            "shares",
-        ]);
+        if let Some(symbol) = record.get("symbol") {
+            self.push_text_field(
+                "earn.symbol",
+                Some(symbol),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        if let Some(name) = record.get_any(&["name", "vault_name", "vaultName"]) {
+            self.push_text_field(
+                "earn.vault_name",
+                Some(name),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        let balance = record.get_any(&["amount", "balance", "balance_token", "balanceToken"]);
         if let Some(raw) = balance {
             self.push_decimal_value(
                 None,
                 "earn.balance_token",
+                raw,
+                Unit::TokenAmount(record_decimals(record)),
+                MissingPolicy::Generic,
+            );
+        }
+        if let Some(raw) = record.get_any(&["shares", "share_quantity", "shareQuantity"]) {
+            self.push_decimal_value(
+                None,
+                "earn.share_quantity",
                 raw,
                 Unit::TokenAmount(record_decimals(record)),
                 MissingPolicy::Generic,
@@ -1479,19 +1731,6 @@ impl<'a> Translator<'a> {
                 false,
             );
         }
-        let mut extras = vec![
-            ("symbol", record.get("symbol")),
-            ("name", record.get("name")),
-            ("shares", record.get_any(&["shares"])),
-            (
-                "staked_split",
-                record.get_any(&["staked_split", "stakedSplit"]),
-            ),
-        ];
-        if record.get_any(&["amount"]).is_none() {
-            extras.push(("amount", record.get_any(&["amount"])));
-        }
-        self.push_extra_pairs("earn.extra_columns", None, &extras);
     }
 
     fn translate_private_credit(&mut self, record: &Json) {
@@ -1504,7 +1743,30 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        if let Some(raw) = record.get_any(&["shares", "share_quantity", "shareQuantity", "amount"])
+        self.push_identifier_from(
+            "private_credit.asset",
+            record,
+            &["tokenMint", "token_mint", "mint"],
+        );
+        if let Some(symbol) = record.get("symbol") {
+            self.push_text_field(
+                "private_credit.symbol",
+                Some(symbol),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        if let Some(name) = record.get_any(&["name", "vault_name", "vaultName"]) {
+            self.push_text_field(
+                "private_credit.vault_name",
+                Some(name),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        if let Some(raw) = record
+            .get_any(&["shares", "share_quantity", "shareQuantity"])
+            .or_else(|| record.get_any(&["amount"]))
         {
             self.push_decimal_value(
                 None,
@@ -1514,22 +1776,22 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        self.push_extra_pairs(
-            "private_credit.extra_columns",
+        if let Some(raw) = record.get("amount") {
+            self.push_decimal_value(
+                None,
+                "private_credit.amount",
+                raw,
+                Unit::TokenAmount(record_decimals(record)),
+                MissingPolicy::Generic,
+            );
+        }
+        self.push_optional_decimal(
             None,
-            &[
-                (
-                    "tokenMint",
-                    record.get_any(&["tokenMint", "token_mint", "mint"]),
-                ),
-                ("symbol", record.get("symbol")),
-                ("name", record.get("name")),
-                ("amount", record.get("amount")),
-                (
-                    "netValue",
-                    record.get_any(&["netValue", "net_value_usd", "netValueUsd"]),
-                ),
-            ],
+            "private_credit.balance_usd",
+            record,
+            &["netValue", "net_value_usd", "netValueUsd"],
+            Unit::Usd,
+            MissingPolicy::Price,
         );
     }
 
@@ -1556,20 +1818,36 @@ impl<'a> Translator<'a> {
             Unit::Usd,
             MissingPolicy::Price,
         );
-        for (keys, field, direction) in [
+        for (keys, field, direction, mint_field, symbol_field, price_field, usd_field) in [
             (
                 &["tokenA", "token_a"][..],
                 "liquidity.token_a",
                 Direction::TokenA,
+                "liquidity.token_a_mint",
+                "liquidity.token_a_symbol",
+                "liquidity.token_a_price",
+                "liquidity.token_a_usd",
             ),
             (
                 &["tokenB", "token_b"][..],
                 "liquidity.token_b",
                 Direction::TokenB,
+                "liquidity.token_b_mint",
+                "liquidity.token_b_symbol",
+                "liquidity.token_b_price",
+                "liquidity.token_b_usd",
             ),
         ] {
             if let Some(raw) = record.get_any(keys) {
-                self.translate_liquidity_token(raw, field, direction);
+                self.translate_liquidity_token(
+                    raw,
+                    field,
+                    direction,
+                    mint_field,
+                    symbol_field,
+                    price_field,
+                    usd_field,
+                );
             }
         }
         self.push_optional_decimal(
@@ -1593,7 +1871,7 @@ impl<'a> Translator<'a> {
             "liquidity.strategy_pnl",
             record,
             &["strategyPnl", "strategy_pnl", "pnl"],
-            Unit::Text,
+            Unit::Usd,
             MissingPolicy::Pnl,
         );
         self.translate_status_field(
@@ -1607,24 +1885,25 @@ impl<'a> Translator<'a> {
             record,
             &["pnl_status", "pnlStatus"],
             "liquidity.strategy_pnl",
-            Unit::Text,
+            Unit::Usd,
             MissingPolicy::Pnl,
-        );
-        self.push_extra_pairs(
-            "liquidity.extra_columns",
-            None,
-            &[
-                ("symbol", record.get("symbol")),
-                ("name", record.get("name")),
-                ("apy", record.get("apy")),
-            ],
         );
     }
 
-    fn translate_liquidity_token(&mut self, raw: &Json, field: &str, direction: Direction) {
+    #[allow(clippy::too_many_arguments)]
+    fn translate_liquidity_token(
+        &mut self,
+        raw: &Json,
+        field: &str,
+        direction: Direction,
+        mint_field: &str,
+        symbol_field: &str,
+        price_field: &str,
+        usd_field: &str,
+    ) {
         if let Some(text) = raw.as_str() {
             if let Some(decoded) = self.decode_token(text, field, MissingPolicy::Generic) {
-                self.push_text_obs(None, field, decoded, Unit::Text);
+                self.push_text_obs(None, field, decoded, Unit::TokenAmount(0));
             } else {
                 self.push_text_obs(
                     None,
@@ -1649,6 +1928,14 @@ impl<'a> Translator<'a> {
                 .map(AccountId::new),
             mint: MintId(mint.to_string()),
         });
+        if let Some(mint) = mint {
+            self.push_text_obs(
+                line.clone(),
+                mint_field,
+                ObservationValue::Text(mint.to_string()),
+                Unit::Identifier,
+            );
+        }
         if let Some(amount) = raw.get_any(&["amount", "quantity"]) {
             self.push_decimal_value(
                 line.clone(),
@@ -1658,15 +1945,30 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        self.push_extra_pairs(
-            "liquidity.extra_columns",
+        if let Some(symbol) = raw.get("symbol") {
+            self.push_text_field_line(
+                line.clone(),
+                symbol_field,
+                Some(symbol),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        self.push_optional_decimal_line(
+            line.clone(),
+            price_field,
+            raw,
+            &["price"],
+            Unit::Usd,
+            MissingPolicy::Generic,
+        );
+        self.push_optional_decimal_line(
             line,
-            &[
-                ("mint", raw.get_any(&["mint", "tokenMint", "token_mint"])),
-                ("symbol", raw.get("symbol")),
-                ("value", raw.get_any(&["value", "valueUsd", "value_usd"])),
-                ("price", raw.get("price")),
-            ],
+            usd_field,
+            raw,
+            &["value", "valueUsd", "value_usd"],
+            Unit::Usd,
+            MissingPolicy::Price,
         );
     }
 
@@ -1684,14 +1986,29 @@ impl<'a> Translator<'a> {
             Unit::TokenAmount(record_decimals(record)),
             MissingPolicy::Generic,
         );
-        self.push_extra_pairs(
-            "staking.extra_columns",
+        if let Some(symbol) = record.get("symbol") {
+            self.push_text_field(
+                "staking.symbol",
+                Some(symbol),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
+        self.push_optional_decimal(
             None,
-            &[
-                ("symbol", record.get("symbol")),
-                ("value", record.get_any(&["value", "valueUsd", "value_usd"])),
-                ("price", record.get("price")),
-            ],
+            "staking.staked_usd",
+            record,
+            &["value", "valueUsd", "value_usd"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal(
+            None,
+            "staking.price",
+            record,
+            &["price"],
+            Unit::Usd,
+            MissingPolicy::Generic,
         );
     }
 
@@ -1717,6 +2034,23 @@ impl<'a> Translator<'a> {
             reserve: reserve.clone(),
             mint: MintId(mint.to_string()),
         });
+        if let Some(mint) = token_mint {
+            self.push_text_obs(
+                ticket_line.clone(),
+                "withdraw_ticket.token_mint",
+                ObservationValue::Text(mint.to_string()),
+                Unit::Identifier,
+            );
+        }
+        if let Some(product) = record.get_any(&["product", "productLabel", "productName"]) {
+            self.push_text_field_line(
+                ticket_line.clone(),
+                "withdraw_ticket.product",
+                Some(product),
+                Unit::Text,
+                MissingPolicy::Generic,
+            );
+        }
 
         if let Some(raw) = record.get_any(&["collateralAmount", "collateral_amount"]) {
             self.push_decimal_value(
@@ -1734,6 +2068,31 @@ impl<'a> Translator<'a> {
                 raw,
                 Unit::TokenAmount(record_decimals(record)),
                 MissingPolicy::Rate,
+            );
+        }
+        self.push_optional_decimal_line(
+            ticket_line.clone(),
+            "withdraw_ticket.net_value",
+            record,
+            &["netValue", "value", "valueUsd"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal_line(
+            ticket_line.clone(),
+            "withdraw_ticket.apy",
+            record,
+            &["apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        if let Some(created) = record.get_any(&["createdOn", "created_on"]) {
+            self.push_text_field_line(
+                ticket_line.clone(),
+                "withdraw_ticket.created_on",
+                Some(created),
+                Unit::Timestamp,
+                MissingPolicy::Generic,
             );
         }
 
@@ -1791,27 +2150,6 @@ impl<'a> Translator<'a> {
                 false,
             );
         }
-
-        self.push_extra_pairs(
-            "withdraw_ticket.extra_columns",
-            ticket_line,
-            &[
-                (
-                    "tokenMint",
-                    record.get_any(&["tokenMint", "token_mint", "mint"]),
-                ),
-                (
-                    "product",
-                    record.get_any(&["product", "productLabel", "productName"]),
-                ),
-                (
-                    "netValue",
-                    record.get_any(&["netValue", "value", "valueUsd"]),
-                ),
-                ("apy", record.get("apy")),
-                ("createdOn", record.get_any(&["createdOn", "created_on"])),
-            ],
-        );
     }
 
     fn translate_status_field(
@@ -1864,16 +2202,6 @@ impl<'a> Translator<'a> {
                 true,
             );
         }
-    }
-}
-
-fn raw_scalar(raw: &Json) -> Option<String> {
-    match raw {
-        Json::Null => Some("null".to_string()),
-        Json::String(text) => Some(text.clone()),
-        Json::Number(text) => Some(text.clone()),
-        Json::Bool(value) => Some(value.to_string()),
-        _ => None,
     }
 }
 

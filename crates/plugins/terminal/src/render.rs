@@ -538,20 +538,38 @@ fn describe_line(line: &AssetLine) -> String {
     )
 }
 
+fn all_observation_sources(observation: &Observation) -> Vec<SourceRef> {
+    let mut sources = vec![observation.source.clone()];
+    sources.extend(observation.corroborating_sources.iter().cloned());
+    sources.sort_by_key(|source| (source_origin_label(source.origin), source.locator.clone()));
+    sources.dedup_by(|a, b| a.origin == b.origin && a.locator == b.locator);
+    sources
+}
+
+fn describe_sources(sources: &[SourceRef]) -> String {
+    sources
+        .iter()
+        .map(|source| format!("{}:{}", source_origin_label(source.origin), source.locator))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn describe_observation(observation: &Observation) -> String {
     let line = observation
         .line
         .as_ref()
         .map(|line| format!(" {}", describe_line(line)))
         .unwrap_or_default();
+    let sources = all_observation_sources(observation);
     format!(
-        "field={} value={} unit={}{} source={}:{} observedAt={} dataTime={} slot={}",
+        "field={} value={} unit={}{} source={}:{} sources={} observedAt={} dataTime={} slot={}",
         observation.field.as_str(),
         display_value(&observation.value, &observation.unit),
         unit_label(&observation.unit),
         line,
         source_origin_label(observation.source.origin),
         observation.source.locator,
+        describe_sources(&sources),
         format_timestamp(observation.observed_at),
         observation
             .data_time
@@ -964,6 +982,7 @@ fn render_unit_json(unit: &Unit) -> String {
 }
 
 fn render_observation_json(observation: &Observation) -> String {
+    let sources = all_observation_sources(observation);
     json_object(&[
         ("key", render_key_json(&observation.key)),
         (
@@ -974,6 +993,10 @@ fn render_observation_json(observation: &Observation) -> String {
         ("value", render_value_json(&observation.value)),
         ("unit", render_unit_json(&observation.unit)),
         ("source", render_source_json(&observation.source)),
+        (
+            "sources",
+            json_array(sources.iter().map(render_source_json).collect()),
+        ),
         (
             "observedAt",
             json_string(&format_timestamp(observation.observed_at)),

@@ -84,6 +84,7 @@ fn observation(field: &str, value: &str, locator: &str) -> Observation {
         observed_at: Timestamp::from_millis(OBSERVED_AT),
         data_time: Some(Timestamp::from_millis(OBSERVED_AT)),
         slot: Some(Slot(100)),
+        corroborating_sources: Vec::new(),
     }
 }
 

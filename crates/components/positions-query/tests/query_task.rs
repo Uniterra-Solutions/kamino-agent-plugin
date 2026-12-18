@@ -341,6 +341,7 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
             observed_at: target.read_started_at,
             data_time: Some(target.read_started_at),
             slot: Some(Slot(2000)),
+            corroborating_sources: Vec::new(),
         }],
         complete_sections(2000),
     );
@@ -575,6 +576,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                                     observed_at: target.read_started_at,
                                     data_time: Some(target.read_started_at),
                                     slot: Some(Slot(2000)),
+                                    corroborating_sources: Vec::new(),
                                 }],
                                 complete_sections(2000),
                             ),
@@ -635,6 +637,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                                     observed_at: target.read_started_at,
                                     data_time: Some(target.read_started_at),
                                     slot: Some(Slot(2000)),
+                                    corroborating_sources: Vec::new(),
                                 }]
                             } else {
                                 Vec::new()
@@ -845,6 +848,7 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
         observed_at: target.read_started_at,
         data_time: None,
         slot: Some(Slot(2000)),
+        corroborating_sources: Vec::new(),
     };
     let portfolio_evidence = evidence(
         &target,

@@ -785,6 +785,12 @@ data! {
         pub observed_at: Timestamp,
         pub data_time: Option<Timestamp>,
         pub slot: Option<Slot>,
+        /// Additional corroborating sources for this observation beyond the
+        /// primary `source`. A merged equal-value observation lists every
+        /// non-primary contributing source deterministically; the durable `source`
+        /// remains the primary source.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub corroborating_sources: Vec<SourceRef>,
     }
 }
 
