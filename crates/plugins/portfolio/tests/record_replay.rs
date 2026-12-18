@@ -248,8 +248,10 @@ fn portfolio_default_endpoint_replays_real_contract_fixture() {
         .collect();
     assert_eq!(deposits.len(), 2);
     assert!(deposits.iter().all(|observation| {
-        observation.unit == Unit::TokenAmount(0)
+        observation.unit == Unit::TokenAmount(6)
             && observation.line.as_ref().map(|line| line.direction) == Some(Direction::Deposit)
+            && observation.line.as_ref().unwrap().mint
+                == MintId("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string())
     }));
     assert!(deposits.iter().any(|observation| {
         observation.value == decimal("1326.1120594980909914")
@@ -264,6 +266,7 @@ fn portfolio_default_endpoint_replays_real_contract_fixture() {
         .collect();
     assert_eq!(borrows.len(), 1);
     assert_eq!(borrows[0].value, decimal("0.013112271859785104317"));
+    assert_eq!(borrows[0].unit, Unit::TokenAmount(8));
     assert_eq!(
         borrows[0].line.as_ref().unwrap().mint,
         MintId("cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij".to_string())

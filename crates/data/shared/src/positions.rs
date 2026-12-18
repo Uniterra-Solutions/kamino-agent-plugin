@@ -27,6 +27,7 @@ const FIELD_CATALOG_JSON: &str = include_str!("../../../../contracts/positions/f
 const SOURCE_MAP_JSON: &str = include_str!("../../../../contracts/positions/source-map.json");
 const VALUE_SEMANTICS_JSON: &str =
     include_str!("../../../../contracts/positions/value-semantics.json");
+const MINT_DECIMALS_JSON: &str = include_str!("../../../../contracts/positions/mint-decimals.json");
 
 data! {
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -173,6 +174,37 @@ data! {
 
 data! {
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+    pub struct MintDecimalsCatalog {
+        pub page_version: String,
+        pub contract_version: String,
+        pub reference_date: String,
+        pub source: String,
+        pub notes: String,
+        pub mints: Vec<MintDecimalsEntry>,
+    }
+}
+
+data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+    pub struct MintDecimalsEntry {
+        pub symbol: String,
+        pub mint: String,
+        pub decimals: u8,
+    }
+}
+
+impl MintDecimalsCatalog {
+    /// Look up the mint-specific token decimals; unknown mints return `None`.
+    pub fn decimals_for(&self, mint: &str) -> Option<u8> {
+        self.mints
+            .iter()
+            .find(|entry| entry.mint == mint)
+            .map(|entry| entry.decimals)
+    }
+}
+
+data! {
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
     pub struct SourceMap {
         pub page_version: String,
         pub reference_date: String,
@@ -237,6 +269,11 @@ pub fn load_field_catalog() -> Result<FieldCatalog, serde_json::Error> {
     serde_json::from_str(FIELD_CATALOG_JSON)
 }
 
+/// Parse the embedded mint decimals catalog.
+pub fn load_mint_decimals() -> Result<MintDecimalsCatalog, serde_json::Error> {
+    serde_json::from_str(MINT_DECIMALS_JSON)
+}
+
 /// Parse the embedded source map.
 pub fn load_source_map() -> Result<SourceMap, serde_json::Error> {
     serde_json::from_str(SOURCE_MAP_JSON)
@@ -251,6 +288,7 @@ static VERSIONS: OnceLock<ContractVersions> = OnceLock::new();
 static FIELD_CATALOG: OnceLock<FieldCatalog> = OnceLock::new();
 static SOURCE_MAP: OnceLock<SourceMap> = OnceLock::new();
 static VALUE_SEMANTICS: OnceLock<ValueSemantics> = OnceLock::new();
+static MINT_DECIMALS: OnceLock<MintDecimalsCatalog> = OnceLock::new();
 
 /// Cached versions contract; embedded JSON is validated by the contract test.
 pub fn versions() -> &'static ContractVersions {
@@ -260,6 +298,12 @@ pub fn versions() -> &'static ContractVersions {
 /// Cached field catalog; embedded JSON is validated by the contract test.
 pub fn field_catalog() -> &'static FieldCatalog {
     FIELD_CATALOG.get_or_init(|| load_field_catalog().expect("embedded field catalog must parse"))
+}
+
+/// Cached mint decimals catalog; embedded JSON is validated by the contract test.
+pub fn mint_decimals() -> &'static MintDecimalsCatalog {
+    MINT_DECIMALS
+        .get_or_init(|| load_mint_decimals().expect("embedded mint decimals catalog must parse"))
 }
 
 /// Cached source map; embedded JSON is validated by the contract test.
