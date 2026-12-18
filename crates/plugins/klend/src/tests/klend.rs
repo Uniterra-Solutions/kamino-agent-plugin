@@ -1131,19 +1131,44 @@ fn simple_scenario(
     reserves: Vec<ReserveSpec>,
     reserve_overrides: Vec<(String, AccountResponse)>,
 ) -> ExternalEvidence {
+    scenario_with_context(obligation, reserves, reserve_overrides, Some(Slot(1000)))
+}
+
+fn scenario_with_context(
+    obligation: &ObligationSpec,
+    reserves: Vec<ReserveSpec>,
+    reserve_overrides: Vec<(String, AccountResponse)>,
+    context_slot: Option<Slot>,
+) -> ExternalEvidence {
+    scenario_with_raw_account(
+        obligation.raw(),
+        &obligation.owner,
+        reserves,
+        reserve_overrides,
+        context_slot,
+    )
+}
+
+fn scenario_with_raw_account(
+    raw: ChainAccount,
+    owner: &str,
+    reserves: Vec<ReserveSpec>,
+    reserve_overrides: Vec<(String, AccountResponse)>,
+    context_slot: Option<Slot>,
+) -> ExternalEvidence {
     let reserve_accounts: Vec<ChainAccount> = reserves.iter().map(ReserveSpec::raw).collect();
     let mut source = ScriptedSource::new(
         vec![ScanPage::Page {
-            accounts: vec![obligation.raw()],
+            accounts: vec![raw],
             next_cursor: None,
-            context_slot: Some(Slot(1000)),
+            context_slot,
         }],
         reserve_accounts,
     );
     for (address, response) in reserve_overrides {
         source = source.with_response(&address, response);
     }
-    let request = read_request(&obligation.owner, PROGRAM_ID);
+    let request = read_request(owner, PROGRAM_ID);
     collect_klend_evidence(&request, &mut source)
 }
 
@@ -1460,7 +1485,8 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
     assert_missing_not_zero(borrow);
 
-    // Deposit conversion cannot be tied to one data time across slots.
+    // Deposit conversion uses the query-time reserve exchange rate: a newer
+    // reserve slot converts exactly and does not require equal slots.
     let cross_deposit = ObligationSpec {
         address: obligation.clone(),
         program_owner: PROGRAM_ID.to_string(),
@@ -1479,7 +1505,21 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     let mut later_reserve = ReserveSpec::simple(&reserve, &market, &mint, 6, 101);
     later_reserve.collateral_supply = 1_000_000;
     later_reserve.available_atoms = 1_000_000;
-    let evidence = simple_scenario(&cross_deposit, vec![later_reserve], vec![]);
+    let evidence = simple_scenario(&cross_deposit, vec![later_reserve.clone()], vec![]);
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(evidence.issues.is_empty());
+    let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Decimal(ExactDecimal::parse("1").unwrap())
+    );
+
+    // A reserve older than the obligation remains a stale gap, never zero.
+    let mut stale_deposit = cross_deposit;
+    stale_deposit.slot = 101;
+    let mut earlier_reserve = later_reserve;
+    earlier_reserve.slot = 100;
+    let evidence = simple_scenario(&stale_deposit, vec![earlier_reserve], vec![]);
     assert_eq!(
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::SourceFailed)
@@ -1580,6 +1620,369 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
     ));
     let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
     assert_missing_not_zero(deposit);
+}
+
+// ---------------------------------------------------------------------------
+// Deposit query-time reserve conversion and slot chronology (amendments A1)
+// ---------------------------------------------------------------------------
+
+fn timing_reserve_spec(
+    fixture_value: &Json,
+    address: &str,
+    market: &str,
+    mint: &str,
+    slot: u64,
+) -> ReserveSpec {
+    let reserve = fixture_value.get("reserve");
+    let decimals = u8::try_from(reserve.get("mint_decimals").as_u64()).unwrap();
+    let mut spec = ReserveSpec::simple(address, market, mint, decimals, slot);
+    spec.timestamp = u32::try_from(reserve.get("last_update_timestamp").as_u64()).unwrap();
+    spec.available_atoms = reserve.get("available_atoms").as_u64();
+    spec.borrowed_sf = reserve.get("borrowed_atoms").as_u128() * SCALE_SF;
+    spec.protocol_fee_sf = reserve.get("protocol_fee_atoms").as_u128() * SCALE_SF;
+    spec.referrer_fee_sf = reserve.get("cumulative_referral_fee_atoms").as_u128() * SCALE_SF;
+    spec.pending_fee_sf = reserve.get("pending_referral_fee_atoms").as_u128() * SCALE_SF;
+    spec.collateral_supply = reserve.get("collateral_supply_atoms").as_u64();
+    spec
+}
+
+#[test]
+fn deposit_timing_converts_query_time_reserve_rate_across_slots() {
+    let timing = fixture("klend-deposit-timing.json");
+    let (market, mint, reserve, obligation, _) = base_addresses();
+    let wallet = address_from_seed(6);
+    let reserve_fixture = timing.get("reserve");
+    let reserve_slot = reserve_fixture.get("slot").as_u64();
+    let reserve_timestamp =
+        u32::try_from(reserve_fixture.get("last_update_timestamp").as_u64()).unwrap();
+    let decimals = u8::try_from(reserve_fixture.get("mint_decimals").as_u64()).unwrap();
+
+    for entry in timing.get("obligations").as_arr() {
+        let obligation_slot = entry.get("slot").as_u64();
+        let obligation_timestamp =
+            u32::try_from(entry.get("last_update_timestamp").as_u64()).unwrap();
+        assert!(
+            obligation_slot < reserve_slot,
+            "fixture models a newer reserve"
+        );
+        let obligation_spec = ObligationSpec {
+            address: obligation.clone(),
+            program_owner: PROGRAM_ID.to_string(),
+            market: market.clone(),
+            owner: wallet.clone(),
+            pending_owner: None,
+            deposits: vec![DepositSpec {
+                reserve: reserve.clone(),
+                certificate_atoms: entry.get("certificate_atoms").as_u64(),
+            }],
+            borrows: Vec::new(),
+            slot: obligation_slot,
+            timestamp: obligation_timestamp,
+            tag: 0,
+        };
+        let evidence = scenario_with_context(
+            &obligation_spec,
+            vec![timing_reserve_spec(
+                &timing,
+                &reserve,
+                &market,
+                &mint,
+                reserve_slot,
+            )],
+            vec![],
+            Some(Slot(reserve_slot)),
+        );
+        assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+        assert!(evidence.issues.is_empty(), "issues: {:?}", evidence.issues);
+        assert!(!has_issue(&evidence, IssueCode::StaleData));
+
+        let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+        assert_eq!(
+            deposit.value,
+            ObservationValue::Decimal(
+                ExactDecimal::parse(entry.get("expected_token_amount").as_str()).unwrap()
+            )
+        );
+        assert_eq!(deposit.unit, Unit::TokenAmount(decimals));
+        assert_eq!(deposit.slot, Some(Slot(reserve_slot)));
+        assert_eq!(
+            deposit.data_time,
+            Some(Timestamp::from_millis(i64::from(reserve_timestamp) * 1_000))
+        );
+
+        // Account evidence and identity observations keep the obligation
+        // slot/time; the report slot range keeps both source slots.
+        assert_eq!(evidence.accounts.len(), 1);
+        assert_eq!(evidence.accounts[0].slot, Some(Slot(obligation_slot)));
+        let identity = evidence
+            .observations
+            .iter()
+            .find(|observation| observation.field.as_str() == "borrowing.account")
+            .unwrap();
+        assert_eq!(identity.slot, Some(Slot(obligation_slot)));
+        assert_eq!(
+            identity.data_time,
+            Some(Timestamp::from_millis(
+                i64::from(obligation_timestamp) * 1_000
+            ))
+        );
+        assert_eq!(
+            evidence.slot_range,
+            Some(SlotRange::new(
+                Some(Slot(obligation_slot)),
+                Some(Slot(reserve_slot))
+            ))
+        );
+    }
+
+    // Equal obligation and reserve slots still convert.
+    let equal_slot = reserve_slot;
+    let equal_spec = ObligationSpec {
+        address: obligation.clone(),
+        program_owner: PROGRAM_ID.to_string(),
+        market: market.clone(),
+        owner: wallet.clone(),
+        pending_owner: None,
+        deposits: vec![DepositSpec {
+            reserve: reserve.clone(),
+            certificate_atoms: 800_000,
+        }],
+        borrows: Vec::new(),
+        slot: equal_slot,
+        timestamp: reserve_timestamp - 10,
+        tag: 0,
+    };
+    let evidence = scenario_with_context(
+        &equal_spec,
+        vec![timing_reserve_spec(
+            &timing, &reserve, &market, &mint, equal_slot,
+        )],
+        vec![],
+        Some(Slot(equal_slot)),
+    );
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(evidence.issues.is_empty(), "issues: {:?}", evidence.issues);
+    let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Decimal(ExactDecimal::parse("1").unwrap())
+    );
+    assert_eq!(deposit.slot, Some(Slot(equal_slot)));
+    assert_eq!(evidence.accounts[0].slot, Some(Slot(equal_slot)));
+    assert_eq!(
+        evidence.slot_range,
+        Some(SlotRange::new(
+            Some(Slot(equal_slot)),
+            Some(Slot(equal_slot))
+        ))
+    );
+}
+
+#[test]
+fn deposit_timing_preserves_gaps_and_borrow_chronology() {
+    let timing = fixture("klend-deposit-timing.json");
+    let (market, mint, reserve, obligation, other_market) = base_addresses();
+    let wallet = address_from_seed(6);
+    let reserve_slot = timing.get("reserve").get("slot").as_u64();
+    let obligation_slot = timing.get("obligations").as_arr()[0].get("slot").as_u64();
+    let obligation_timestamp = u32::try_from(
+        timing.get("obligations").as_arr()[0]
+            .get("last_update_timestamp")
+            .as_u64(),
+    )
+    .unwrap();
+    let deposit_obligation = ObligationSpec {
+        address: obligation.clone(),
+        program_owner: PROGRAM_ID.to_string(),
+        market: market.clone(),
+        owner: wallet.clone(),
+        pending_owner: None,
+        deposits: vec![DepositSpec {
+            reserve: reserve.clone(),
+            certificate_atoms: 800_000,
+        }],
+        borrows: Vec::new(),
+        slot: obligation_slot,
+        timestamp: obligation_timestamp,
+        tag: 0,
+    };
+
+    // Reserve older than the obligation remains StaleData/Missing(Stale).
+    let mut older_obligation = deposit_obligation.clone();
+    older_obligation.slot = reserve_slot;
+    let older_reserve_slot = obligation_slot;
+    let evidence = scenario_with_context(
+        &older_obligation,
+        vec![timing_reserve_spec(
+            &timing,
+            &reserve,
+            &market,
+            &mint,
+            older_reserve_slot,
+        )],
+        vec![],
+        Some(Slot(reserve_slot)),
+    );
+    assert_eq!(
+        evidence.outcome,
+        EvidenceOutcome::Partial(StopReason::SourceFailed)
+    );
+    assert!(has_issue(&evidence, IssueCode::StaleData));
+    let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+    assert_missing_not_zero(deposit);
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Missing(MissingReason::Stale)
+    );
+    assert_eq!(deposit.slot, Some(Slot(older_reserve_slot)));
+
+    // Missing obligation slot: StaleData, never zero.
+    let mut missing_obligation_spec = deposit_obligation.clone();
+    missing_obligation_spec.slot = 0;
+    let mut missing_obligation_raw = missing_obligation_spec.raw();
+    missing_obligation_raw.slot = None;
+    let evidence = scenario_with_raw_account(
+        missing_obligation_raw,
+        &wallet,
+        vec![timing_reserve_spec(
+            &timing,
+            &reserve,
+            &market,
+            &mint,
+            reserve_slot,
+        )],
+        vec![],
+        Some(Slot(reserve_slot)),
+    );
+    assert!(has_issue(&evidence, IssueCode::StaleData));
+    let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+    assert_missing_not_zero(deposit);
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Missing(MissingReason::Stale)
+    );
+
+    // Missing reserve slot: StaleData, never zero.
+    let mut missing_reserve_spec = timing_reserve_spec(&timing, &reserve, &market, &mint, 0);
+    missing_reserve_spec.timestamp = 0;
+    let mut missing_reserve_raw = missing_reserve_spec.raw();
+    missing_reserve_raw.slot = None;
+    let evidence = scenario_with_context(
+        &deposit_obligation,
+        vec![timing_reserve_spec(
+            &timing,
+            &reserve,
+            &market,
+            &mint,
+            reserve_slot,
+        )],
+        vec![(reserve.clone(), AccountResponse::Found(missing_reserve_raw))],
+        Some(Slot(reserve_slot)),
+    );
+    assert!(has_issue(&evidence, IssueCode::StaleData));
+    let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+    assert_missing_not_zero(deposit);
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Missing(MissingReason::Stale)
+    );
+
+    // Reserve load failure stays an explicit gap and Missing.
+    let evidence = scenario_with_context(
+        &deposit_obligation,
+        vec![],
+        vec![(
+            reserve.clone(),
+            AccountResponse::Failed {
+                reason: StopReason::Timeout,
+                context_slot: None,
+            },
+        )],
+        Some(Slot(reserve_slot)),
+    );
+    assert_eq!(
+        evidence.outcome,
+        EvidenceOutcome::Partial(StopReason::SourceFailed)
+    );
+    assert!(has_issue(&evidence, IssueCode::Timeout));
+    let deposit = evidence
+        .observations
+        .iter()
+        .find(|observation| observation.field.as_str() == "borrowing.deposit_quantity")
+        .unwrap();
+    assert_missing_not_zero(deposit);
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Missing(MissingReason::Unavailable)
+    );
+
+    // Market mismatch stays an explicit gap and Missing, never zero.
+    let evidence = scenario_with_context(
+        &deposit_obligation,
+        vec![timing_reserve_spec(
+            &timing,
+            &reserve,
+            &other_market,
+            &mint,
+            reserve_slot,
+        )],
+        vec![],
+        Some(Slot(reserve_slot)),
+    );
+    assert_eq!(
+        evidence.outcome,
+        EvidenceOutcome::Partial(StopReason::SourceFailed)
+    );
+    assert!(has_issue(&evidence, IssueCode::OwnerMismatch));
+    assert!(!evidence.accounts[0].market_verified);
+    let deposit = observation_for(&evidence, &obligation, Direction::Deposit, &mint).unwrap();
+    assert_missing_not_zero(deposit);
+    assert_eq!(
+        deposit.value,
+        ObservationValue::Missing(MissingReason::Unavailable)
+    );
+
+    // Borrow chronology is unchanged: an older reserve is stale.
+    let evidence = borrow_scenario(
+        &market,
+        &mint,
+        &reserve,
+        &obligation,
+        &wallet,
+        reserve_slot,
+        older_reserve_slot,
+        SCALE_SF,
+        SCALE_SF,
+        2_000_000,
+    );
+    assert!(has_issue(&evidence, IssueCode::StaleData));
+    let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
+    assert_missing_not_zero(borrow);
+    assert_eq!(
+        borrow.value,
+        ObservationValue::Missing(MissingReason::Stale)
+    );
+
+    // Borrow with a newer reserve still accrues exactly.
+    let evidence = borrow_scenario(
+        &market,
+        &mint,
+        &reserve,
+        &obligation,
+        &wallet,
+        obligation_slot,
+        reserve_slot,
+        SCALE_SF,
+        SCALE_SF + SCALE_SF / 8,
+        2_000_000,
+    );
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(evidence.issues.is_empty(), "issues: {:?}", evidence.issues);
+    let borrow = observation_for(&evidence, &obligation, Direction::Borrow, &mint).unwrap();
+    assert_eq!(
+        borrow.value,
+        ObservationValue::Decimal(ExactDecimal::parse("2.25").unwrap())
+    );
 }
 
 // ---------------------------------------------------------------------------
