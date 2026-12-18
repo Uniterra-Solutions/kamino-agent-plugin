@@ -617,11 +617,17 @@ impl KlendReader<'_> {
                         continue;
                     }
 
-                    let same_snapshot = matches!(
+                    // Deposits are converted at the reserve's query-time
+                    // exchange rate. The obligation slot only records when
+                    // this account was last touched, so a newer reserve slot
+                    // is expected; the conversion is valid whenever both
+                    // slots are present and the reserve is not older.
+                    let chronological = matches!(
                         (obligation_slot, reserve_slot),
-                        (Some(left), Some(right)) if left == right
+                        (Some(obligation_slot), Some(reserve_slot))
+                            if reserve_slot >= obligation_slot
                     );
-                    if !same_snapshot {
+                    if !chronological {
                         self.add_issue(gap(
                             IssueCode::StaleData,
                             vec![
@@ -629,7 +635,7 @@ impl KlendReader<'_> {
                                 AffectedItem::Field(field.clone()),
                             ],
                             format!(
-                                "deposit conversion for reserve {} cannot be tied to one data time: obligation slot {:?}, reserve slot {:?}",
+                                "deposit conversion for reserve {} cannot be ordered in time: obligation slot {:?}, reserve slot {:?}",
                                 deposit.reserve, obligation_slot, reserve_slot
                             ),
                             true,
@@ -641,7 +647,7 @@ impl KlendReader<'_> {
                             DEPOSIT_FIELD,
                             Unit::TokenAmount(reserve.mint_decimals),
                             MissingReason::Stale,
-                            obligation_slot.or(reserve_slot),
+                            reserve_slot.or(obligation_slot),
                             None,
                         );
                         continue;
@@ -672,8 +678,8 @@ impl KlendReader<'_> {
                                 DEPOSIT_FIELD,
                                 amount,
                                 Unit::TokenAmount(reserve.mint_decimals),
-                                obligation_slot.or(reserve_slot),
-                                timestamp_millis(reserve.last_update_timestamp).or(obligation_time),
+                                reserve_slot,
+                                timestamp_millis(reserve.last_update_timestamp),
                             );
                         }
                         Err(error) => {

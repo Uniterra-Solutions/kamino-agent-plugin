@@ -1,0 +1,31 @@
+{
+  "page_version": "portfolio-positions@2026-12-17.1",
+  "description": "Deterministic KLend deposit timing fixture modelled on mainnet obligations last updated at slots 477622556 and 471859185 with a newer reserve at slot 483052381 (amendments A1). Deposits convert at the reserve query-time exchange rate.",
+  "reserve": {
+    "slot": 483052381,
+    "last_update_timestamp": 1766000000,
+    "mint_decimals": 6,
+    "available_atoms": 1010000,
+    "borrowed_atoms": 250000,
+    "protocol_fee_atoms": 4000,
+    "cumulative_referral_fee_atoms": 4000,
+    "pending_referral_fee_atoms": 2000,
+    "collateral_supply_atoms": 1000000
+  },
+  "obligations": [
+    {
+      "slot": 477622556,
+      "last_update_timestamp": 1760000000,
+      "certificate_atoms": 800000,
+      "expected_token_amount": "1",
+      "note": "net liquidity 1,250,000 atoms * 800,000 cert / 1,000,000 supply = 1,000,000 atoms / 10^6 = 1"
+    },
+    {
+      "slot": 471859185,
+      "last_update_timestamp": 1760000000,
+      "certificate_atoms": 400000,
+      "expected_token_amount": "0.5",
+      "note": "net liquidity 1,250,000 atoms * 400,000 cert / 1,000,000 supply = 500,000 atoms / 10^6 = 0.5"
+    }
+  ]
+}
