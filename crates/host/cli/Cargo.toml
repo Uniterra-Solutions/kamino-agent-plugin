@@ -24,3 +24,4 @@ ureq.workspace = true
 
 [dev-dependencies]
 kamino-agent-component-position-reconcile.workspace = true
+serde_json.workspace = true
