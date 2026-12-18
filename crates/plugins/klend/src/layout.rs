@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use kamino_agent_data::shapes::WalletAddress;
+use kamino_agent_data::shapes::{AccountFilter, WalletAddress};
 
 use super::fixed::ScaledFactor;
 
@@ -60,6 +60,14 @@ const RES_PROTOCOL_FEES_SF: usize = 344;
 const RES_REFERRER_FEES_SF: usize = 360;
 const RES_PENDING_REFERRER_FEES_SF: usize = 376;
 const RES_COLLATERAL_SUPPLY: usize = 2592;
+
+/// Build the provider-side owner memcmp filter from the private layout offset.
+pub(crate) fn obligation_owner_filter(owner: &WalletAddress) -> AccountFilter {
+    AccountFilter {
+        offset: OBL_OWNER as u64,
+        value: owner.bytes().to_vec(),
+    }
+}
 
 /// Why a raw account could not be decoded as the expected layout.
 #[derive(Debug, Clone, PartialEq, Eq)]

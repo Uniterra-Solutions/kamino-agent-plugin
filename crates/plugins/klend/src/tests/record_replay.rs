@@ -149,7 +149,7 @@ impl RecordedKlend {
             pages: VecDeque::from([ScanPage::Page {
                 accounts: vec![recorded_obligation()],
                 next_cursor: None,
-                context_slot: None,
+                context_slot: Some(Slot(1000)),
             }]),
             reserves: BTreeMap::from([(RESERVE.to_string(), recorded_reserve())]),
         }

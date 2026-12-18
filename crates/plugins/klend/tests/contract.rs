@@ -149,7 +149,7 @@ impl KlendAccountSource for EmptyKlend {
         ScanPage::Page {
             accounts: Vec::new(),
             next_cursor: None,
-            context_slot: None,
+            context_slot: Some(Slot(1000)),
         }
     }
 
@@ -168,7 +168,7 @@ fn klend_task_contract_is_implementation_independent() {
         pages: VecDeque::from([ScanPage::Page {
             accounts: Vec::new(),
             next_cursor: None,
-            context_slot: None,
+            context_slot: Some(Slot(1000)),
         }]),
         reserves: BTreeMap::new(),
     };

@@ -500,7 +500,7 @@ impl ScriptedKlend {
             |_| ScanPage::Page {
                 accounts: Vec::new(),
                 next_cursor: None,
-                context_slot: None,
+                context_slot: Some(Slot(1000)),
             },
             Vec::new(),
         )
@@ -518,7 +518,7 @@ impl ScriptedKlend {
             queue.push_back(ScanPage::Page {
                 accounts,
                 next_cursor,
-                context_slot: None,
+                context_slot: Some(Slot(1000)),
             });
         }
         Self::from_handler(
@@ -526,7 +526,7 @@ impl ScriptedKlend {
                 queue.pop_front().unwrap_or_else(|| ScanPage::Page {
                     accounts: Vec::new(),
                     next_cursor: None,
-                    context_slot: None,
+                    context_slot: Some(Slot(1000)),
                 })
             },
             reserves,
@@ -2157,6 +2157,29 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     assert!(output.contains("no positions found in the verified scope"));
     assert!(!output.contains("partial"));
     assert!(!output.contains("error"));
+
+    // A complete scan without a context slot is a gap, never proven empty.
+    let temp = TempDir::new("missing-slot");
+    let klend = ScriptedKlend::from_handler(
+        |_| ScanPage::Page {
+            accounts: Vec::new(),
+            next_cursor: None,
+            context_slot: None,
+        },
+        Vec::new(),
+    );
+    let (outcome, output) = query_with(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        klend,
+        OutputMode::Text,
+    );
+    let report = outcome.report.unwrap();
+    assert_ne!(report.status, Completeness::Complete);
+    assert!(!report_may_claim_empty(&report));
+    assert!(has_issue(&report, IssueCode::SourceFailed));
+    assert!(report_requires_retry(&report));
+    assert!(!output.contains("no positions found"));
 
     // Complete non-empty scope lists positions and never claims empty.
     let temp = TempDir::new("nonempty");

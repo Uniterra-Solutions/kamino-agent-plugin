@@ -16,9 +16,9 @@ use kamino_agent_data::contracts::{
 };
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::{
-    AccountId, ChainAccount, Direction, ExactDecimal, MissingReason, Network, Observation,
-    ObservationValue, PageVersion, PositionSubject, QueryTarget, RequestId, Revision, Scope, Slot,
-    Timestamp, Unit, WalletAddress,
+    AccountFilter, AccountId, ChainAccount, Direction, ExactDecimal, IssueCode, MissingReason,
+    Network, Observation, ObservationValue, PageVersion, PositionSubject, QueryTarget, RequestId,
+    Revision, Scope, Slot, SlotRange, Timestamp, Unit, WalletAddress,
 };
 
 const PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -912,7 +912,7 @@ fn run_pages(raw_pages: &[Vec<ChainAccount>], reserves: &[ChainAccount]) -> Exte
         pages.push(ScanPage::Page {
             accounts: accounts.clone(),
             next_cursor,
-            context_slot: None,
+            context_slot: Some(Slot(1000)),
         });
     }
     let request = read_request(WALLET_A, PROGRAM_ID);
@@ -1136,7 +1136,7 @@ fn simple_scenario(
         vec![ScanPage::Page {
             accounts: vec![obligation.raw()],
             next_cursor: None,
-            context_slot: None,
+            context_slot: Some(Slot(1000)),
         }],
         reserve_accounts,
     );
@@ -1195,7 +1195,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         vec![ScanPage::Page {
             accounts: vec![base_ob.raw(), bad_raw.clone()],
             next_cursor: None,
-            context_slot: None,
+            context_slot: Some(Slot(1000)),
         }],
         vec![base_reserve.raw()],
     );
@@ -1223,7 +1223,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         vec![ScanPage::Page {
             accounts: vec![bad_raw],
             next_cursor: None,
-            context_slot: None,
+            context_slot: Some(Slot(1000)),
         }],
         vec![],
     );
@@ -1590,12 +1590,12 @@ fn regressing_rates_overflow_and_unprovable_cross_time_are_gaps() {
 fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     let request = read_request(&address_from_seed(6), PROGRAM_ID);
 
-    // Complete scan with zero accounts is proven empty evidence.
+    // Complete scan with zero accounts and a context slot is proven empty evidence.
     let mut source = ScriptedSource::new(
         vec![ScanPage::Page {
             accounts: Vec::new(),
             next_cursor: None,
-            context_slot: None,
+            context_slot: Some(Slot(1600)),
         }],
         vec![],
     );
@@ -1605,7 +1605,10 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     assert!(evidence.observations.is_empty());
     assert!(evidence.issues.is_empty());
     assert!(evidence.unexamined.is_empty());
-    assert_eq!(evidence.slot_range, None);
+    assert_eq!(
+        evidence.slot_range,
+        Some(SlotRange::new(Some(Slot(1600)), Some(Slot(1600))))
+    );
 
     // Source failure returning an empty list is not proven empty.
     let mut source = ScriptedSource::new(
@@ -1686,12 +1689,12 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
             ScanPage::Page {
                 accounts: vec![ob.raw()],
                 next_cursor: Some("cursor-1".to_string()),
-                context_slot: None,
+                context_slot: Some(Slot(1000)),
             },
             ScanPage::Page {
                 accounts: Vec::new(),
                 next_cursor: Some("cursor-1".to_string()),
-                context_slot: None,
+                context_slot: Some(Slot(1000)),
             },
         ],
         vec![reserve_spec.raw()],
@@ -1707,4 +1710,244 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     ));
     assert_eq!(evidence.accounts.len(), 1);
     assert!(!evidence.unexamined.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// T3 owner filter, context-slot evidence and proven-empty semantics
+// ---------------------------------------------------------------------------
+
+struct QueryRecordingSource {
+    pages: VecDeque<ScanPage>,
+    queries: Vec<AccountScanQuery>,
+}
+
+impl QueryRecordingSource {
+    fn new(pages: Vec<ScanPage>) -> Self {
+        Self {
+            pages: pages.into(),
+            queries: Vec::new(),
+        }
+    }
+}
+
+impl KlendAccountSource for QueryRecordingSource {
+    fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
+        self.queries.push(query.clone());
+        self.pages
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected extra scan call with cursor {:?}", query.cursor))
+    }
+
+    fn get_account(&mut self, _address: &AccountId) -> AccountResponse {
+        AccountResponse::NotFound { context_slot: None }
+    }
+}
+
+#[test]
+fn klend_scan_query_builds_owner_memcmp_filter_and_carries_cursor() {
+    let wallet = address_from_seed(11);
+    let request = read_request(&wallet, PROGRAM_ID);
+    let expected_owner_bytes = WalletAddress::parse(&wallet).unwrap().bytes().to_vec();
+    let mut source = QueryRecordingSource::new(vec![
+        ScanPage::Page {
+            accounts: Vec::new(),
+            next_cursor: Some("cursor-page-2".to_string()),
+            context_slot: Some(Slot(2000)),
+        },
+        ScanPage::Page {
+            accounts: Vec::new(),
+            next_cursor: None,
+            context_slot: Some(Slot(2001)),
+        },
+    ]);
+    let outcome = crate::KlendTask::new(&mut source).run(&request);
+    assert_eq!(
+        outcome.result_class,
+        crate::KlendResultClass::EvidenceComplete
+    );
+    assert_eq!(outcome.evidence.outcome, EvidenceOutcome::Complete);
+    assert_eq!(
+        outcome.evidence.slot_range,
+        Some(SlotRange::new(Some(Slot(2000)), Some(Slot(2001))))
+    );
+
+    assert_eq!(source.queries.len(), 2);
+    let expected_filter = AccountFilter {
+        offset: 64,
+        value: expected_owner_bytes,
+    };
+    for query in &source.queries {
+        assert_eq!(query.program_id.as_str(), PROGRAM_ID);
+        assert_eq!(query.filters, vec![expected_filter.clone()]);
+    }
+    assert_eq!(source.queries[0].cursor, None);
+    assert_eq!(source.queries[1].cursor.as_deref(), Some("cursor-page-2"));
+}
+
+#[test]
+fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
+    let wallet = address_from_seed(6);
+    let request = read_request(&wallet, PROGRAM_ID);
+    let mut source = QueryRecordingSource::new(vec![ScanPage::Page {
+        accounts: Vec::new(),
+        next_cursor: None,
+        context_slot: Some(Slot(4242)),
+    }]);
+    let outcome = crate::KlendTask::new(&mut source).run(&request);
+    assert_eq!(
+        outcome.result_class,
+        crate::KlendResultClass::EvidenceComplete
+    );
+    let evidence = outcome.evidence;
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(evidence.accounts.is_empty());
+    assert!(evidence.observations.is_empty());
+    assert!(evidence.issues.is_empty());
+    assert!(evidence.unexamined.is_empty());
+    assert_eq!(
+        evidence.slot_range,
+        Some(SlotRange::new(Some(Slot(4242)), Some(Slot(4242))))
+    );
+
+    // A returned account owned by another wallet is defensively excluded; with
+    // a complete scan and context slot the result is still proven empty.
+    let (market, _, reserve, obligation, foreign_wallet) = base_addresses();
+    let foreign = base_obligation(&market, &foreign_wallet, &obligation, &reserve, 4243);
+    let mut source = QueryRecordingSource::new(vec![ScanPage::Page {
+        accounts: vec![foreign.raw()],
+        next_cursor: None,
+        context_slot: Some(Slot(4243)),
+    }]);
+    let outcome = crate::KlendTask::new(&mut source).run(&request);
+    assert_eq!(
+        outcome.result_class,
+        crate::KlendResultClass::EvidenceComplete
+    );
+    let evidence = outcome.evidence;
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(evidence.accounts.is_empty());
+    assert!(evidence.observations.is_empty());
+    assert!(evidence.issues.is_empty());
+    assert_eq!(
+        evidence.slot_range,
+        Some(SlotRange::new(Some(Slot(4243)), Some(Slot(4243))))
+    );
+}
+
+#[test]
+fn missing_context_slot_is_a_gap_and_never_a_proven_empty_result() {
+    let request = read_request(&address_from_seed(6), PROGRAM_ID);
+    let mut source = QueryRecordingSource::new(vec![ScanPage::Page {
+        accounts: Vec::new(),
+        next_cursor: None,
+        context_slot: None,
+    }]);
+    let outcome = crate::KlendTask::new(&mut source).run(&request);
+    assert_eq!(outcome.evidence.outcome, EvidenceOutcome::Failed);
+    assert_eq!(outcome.terminal, crate::klend_read_flow::State::Failed);
+    assert_ne!(
+        outcome.result_class,
+        crate::KlendResultClass::EvidenceComplete
+    );
+    assert!(has_issue(&outcome.evidence, IssueCode::SourceFailed));
+    assert!(!outcome.evidence.unexamined.is_empty());
+    assert!(outcome.evidence.accounts.is_empty());
+    assert!(outcome.evidence.observations.is_empty());
+    assert_eq!(outcome.evidence.slot_range, None);
+
+    // A complete page with usable facts but no context slot is partial, not complete.
+    let (market, mint, reserve, obligation, _) = base_addresses();
+    let wallet = address_from_seed(6);
+    let ob = base_obligation(&market, &wallet, &obligation, &reserve, 1000);
+    let reserve_spec = ReserveSpec::simple(&reserve, &market, &mint, 6, 1000);
+    let mut source = ScriptedSource::new(
+        vec![ScanPage::Page {
+            accounts: vec![ob.raw()],
+            next_cursor: None,
+            context_slot: None,
+        }],
+        vec![reserve_spec.raw()],
+    );
+    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    assert_eq!(
+        evidence.outcome,
+        EvidenceOutcome::Partial(StopReason::SourceFailed)
+    );
+    assert_eq!(evidence.accounts.len(), 1);
+    assert!(has_issue(&evidence, IssueCode::SourceFailed));
+    assert!(!evidence.unexamined.is_empty());
+}
+
+#[test]
+fn truncation_timeout_and_limit_reached_are_partial_or_failed_never_empty() {
+    let request = read_request(&address_from_seed(6), PROGRAM_ID);
+    let cases = [
+        (
+            ScanPage::Interrupted {
+                accounts: Vec::new(),
+                reason: StopReason::PaginationInterrupted,
+                context_slot: Some(Slot(500)),
+            },
+            EvidenceOutcome::Partial(StopReason::PaginationInterrupted),
+            IssueCode::PaginationInterrupted,
+        ),
+        (
+            ScanPage::Failed {
+                reason: StopReason::Timeout,
+                context_slot: Some(Slot(501)),
+            },
+            EvidenceOutcome::TimedOut,
+            IssueCode::Timeout,
+        ),
+        (
+            ScanPage::Failed {
+                reason: StopReason::LimitReached,
+                context_slot: Some(Slot(502)),
+            },
+            EvidenceOutcome::LimitReached,
+            IssueCode::LimitReached,
+        ),
+    ];
+    for (page, expected_outcome, expected_issue) in cases {
+        let mut source = QueryRecordingSource::new(vec![page]);
+        let evidence = collect_klend_evidence(&request, &mut source);
+        assert_eq!(evidence.outcome, expected_outcome);
+        assert_ne!(evidence.outcome, EvidenceOutcome::Complete);
+        assert!(has_issue(&evidence, expected_issue));
+        assert!(!evidence.unexamined.is_empty());
+        assert!(evidence.accounts.is_empty());
+        assert!(evidence.observations.is_empty());
+        assert!(evidence.slot_range.is_some());
+    }
+}
+
+#[test]
+fn conflicting_duplicate_account_content_remains_an_explicit_gap() {
+    let (market, mint, reserve, obligation, _) = base_addresses();
+    let wallet = address_from_seed(6);
+    let first = base_obligation(&market, &wallet, &obligation, &reserve, 1000);
+    let mut second = first.clone();
+    second.deposits[0].certificate_atoms += 1;
+    let reserve_spec = ReserveSpec::simple(&reserve, &market, &mint, 6, 1000);
+    let mut source = ScriptedSource::new(
+        vec![ScanPage::Page {
+            accounts: vec![first.raw(), second.raw()],
+            next_cursor: None,
+            context_slot: Some(Slot(1000)),
+        }],
+        vec![reserve_spec.raw()],
+    );
+    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    assert_eq!(
+        evidence.outcome,
+        EvidenceOutcome::Partial(StopReason::SourceFailed)
+    );
+    assert_eq!(evidence.accounts.len(), 1);
+    assert!(has_issue(&evidence, IssueCode::ConflictingObservation));
+    assert!(
+        evidence
+            .unexamined
+            .iter()
+            .any(|scope| scope.description.contains("conflicting content"))
+    );
 }

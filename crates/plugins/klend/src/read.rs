@@ -15,13 +15,15 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::shapes::{
     AccountEvidence, AccountId, AffectedItem, AssetLine, Direction, EquityKind, ExactDecimal,
     FieldId, Issue, IssueCode, MarketId, MintId, MissingReason, Observation, ObservationValue,
-    PositionKey, Slot, SlotRange, SourceOrigin, SourceRef, Timestamp, Unit,
+    PositionKey, Slot, SlotRange, SourceOrigin, SourceRef, Timestamp, Unit, WalletAddress,
 };
 
 use super::fixed::{
     FixedPointError, accrue_borrow_to_token_amount, certificate_to_token_amount, liquidity_sf,
 };
-use super::layout::{DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve};
+use super::layout::{
+    DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve, obligation_owner_filter,
+};
 use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use super::task::{KlendTaskOutcome, classify_klend_outcome, klend_read_flow};
 use kamino_agent_data::shapes::ChainAccount;
@@ -71,7 +73,19 @@ fn run_klend_task(
         klend_read_flow::State::Accepted,
         klend_read_flow::Event::Accept,
     );
-    let scan = scan_all(source, &request.program_id, &mut flow);
+    let ScanResult {
+        accounts,
+        terminal,
+        issue,
+        unexamined,
+        slot_min,
+        slot_max,
+    } = scan_all(
+        source,
+        &request.program_id,
+        &request.target.wallet,
+        &mut flow,
+    );
 
     let mut reader = KlendReader {
         request,
@@ -80,26 +94,26 @@ fn run_klend_task(
         observations: Vec::new(),
         accounts: Vec::new(),
         issues: Vec::new(),
-        unexamined: scan.unexamined,
-        slot_min: None,
-        slot_max: None,
+        unexamined,
+        slot_min,
+        slot_max,
         reserves: BTreeMap::new(),
         seen_accounts: BTreeMap::new(),
         had_processing_issue: false,
         had_valid_wallet_account: false,
         flow,
     };
-    if let Some(issue) = scan.issue {
+    if let Some(issue) = issue {
         reader.issues.push(issue);
     }
-    for raw in scan.accounts {
+    for raw in accounts {
         reader.process_raw_account(raw);
     }
 
-    let processing_undecidable = matches!(scan.terminal, ScanTerminal::Complete)
+    let processing_undecidable = matches!(terminal, ScanTerminal::Complete)
         && reader.had_processing_issue
         && !reader.had_valid_wallet_account;
-    let outcome = match scan.terminal {
+    let outcome = match terminal {
         ScanTerminal::Partial(reason) => EvidenceOutcome::Partial(reason),
         ScanTerminal::Failed(reason) => failed_outcome(reason),
         ScanTerminal::Complete => {
@@ -161,42 +175,75 @@ struct ScanResult {
     terminal: ScanTerminal,
     issue: Option<Issue>,
     unexamined: Vec<UnexaminedScope>,
+    slot_min: Option<Slot>,
+    slot_max: Option<Slot>,
 }
 
 fn scan_all(
     source: &mut dyn KlendAccountSource,
     program_id: &AccountId,
+    wallet: &WalletAddress,
     flow: &mut klend_read_flow::State,
 ) -> ScanResult {
+    let owner_filter = obligation_owner_filter(wallet);
     let mut accounts = Vec::new();
     let mut cursor: Option<String> = None;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     let mut pages = 0usize;
+    let mut slot_min: Option<Slot> = None;
+    let mut slot_max: Option<Slot> = None;
+    let mut missing_context_slot = false;
 
     loop {
         pages += 1;
         let query = AccountScanQuery {
             program_id: program_id.clone(),
-            // T3 fills the owner memcmp filter at the layout offset.
-            filters: Vec::new(),
+            filters: vec![owner_filter.clone()],
             cursor: cursor.clone(),
         };
         match source.scan_program_accounts(&query) {
             ScanPage::Page {
                 accounts: mut page_accounts,
                 next_cursor,
-                context_slot: _,
+                context_slot,
             } => {
+                if let Some(slot) = context_slot {
+                    slot_min = Some(slot_min.map_or(slot, |min| min.min(slot)));
+                    slot_max = Some(slot_max.map_or(slot, |max| max.max(slot)));
+                } else {
+                    missing_context_slot = true;
+                }
                 *flow = advance_state(*flow, klend_read_flow::Event::ScanPage);
                 accounts.append(&mut page_accounts);
                 match next_cursor {
                     None => {
                         *flow = advance_state(*flow, klend_read_flow::Event::ScanComplete);
+                        if missing_context_slot {
+                            let reason = StopReason::SourceFailed;
+                            let terminal = if accounts.is_empty() {
+                                ScanTerminal::Failed(reason)
+                            } else {
+                                ScanTerminal::Partial(reason)
+                            };
+                            return ScanResult {
+                                accounts,
+                                terminal,
+                                issue: Some(missing_context_slot_issue()),
+                                unexamined: vec![UnexaminedScope {
+                                    description: "KLend account completeness could not be certified because the scan response omitted its context slot".to_string(),
+                                    section: None,
+                                }],
+                                slot_min,
+                                slot_max,
+                            };
+                        }
                         return ScanResult {
                             accounts,
                             terminal: ScanTerminal::Complete,
                             issue: None,
                             unexamined: Vec::new(),
+                            slot_min,
+                            slot_max,
                         };
                     }
                     Some(next) => {
@@ -215,6 +262,8 @@ fn scan_all(
                                         .to_string(),
                                     section: None,
                                 }],
+                                slot_min,
+                                slot_max,
                             };
                         }
                         if pages >= MAX_SCAN_PAGES {
@@ -233,6 +282,8 @@ fn scan_all(
                                             .to_string(),
                                     section: None,
                                 }],
+                                slot_min,
+                                slot_max,
                             };
                         }
                         *flow = advance_state(*flow, klend_read_flow::Event::NextPage);
@@ -243,8 +294,12 @@ fn scan_all(
             ScanPage::Interrupted {
                 accounts: mut page_accounts,
                 reason,
-                context_slot: _,
+                context_slot,
             } => {
+                if let Some(slot) = context_slot {
+                    slot_min = Some(slot_min.map_or(slot, |min| min.min(slot)));
+                    slot_max = Some(slot_max.map_or(slot, |max| max.max(slot)));
+                }
                 *flow = advance_state(*flow, klend_read_flow::Event::ScanInterrupted);
                 accounts.append(&mut page_accounts);
                 return ScanResult {
@@ -261,12 +316,18 @@ fn scan_all(
                         ),
                         section: None,
                     }],
+                    slot_min,
+                    slot_max,
                 };
             }
             ScanPage::Failed {
                 reason,
-                context_slot: _,
+                context_slot,
             } => {
+                if let Some(slot) = context_slot {
+                    slot_min = Some(slot_min.map_or(slot, |min| min.min(slot)));
+                    slot_max = Some(slot_max.map_or(slot, |max| max.max(slot)));
+                }
                 *flow = advance_state(*flow, klend_read_flow::Event::ScanFailed);
                 return ScanResult {
                     accounts,
@@ -282,9 +343,23 @@ fn scan_all(
                         ),
                         section: None,
                     }],
+                    slot_min,
+                    slot_max,
                 };
             }
         }
+    }
+}
+
+fn missing_context_slot_issue() -> Issue {
+    Issue {
+        code: IssueCode::SourceFailed,
+        affected: vec![AffectedItem::All],
+        reason:
+            "KLend program account scan omitted the context slot required to certify completeness"
+                .to_string(),
+        next_step: next_step(true).to_string(),
+        retryable: true,
     }
 }
 
@@ -845,19 +920,25 @@ impl KlendReader<'_> {
                     }
                 }
             }
-            AccountResponse::NotFound { context_slot: _ } => ReserveState::Failed(ReserveFailure {
-                code: IssueCode::MissingConverter,
-                missing: MissingReason::RateUnavailable,
-                detail: "reserve account was not found".to_string(),
-            }),
+            AccountResponse::NotFound { context_slot } => {
+                self.record_slot(context_slot);
+                ReserveState::Failed(ReserveFailure {
+                    code: IssueCode::MissingConverter,
+                    missing: MissingReason::RateUnavailable,
+                    detail: "reserve account was not found".to_string(),
+                })
+            }
             AccountResponse::Failed {
                 reason,
-                context_slot: _,
-            } => ReserveState::Failed(ReserveFailure {
-                code: stop_issue_code(reason),
-                missing: stop_missing_reason(reason),
-                detail: format!("reserve account read failed: {}", stop_reason_label(reason)),
-            }),
+                context_slot,
+            } => {
+                self.record_slot(context_slot);
+                ReserveState::Failed(ReserveFailure {
+                    code: stop_issue_code(reason),
+                    missing: stop_missing_reason(reason),
+                    detail: format!("reserve account read failed: {}", stop_reason_label(reason)),
+                })
+            }
         };
         self.reserves.insert(address.to_string(), state.clone());
         self.advance_reserve_state(&state);
