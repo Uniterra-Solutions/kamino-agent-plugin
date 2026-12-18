@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kamino_agent_component_position_reconcile::reconcile::ReconcileTask;
 use kamino_agent_component_positions_query::query_flow;
@@ -28,14 +28,15 @@ use kamino_agent_data::positions::{
 };
 use kamino_agent_data::shapes::*;
 use kamino_agent_host::{
-    FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostStatus,
-    HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
+    FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostSleeper,
+    HostStatus, HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
 use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_plugin_metrics::{MetricFact, MetricQuality, MetricTable};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
+use kamino_agent_plugin_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::TerminalIo;
 
@@ -3521,6 +3522,7 @@ fn run_binary(
     command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
+        .env_remove("KAMINO_RPC_URL")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -3729,4 +3731,299 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
             .as_str()
             .contains("conditional_store_task")
     }));
+}
+
+// ---------------------------------------------------------------------------
+// T4 live RPC assembly: offline replay, retry scheduling and mainnet-only gate
+// ---------------------------------------------------------------------------
+
+const RPC_ENDPOINT: &str = "https://rpc.mainnet.invalid/rpc";
+
+#[derive(Clone)]
+struct ScriptedRpcTransport {
+    state: Rc<RefCell<RpcTransportState>>,
+}
+
+type RpcHandler = Box<dyn FnMut(&RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError>>;
+
+struct RpcTransportState {
+    handler: RpcHandler,
+    requests: Vec<RpcHttpRequest>,
+}
+
+impl ScriptedRpcTransport {
+    fn new<F>(handler: F) -> Self
+    where
+        F: FnMut(&RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> + 'static,
+    {
+        Self {
+            state: Rc::new(RefCell::new(RpcTransportState {
+                handler: Box::new(handler),
+                requests: Vec::new(),
+            })),
+        }
+    }
+
+    fn requests(&self) -> Vec<RpcHttpRequest> {
+        self.state.borrow().requests.clone()
+    }
+}
+
+impl RpcTransport for ScriptedRpcTransport {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        let mut state = self.state.borrow_mut();
+        state.requests.push(request.clone());
+        (state.handler)(request)
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingSleeper {
+    sleeps: Rc<RefCell<Vec<Duration>>>,
+}
+
+impl RecordingSleeper {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn sleeps(&self) -> Vec<Duration> {
+        self.sleeps.borrow().clone()
+    }
+}
+
+impl HostSleeper for RecordingSleeper {
+    fn sleep(&self, duration: Duration) {
+        self.sleeps.borrow_mut().push(duration);
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let remaining = bytes.len() - index;
+        let b0 = bytes[index];
+        let b1 = if remaining > 1 { bytes[index + 1] } else { 0 };
+        let b2 = if remaining > 2 { bytes[index + 2] } else { 0 };
+        out.push(ALPHABET[(b0 >> 2) as usize] as char);
+        out.push(ALPHABET[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if remaining > 1 {
+            out.push(ALPHABET[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if remaining > 2 {
+            out.push(ALPHABET[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        index += 3;
+    }
+    out
+}
+
+fn rpc_account_object(account: &ChainAccount) -> String {
+    format!(
+        r#"{{"owner":"{}","data":["{}","base64"],"lamports":1,"executable":false}}"#,
+        account.owner.as_str(),
+        encode_base64(&account.data)
+    )
+}
+
+fn run_live_query(
+    root: &Path,
+    scope: Scope,
+    config: &HostConfig,
+    rpc_transport: ScriptedRpcTransport,
+    sleeper: RecordingSleeper,
+) -> (HostOutcome, TestIo) {
+    let store = LocalStore::new(root);
+    let mut tasks =
+        RealTaskRunner::live_with(store, config, Box::new(rpc_transport), Box::new(sleeper));
+    let clock = FixedClock::new(Timestamp::from_millis(NOW));
+    let mut io = TestIo::new();
+    let request = HostRequest {
+        request_id: RequestId("req-live".to_string()),
+        scope,
+        command: HostCommand::Query,
+        mode: OutputMode::Json,
+    };
+    let outcome = {
+        let mut host = Host::new(&mut tasks, &clock, &mut io, config.clone());
+        host.run(request)
+    };
+    (outcome, io)
+}
+
+#[test]
+fn live_replay_captured_rpc_responses_drive_complete_kled_query_offline() {
+    let temp = TempDir::new("live-replay");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let reserve = address_from_seed(0xE0);
+    let obligation = ObligationSpec {
+        address: OBLIGATION_A1.to_string(),
+        market: MARKET_1.to_string(),
+        owner: WALLET_A.to_string(),
+        deposits: vec![DepositSpec {
+            reserve: reserve.clone(),
+            certificate_atoms: 10 * 1_000_000_000,
+        }],
+        borrows: Vec::new(),
+        slot: 1000,
+        timestamp: 1_700_000_000,
+    };
+    let obligation_raw = obligation.raw();
+    let reserve_raw = ReserveSpec::simple(&reserve, MARKET_1, MINT_SOL, 9, 1000).raw();
+
+    let program_accounts_json = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":1000}},"value":[{{"pubkey":"{}","account":{}}}]}}}}"#,
+        obligation_raw.address.as_str(),
+        rpc_account_object(&obligation_raw)
+    );
+    let account_info_json = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":1000}},"value":{}}}}}"#,
+        rpc_account_object(&reserve_raw)
+    );
+    let transport = ScriptedRpcTransport::new(move |request| {
+        if request.body.contains(r#""method":"getProgramAccounts""#) {
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: program_accounts_json.clone(),
+            })
+        } else if request.body.contains(r#""method":"getAccountInfo""#) {
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: account_info_json.clone(),
+            })
+        } else {
+            panic!("unexpected RPC request body: {}", request.body);
+        }
+    });
+    let sleeper = RecordingSleeper::new();
+    let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
+    let (outcome, io) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        transport.clone(),
+        sleeper.clone(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("query report");
+    let position = report
+        .positions
+        .iter()
+        .find(|record| {
+            record.observations.iter().any(|observation| {
+                observation.field.as_str() == "borrowing.deposit_quantity"
+                    && observation.value
+                        == ObservationValue::Decimal(ExactDecimal::parse("10").unwrap())
+            })
+        })
+        .expect("KLend deposit quantity from captured RPC replay");
+    assert!(
+        position
+            .observations
+            .iter()
+            .all(|observation| observation.source.origin == SourceOrigin::KlendProgram)
+    );
+    assert!(!io.outputs.is_empty());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.url == RPC_ENDPOINT));
+    let program_body = &requests[0].body;
+    assert!(program_body.contains(r#""method":"getProgramAccounts""#));
+    assert!(program_body.contains(&format!(r#""params":["{KLEND_PROGRAM_ID}",{{"#)));
+    assert!(program_body.contains(r#""offset":64"#));
+    let wallet_bytes = wallet(WALLET_A).bytes();
+    assert!(program_body.contains(&format!(r#""bytes":"{}""#, encode_base64(&wallet_bytes))));
+    assert!(!program_body.contains("dataSlice"));
+    assert!(!program_body.contains("cursor"));
+    let account_body = &requests[1].body;
+    assert!(account_body.contains(r#""method":"getAccountInfo""#));
+    assert!(account_body.contains(&format!(r#""params":["{reserve}""#)));
+    assert!(sleeper.sleeps().is_empty());
+}
+
+#[test]
+fn live_query_non_mainnet_reports_unsupported_with_zero_requests() {
+    let temp = TempDir::new("live-nonmainnet");
+    let devnet = Scope::new("config-default", Network::Devnet);
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.io.address = Some(WALLET_A.to_string());
+    let bind_outcome = bind_app.run_scope(devnet.clone(), HostCommand::Bind, OutputMode::Json);
+    assert_eq!(bind_outcome.status, HostStatus::Reported);
+
+    let transport = ScriptedRpcTransport::new(|_| {
+        panic!("non-mainnet query must not issue any RPC transport request")
+    });
+    let sleeper = RecordingSleeper::new();
+    let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        devnet,
+        &config,
+        transport.clone(),
+        sleeper.clone(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("non-mainnet report");
+    assert_eq!(report.status, Completeness::Error);
+    assert!(!report_may_claim_empty(&report));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::UnsupportedNetwork)
+    );
+    assert!(transport.requests().is_empty());
+    assert!(sleeper.sleeps().is_empty());
+}
+
+#[test]
+fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet() {
+    let temp = TempDir::new("live-no-endpoint");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let transport = ScriptedRpcTransport::new(|_| {
+        panic!("missing endpoint must not issue any RPC transport request")
+    });
+    let sleeper = RecordingSleeper::new();
+    let config = HostConfig::standard();
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        transport.clone(),
+        sleeper.clone(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("missing endpoint report");
+    assert_eq!(report.status, Completeness::Error);
+    assert!(!report_may_claim_empty(&report));
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::UnsupportedNetwork)
+    );
+    assert!(transport.requests().is_empty());
+    assert!(sleeper.sleeps().is_empty());
 }

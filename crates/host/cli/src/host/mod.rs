@@ -9,6 +9,7 @@
 
 mod lifecycle;
 pub mod machine;
+mod rpc;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ pub use tasks::RealTaskRunner;
 
 use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query_flow};
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kamino_agent_component_positions_query::query_task::{
     QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
@@ -40,11 +41,76 @@ pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
 /// Default local configuration identity.
 pub const DEFAULT_CONFIG_ID: &str = "default";
 
+/// Host-owned bounded retry and backoff policy for RPC dispatch.
+///
+/// Scheduling lives outside every `machine!` table; the policy only bounds how
+/// many times a retryable RPC task result is re-dispatched and how long the
+/// injected sleeper waits between attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostRetryPolicy {
+    max_attempts: usize,
+    initial_backoff: Duration,
+    max_backoff: Duration,
+}
+
+impl HostRetryPolicy {
+    pub fn standard() -> Self {
+        Self::new(3, Duration::from_millis(100), Duration::from_secs(2))
+    }
+
+    pub fn new(max_attempts: usize, initial_backoff: Duration, max_backoff: Duration) -> Self {
+        let max_backoff = max_backoff.max(initial_backoff);
+        Self {
+            max_attempts: max_attempts.max(1),
+            initial_backoff,
+            max_backoff,
+        }
+    }
+
+    pub fn max_attempts(&self) -> usize {
+        self.max_attempts
+    }
+
+    pub fn initial_backoff(&self) -> Duration {
+        self.initial_backoff
+    }
+
+    pub fn max_backoff(&self) -> Duration {
+        self.max_backoff
+    }
+
+    fn retry_delay(&self, retry_index: usize) -> Duration {
+        let shift = u32::try_from(retry_index.min(31)).unwrap_or(31);
+        let multiplier = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+        self.initial_backoff
+            .checked_mul(multiplier)
+            .unwrap_or(self.max_backoff)
+            .min(self.max_backoff)
+    }
+}
+
+impl Default for HostRetryPolicy {
+    fn default() -> Self {
+        Self::standard()
+    }
+}
+
+/// Injected sleeper used by the Host scheduler between retry attempts.
+pub trait HostSleeper {
+    fn sleep(&self, duration: Duration);
+}
+
 /// Host configuration fixed for one invocation family.
+///
+/// The RPC endpoint is a runtime parameter only: there is no built-in default
+/// mainnet endpoint and no substitution of another network when it is absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
     query_plan: QueryPlan,
+    rpc_url: Option<String>,
+    rpc_timeout: Duration,
+    retry_policy: HostRetryPolicy,
 }
 
 impl HostConfig {
@@ -62,6 +128,9 @@ impl HostConfig {
                     period: ObservationPeriod::Unknown,
                 },
             },
+            rpc_url: None,
+            rpc_timeout: rpc::DEFAULT_RPC_TIMEOUT,
+            retry_policy: HostRetryPolicy::standard(),
         }
     }
 
@@ -72,6 +141,27 @@ impl HostConfig {
 
     pub fn with_page_version(mut self, page_version: PageVersion) -> Self {
         self.page_version = page_version;
+        self
+    }
+
+    pub fn with_rpc_url(mut self, rpc_url: impl Into<String>) -> Self {
+        let rpc_url = rpc_url.into();
+        let trimmed = rpc_url.trim();
+        self.rpc_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
+
+    pub fn with_rpc_timeout(mut self, timeout: Duration) -> Self {
+        self.rpc_timeout = timeout;
+        self
+    }
+
+    pub fn with_retry_policy(mut self, retry_policy: HostRetryPolicy) -> Self {
+        self.retry_policy = retry_policy;
         self
     }
 }

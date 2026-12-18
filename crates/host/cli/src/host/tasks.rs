@@ -18,21 +18,18 @@ use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
 };
-use kamino_agent_plugin_metrics::{MetricTable, MetricsReadTask, MetricsSource};
+use kamino_agent_plugin_metrics::{MetricLookup, MetricTable, MetricsReadTask, MetricsSource};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
+use kamino_agent_plugin_rpc::RpcTransport;
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
 };
 
-use super::HostTasks;
-
-// T4 wires these declarations into the Host RPC transport; the references keep
-// the selected blocking TLS client and RPC plugin declared on the Host crate.
-const _: Option<kamino_agent_plugin_rpc::RpcCallRequest> = None;
-const _: Option<ureq::Agent> = None;
+use super::rpc::{self, HostKlendSource};
+use super::{HostConfig, HostSleeper, HostTasks};
 
 /// Concrete task runner for the real CLI and offline acceptance harnesses.
 pub struct RealTaskRunner {
@@ -56,6 +53,39 @@ impl RealTaskRunner {
             portfolio_transport: Box::new(OfflineHttpTransport),
             portfolio_config: PortfolioConfig::default(),
             klend_source: Box::new(OfflineKlendSource),
+            metrics_source: Box::new(MetricTable::new()),
+            terminal: Box::new(StdioTerminal),
+            binding_session: BindingTaskSession::new(),
+            query_session: QueryTaskSession::new(),
+        }
+    }
+
+    /// Real CLI assembly: real HTTPS RPC transport and KLend account source,
+    /// while portfolio and metrics keep their existing offline ports until T5.
+    pub fn live(store: LocalStore, config: &HostConfig) -> Self {
+        let transport = rpc::ureq_transport(config.rpc_timeout);
+        let sleeper = rpc::system_sleeper();
+        Self::live_with(store, config, transport, sleeper)
+    }
+
+    /// Live assembly with injected RPC transport and sleeper for offline tests.
+    pub fn live_with(
+        store: LocalStore,
+        config: &HostConfig,
+        rpc_transport: Box<dyn RpcTransport>,
+        sleeper: Box<dyn HostSleeper>,
+    ) -> Self {
+        let klend_source = HostKlendSource::new(
+            config.rpc_url.clone(),
+            rpc_transport,
+            config.retry_policy,
+            sleeper,
+        );
+        Self {
+            store,
+            portfolio_transport: Box::new(OfflineHttpTransport),
+            portfolio_config: PortfolioConfig::default(),
+            klend_source: Box::new(klend_source),
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
@@ -164,6 +194,10 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: KlendReadRequest,
     ) -> ExternalEvidence {
+        if input.target.scope.network != Network::MainnetBeta {
+            let mut source = UnsupportedKlendSource;
+            return KlendTask::new(&mut source).run(&input).evidence;
+        }
         let mut task = KlendTask::new(self.klend_source.as_mut());
         task.run(&input).evidence
     }
@@ -173,6 +207,10 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: MetricsReadRequest,
     ) -> ExternalEvidence {
+        if input.target.scope.network != Network::MainnetBeta {
+            let source = UnsupportedMetricsSource;
+            return MetricsReadTask::new(&source).run(input).collection.evidence;
+        }
         MetricsReadTask::new(self.metrics_source.as_ref())
             .run(input)
             .collection
@@ -210,6 +248,36 @@ impl KlendAccountSource for OfflineKlendSource {
         AccountResponse::Failed {
             reason: StopReason::SourceFailed,
             context_slot: None,
+        }
+    }
+}
+
+struct UnsupportedKlendSource;
+
+impl KlendAccountSource for UnsupportedKlendSource {
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
+        ScanPage::Failed {
+            reason: StopReason::Unsupported,
+            context_slot: None,
+        }
+    }
+
+    fn get_account(&mut self, _address: &AccountId) -> AccountResponse {
+        AccountResponse::Failed {
+            reason: StopReason::Unsupported,
+            context_slot: None,
+        }
+    }
+}
+
+struct UnsupportedMetricsSource;
+
+impl MetricsSource for UnsupportedMetricsSource {
+    fn lookup(&self, _key: &PositionKey, _field: &FieldId) -> MetricLookup {
+        MetricLookup::Failed {
+            stop: StopReason::Unsupported,
+            detail: "requested network has no trusted metrics source mapping; mainnet was not substituted"
+                .to_string(),
         }
     }
 }
