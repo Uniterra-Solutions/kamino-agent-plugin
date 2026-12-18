@@ -1,17 +1,22 @@
 {
   "plan_id": "20261218T1825Z-withdraw-stake-transactions",
-  "task": "T4/PR4 KLend collateral fixtures",
+  "task": "T4/PR4 KLend collateral fixtures (PR7 mainnet-compatibility update)",
   "source": "synthetic",
-  "synthesis_reason": "Raw on-chain account bytes were not fetched. Obligation (3344 bytes), Reserve (8624 bytes) and UserMetadata (1032 bytes) accounts are synthesized from vendor/klend v1.28.1 layouts using the public sample wallet, markets, obligations, reserves and mints from the 2026-12-18 plan/portfolio fixture. Market account bytes are an 8-byte stub because T4 does not decode LendingMarket. No private key, credential or secret material is present.",
+  "synthesis_reason": "Synthetic offline data only; raw on-chain account bytes were not fetched into the repository. Obligation (3344 bytes), Reserve (8624 bytes) and UserMetadata (1032 bytes) accounts are synthesized from vendor/klend v1.28.1 layouts using the public sample wallet, markets, obligations, reserves and mints from the 2026-12-18 plan/portfolio fixture. Reserve liquidity_supply/fee_receiver/collateral_mint/collateral_supply fields use both mainnet-compatible PDA schemes: the legacy [seed, market, mint] scheme for the 7u3 market reserves and the current vendor [seed, reserve] scheme for the Btu market reserve. Market account bytes are an 8-byte stub because T4 does not decode LendingMarket. No private key, credential or secret material is present.",
   "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
   "slot": 483058428,
   "owner_note": "All accounts are owned by the public KLend program id; token accounts are owned by the public SPL Token program id.",
+  "reserve_pda_schemes": {
+    "legacy": "[seed, market, mint] used by pre-existing mainnet reserves such as D6q6... and 37Jk...",
+    "current": "[seed, reserve] used by vendor/klend v1.28.1 init_reserve and newer mainnet reserves such as 5rvX..."
+  },
   "files": [
-    {"file": "existing-7u3.json", "role": "existing obligation FWNc... in market 7u3... with one USDC deposit reserve and one cbBTC borrow reserve"},
-    {"file": "existing-btu.json", "role": "existing obligation 2Cep... in market Btu... with one USDC deposit reserve and no borrows"},
-    {"file": "no-obligation-7u3.json", "role": "wallet 4vJM... with no obligation in market 7u3...; expected Vanilla PDA and UserMetadata PDA recorded"},
+    {"file": "existing-7u3.json", "role": "synthetic existing obligation FWNc... in market 7u3... with one USDC deposit reserve and one cbBTC borrow reserve; legacy reserve PDA scheme"},
+    {"file": "existing-btu.json", "role": "synthetic existing obligation 2Cep... in market Btu... with one USDC deposit reserve and no borrows; current vendor reserve PDA scheme"},
+    {"file": "no-obligation-7u3.json", "role": "synthetic wallet 4vJM... with no obligation in market 7u3...; expected Vanilla PDA and UserMetadata PDA recorded; legacy reserve PDA scheme"},
     {"file": "user-metadata.json", "role": "synthetic existing UserMetadata account for 4vJM..."},
-    {"file": "rounding-vectors.json", "role": "hand-calculated deposit floor/ceil and withdraw floor vectors"}
+    {"file": "rounding-vectors.json", "role": "hand-calculated deposit floor/ceil and withdraw floor vectors"},
+    {"file": "pda-vectors.json", "role": "offline fixed PDA vectors for current and legacy reserve schemes plus obligation, user metadata, market authority and referrer token state"}
   ],
   "no_secrets": true
 }

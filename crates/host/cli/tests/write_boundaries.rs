@@ -152,6 +152,7 @@ fn workspace_has_no_secret_material_in_fixtures_or_repository_files() {
         "fixtures/klend/collateral/no-obligation-7u3.json",
         "fixtures/klend/collateral/user-metadata.json",
         "fixtures/klend/collateral/rounding-vectors.json",
+        "fixtures/klend/collateral/pda-vectors.json",
     ] {
         let text = fs::read_to_string(root.join(relative)).unwrap();
         for token in [

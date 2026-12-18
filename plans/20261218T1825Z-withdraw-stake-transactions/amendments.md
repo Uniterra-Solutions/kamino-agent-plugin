@@ -107,3 +107,23 @@
 - 新增 `crates/host/cli/tests/signer_boundary_audit.rs` 補強 T6 邊界審計：CLI／signer-client 相依樹與 binary 符號不含 OpenSSL／金鑰解析器／control protocol／Signer Host；CLI-facing crates 原始碼無秘密欄位或 control 型別；repo 追蹤檔無私鑰／passphrase／keypair 檔名、完整 PEM 私鑰 block 或 Solana keypair JSON 形狀。既有 `write_boundaries.rs` 保留。預設 `cargo test` 不執行任何網路測試；repo 目前沒有根 CI workflow，日後 CI 只跑預設離線測試，不跑 `#[ignore]` smoke。
 - `docs/signing/**` 記錄 OpenSSL 生成加密 PKCS#8 Ed25519 金鑰、格式與權限、`kamino-signer serve`／`unlock`／`lock`／`status`、control socket 權限／peer UID、passphrase TTY／fd 入口與失敗冷卻、idle timeout／lock 原因／zeroize／`RLIMIT_CORE=0`、provider `hardware` 預留與限制；P0 不新增 `kamino-signer init` 子命令，金鑰生成文件以 OpenSSL CLI 為準；`--openssl-path` 只作設定記錄，不執行 OpenSSL 子程序。
 - 手動 opt-in 觀察（網絡可用）：既有唯讀查詢 smoke 成功（wallet `Cv4Yf…9zo9r`，2 positions／8 sections）；主網模擬 smoke 以預設公開範例執行時在 `read_reserve_target` 被 fail-closed 拒絕（`CollateralStakedInFarm`／先前觀察到 `ReserveStale`），故只記錄 observation、未到達 simulate。另以主網其他公開 fresh obligation／reserve 參數嘗試時，read_reserve_target 因真實主網 reserve vault 位址與 T4 fixture／vendor PDA 推導不符而回 `ContractViolation`；此為已合併 T4 的鏈上相容性殘留問題，不在 PR6 範圍內修改 T4，留待另行處理。
+
+## 2026-12-18T20:17:00Z — T4（PR7）KLend 主網 reserve PDA 相容性修正與離線向量
+
+來源：PR7 worker 依 PR6 手動 opt-in 主網唯讀觀察，核對 `vendor/klend`（`release/v1.28.1`，含 `libs/klend-interface`）與公開主網帳戶後修正 T4／PR4 相容性缺陷。
+
+核對結果：
+
+- `vendor/klend/libs/klend-interface/src/pda.rs` 與 `programs/klend/src/utils/seeds.rs`：obligation `[tag, id, owner, market, seed1, seed2]`、user metadata `[b"user_meta", owner]`、market authority `[b"lma", market]`、referrer token state `[b"referrer_acc", referrer, reserve]` 的 seeds 與次序均與 T4 相符；帳戶 layout offset／大小（Obligation 3344、Reserve 8624、UserMetadata 1032；discriminator、deposit/borrow stride、ReserveConfig、oracle、withdrawal cap、elevation groups、withdraw queue）亦與 `vendor/klend/libs/klend-interface/src/state/**` 相符。新增解碼 Reserve `fee_vault`（offset 192）。
+- 唯一主網相容性缺陷在 reserve 衍生帳戶：vendor `release/v1.28.1` 的 `init_reserve_pdas` 使用 `[seed, reserve]`（current），但公開主網較早建立的 Reserve 帳戶所儲存欄位符合 legacy `[seed, market, mint]`，兩種 scheme 目前同時存在（例如公開主網 `D6q6…`、`37Jk…` 四個欄位符合 legacy；`5rvX…` 四個欄位符合 current）。原 T4 只接受 current 並要求 stored 欄位等於它，因此 fresh 主網 reserve 的 `read_reserve_target` 回 `ContractViolation`。
+- V2 指令 discriminators（`depositReserveLiquidityAndObligationCollateralV2`、`withdrawObligationCollateralAndRedeemReserveCollateralV2`）、`initUserMetadata`／`initObligation`／`refreshReserve`／`refreshObligation` 的 Anchor discriminator、args 與帳戶次序，以及 refresh_reserve／refresh_obligation remaining accounts（含 referrer token state fee taker/padding 次序與 optional farm placeholder）均與 vendor 原始碼及 `klend-interface` 相符。
+
+修訂（不改產品範圍、不改 T1–T3／T5 對外契約、不改版本號、不新增依賴）：
+
+- `plugins/klend`：reserve PDA 驗證改為接受且要求同一個完整 scheme 的 `liquidity_supply`／`fee_receiver`／`collateral_mint`／`collateral_supply` 全數符合 current `[seed, reserve]` 或 legacy `[seed, market, mint]`；混用 scheme、任一欄位錯誤或 fee receiver 錯誤一律 fail closed `ContractViolation`。交易計劃仍使用已驗證 Reserve 帳戶內儲存的位址（與 V2 handler 的 `address = reserve.load()?.liquidity...`／`collateral...` 約束一致），不自行以 PDA 取代 stored 位址。公開 surface 未新增公開宣告。
+- `fixtures/klend/collateral/**`：合成／離線 fixture 更新；`existing-7u3.json` 與 `no-obligation-7u3.json` 的 7u3 reserves 使用 legacy scheme 位址（含 fee），`existing-btu.json` 使用 current scheme 位址（含 fee）；manifest 註明 synthetic/offline 與兩 scheme；新增 `pda-vectors.json` 固定向量（reserve current/legacy 四欄位、obligation、user metadata、market authority、referrer token state）。
+- 測試：`src/tests/vendor_vectors.rs` 新增 vendor seed 邏輯固定向量與 deterministic property/roundtrip（PDA 推導、discriminator SHA-256、Reserve/Obligation/UserMetadata 編碼後解碼往返、截斷／壞 discriminator／壞版本／零 owner 拒絕）；integration 測試新增 current／legacy fixture 驗證、混用 scheme 與錯誤 fee 拒絕、fixture 固定向量對照。所有預設測試離線，不需網路或真實金鑰。
+- 手動 opt-in 主網唯讀觀察（`KAMINO_RUN_MAINNET_SMOKE=1`，只建立未簽交易／simulate，不簽名、不送出、不讀金鑰；不作 CI／發布門檻）：
+  - 預設公開範例（wallet `Cv4Yf…`、market `7u3He…`、obligation `FWNc…`、reserve `D6q6…`）：`stage=read_reserve_target refused=CollateralStakedInFarm`（主網該 reserve 現在 `farm_collateral` 非 default，屬預定 fail-closed）。
+  - Btu 範例（wallet `Cv4Yf…`、market `Btu…`、obligation `2Cep…`、reserve `5rvX…`、deposit `1000000`）：current scheme reserve 驗證通過（`read_reserve_target` 成功），`stage=plan refused=ObligationStale`。
+  - legacy scheme 觀察（wallet `J5M4…`、market `7u3He…`、obligation `Ppjgr…`、reserve `febG…`、withdraw `1000000`）：legacy reserve 驗證通過（通過 `read_reserve_target`），`stage=plan refused=CollateralStakedInFarm`，因該 obligation 另有 `D6q6…` borrow reserve 目前帶 farm collateral；未簽名未送出。
