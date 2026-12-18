@@ -4542,7 +4542,7 @@ fn real_contract_klend_rpc() -> ScriptedRpcTransport {
         owner: REAL_CONTRACT_WALLET.to_string(),
         deposits: vec![DepositSpec {
             reserve: REAL_CONTRACT_RESERVE_1.to_string(),
-            certificate_atoms: decimal_to_atoms("1326.1120594980909914", 16),
+            certificate_atoms: decimal_to_atoms("1326.112059", 6),
         }],
         borrows: Vec::new(),
         slot: 477_622_556,
@@ -4554,7 +4554,7 @@ fn real_contract_klend_rpc() -> ScriptedRpcTransport {
         owner: REAL_CONTRACT_WALLET.to_string(),
         deposits: vec![DepositSpec {
             reserve: REAL_CONTRACT_RESERVE_2.to_string(),
-            certificate_atoms: decimal_to_atoms("1080.5100418007232008", 16),
+            certificate_atoms: decimal_to_atoms("1080.510041", 6),
         }],
         borrows: Vec::new(),
         slot: 471_859_185,
@@ -4564,20 +4564,20 @@ fn real_contract_klend_rpc() -> ScriptedRpcTransport {
         REAL_CONTRACT_RESERVE_1,
         REAL_CONTRACT_MARKET_1,
         REAL_CONTRACT_USDC_MINT,
-        16,
+        6,
         reserve_slot,
     );
-    reserve_1.available_atoms = decimal_to_atoms("1326.1120594980909914", 16);
+    reserve_1.available_atoms = decimal_to_atoms("1326.112059", 6);
     reserve_1.collateral_supply = reserve_1.available_atoms;
     reserve_1.timestamp = 1_766_000_000;
     let mut reserve_2 = ReserveSpec::simple(
         REAL_CONTRACT_RESERVE_2,
         REAL_CONTRACT_MARKET_2,
         REAL_CONTRACT_USDC_MINT,
-        16,
+        6,
         reserve_slot,
     );
-    reserve_2.available_atoms = decimal_to_atoms("1080.5100418007232008", 16);
+    reserve_2.available_atoms = decimal_to_atoms("1080.510041", 6);
     reserve_2.collateral_supply = reserve_2.available_atoms;
     reserve_2.timestamp = 1_766_000_000;
 
@@ -4789,19 +4789,21 @@ fn real_portfolio_contract_reconciles_with_klend_slot_mismatch_and_metrics_pnl()
         .collect();
     assert_eq!(
         quantity_units,
-        BTreeSet::from([0u8, 16u8]),
-        "Portfolio and KLend exact quantity observations are both preserved"
+        BTreeSet::from([6u8]),
+        "Portfolio and KLend USDC quantity observations both use mint decimals 6"
     );
     assert!(record_1.observations.iter().any(|observation| {
         observation.field.as_str() == "borrowing.deposit_quantity"
             && observation.source.origin == SourceOrigin::KlendProgram
             && observation.slot == Some(Slot(483_058_428))
+            && observation.unit == Unit::TokenAmount(6)
             && observation.value
-                == ObservationValue::Decimal(ExactDecimal::parse("1326.1120594980909914").unwrap())
+                == ObservationValue::Decimal(ExactDecimal::parse("1326.112059").unwrap())
     }));
     assert!(record_1.observations.iter().any(|observation| {
         observation.field.as_str() == "borrowing.deposit_quantity"
             && observation.source.origin == SourceOrigin::PortfolioApi
+            && observation.unit == Unit::TokenAmount(6)
             && observation.value
                 == ObservationValue::Decimal(ExactDecimal::parse("1326.1120594980909914").unwrap())
     }));
@@ -4827,6 +4829,14 @@ fn real_portfolio_contract_reconciles_with_klend_slot_mismatch_and_metrics_pnl()
         observation.field.as_str() == "borrowing.deposit_quantity"
             && observation.source.origin == SourceOrigin::KlendProgram
             && observation.slot == Some(Slot(483_058_428))
+            && observation.unit == Unit::TokenAmount(6)
+            && observation.value
+                == ObservationValue::Decimal(ExactDecimal::parse("1080.510041").unwrap())
+    }));
+    assert!(record_2.observations.iter().any(|observation| {
+        observation.field.as_str() == "borrowing.deposit_quantity"
+            && observation.source.origin == SourceOrigin::PortfolioApi
+            && observation.unit == Unit::TokenAmount(6)
             && observation.value
                 == ObservationValue::Decimal(ExactDecimal::parse("1080.5100418007232008").unwrap())
     }));

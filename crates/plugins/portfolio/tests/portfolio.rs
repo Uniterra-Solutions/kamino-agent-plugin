@@ -1036,3 +1036,257 @@ fn multiply_record_keeps_valuation_ratios_lines_and_refresh_times() {
         decimal("2.25")
     );
 }
+
+#[test]
+fn token_quantities_resolve_mint_decimals_explicit_override_and_unknown_fallback() {
+    let usdc = [
+        "EPjFWdd5", "AufqSSqe", "M2qN1xzy", "bapC8G4w", "EGGkZwyT", "Dt1v",
+    ]
+    .concat();
+    let cbbtc = [
+        "cbbtcf3a", "a214zXHb", "iAZQwf41", "22FBYbra", "NdFqgw4i", "Mij",
+    ]
+    .concat();
+    let wsol = [
+        "So111111", "11111111", "11111111", "11111111", "11111111", "112",
+    ]
+    .concat();
+    let kmno = [
+        "KMNo3nJs", "BXfcpJTV", "hZcXLW7R", "mTwTt4GV", "FE7suUBo", "9sS",
+    ]
+    .concat();
+    let unknown = [
+        "MintNotIn",
+        "Catalog111",
+        "11111111",
+        "11111111",
+        "11111111",
+        "11111111",
+    ]
+    .concat();
+
+    let sections: Vec<(&str, String)> = [
+        "lending",
+        "earn",
+        "privateCredit",
+        "liquidity",
+        "staking",
+        "withdrawTickets",
+    ]
+    .into_iter()
+    .map(|name| (name, section_status(true, 500, "")))
+    .collect();
+    let lending = format!(
+        r#"[{{"obligation":"ObligationCatalog1111111111111111111111111","market":"MarketCatalog111111111111111111111111111","deposits":[{{"mint":"{usdc}","symbol":"USDC","amount":"10","value":"10","reserve":"ReserveCatalogA"}},{{"mint":"{wsol}","symbol":"SOL","amount":"2","value":"2","reserve":"ReserveCatalogB"}},{{"mint":"{usdc}","symbol":"USDC","amount":"3","value":"3","reserve":"ReserveCatalogC","decimals":10}},{{"mint":"{unknown}","symbol":"USDC","amount":"4","value":"4","reserve":"ReserveCatalogD"}}],"borrows":[{{"mint":"{cbbtc}","symbol":"cbBTC","amount":"1","value":"1","reserve":"ReserveCatalogE"}},{{"mint":"{kmno}","symbol":"KMNO","amount":"5","value":"5","reserve":"ReserveCatalogF"}},{{"mint":"{kmno}","symbol":"KMNO","amount":"5","value":"5","reserve":"ReserveCatalogG","mintDecimals":7}}]}}]"#
+    );
+    let earn = format!(
+        r#"[{{"vault":"EarnVaultCatalog1111111111111111111111111","tokenMint":"{usdc}","amount":"100"}},{{"vault":"EarnVaultOverride111111111111111111111111","tokenMint":"{usdc}","amount":"100","decimals":4}},{{"vault":"EarnVaultUnknown1111111111111111111111111","mint":"{unknown}","amount":"100"}}]"#
+    );
+    let private_credit = format!(
+        r#"[{{"vault":"PrivateCreditCatalog11111111111111111111111","tokenMint":"{cbbtc}","shares":"2"}},{{"vault":"PrivateCreditOverride1111111111111111111111","tokenMint":"{cbbtc}","shares":"2","mint_decimals":3}},{{"vault":"PrivateCreditAmount11111111111111111111111","tokenMint":"{usdc}","amount":"9"}}]"#
+    );
+    let liquidity = format!(
+        r#"[{{"strategy":"StrategyCatalog1111111111111111111111111","shareMint":"{wsol}","share_quantity":"3","tokenA":{{"mint":"{usdc}","amount":"1"}},"tokenB":{{"mint":"{kmno}","amount":"2"}}}},{{"strategy":"StrategyOverride111111111111111111111111","shareMint":"{unknown}","share_quantity":"3","tokenA":{{"mint":"{usdc}","amount":"1","decimals":11}},"tokenB":{{"mint":"{unknown}","amount":"2"}}}},{{"strategy":"StrategySameName111111111111111111111111","shareMint":"{usdc}","share_quantity":"3","tokenA":{{"mint":"{unknown}","symbol":"USDC","amount":"1"}},"tokenB":{{"mint":"{cbbtc}","amount":"2"}}}}]"#
+    );
+    let staking = format!(
+        r#"[{{"farm":"FarmCatalog1111111111111111111111111111","mint":"{kmno}","amount":"5"}},{{"farm":"FarmOverride111111111111111111111111111","mint":"{kmno}","amount":"5","decimals":12}},{{"farm":"FarmUnknown1111111111111111111111111111","mint":"{unknown}","amount":"5"}}]"#
+    );
+    let withdraw_tickets = format!(
+        r#"[{{"ticket":"TicketCatalog1111111111111111111111111","reserve":null,"tokenMint":"{usdc}","collateralAmount":"4","amount":"4"}},{{"ticket":"TicketOverride111111111111111111111111","reserve":null,"tokenMint":"{usdc}","collateralAmount":"4","amount":"4","mint_decimals":2}},{{"ticket":"TicketUnknown1111111111111111111111111","reserve":null,"tokenMint":"{unknown}","collateralAmount":"4","amount":"4"}}]"#
+    );
+    let body = wire_response(
+        &sections,
+        &[
+            ("lending", lending.as_str()),
+            ("earn", earn.as_str()),
+            ("privateCredit", private_credit.as_str()),
+            ("liquidity", liquidity.as_str()),
+            ("staking", staking.as_str()),
+            ("withdrawTickets", withdraw_tickets.as_str()),
+        ],
+    );
+    let req = request(&[
+        PortfolioSection::Lending,
+        PortfolioSection::Earn,
+        PortfolioSection::PrivateCredit,
+        PortfolioSection::Liquidity,
+        PortfolioSection::Staking,
+        PortfolioSection::WithdrawTickets,
+    ]);
+    let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
+
+    let deposit_units: Vec<(String, u8)> =
+        observations_for(&evidence, "borrowing.deposit_quantity")
+            .into_iter()
+            .map(|observation| {
+                (
+                    observation
+                        .line
+                        .as_ref()
+                        .unwrap()
+                        .reserve
+                        .as_ref()
+                        .unwrap()
+                        .0
+                        .clone(),
+                    match &observation.unit {
+                        Unit::TokenAmount(decimals) => *decimals,
+                        other => panic!("unexpected unit {other:?}"),
+                    },
+                )
+            })
+            .collect();
+    assert_eq!(
+        deposit_units,
+        vec![
+            ("ReserveCatalogA".to_string(), 6),
+            ("ReserveCatalogB".to_string(), 9),
+            ("ReserveCatalogC".to_string(), 10),
+            ("ReserveCatalogD".to_string(), 0),
+        ]
+    );
+    let borrow_units: Vec<(String, u8)> = observations_for(&evidence, "borrowing.borrow_quantity")
+        .into_iter()
+        .map(|observation| {
+            (
+                observation
+                    .line
+                    .as_ref()
+                    .unwrap()
+                    .reserve
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .clone(),
+                match &observation.unit {
+                    Unit::TokenAmount(decimals) => *decimals,
+                    other => panic!("unexpected unit {other:?}"),
+                },
+            )
+        })
+        .collect();
+    assert_eq!(
+        borrow_units,
+        vec![
+            ("ReserveCatalogE".to_string(), 8),
+            ("ReserveCatalogF".to_string(), 6),
+            ("ReserveCatalogG".to_string(), 7),
+        ]
+    );
+
+    let mut earn_units: Vec<u8> = observations_for(&evidence, "earn.balance_token")
+        .into_iter()
+        .map(|observation| match &observation.unit {
+            Unit::TokenAmount(decimals) => *decimals,
+            other => panic!("unexpected unit {other:?}"),
+        })
+        .collect();
+    earn_units.sort_unstable();
+    assert_eq!(earn_units, vec![0, 4, 6]);
+
+    let mut private_share_units: Vec<u8> =
+        observations_for(&evidence, "private_credit.share_quantity")
+            .into_iter()
+            .map(|observation| match &observation.unit {
+                Unit::TokenAmount(decimals) => *decimals,
+                other => panic!("unexpected unit {other:?}"),
+            })
+            .collect();
+    private_share_units.sort_unstable();
+    assert_eq!(private_share_units, vec![3, 6, 8]);
+    let private_amount_units: Vec<u8> = observations_for(&evidence, "private_credit.amount")
+        .into_iter()
+        .map(|observation| match &observation.unit {
+            Unit::TokenAmount(decimals) => *decimals,
+            other => panic!("unexpected unit {other:?}"),
+        })
+        .collect();
+    assert_eq!(private_amount_units, vec![6]);
+
+    let mut liquidity_share_units: Vec<u8> =
+        observations_for(&evidence, "liquidity.share_quantity")
+            .into_iter()
+            .map(|observation| match &observation.unit {
+                Unit::TokenAmount(decimals) => *decimals,
+                other => panic!("unexpected unit {other:?}"),
+            })
+            .collect();
+    liquidity_share_units.sort_unstable();
+    assert_eq!(liquidity_share_units, vec![0, 6, 9]);
+    let liquidity_token_a: Vec<(String, u8)> = observations_for(&evidence, "liquidity.token_a")
+        .into_iter()
+        .map(|observation| {
+            (
+                observation.line.as_ref().unwrap().mint.0.clone(),
+                match &observation.unit {
+                    Unit::TokenAmount(decimals) => *decimals,
+                    other => panic!("unexpected unit {other:?}"),
+                },
+            )
+        })
+        .collect();
+    assert!(liquidity_token_a.contains(&(usdc.clone(), 6)));
+    assert!(liquidity_token_a.contains(&(usdc.clone(), 11)));
+    assert!(liquidity_token_a.contains(&(unknown.clone(), 0)));
+    let liquidity_token_b: Vec<(String, u8)> = observations_for(&evidence, "liquidity.token_b")
+        .into_iter()
+        .map(|observation| {
+            (
+                observation.line.as_ref().unwrap().mint.0.clone(),
+                match &observation.unit {
+                    Unit::TokenAmount(decimals) => *decimals,
+                    other => panic!("unexpected unit {other:?}"),
+                },
+            )
+        })
+        .collect();
+    assert!(liquidity_token_b.contains(&(kmno.clone(), 6)));
+    assert!(liquidity_token_b.contains(&(unknown.clone(), 0)));
+    assert!(liquidity_token_b.contains(&(cbbtc.clone(), 8)));
+
+    let mut staking_units: Vec<u8> = observations_for(&evidence, "staking.staked_quantity")
+        .into_iter()
+        .map(|observation| match &observation.unit {
+            Unit::TokenAmount(decimals) => *decimals,
+            other => panic!("unexpected unit {other:?}"),
+        })
+        .collect();
+    staking_units.sort_unstable();
+    assert_eq!(staking_units, vec![0, 6, 12]);
+
+    let mut remaining_units: Vec<u8> =
+        observations_for(&evidence, "withdraw_ticket.remaining_shares")
+            .into_iter()
+            .map(|observation| match &observation.unit {
+                Unit::TokenAmount(decimals) => *decimals,
+                other => panic!("unexpected unit {other:?}"),
+            })
+            .collect();
+    remaining_units.sort_unstable();
+    assert_eq!(remaining_units, vec![0, 2, 6]);
+    let mut underlying_units: Vec<u8> =
+        observations_for(&evidence, "withdraw_ticket.underlying_quantity")
+            .into_iter()
+            .map(|observation| match &observation.unit {
+                Unit::TokenAmount(decimals) => *decimals,
+                other => panic!("unexpected unit {other:?}"),
+            })
+            .collect();
+    underlying_units.sort_unstable();
+    assert_eq!(underlying_units, vec![0, 2, 6]);
+    let ticket_lines: Vec<(String, u8)> =
+        observations_for(&evidence, "withdraw_ticket.underlying_quantity")
+            .into_iter()
+            .map(|observation| {
+                (
+                    observation.line.as_ref().unwrap().mint.0.clone(),
+                    match &observation.unit {
+                        Unit::TokenAmount(decimals) => *decimals,
+                        other => panic!("unexpected unit {other:?}"),
+                    },
+                )
+            })
+            .collect();
+    assert!(ticket_lines.contains(&(usdc.clone(), 6)));
+    assert!(ticket_lines.contains(&(unknown.clone(), 0)));
+}

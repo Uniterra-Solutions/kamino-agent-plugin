@@ -1,6 +1,8 @@
 //! Data-layer tests: constructor rejection and success, deserialization through
 //! the same constructors, serialization round trips and macro coverage.
 
+use std::collections::BTreeSet;
+
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::*;
 use kamino_agent_data::shapes::*;
@@ -117,6 +119,8 @@ fn every_data_shape_is_declared_with_the_data_macro() {
     assert_valid_shape::<FieldVerification>();
     assert_valid_shape::<PendingVerification>();
     assert_valid_shape::<ValueSemantics>();
+    assert_valid_shape::<MintDecimalsCatalog>();
+    assert_valid_shape::<MintDecimalsEntry>();
     assert_valid_shape::<ValueKindDefinition>();
     assert_valid_shape::<UnitDefinition>();
     assert_valid_shape::<MissingRuleDefinition>();
@@ -431,6 +435,67 @@ fn embedded_contract_shapes_load_through_the_data_layer() {
     assert_eq!(semantics.rate_display.example_input, "-0.0446");
     assert_eq!(kamino_agent_data::positions::value_semantics(), &semantics);
     assert_eq!(validate_data(&ValueSemantics::DATA_SPEC), Ok(()));
+
+    let mint_decimals = load_mint_decimals().unwrap();
+    assert_eq!(mint_decimals.page_version, PAGE_VERSION);
+    assert_eq!(mint_decimals.contract_version, CONTRACT_VERSION);
+    assert_eq!(mint_decimals.reference_date, REFERENCE_DATE);
+    assert!(!mint_decimals.source.trim().is_empty());
+    assert!(!mint_decimals.notes.trim().is_empty());
+    assert_eq!(
+        kamino_agent_data::positions::mint_decimals(),
+        &mint_decimals
+    );
+    assert_eq!(validate_data(&MintDecimalsCatalog::DATA_SPEC), Ok(()));
+}
+
+#[test]
+fn mint_decimals_catalog_maps_common_kamino_tokens() {
+    let catalog = load_mint_decimals().unwrap();
+    let usdc = [
+        "EPjFWdd5", "AufqSSqe", "M2qN1xzy", "bapC8G4w", "EGGkZwyT", "Dt1v",
+    ]
+    .concat();
+    let cbbtc = [
+        "cbbtcf3a", "a214zXHb", "iAZQwf41", "22FBYbra", "NdFqgw4i", "Mij",
+    ]
+    .concat();
+    let wsol = [
+        "So111111", "11111111", "11111111", "11111111", "11111111", "112",
+    ]
+    .concat();
+    let kmno = [
+        "KMNo3nJs", "BXfcpJTV", "hZcXLW7R", "mTwTt4GV", "FE7suUBo", "9sS",
+    ]
+    .concat();
+    assert_eq!(catalog.decimals_for(&usdc), Some(6));
+    assert_eq!(catalog.decimals_for(&cbbtc), Some(8));
+    assert_eq!(catalog.decimals_for(&wsol), Some(9));
+    assert_eq!(catalog.decimals_for(&kmno), Some(6));
+    let usdt = [
+        "Es9vMFrz", "aCERmJfr", "F4H2FYD4", "KCoNkY11", "McCe8Ben", "wNYB",
+    ]
+    .concat();
+    assert_eq!(catalog.decimals_for(&usdt), Some(6));
+    assert_eq!(
+        catalog.decimals_for("11111111111111111111111111111111"),
+        None
+    );
+
+    let mut mints = BTreeSet::new();
+    for entry in &catalog.mints {
+        assert!(
+            mints.insert(entry.mint.as_str()),
+            "duplicate mint entry {}",
+            entry.mint
+        );
+        assert!(!entry.symbol.trim().is_empty());
+        assert!(
+            WalletAddress::parse(&entry.mint).is_ok(),
+            "catalog mint must be a canonical 32-byte public address: {}",
+            entry.mint
+        );
+    }
 }
 
 #[test]

@@ -1527,13 +1527,12 @@ impl<'a> Translator<'a> {
                 true,
             );
         }
-        let decimals = token_decimals(token);
         if let Some(amount) = token.get_any(&["amount", "quantity"]) {
             self.push_decimal_value(
                 line.clone(),
                 quantity_field,
                 amount,
-                Unit::TokenAmount(decimals),
+                Unit::TokenAmount(resolve_token_decimals(token, mint)),
                 MissingPolicy::Generic,
             );
         }
@@ -1657,13 +1656,15 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
+        let asset_mint = mint_field(record, &["tokenMint", "token_mint", "mint", "asset"]);
+        let decimals = resolve_token_decimals(record, asset_mint);
         let balance = record.get_any(&["amount", "balance", "balance_token", "balanceToken"]);
         if let Some(raw) = balance {
             self.push_decimal_value(
                 None,
                 "earn.balance_token",
                 raw,
-                Unit::TokenAmount(record_decimals(record)),
+                Unit::TokenAmount(decimals),
                 MissingPolicy::Generic,
             );
         }
@@ -1672,7 +1673,7 @@ impl<'a> Translator<'a> {
                 None,
                 "earn.share_quantity",
                 raw,
-                Unit::TokenAmount(record_decimals(record)),
+                Unit::TokenAmount(decimals),
                 MissingPolicy::Generic,
             );
         }
@@ -1764,6 +1765,8 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
+        let asset_mint = mint_field(record, &["tokenMint", "token_mint", "mint"]);
+        let decimals = resolve_token_decimals(record, asset_mint);
         if let Some(raw) = record
             .get_any(&["shares", "share_quantity", "shareQuantity"])
             .or_else(|| record.get_any(&["amount"]))
@@ -1772,7 +1775,7 @@ impl<'a> Translator<'a> {
                 None,
                 "private_credit.share_quantity",
                 raw,
-                Unit::TokenAmount(record_decimals(record)),
+                Unit::TokenAmount(decimals),
                 MissingPolicy::Generic,
             );
         }
@@ -1781,7 +1784,7 @@ impl<'a> Translator<'a> {
                 None,
                 "private_credit.amount",
                 raw,
-                Unit::TokenAmount(record_decimals(record)),
+                Unit::TokenAmount(decimals),
                 MissingPolicy::Generic,
             );
         }
@@ -1802,12 +1805,13 @@ impl<'a> Translator<'a> {
             &["strategy", "strategy_id", "strategyId"],
         );
         self.push_identifier_from("liquidity.share_mint", record, &["share_mint", "shareMint"]);
+        let share_mint = mint_field(record, &["share_mint", "shareMint"]);
         self.push_optional_decimal(
             None,
             "liquidity.share_quantity",
             record,
             &["share_quantity", "shareQuantity", "shares"],
-            Unit::TokenAmount(record_decimals(record)),
+            Unit::TokenAmount(resolve_token_decimals(record, share_mint)),
             MissingPolicy::Generic,
         );
         self.push_optional_decimal(
@@ -1903,7 +1907,12 @@ impl<'a> Translator<'a> {
     ) {
         if let Some(text) = raw.as_str() {
             if let Some(decoded) = self.decode_token(text, field, MissingPolicy::Generic) {
-                self.push_text_obs(None, field, decoded, Unit::TokenAmount(0));
+                self.push_text_obs(
+                    None,
+                    field,
+                    decoded,
+                    Unit::TokenAmount(resolve_token_decimals(raw, None)),
+                );
             } else {
                 self.push_text_obs(
                     None,
@@ -1941,7 +1950,7 @@ impl<'a> Translator<'a> {
                 line.clone(),
                 field,
                 amount,
-                Unit::TokenAmount(json_decimals(raw)),
+                Unit::TokenAmount(resolve_token_decimals(raw, mint)),
                 MissingPolicy::Generic,
             );
         }
@@ -1978,12 +1987,13 @@ impl<'a> Translator<'a> {
         if let Some(raw) = record.get_any(&["sub_account", "subAccount"]) {
             self.push_identifier_field("staking.sub_account", Some(raw));
         }
+        let mint = mint_field(record, &["mint", "tokenMint", "token_mint"]);
         self.push_optional_decimal(
             None,
             "staking.staked_quantity",
             record,
             &["amount", "staked", "staked_quantity", "stakedQuantity"],
-            Unit::TokenAmount(record_decimals(record)),
+            Unit::TokenAmount(resolve_token_decimals(record, mint)),
             MissingPolicy::Generic,
         );
         if let Some(symbol) = record.get("symbol") {
@@ -2029,6 +2039,7 @@ impl<'a> Translator<'a> {
             .get_any(&["tokenMint", "token_mint", "mint"])
             .and_then(Json::as_str)
             .filter(|value| !value.trim().is_empty());
+        let ticket_decimals = resolve_token_decimals(record, token_mint);
         let ticket_line = token_mint.map(|mint| AssetLine {
             direction: Direction::Ticket,
             reserve: reserve.clone(),
@@ -2057,7 +2068,7 @@ impl<'a> Translator<'a> {
                 ticket_line.clone(),
                 "withdraw_ticket.remaining_shares",
                 raw,
-                Unit::TokenAmount(record_decimals(record)),
+                Unit::TokenAmount(ticket_decimals),
                 MissingPolicy::Generic,
             );
         }
@@ -2066,7 +2077,7 @@ impl<'a> Translator<'a> {
                 ticket_line.clone(),
                 "withdraw_ticket.underlying_quantity",
                 raw,
-                Unit::TokenAmount(record_decimals(record)),
+                Unit::TokenAmount(ticket_decimals),
                 MissingPolicy::Rate,
             );
         }
@@ -2212,20 +2223,29 @@ fn normalize_token(text: &str) -> String {
         .collect()
 }
 
-fn record_decimals(record: &Json) -> u8 {
+fn explicit_decimals(record: &Json) -> Option<u8> {
     record
         .get_any(&["decimals", "mint_decimals", "mintDecimals"])
         .and_then(Json::as_u64)
         .and_then(|value| u8::try_from(value).ok())
+}
+
+fn mint_field<'a>(record: &'a Json, keys: &[&str]) -> Option<&'a str> {
+    record
+        .get_any(keys)
+        .and_then(Json::as_str)
+        .filter(|mint| !mint.trim().is_empty())
+}
+
+/// Resolve token decimals for one observation: an explicit record/token field
+/// wins, then the mint->decimals catalog for that observation's mint. Unknown
+/// mints with no explicit field keep the deterministic legacy fallback of 0.
+fn resolve_token_decimals(record: &Json, mint: Option<&str>) -> u8 {
+    explicit_decimals(record)
+        .or_else(|| {
+            mint.and_then(|mint| kamino_agent_data::positions::mint_decimals().decimals_for(mint))
+        })
         .unwrap_or(0)
-}
-
-fn json_decimals(record: &Json) -> u8 {
-    record_decimals(record)
-}
-
-fn token_decimals(token: &Json) -> u8 {
-    record_decimals(token)
 }
 
 pub(crate) fn portfolio_source(locator: &str) -> SourceRef {
