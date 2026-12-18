@@ -67,3 +67,17 @@
 - 根 `Cargo.toml` 新增並由 `Cargo.lock` 鎖定：`base64 0.22`（lock 0.22.1）、`ed25519-dalek 2`（lock 2.2.0）、`openssl 0.10`（lock 0.10.82，只出現在 `plugins/openssl-signer` 與 Signer Host 相依樹）、`sha2 0.10`（lock 0.10.9）、`zeroize 1.8`（lock 1.9.2）、`solana-pubkey 2.2`＋`curve25519`（lock 2.4.0）、`solana-message 2.2`（lock 2.4.0）。
 - 既有 crate 只加 manifest 相依：`plugins/klend`（`base64`、`sha2`、`solana-pubkey`）、`plugins/terminal`（`serde_json`）、`host/cli`（`component-write-transaction`、`plugin-signer-client`、`plugin-solana-tx`、`plugin-tx-submit`）；不改唯讀原始碼或行為。`host/signer` 不在 `workspace.dependencies`（與既有 `kamino-agent-host` 一樣為 binary package，由 workspace member glob 納入）。
 - 所有 crate 沿用 workspace version `0.1.0`；不改版本號。
+
+## 2026-12-18T19:28:42Z — T2（PR2）實作澄清：交易編譯輸入封套與 RPC 型別
+
+來源：PR2（T2，`plugins/solana-tx`＋`plugins/tx-submit`）實作。
+
+修訂（不改 T1 已定案 contract 型別、不改產品範圍、不改版本號）：
+
+- `solana-tx`：T1 `TransactionPlan` 只含可驗證 plan 資料，沒有 fresh recent blockhash、fee payer 或已解析 ALT 帳戶內容；T2 以插件本地 `CompileRequest`（`plan`＋`fee_payer`＋`recent_blockhash`＋已解析 `LookupTable` 陣列）作為編譯任務輸入封套，輸出 `CompileOutcome` 同時提供 `UnsignedMessage` 與 `MessageDigest`（SHA-256 of unsigned message bytes），不修改 `kamino-agent-data` 或 T1 task-contract 契約。`TransactionPlan` 不變。
+- `solana-tx`：簽名為 Ed25519 對完整未簽 message bytes 簽名（Solana 慣例）；`MessageDigest` 為該 message bytes 的 SHA-256 供 signer protocol／報告使用；簽名組裝以確認錢包（fee payer 公鑰）本地驗簽並拒絕多重 signer、公鑰不符、fee payer 不符、無效簽名及非 1,232-byte 交易。
+- `solana-tx`：1,232-byte 上限以完整序列化 signed transaction（compact-u16 簽名數＋64-byte 簽名＋message bytes）計算並在編譯與簽名組裝時 fail closed `TransactionTooLarge`；未簽 message 仍受 T1 `MAX_UNSIGNED_MESSAGE_BYTES = 1,232` 限制。
+- `solana-tx`：編譯依 `InstructionKind` 驗證固定 P0 頂層程式 allowlist（`ComputeBudget`、KLend program、Associated Token program）；解碼同樣拒絕 allowlist 以外頂層程式（`UnknownProgram`），以供 KTX adapter／debug 對照前拒絕未知程式。解碼不驗簽，只解析與解壓縮 ALT；簽名驗證由組裝任務在確認 fee payer 後執行。
+- `tx-submit`：T1 data 無 RPC 請求／回應型別，T2 以插件本地公開型別（`SolanaRpcTransport`、`TxSubmitConfig`、`Commitment`、per-call outcome 型別、`TxSubmitError`、`TxSubmitTask`）封裝 RPC，重用 T1 `SignedTransaction`、`UnsignedMessage`、`SimulationOutcome`、`SignatureBytes`；非 mainnet 全部方法零請求回 `UnsupportedNetwork`；送交易 session 凍結首次 `SignedTransaction` bytes，後續只接受同一 bytes 重送，不同 bytes 本地拒絕零請求。
+- `tx-submit`：`simulateTransaction` 結果以 `err != null`／log 錯誤行判定失敗，並將已知 KLend／Solana 錯誤名稱（R7 所列與固定錯誤碼）映射為 `SimulationOutcome::Failed { error: WriteErrorCode }`，無法辨識者回 `SimulationFailed`；`sendTransaction` 的 duplicate／already processed、blockhash expired、preflight simulation error 與未知 JSON-RPC error 分類為 `SendOutcome` 或固定 `TxSubmitError`，不重試、不 sleep、不輪詢。
+- 相依：`tx-submit` 新增 `serde_json.workspace = true`（T1 已鎖定 `serde_json 1.0`，非新 crate）；`solana-tx` 新增 dev-dependency `serde_json.workspace = true`；`Cargo.lock` 僅更新此二 package 的依賴清單，未改任何 crate 版本。fixtures 新增 `fixtures/transactions/**` 與 `fixtures/rpc/**`，全為公開金鑰／合成交易向量與 scripted RPC 回應，無私鑰或 passphrase；簽名測試金鑰於測試執行時由 `/dev/urandom` 動態產生、僅存在記憶體。

@@ -1,0 +1,388 @@
+{
+  "schemaVersion": 1,
+  "source": "synthetic scripted Solana JSON-RPC responses; no network calls, no secrets or credentials",
+  "signatureBase58": "2KqNxgmhsAH91zr5iAty4FrUwjhEAcu22kj5htCEMTWVsCs9pt3GFyQGboaCpZkPGUX7csayY3RXYZFxactztr49",
+  "responses": {
+    "latest_blockhash": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 900
+          },
+          "value": {
+            "blockhash": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "lastValidBlockHeight": 1234
+          }
+        }
+      }
+    },
+    "latest_blockhash_missing_context": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "value": {
+            "blockhash": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "lastValidBlockHeight": 1234
+          }
+        }
+      }
+    },
+    "simulate_passed": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 901
+          },
+          "value": {
+            "err": null,
+            "logs": [
+              "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+              "Program ComputeBudget111111111111111111111111111111 success"
+            ],
+            "unitsConsumed": 12345
+          }
+        }
+      }
+    },
+    "simulate_withdraw_too_large": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 902
+          },
+          "value": {
+            "err": {
+              "InstructionError": [
+                5,
+                {
+                  "Custom": 6007
+                }
+              ]
+            },
+            "logs": [
+              "Program KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD invoke [1]",
+              "Program log: Error Code: WithdrawTooLarge"
+            ],
+            "unitsConsumed": 45000
+          }
+        }
+      }
+    },
+    "simulate_log_error": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 903
+          },
+          "value": {
+            "err": null,
+            "logs": [
+              "Program log: Error: InsufficientLiquidity"
+            ],
+            "unitsConsumed": 21000
+          }
+        }
+      }
+    },
+    "simulate_generic_failure": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 904
+          },
+          "value": {
+            "err": {
+              "InstructionError": [
+                0,
+                {
+                  "Custom": 1
+                }
+              ]
+            },
+            "logs": [
+              "Program failed to complete"
+            ],
+            "unitsConsumed": null
+          }
+        }
+      }
+    },
+    "simulate_malformed_missing_err": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 905
+          },
+          "value": {
+            "logs": [],
+            "unitsConsumed": 1
+          }
+        }
+      }
+    },
+    "send_accepted": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": "2KqNxgmhsAH91zr5iAty4FrUwjhEAcu22kj5htCEMTWVsCs9pt3GFyQGboaCpZkPGUX7csayY3RXYZFxactztr49"
+      }
+    },
+    "send_already_processed": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": -32002,
+          "message": "Transaction simulation failed: This transaction has already been processed"
+        }
+      }
+    },
+    "send_blockhash_expired": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": -32002,
+          "message": "Transaction simulation failed: Blockhash not found"
+        }
+      }
+    },
+    "send_preflight_insufficient_liquidity": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": -32002,
+          "message": "Transaction simulation failed: custom program error",
+          "data": {
+            "err": {
+              "InstructionError": [
+                3,
+                {
+                  "Custom": 6008
+                }
+              ]
+            },
+            "logs": [
+              "Program log: Error Code: InsufficientLiquidity"
+            ]
+          }
+        }
+      }
+    },
+    "send_unknown_rpc_error": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": -32009,
+          "message": "node overloaded"
+        }
+      }
+    },
+    "send_signature_mismatch": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": "2LzuAxK96DwAtyxydXFy2YmxcMVXwaoexPRGKeuhoFcDc9XhbYbp8HqECbyZDFnoLDzp9J5cRUwn4uxcLBxRVuSA"
+      }
+    },
+    "status_all": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 1000
+          },
+          "value": [
+            {
+              "slot": 990,
+              "confirmations": 0,
+              "err": null,
+              "confirmationStatus": "processed"
+            },
+            {
+              "slot": 991,
+              "confirmations": 3,
+              "err": null,
+              "confirmationStatus": "confirmed"
+            },
+            {
+              "slot": 992,
+              "confirmations": null,
+              "err": null,
+              "confirmationStatus": "finalized"
+            },
+            {
+              "slot": 993,
+              "confirmations": 1,
+              "err": {
+                "InstructionError": [
+                  1,
+                  {
+                    "Custom": 6007
+                  }
+                ]
+              },
+              "confirmationStatus": "confirmed"
+            },
+            null,
+            {
+              "slot": 995,
+              "confirmations": null,
+              "err": null,
+              "confirmationStatus": "mystery"
+            }
+          ]
+        }
+      }
+    },
+    "status_wrong_length": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 1000
+          },
+          "value": []
+        }
+      }
+    },
+    "status_missing_context": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "value": [
+            null
+          ]
+        }
+      }
+    },
+    "rent_1032": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": 6960000
+      }
+    },
+    "rent_3344": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": 22561920
+      }
+    },
+    "block_height": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": 12345
+      }
+    },
+    "block_height_malformed": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": "12345"
+      }
+    },
+    "fee_message": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 1100
+          },
+          "value": 5000
+        }
+      }
+    },
+    "fee_unavailable": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "context": {
+            "slot": 1101
+          },
+          "value": null
+        }
+      }
+    },
+    "jsonrpc_error": {
+      "status": 200,
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {
+          "code": -32602,
+          "message": "Invalid params"
+        }
+      }
+    },
+    "malformed_json": {
+      "status": 200,
+      "body": "not json"
+    },
+    "http_rate_limited": {
+      "status": 429,
+      "body": "Too Many Requests"
+    },
+    "http_server_error": {
+      "status": 500,
+      "body": "Internal Server Error"
+    },
+    "http_rejected": {
+      "status": 404,
+      "body": "Not Found"
+    },
+    "transport_timeout": {
+      "transportError": "timeout"
+    },
+    "transport_connection_failed": {
+      "transportError": "connection_failed"
+    },
+    "transport_connection_reset": {
+      "transportError": "connection_reset"
+    }
+  }
+}

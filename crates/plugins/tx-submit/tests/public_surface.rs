@@ -1,0 +1,141 @@
+//! Dependency, source-boundary and offline fixture checks for tx-submit.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        .map(|entry| entry.expect("read directory entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    for line in cargo.lines().map(str::trim) {
+        if line.starts_with("kamino-agent-") {
+            let allowed = [
+                "kamino-agent-data",
+                "kamino-agent-kernel",
+                "kamino-agent-component-task-contract",
+            ];
+            assert!(
+                allowed
+                    .iter()
+                    .any(|allowed| line.starts_with(&format!("{allowed}.workspace"))),
+                "forbidden dependency edge: {line}"
+            );
+        }
+    }
+    for forbidden in [
+        "ureq",
+        "reqwest",
+        "hyper",
+        "rustls",
+        "openssl",
+        "kamino-agent-plugin-klend",
+        "kamino-agent-plugin-solana-tx",
+        "kamino-agent-host",
+    ] {
+        assert!(
+            !cargo.contains(forbidden),
+            "tx-submit must not depend on {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let rpc = fs::read_to_string(root.join("rpc.rs")).expect("read rpc.rs");
+    for line in rpc.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") || trimmed.starts_with('*') {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        assert!(
+            !tokens.contains(&"pub"),
+            "rpc.rs must not expose raw pub declarations: {trimmed}"
+        );
+    }
+    for file in ["lib.rs", "task.rs", "rpc.rs"] {
+        let source = fs::read_to_string(root.join(file)).expect("read source");
+        for forbidden in [
+            "thread::sleep",
+            "std::thread",
+            "retry_loop",
+            "@retry",
+            "backoff(",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{file} must not contain sleep/retry scheduling: {forbidden}"
+            );
+        }
+    }
+    let mut files = Vec::new();
+    rust_sources(&root, &mut files);
+    assert!(files.iter().any(|file| file.ends_with("src/lib.rs")));
+}
+
+#[test]
+fn rpc_fixtures_are_synthetic_offline_and_hold_no_secret_material() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/rpc");
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["secretMaterial"], false);
+    let doc: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("scripted-responses.json")).unwrap())
+            .unwrap();
+    let rendered = serde_json::to_string(&doc["responses"])
+        .unwrap()
+        .to_ascii_lowercase();
+    for forbidden in [
+        "passphrase",
+        "private key",
+        "private_key",
+        "begin encrypted private key",
+        "begin private key",
+        "seed phrase",
+        "authorization:",
+        "bearer ",
+    ] {
+        assert!(
+            !rendered.contains(forbidden),
+            "rpc fixture must not contain secret/auth material marker {forbidden}"
+        );
+    }
+    for (name, entry) in doc["responses"].as_object().unwrap() {
+        if let Some(status) = entry["status"].as_u64() {
+            let body = entry["body"].clone();
+            if (200..300).contains(&status) && name != "malformed_json" {
+                assert!(
+                    body.is_object(),
+                    "successful scripted response {name} must carry a JSON object body"
+                );
+            }
+        } else {
+            assert!(
+                entry["transportError"].is_string(),
+                "scripted response {name} must declare status or transportError"
+            );
+        }
+    }
+    let classification: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("classification.json")).unwrap())
+            .unwrap();
+    assert!(!classification["cases"].as_array().unwrap().is_empty());
+}

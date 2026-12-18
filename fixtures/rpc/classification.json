@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "source": "synthetic simulation log/error classification table (public error names only)",
+  "cases": [
+    {
+      "name": "WithdrawTooLarge",
+      "expectedCode": "withdraw_would_violate_health"
+    },
+    {
+      "name": "WithdrawTooSmall",
+      "expectedCode": "withdraw_would_violate_health"
+    },
+    {
+      "name": "MaximumWithdrawValueZero",
+      "expectedCode": "withdraw_would_violate_health"
+    },
+    {
+      "name": "NetValueRemainingTooSmall",
+      "expectedCode": "net_value_remaining_too_small"
+    },
+    {
+      "name": "LiabilitiesBiggerThanAssets",
+      "expectedCode": "liabilities_bigger_than_assets"
+    },
+    {
+      "name": "WorseLtvThanUnhealthyLtv",
+      "expectedCode": "worse_ltv_than_unhealthy_ltv"
+    },
+    {
+      "name": "ObligationCollateralEmpty",
+      "expectedCode": "obligation_collateral_empty"
+    },
+    {
+      "name": "ObligationInObsoleteReserve",
+      "expectedCode": "obligation_in_obsolete_reserve"
+    },
+    {
+      "name": "InconsistentElevationGroup",
+      "expectedCode": "inconsistent_elevation_group"
+    },
+    {
+      "name": "WorseLtvBlocked",
+      "expectedCode": "worse_ltv_blocked"
+    },
+    {
+      "name": "DepositLimitExceeded",
+      "expectedCode": "deposit_limit_exceeded"
+    },
+    {
+      "name": "DepositDisabledOutsideElevationGroup",
+      "expectedCode": "deposit_disabled_outside_elevation_group"
+    },
+    {
+      "name": "SameElevationGroupMismatch",
+      "expectedCode": "same_elevation_group_mismatch"
+    },
+    {
+      "name": "MaxReservesAsCollateral",
+      "expectedCode": "max_reserves_as_collateral"
+    },
+    {
+      "name": "InsufficientLiquidity",
+      "expectedCode": "insufficient_liquidity"
+    },
+    {
+      "name": "WithdrawQueueRequired",
+      "expectedCode": "withdraw_queue_required"
+    },
+    {
+      "name": "WithdrawalCapReached",
+      "expectedCode": "withdrawal_cap_reached"
+    },
+    {
+      "name": "CollateralStakedInFarm",
+      "expectedCode": "collateral_staked_in_farm"
+    },
+    {
+      "name": "FarmAccountsMissing",
+      "expectedCode": "collateral_staked_in_farm"
+    },
+    {
+      "name": "ObligationPdaOccupied",
+      "expectedCode": "obligation_pda_occupied"
+    },
+    {
+      "name": "AccountAlreadyInitialized",
+      "expectedCode": "obligation_pda_occupied"
+    },
+    {
+      "name": "UserMetadataInvalid",
+      "expectedCode": "user_metadata_invalid"
+    },
+    {
+      "name": "InsufficientRentBalance",
+      "expectedCode": "insufficient_rent_balance"
+    },
+    {
+      "name": "ObligationStale",
+      "expectedCode": "obligation_stale"
+    },
+    {
+      "name": "ReserveStale",
+      "expectedCode": "reserve_stale"
+    },
+    {
+      "name": "ReserveObsolete",
+      "expectedCode": "reserve_obsolete"
+    },
+    {
+      "name": "ReserveDeprecated",
+      "expectedCode": "reserve_obsolete"
+    },
+    {
+      "name": "ReserveVersionMismatch",
+      "expectedCode": "reserve_version_mismatch"
+    },
+    {
+      "name": "ReserveEmergencyMode",
+      "expectedCode": "reserve_emergency_mode"
+    },
+    {
+      "name": "SourceTokenAccountMissing",
+      "expectedCode": "source_token_account_missing"
+    },
+    {
+      "name": "DestinationTokenAccountUnavailable",
+      "expectedCode": "destination_token_account_unavailable"
+    },
+    {
+      "name": "BlockhashNotFound",
+      "expectedCode": "blockhash_expired"
+    },
+    {
+      "name": "UnknownProgramError",
+      "expectedCode": "simulation_failed"
+    }
+  ]
+}

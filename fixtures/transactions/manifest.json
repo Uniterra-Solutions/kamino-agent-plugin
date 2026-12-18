@@ -1,0 +1,10 @@
+{
+  "files": [
+    "vectors.json"
+  ],
+  "fixtureSet": "transactions",
+  "notes": "No private keys, keypairs, seeds or passphrases are present; signature verification tests generate ephemeral runtime keys in memory only.",
+  "schemaVersion": 1,
+  "secretMaterial": false,
+  "source": "synthetic offline vectors (public keys and public transaction messages only)"
+}

@@ -1,1 +1,655 @@
-//! Placeholder internal module; T2 implements the injectable RPC transport.
+//! Private JSON-RPC encoding, parsing, response classification and one-call
+//! state-machine execution for the tx-submit plugin.
+//!
+//! No function here sleeps, retries, polls or backs off. Timeout, retry and
+//! polling scheduling stay in the Host outside this plugin.
+
+use base64::Engine as _;
+use kamino_agent_data::shapes::{Network, Slot, WalletAddress};
+use kamino_agent_data::write::{
+    SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage, WriteErrorCode,
+};
+use serde_json::{Value, json};
+
+use crate::task::{TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
+use crate::{
+    Blockhash, Commitment, FeeQuote, RentExemption, RpcHttpRequest, RpcHttpResponse,
+    RpcTransportError, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport,
+    TxSubmitConfig, TxSubmitError,
+};
+
+const RPC_ID: u64 = 1;
+
+fn step(state: tx_submit_flow::State, event: tx_submit_flow::Event) -> tx_submit_flow::State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("tx_submit_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn reach_event(class: TxSubmitResultClass) -> tx_submit_flow::Event {
+    match class {
+        TxSubmitResultClass::Complete => tx_submit_flow::Event::ReachComplete,
+        TxSubmitResultClass::UnsupportedNetwork => tx_submit_flow::Event::ReachUnsupported,
+        TxSubmitResultClass::RateLimited => tx_submit_flow::Event::ReachRateLimited,
+        TxSubmitResultClass::ServerError => tx_submit_flow::Event::ReachServerError,
+        TxSubmitResultClass::TimedOut => tx_submit_flow::Event::ReachTimedOut,
+        TxSubmitResultClass::ConnectionFailed => tx_submit_flow::Event::ReachConnectionFailed,
+        TxSubmitResultClass::ConnectionReset => tx_submit_flow::Event::ReachConnectionReset,
+        TxSubmitResultClass::Refused => tx_submit_flow::Event::ReachRefused,
+        TxSubmitResultClass::Malformed => tx_submit_flow::Event::ReachMalformed,
+        TxSubmitResultClass::Failed => tx_submit_flow::Event::ReachFailed,
+    }
+}
+
+fn finish<T>(
+    finalizing: tx_submit_flow::State,
+    result_class: TxSubmitResultClass,
+    result: Option<T>,
+    error: Option<TxSubmitError>,
+) -> TxSubmitOutcome<T> {
+    let terminal = step(finalizing, reach_event(result_class));
+    debug_assert_eq!(terminal, result_class.terminal_state());
+    TxSubmitOutcome {
+        terminal,
+        result_class,
+        result,
+        error,
+    }
+}
+
+pub(crate) fn class_for_error(error: TxSubmitError) -> TxSubmitResultClass {
+    match error {
+        TxSubmitError::UnsupportedNetwork => TxSubmitResultClass::UnsupportedNetwork,
+        TxSubmitError::RateLimited => TxSubmitResultClass::RateLimited,
+        TxSubmitError::ServerError => TxSubmitResultClass::ServerError,
+        TxSubmitError::Timeout => TxSubmitResultClass::TimedOut,
+        TxSubmitError::ConnectionFailed => TxSubmitResultClass::ConnectionFailed,
+        TxSubmitError::ConnectionReset => TxSubmitResultClass::ConnectionReset,
+        TxSubmitError::MalformedResponse => TxSubmitResultClass::Malformed,
+        TxSubmitError::HttpRejected { .. }
+        | TxSubmitError::JsonRpcError { .. }
+        | TxSubmitError::BlockhashExpired => TxSubmitResultClass::Refused,
+        TxSubmitError::InvalidRequest
+        | TxSubmitError::FeeUnavailable
+        | TxSubmitError::ResendMismatch
+        | TxSubmitError::SignatureMismatch => TxSubmitResultClass::Failed,
+    }
+}
+
+/// Outcome for a non-mainnet call: fixed error and zero transport requests.
+pub(crate) fn unsupported_outcome<T>() -> TxSubmitOutcome<T> {
+    let finalizing = step(
+        tx_submit_flow::State::Accepted,
+        tx_submit_flow::Event::RejectUnsupported,
+    );
+    finish(
+        finalizing,
+        TxSubmitResultClass::UnsupportedNetwork,
+        None,
+        Some(TxSubmitError::UnsupportedNetwork),
+    )
+}
+
+/// Outcome for a local refusal before any transport request.
+pub(crate) fn local_failure<T>(error: TxSubmitError) -> TxSubmitOutcome<T> {
+    let dispatching = step(
+        tx_submit_flow::State::Accepted,
+        tx_submit_flow::Event::Accept,
+    );
+    let finalizing = step(dispatching, tx_submit_flow::Event::Refuse);
+    let class = class_for_error(error);
+    finish(finalizing, class, None, Some(error))
+}
+
+/// Execute one mainnet-only RPC call through the injected transport and state
+/// machine. The request builder only runs after the network check, so a
+/// non-mainnet configuration issues zero transport calls.
+pub(crate) fn call<T>(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    build: impl FnOnce() -> Result<(&'static str, Value), TxSubmitError>,
+    parse: impl FnOnce(&Value) -> Result<T, TxSubmitError>,
+) -> TxSubmitOutcome<T> {
+    if config.network() != Network::MainnetBeta {
+        return unsupported_outcome();
+    }
+    let mut state = step(
+        tx_submit_flow::State::Accepted,
+        tx_submit_flow::Event::Accept,
+    );
+    let (method, params) = match build() {
+        Ok(request) => request,
+        Err(error) => {
+            state = step(state, tx_submit_flow::Event::Refuse);
+            let class = class_for_error(error);
+            return finish(state, class, None, Some(error));
+        }
+    };
+    let body = encode_request(method, params);
+    let request = RpcHttpRequest {
+        url: config.rpc_url().to_string(),
+        body,
+    };
+    match transport.post(&request) {
+        Err(RpcTransportError::Timeout) => {
+            state = step(state, tx_submit_flow::Event::TransportTimeout);
+            finish(
+                state,
+                TxSubmitResultClass::TimedOut,
+                None,
+                Some(TxSubmitError::Timeout),
+            )
+        }
+        Err(RpcTransportError::ConnectionFailed) => {
+            state = step(state, tx_submit_flow::Event::TransportFailed);
+            finish(
+                state,
+                TxSubmitResultClass::ConnectionFailed,
+                None,
+                Some(TxSubmitError::ConnectionFailed),
+            )
+        }
+        Err(RpcTransportError::ConnectionReset) => {
+            state = step(state, tx_submit_flow::Event::TransportReset);
+            finish(
+                state,
+                TxSubmitResultClass::ConnectionReset,
+                None,
+                Some(TxSubmitError::ConnectionReset),
+            )
+        }
+        Ok(response) => {
+            state = step(state, tx_submit_flow::Event::Dispatch);
+            if let Some((event, class, error)) = classify_http_status(&response) {
+                state = step(state, event);
+                return finish(state, class, None, Some(error));
+            }
+            state = step(state, tx_submit_flow::Event::Receive);
+            let root: Value = match serde_json::from_str(&response.body) {
+                Ok(root) => root,
+                Err(_) => {
+                    state = step(state, tx_submit_flow::Event::DecodeFailed);
+                    return finish(
+                        state,
+                        TxSubmitResultClass::Malformed,
+                        None,
+                        Some(TxSubmitError::MalformedResponse),
+                    );
+                }
+            };
+            match parse(&root) {
+                Ok(result) => {
+                    state = step(state, tx_submit_flow::Event::DecodeOk);
+                    finish(state, TxSubmitResultClass::Complete, Some(result), None)
+                }
+                Err(error) => {
+                    state = step(state, tx_submit_flow::Event::DecodeFailed);
+                    let class = class_for_error(error);
+                    finish(state, class, None, Some(error))
+                }
+            }
+        }
+    }
+}
+
+fn classify_http_status(
+    response: &RpcHttpResponse,
+) -> Option<(tx_submit_flow::Event, TxSubmitResultClass, TxSubmitError)> {
+    match response.status {
+        200..=299 => None,
+        429 => Some((
+            tx_submit_flow::Event::HttpRateLimited,
+            TxSubmitResultClass::RateLimited,
+            TxSubmitError::RateLimited,
+        )),
+        500..=599 => Some((
+            tx_submit_flow::Event::HttpServerFailed,
+            TxSubmitResultClass::ServerError,
+            TxSubmitError::ServerError,
+        )),
+        status => Some((
+            tx_submit_flow::Event::HttpRefused,
+            TxSubmitResultClass::Refused,
+            TxSubmitError::HttpRejected { status },
+        )),
+    }
+}
+
+fn encode_request(method: &str, params: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": RPC_ID,
+        "method": method,
+        "params": params,
+    })
+    .to_string()
+}
+
+pub(crate) fn latest_blockhash_params(commitment: Commitment) -> Value {
+    json!([{ "commitment": commitment.as_str() }])
+}
+
+pub(crate) fn simulate_params(message: &UnsignedMessage, commitment: Commitment) -> Value {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(message.bytes());
+    json!([
+        encoded,
+        {
+            "encoding": "base64",
+            "sigVerify": false,
+            "replaceRecentBlockhash": false,
+            "commitment": commitment.as_str(),
+        }
+    ])
+}
+
+pub(crate) fn send_params(signed: &SignedTransaction, commitment: Commitment) -> Value {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(signed.bytes());
+    json!([
+        encoded,
+        {
+            "encoding": "base64",
+            "skipPreflight": false,
+            "preflightCommitment": commitment.as_str(),
+            "maxRetries": 0,
+        }
+    ])
+}
+
+pub(crate) fn signature_statuses_params(signatures: &[SignatureBytes]) -> Value {
+    let encoded: Vec<String> = signatures
+        .iter()
+        .map(|signature| signature.to_base58())
+        .collect();
+    json!([
+        encoded,
+        { "searchTransactionHistory": true }
+    ])
+}
+
+pub(crate) fn block_height_params(commitment: Commitment) -> Value {
+    json!([{ "commitment": commitment.as_str() }])
+}
+
+pub(crate) fn rent_exemption_params(bytes: u32, commitment: Commitment) -> Value {
+    json!([bytes, { "commitment": commitment.as_str() }])
+}
+
+pub(crate) fn fee_for_message_params(message: &UnsignedMessage, commitment: Commitment) -> Value {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(message.bytes());
+    json!([
+        encoded,
+        { "encoding": "base64", "commitment": commitment.as_str() }
+    ])
+}
+
+fn get_result(root: &Value) -> Result<&Value, TxSubmitError> {
+    let object = root.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+    if let Some(error) = object.get("error")
+        && !error.is_null()
+    {
+        return Err(classify_jsonrpc_error(error));
+    }
+    object.get("result").ok_or(TxSubmitError::MalformedResponse)
+}
+
+fn classify_jsonrpc_error(error: &Value) -> TxSubmitError {
+    match error.get("code").and_then(Value::as_i64) {
+        Some(code) => TxSubmitError::JsonRpcError { code },
+        None => TxSubmitError::MalformedResponse,
+    }
+}
+
+fn context_slot(result: &Value) -> Result<Slot, TxSubmitError> {
+    let slot = result
+        .get("context")
+        .and_then(|context| context.get("slot"))
+        .and_then(Value::as_u64)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    Ok(Slot(slot))
+}
+
+pub(crate) fn parse_latest_blockhash(root: &Value) -> Result<Blockhash, TxSubmitError> {
+    let result = get_result(root)?;
+    let context_slot = context_slot(result)?;
+    let value = result
+        .get("value")
+        .and_then(Value::as_object)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    let blockhash = value
+        .get("blockhash")
+        .and_then(Value::as_str)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    WalletAddress::parse(blockhash).map_err(|_| TxSubmitError::MalformedResponse)?;
+    let last_valid_block_height = value
+        .get("lastValidBlockHeight")
+        .and_then(Value::as_u64)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    Ok(Blockhash {
+        blockhash: blockhash.to_string(),
+        last_valid_block_height,
+        context_slot,
+    })
+}
+
+pub(crate) fn parse_simulation(root: &Value) -> Result<SimulationOutcome, TxSubmitError> {
+    let result = get_result(root)?;
+    let _ = context_slot(result)?;
+    let value = result
+        .get("value")
+        .and_then(Value::as_object)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    let err_value = value.get("err").ok_or(TxSubmitError::MalformedResponse)?;
+    let units_consumed = match value.get("unitsConsumed") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64().ok_or(TxSubmitError::MalformedResponse)?),
+    };
+    let logs: Vec<String> = match value.get("logs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut logs = Vec::with_capacity(items.len());
+            for item in items {
+                logs.push(
+                    item.as_str()
+                        .ok_or(TxSubmitError::MalformedResponse)?
+                        .to_string(),
+                );
+            }
+            logs
+        }
+        Some(_) => return Err(TxSubmitError::MalformedResponse),
+    };
+
+    if !err_value.is_null() {
+        let mut text = err_value.to_string();
+        for log in &logs {
+            text.push('\n');
+            text.push_str(log);
+        }
+        let code = classify_text(&text);
+        return Ok(SimulationOutcome::failed(code, units_consumed));
+    }
+    if log_indicates_error(&logs) {
+        let code = classify_text(&logs.join("\n"));
+        return Ok(SimulationOutcome::failed(code, units_consumed));
+    }
+    Ok(SimulationOutcome::passed(units_consumed))
+}
+
+pub(crate) fn parse_send(
+    root: &Value,
+    signed: &SignedTransaction,
+) -> Result<SendOutcome, TxSubmitError> {
+    let object = root.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+    if let Some(error) = object.get("error")
+        && !error.is_null()
+    {
+        return parse_send_error(error, signed);
+    }
+    let result = object
+        .get("result")
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    let signature_text = result.as_str().ok_or(TxSubmitError::MalformedResponse)?;
+    let signature = SignatureBytes::parse_base58(signature_text)
+        .map_err(|_| TxSubmitError::MalformedResponse)?;
+    if signature != signed.signature() {
+        return Err(TxSubmitError::SignatureMismatch);
+    }
+    Ok(SendOutcome::Accepted { signature })
+}
+
+fn parse_send_error(
+    error: &Value,
+    signed: &SignedTransaction,
+) -> Result<SendOutcome, TxSubmitError> {
+    let object = error.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+    let code = object.get("code").and_then(Value::as_i64);
+    let text = error.to_string();
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("already processed")
+        || lower.contains("alreadyprocessed")
+        || lower.contains("already been processed")
+        || lower.contains("has already been processed")
+        || lower.contains("already in ledger")
+    {
+        return Ok(SendOutcome::DuplicateAccepted {
+            signature: signed.signature(),
+        });
+    }
+    if lower.contains("blockhash not found")
+        || lower.contains("blockhashnotfound")
+        || lower.contains("blockhash expired")
+        || lower.contains("blockhashexpired")
+        || lower.contains("block height exceeded")
+        || lower.contains("blockheightexceeded")
+    {
+        return Ok(SendOutcome::Rejected {
+            code: WriteErrorCode::BlockhashExpired,
+        });
+    }
+    let data_has_err = object
+        .get("data")
+        .and_then(|data| data.get("err"))
+        .is_some_and(|value| !value.is_null());
+    let preflight = code == Some(-32002) || lower.contains("simulation failed") || data_has_err;
+    if preflight {
+        return Ok(SendOutcome::Rejected {
+            code: classify_text(&text),
+        });
+    }
+    match code {
+        Some(code) => Err(TxSubmitError::JsonRpcError { code }),
+        None => Err(TxSubmitError::MalformedResponse),
+    }
+}
+
+pub(crate) fn parse_signature_statuses(
+    root: &Value,
+    expected: usize,
+) -> Result<SignatureStatuses, TxSubmitError> {
+    let result = get_result(root)?;
+    let context_slot = context_slot(result)?;
+    let values = result
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    if values.len() != expected {
+        return Err(TxSubmitError::MalformedResponse);
+    }
+    let mut statuses = Vec::with_capacity(values.len());
+    for entry in values {
+        if entry.is_null() {
+            statuses.push(SignatureStatus::NotFound);
+            continue;
+        }
+        let object = entry.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+        let slot = object
+            .get("slot")
+            .and_then(Value::as_u64)
+            .ok_or(TxSubmitError::MalformedResponse)?;
+        let err = object.get("err").ok_or(TxSubmitError::MalformedResponse)?;
+        if !err.is_null() {
+            statuses.push(SignatureStatus::Failed {
+                slot: Slot(slot),
+                error: classify_text(&err.to_string()),
+            });
+            continue;
+        }
+        let confirmations = match object.get("confirmations") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_u64().ok_or(TxSubmitError::MalformedResponse)?),
+        };
+        let status = match object.get("confirmationStatus") {
+            Some(Value::String(text)) => match text.as_str() {
+                "processed" => SignatureStatus::Processed {
+                    slot: Slot(slot),
+                    confirmations,
+                },
+                "confirmed" => SignatureStatus::Confirmed {
+                    slot: Slot(slot),
+                    confirmations,
+                },
+                "finalized" => SignatureStatus::Finalized {
+                    slot: Slot(slot),
+                    confirmations,
+                },
+                _ => SignatureStatus::Unknown {
+                    slot: Some(Slot(slot)),
+                },
+            },
+            None | Some(Value::Null) => SignatureStatus::Unknown {
+                slot: Some(Slot(slot)),
+            },
+            Some(_) => return Err(TxSubmitError::MalformedResponse),
+        };
+        statuses.push(status);
+    }
+    Ok(SignatureStatuses {
+        context_slot,
+        statuses,
+    })
+}
+
+pub(crate) fn parse_block_height(root: &Value) -> Result<u64, TxSubmitError> {
+    get_result(root)?
+        .as_u64()
+        .ok_or(TxSubmitError::MalformedResponse)
+}
+
+pub(crate) fn parse_rent_exemption(
+    root: &Value,
+    bytes: u32,
+) -> Result<RentExemption, TxSubmitError> {
+    let lamports = get_result(root)?
+        .as_u64()
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    Ok(RentExemption { bytes, lamports })
+}
+
+pub(crate) fn parse_fee_for_message(root: &Value) -> Result<FeeQuote, TxSubmitError> {
+    let result = get_result(root)?;
+    let context_slot = context_slot(result)?;
+    let value = result
+        .get("value")
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    if value.is_null() {
+        return Err(TxSubmitError::FeeUnavailable);
+    }
+    let lamports = value.as_u64().ok_or(TxSubmitError::MalformedResponse)?;
+    Ok(FeeQuote {
+        lamports,
+        context_slot,
+    })
+}
+
+fn log_indicates_error(logs: &[String]) -> bool {
+    logs.iter().any(|log| {
+        let lower = log.to_ascii_lowercase();
+        lower.contains("program failed")
+            || lower.contains("error code:")
+            || lower.contains("error:")
+            || lower.contains("panicked at")
+            || lower.contains("custom program error")
+    })
+}
+
+fn classify_text(text: &str) -> WriteErrorCode {
+    let lower = text.to_ascii_lowercase();
+    let has = |needle: &str| lower.contains(needle);
+
+    if has("blockhash not found")
+        || has("blockhashnotfound")
+        || has("blockhash expired")
+        || has("blockhashexpired")
+        || has("block height exceeded")
+        || has("blockheightexceeded")
+    {
+        return WriteErrorCode::BlockhashExpired;
+    }
+    if has("withdrawtoolarge")
+        || has("withdrawtoosmall")
+        || has("maximumwithdrawvaluezero")
+        || has("withdrawwouldviolatehealth")
+    {
+        return WriteErrorCode::WithdrawWouldViolateHealth;
+    }
+    if has("netvalueremainingtoosmall") {
+        return WriteErrorCode::NetValueRemainingTooSmall;
+    }
+    if has("liabilitiesbiggerthanassets") {
+        return WriteErrorCode::LiabilitiesBiggerThanAssets;
+    }
+    if has("worseltvthanunhealthyltv") {
+        return WriteErrorCode::WorseLtvThanUnhealthyLtv;
+    }
+    if has("obligationcollateralempty") {
+        return WriteErrorCode::ObligationCollateralEmpty;
+    }
+    if has("obligationinobsoletereserve") {
+        return WriteErrorCode::ObligationInObsoleteReserve;
+    }
+    if has("inconsistentelevationgroup") {
+        return WriteErrorCode::InconsistentElevationGroup;
+    }
+    if has("worseltvblocked") {
+        return WriteErrorCode::WorseLtvBlocked;
+    }
+    if has("depositlimitexceeded") {
+        return WriteErrorCode::DepositLimitExceeded;
+    }
+    if has("depositdisabledoutsideelevationgroup") {
+        return WriteErrorCode::DepositDisabledOutsideElevationGroup;
+    }
+    if has("sameelevationgroupmismatch") {
+        return WriteErrorCode::SameElevationGroupMismatch;
+    }
+    if has("maxreservesascollateral") {
+        return WriteErrorCode::MaxReservesAsCollateral;
+    }
+    if has("insufficientliquidity") {
+        return WriteErrorCode::InsufficientLiquidity;
+    }
+    if has("withdrawqueuerequired") {
+        return WriteErrorCode::WithdrawQueueRequired;
+    }
+    if has("withdrawalcapreached") {
+        return WriteErrorCode::WithdrawalCapReached;
+    }
+    if has("collateralstakedinfarm") || has("farmaccountsmissing") {
+        return WriteErrorCode::CollateralStakedInFarm;
+    }
+    if has("obligationpdaoccupied")
+        || has("accountalreadyinitialized")
+        || has("already in use")
+        || has("alreadyinuse")
+    {
+        return WriteErrorCode::ObligationPdaOccupied;
+    }
+    if has("usermetadatainvalid") {
+        return WriteErrorCode::UserMetadataInvalid;
+    }
+    if has("insufficientrentbalance") || has("insufficient funds") {
+        return WriteErrorCode::InsufficientRentBalance;
+    }
+    if has("obligationstale") {
+        return WriteErrorCode::ObligationStale;
+    }
+    if has("reservestale") {
+        return WriteErrorCode::ReserveStale;
+    }
+    if has("reserveobsolete") || has("reservedeprecated") {
+        return WriteErrorCode::ReserveObsolete;
+    }
+    if has("reserveversionmismatch") || has("reserveversion") {
+        return WriteErrorCode::ReserveVersionMismatch;
+    }
+    if has("reserveemergencymode") {
+        return WriteErrorCode::ReserveEmergencyMode;
+    }
+    if has("sourcetokenaccountmissing") {
+        return WriteErrorCode::SourceTokenAccountMissing;
+    }
+    if has("destinationtokenaccountunavailable") {
+        return WriteErrorCode::DestinationTokenAccountUnavailable;
+    }
+    WriteErrorCode::SimulationFailed
+}

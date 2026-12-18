@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "rpc",
+  "source": "synthetic scripted Solana JSON-RPC response fixtures (offline)",
+  "files": [
+    "scripted-responses.json",
+    "classification.json"
+  ],
+  "secretMaterial": false,
+  "notes": "No private keys, passphrases, real network responses or credentials are present. Signature strings are public 64-byte test values used only for serialization/classification tests."
+}

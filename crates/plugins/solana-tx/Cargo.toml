@@ -13,3 +13,6 @@ kamino-agent-kernel.workspace = true
 sha2.workspace = true
 solana-message.workspace = true
 solana-pubkey.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
