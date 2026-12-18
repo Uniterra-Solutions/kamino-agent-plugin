@@ -49,3 +49,21 @@
 - `requirements.md`／`architecture.md`／`tasks.md`／`README.md` 同步更新定稿：新增 §2.7 obligation 目標選擇與自動建立（完整 account scan 0／1／多／失敗、Vanilla tag=0/id=0/seeds default、`initUserMetadata` 如需＋`initObligation`＋refresh＋`deposit V2` 同一交易原子次序、PDA／UserMetadata、rent 1032／3344 bytes、preview／digest／報告、失敗與競態）；新增 Signer Host 記憶體快取解鎖生命週期（`Locked`／`Unlocked`、`kamino-signer serve/unlock/lock/status`、TTY／fd、idle timeout 預設 300 秒、explicit lock、SIGTERM、key 檔變更、失敗計數、EVP_PKEY 快取與 zeroize、control socket 與 sign socket 分離、provider 欄位預留）；更新 R1–R12、fail-closed 表、狀態機、報告欄位／錯誤碼、測試與 6 個 PR 內容。
 - 說明：董事長原第 3 項提到「是否允許指定 id」由架構明確設計：P0 不允許指定 tag／id／seed，自動建立只支援 Vanilla tag=0、id=0、seed1=seed2=default；同一 market 多個 obligation 以 `--obligation` 選既有，不自動建立第二個；指定 id 或其他 tag 列未來 P1／另案。若董事長要 P0 支援指定 id 需另行裁決。
 - stage 仍 `draft`（待董事長批准 plan）；不開始實作、不改 main、不改版本號。
+
+## 2026-12-18T19:10:00Z — T1 實作澄清：control protocol 純資料置於 `plugins/openssl-signer`（不進 CLI-facing data）
+
+來源：PR1（T1）實作時發現 T1 內容同時要求 `data/shared` 含 signer protocol／control protocol 純資料，以及 Done when「control protocol 型別不能從 CLI crate 匯入」。若把 control protocol 放在所有 CLI crate 都依賴的 `kamino-agent-data`，CLI crate 即可直接匯入含 passphrase 的 control 型別，與安全邊界衝突。
+
+修訂（只影響 T1 宣告位置，不變更任何產品範圍／行為）：
+
+- `kamino-agent-data::signer` 保留 CLI-facing signer protocol 純資料（`SignerProvider`、`SignerIdentity`、`SignMessageRequest`、`SignedMessage`、`SignerRequest`／`SignerResponse` 等），不含 control 型別或 passphrase。
+- control protocol 純資料（`ControlRequest`／`ControlResponse`／zeroizing `PassphraseBytes`）改置於 `kamino-agent-plugin-openssl-signer::control`；只有 `kamino-agent-host-signer` 依賴該 crate，`host/cli`、`signer-client`、`components/write-transaction` 與其他 CLI-facing crate 不依賴它，並以 `compile_fail` doctest 證明無法從 CLI-facing data 或 signer-client 匯入。
+- 其餘 T1 contract outputs、狀態機、依賴限制與驗收維持不變。
+
+## 2026-12-18T19:20:00Z — T1 鎖定新增相依版本
+
+來源：PR1（T1）實作。
+
+- 根 `Cargo.toml` 新增並由 `Cargo.lock` 鎖定：`base64 0.22`（lock 0.22.1）、`ed25519-dalek 2`（lock 2.2.0）、`openssl 0.10`（lock 0.10.82，只出現在 `plugins/openssl-signer` 與 Signer Host 相依樹）、`sha2 0.10`（lock 0.10.9）、`zeroize 1.8`（lock 1.9.2）、`solana-pubkey 2.2`＋`curve25519`（lock 2.4.0）、`solana-message 2.2`（lock 2.4.0）。
+- 既有 crate 只加 manifest 相依：`plugins/klend`（`base64`、`sha2`、`solana-pubkey`）、`plugins/terminal`（`serde_json`）、`host/cli`（`component-write-transaction`、`plugin-signer-client`、`plugin-solana-tx`、`plugin-tx-submit`）；不改唯讀原始碼或行為。`host/signer` 不在 `workspace.dependencies`（與既有 `kamino-agent-host` 一樣為 binary package，由 workspace member glob 納入）。
+- 所有 crate 沿用 workspace version `0.1.0`；不改版本號。

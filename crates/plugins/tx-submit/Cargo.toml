@@ -1,0 +1,11 @@
+[package]
+name = "kamino-agent-plugin-tx-submit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+kamino-agent-component-task-contract.workspace = true
+kamino-agent-data.workspace = true
+kamino-agent-kernel.workspace = true

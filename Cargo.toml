@@ -13,15 +13,27 @@ kamino-agent-component-position-reconcile = { path = "crates/components/position
 kamino-agent-component-positions-query = { path = "crates/components/positions-query" }
 kamino-agent-component-task-contract = { path = "crates/components/task-contract" }
 kamino-agent-component-wallet-binding = { path = "crates/components/wallet-binding" }
+kamino-agent-component-write-transaction = { path = "crates/components/write-transaction" }
 kamino-agent-data = { path = "crates/data/shared" }
 kamino-agent-kernel = { path = "crates/kernel/form" }
 kamino-agent-plugin-klend = { path = "crates/plugins/klend" }
 kamino-agent-plugin-metrics = { path = "crates/plugins/metrics" }
+kamino-agent-plugin-openssl-signer = { path = "crates/plugins/openssl-signer" }
 kamino-agent-plugin-portfolio = { path = "crates/plugins/portfolio" }
 kamino-agent-plugin-rpc = { path = "crates/plugins/rpc" }
+kamino-agent-plugin-signer-client = { path = "crates/plugins/signer-client" }
+kamino-agent-plugin-solana-tx = { path = "crates/plugins/solana-tx" }
 kamino-agent-plugin-store = { path = "crates/plugins/store" }
 kamino-agent-plugin-terminal = { path = "crates/plugins/terminal" }
+kamino-agent-plugin-tx-submit = { path = "crates/plugins/tx-submit" }
+base64 = "0.22"
 bs58 = "0.5"
+ed25519-dalek = "2"
+openssl = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
+solana-message = "2.2.1"
+solana-pubkey = { version = "2.2.1", features = ["curve25519"] }
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+zeroize = "1.8"
