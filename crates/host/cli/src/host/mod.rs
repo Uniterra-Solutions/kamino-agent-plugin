@@ -41,6 +41,10 @@ use kamino_agent_plugin_terminal::TerminalIo;
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 /// Default local configuration identity.
 pub const DEFAULT_CONFIG_ID: &str = "default";
+/// Default mainnet-beta RPC endpoint used when no explicit override is set.
+/// A failure of this endpoint is reported as a gap and never replaced by a
+/// different endpoint.
+pub const DEFAULT_MAINNET_RPC_URL: &str = "https://api.mainnet-beta.solana.com";
 
 /// Host-owned bounded retry and backoff policy for RPC dispatch.
 ///
@@ -103,10 +107,12 @@ pub trait HostSleeper {
 
 /// Host configuration fixed for one invocation family.
 ///
-/// RPC and metrics endpoints are runtime parameters only: there is no built-in
-/// default mainnet RPC/metrics endpoint and no substitution of another network
-/// when they are absent. The portfolio base URL follows the plugin default
-/// unless explicitly overridden.
+/// RPC uses the explicit mainnet public default unless overridden; a failure
+/// of a configured or default RPC endpoint is a gap and never falls back to
+/// another endpoint. Metrics endpoints remain runtime parameters only: there
+/// is no built-in default mainnet metrics endpoint and no substitution of
+/// another network when absent. The portfolio base URL follows the plugin
+/// default unless explicitly overridden.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
@@ -133,7 +139,7 @@ impl HostConfig {
                     period: ObservationPeriod::Unknown,
                 },
             },
-            rpc_url: None,
+            rpc_url: Some(DEFAULT_MAINNET_RPC_URL.to_string()),
             portfolio_url: None,
             metrics_url: None,
             rpc_timeout: rpc::DEFAULT_RPC_TIMEOUT,
@@ -151,14 +157,14 @@ impl HostConfig {
         self
     }
 
+    /// Override the mainnet RPC endpoint. A blank value leaves the current
+    /// endpoint (including the standard mainnet default) unchanged.
     pub fn with_rpc_url(mut self, rpc_url: impl Into<String>) -> Self {
         let rpc_url = rpc_url.into();
         let trimmed = rpc_url.trim();
-        self.rpc_url = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
+        if !trimmed.is_empty() {
+            self.rpc_url = Some(trimmed.to_string());
+        }
         self
     }
 

@@ -28,8 +28,8 @@ use kamino_agent_data::positions::{
 };
 use kamino_agent_data::shapes::*;
 use kamino_agent_host::{
-    FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostSleeper,
-    HostStatus, HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
+    DEFAULT_MAINNET_RPC_URL, FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome,
+    HostRequest, HostSleeper, HostStatus, HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
 use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_plugin_metrics::{
@@ -3533,7 +3533,7 @@ fn run_binary(
     command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
-        .env_remove("KAMINO_RPC_URL")
+        .env("KAMINO_RPC_URL", "http://[")
         .env("KAMINO_PORTFOLIO_URL", "http://[")
         .env_remove("KAMINO_METRICS_URL")
         .stdin(Stdio::piped())
@@ -3921,16 +3921,7 @@ fn run_live_query(
     (outcome, io)
 }
 
-#[test]
-fn live_replay_captured_rpc_responses_drive_complete_kled_query_offline() {
-    let temp = TempDir::new("live-replay");
-    let mut bind_app = OfflineApp::new(
-        &temp.path,
-        ScriptedTransport::empty_all(1000),
-        ScriptedKlend::empty_complete(),
-    );
-    bind_app.bind_bound(WALLET_A);
-
+fn klend_replay_rpc_transport() -> (String, ScriptedRpcTransport) {
     let reserve = address_from_seed(0xE0);
     let obligation = ObligationSpec {
         address: OBLIGATION_A1.to_string(),
@@ -3971,6 +3962,20 @@ fn live_replay_captured_rpc_responses_drive_complete_kled_query_offline() {
             panic!("unexpected RPC request body: {}", request.body);
         }
     });
+    (reserve, transport)
+}
+
+#[test]
+fn live_replay_captured_rpc_responses_drive_complete_kled_query_offline() {
+    let temp = TempDir::new("live-replay");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let (reserve, transport) = klend_replay_rpc_transport();
     let sleeper = RecordingSleeper::new();
     let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
     let portfolio_transport = ScriptedTransport::empty_all(1000);
@@ -4024,55 +4029,8 @@ fn live_replay_captured_rpc_responses_drive_complete_kled_query_offline() {
 }
 
 #[test]
-fn live_query_non_mainnet_reports_unsupported_with_zero_requests() {
-    let temp = TempDir::new("live-nonmainnet");
-    let devnet = Scope::new("config-default", Network::Devnet);
-    let mut bind_app = OfflineApp::new(
-        &temp.path,
-        ScriptedTransport::empty_all(1000),
-        ScriptedKlend::empty_complete(),
-    );
-    bind_app.io.address = Some(WALLET_A.to_string());
-    let bind_outcome = bind_app.run_scope(devnet.clone(), HostCommand::Bind, OutputMode::Json);
-    assert_eq!(bind_outcome.status, HostStatus::Reported);
-
-    let transport = ScriptedRpcTransport::new(|_| {
-        panic!("non-mainnet query must not issue any RPC transport request")
-    });
-    let sleeper = RecordingSleeper::new();
-    let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
-    let portfolio_transport =
-        ScriptedTransport::new(|_| panic!("non-mainnet portfolio must issue zero requests"));
-    let metrics_transport =
-        ScriptedMetricsTransport::new(|_| panic!("non-mainnet metrics must issue zero requests"));
-    let (outcome, _) = run_live_query(
-        &temp.path,
-        devnet,
-        &config,
-        transport.clone(),
-        portfolio_transport.clone(),
-        metrics_transport.clone(),
-        sleeper.clone(),
-    );
-    assert_eq!(outcome.status, HostStatus::Reported);
-    let report = outcome.report.expect("non-mainnet report");
-    assert_eq!(report.status, Completeness::Error);
-    assert!(!report_may_claim_empty(&report));
-    assert!(
-        report
-            .issues
-            .iter()
-            .any(|issue| issue.code == IssueCode::UnsupportedNetwork)
-    );
-    assert!(transport.requests().is_empty());
-    assert_eq!(portfolio_transport.call_count(), 0);
-    assert!(metrics_transport.requests().is_empty());
-    assert!(sleeper.sleeps().is_empty());
-}
-
-#[test]
-fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet() {
-    let temp = TempDir::new("live-no-endpoint");
+fn live_query_without_override_uses_default_mainnet_rpc_endpoint() {
+    let temp = TempDir::new("live-default-rpc");
     let mut bind_app = OfflineApp::new(
         &temp.path,
         ScriptedTransport::empty_all(1000),
@@ -4080,14 +4038,12 @@ fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet()
     );
     bind_app.bind_bound(WALLET_A);
 
-    let transport = ScriptedRpcTransport::new(|_| {
-        panic!("missing endpoint must not issue any RPC transport request")
-    });
+    let (_, transport) = klend_replay_rpc_transport();
     let sleeper = RecordingSleeper::new();
     let config = HostConfig::standard();
-    let portfolio_transport = ScriptedTransport::new(|_| Err(TransportError::ConnectionFailed));
+    let portfolio_transport = ScriptedTransport::empty_all(1000);
     let metrics_transport = ScriptedMetricsTransport::new(|_| {
-        panic!("no metrics fields were requested in the missing-endpoint case")
+        panic!("no metrics fields were requested in this default-RPC replay")
     });
     let (outcome, _) = run_live_query(
         &temp.path,
@@ -4099,17 +4055,185 @@ fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet()
         sleeper.clone(),
     );
     assert_eq!(outcome.status, HostStatus::Reported);
-    let report = outcome.report.expect("missing endpoint report");
-    assert_eq!(report.status, Completeness::Error);
-    assert!(!report_may_claim_empty(&report));
+    let report = outcome.report.expect("default RPC query report");
+    assert!(report.positions.iter().any(|record| {
+        record.observations.iter().any(|observation| {
+            observation.field.as_str() == "borrowing.deposit_quantity"
+                && observation.value
+                    == ObservationValue::Decimal(ExactDecimal::parse("10").unwrap())
+        })
+    }));
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
     assert!(
-        report
-            .issues
+        requests
             .iter()
-            .any(|issue| issue.code == IssueCode::UnsupportedNetwork)
+            .all(|request| request.url == DEFAULT_MAINNET_RPC_URL),
+        "default mainnet RPC must be used when no override is configured"
     );
-    assert!(transport.requests().is_empty());
+    assert!(
+        requests[0]
+            .body
+            .contains(r#""method":"getProgramAccounts""#)
+    );
+    assert!(requests[1].body.contains(r#""method":"getAccountInfo""#));
     assert!(sleeper.sleeps().is_empty());
+}
+
+#[test]
+fn blank_rpc_override_does_not_erase_default_or_existing_override() {
+    let temp = TempDir::new("live-blank-rpc");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let default_config = HostConfig::standard().with_rpc_url("   ");
+    let default_rpc = empty_program_accounts_rpc();
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &default_config,
+        default_rpc.clone(),
+        ScriptedTransport::empty_all(1000),
+        ScriptedMetricsTransport::new(|_| {
+            panic!("no metrics fields were requested for blank default override")
+        }),
+        RecordingSleeper::new(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let requests = default_rpc.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, DEFAULT_MAINNET_RPC_URL);
+
+    let custom_config = HostConfig::standard()
+        .with_rpc_url(RPC_ENDPOINT)
+        .with_rpc_url("");
+    let custom_rpc = empty_program_accounts_rpc();
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &custom_config,
+        custom_rpc.clone(),
+        ScriptedTransport::empty_all(1000),
+        ScriptedMetricsTransport::new(|_| {
+            panic!("no metrics fields were requested for blank custom override")
+        }),
+        RecordingSleeper::new(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let requests = custom_rpc.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, RPC_ENDPOINT);
+}
+
+#[test]
+fn live_query_non_mainnet_reports_unsupported_with_zero_requests() {
+    for network in [Network::Devnet, Network::Testnet] {
+        let temp = TempDir::new(match network {
+            Network::Devnet => "live-devnet",
+            Network::Testnet => "live-testnet",
+            Network::MainnetBeta => unreachable!("mainnet is not a non-mainnet case"),
+        });
+        let scope = Scope::new("config-default", network);
+        let mut bind_app = OfflineApp::new(
+            &temp.path,
+            ScriptedTransport::empty_all(1000),
+            ScriptedKlend::empty_complete(),
+        );
+        bind_app.io.address = Some(WALLET_A.to_string());
+        let bind_outcome = bind_app.run_scope(scope.clone(), HostCommand::Bind, OutputMode::Json);
+        assert_eq!(bind_outcome.status, HostStatus::Reported);
+
+        let transport = ScriptedRpcTransport::new(|_| {
+            panic!("non-mainnet query must not issue any RPC transport request")
+        });
+        let sleeper = RecordingSleeper::new();
+        let configs = [
+            HostConfig::standard(),
+            HostConfig::standard().with_rpc_url(RPC_ENDPOINT),
+        ];
+        let portfolio_transport =
+            ScriptedTransport::new(|_| panic!("non-mainnet portfolio must issue zero requests"));
+        let metrics_transport = ScriptedMetricsTransport::new(|_| {
+            panic!("non-mainnet metrics must issue zero requests")
+        });
+        for config in &configs {
+            let (outcome, _) = run_live_query(
+                &temp.path,
+                scope.clone(),
+                config,
+                transport.clone(),
+                portfolio_transport.clone(),
+                metrics_transport.clone(),
+                sleeper.clone(),
+            );
+            assert_eq!(outcome.status, HostStatus::Reported);
+            let report = outcome.report.expect("non-mainnet report");
+            assert_eq!(report.status, Completeness::Error);
+            assert!(!report_may_claim_empty(&report));
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == IssueCode::UnsupportedNetwork)
+            );
+        }
+        assert!(transport.requests().is_empty());
+        assert_eq!(portfolio_transport.call_count(), 0);
+        assert!(metrics_transport.requests().is_empty());
+        assert!(sleeper.sleeps().is_empty());
+    }
+}
+
+#[test]
+fn live_query_default_rpc_failure_is_a_gap_without_fallback() {
+    let temp = TempDir::new("live-default-rpc-failure");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let transport = ScriptedRpcTransport::new(|_| Err(RpcTransportError::ConnectionFailed));
+    let sleeper = RecordingSleeper::new();
+    let config = HostConfig::standard();
+    let portfolio_transport = ScriptedTransport::empty_all(1000);
+    let metrics_transport = ScriptedMetricsTransport::new(|_| {
+        panic!("no metrics fields were requested in the default-RPC failure case")
+    });
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        transport.clone(),
+        portfolio_transport,
+        metrics_transport,
+        sleeper.clone(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("default RPC failure report");
+    assert_ne!(report.status, Completeness::Complete);
+    assert!(!report_may_claim_empty(&report));
+    assert!(report_requires_retry(&report));
+    assert!(has_issue(&report, IssueCode::SourceFailed));
+    assert!(!has_issue(&report, IssueCode::UnsupportedNetwork));
+    let requests = transport.requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "bounded retries must stay on the same endpoint"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.url == DEFAULT_MAINNET_RPC_URL),
+        "a failing default endpoint must never fall back to another endpoint"
+    );
+    assert_eq!(sleeper.sleeps().len(), 2);
 }
 
 // ---------------------------------------------------------------------------

@@ -172,6 +172,10 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "host/mod.rs",
             "pub const DEFAULT_CONFIG_ID: &str = \"default\";",
         ),
+        (
+            "host/mod.rs",
+            "pub const DEFAULT_MAINNET_RPC_URL: &str = \"https://api.mainnet-beta.solana.com\";",
+        ),
         ("host/mod.rs", "pub struct HostConfig {"),
         ("host/mod.rs", "pub fn standard() -> Self {"),
         (

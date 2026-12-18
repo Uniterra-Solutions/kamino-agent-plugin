@@ -20,6 +20,41 @@ fn main() -> ExitCode {
     }
 }
 
+fn non_blank(value: String) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn choose_override(flag: Option<String>, env: Option<String>) -> Option<String> {
+    flag.and_then(non_blank).or_else(|| env.and_then(non_blank))
+}
+
+fn build_config(
+    rpc_url: Option<String>,
+    portfolio_url: Option<String>,
+    metrics_url: Option<String>,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> HostConfig {
+    let rpc_url = choose_override(rpc_url, env_lookup("KAMINO_RPC_URL"));
+    let portfolio_url = choose_override(portfolio_url, env_lookup("KAMINO_PORTFOLIO_URL"));
+    let metrics_url = choose_override(metrics_url, env_lookup("KAMINO_METRICS_URL"));
+    let mut config = HostConfig::standard();
+    if let Some(url) = rpc_url {
+        config = config.with_rpc_url(url);
+    }
+    if let Some(url) = portfolio_url {
+        config = config.with_portfolio_url(url);
+    }
+    if let Some(url) = metrics_url {
+        config = config.with_metrics_url(url);
+    }
+    config
+}
+
 fn usage() -> &'static str {
     "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       kamino-agent --version"
 }
@@ -108,19 +143,9 @@ fn run() -> Result<ExitCode, &'static str> {
     let clock = SystemClock;
     let store =
         LocalStore::at_default_location().map_err(|_| "local setting location is unavailable")?;
-    let rpc_url = rpc_url.or_else(|| std::env::var("KAMINO_RPC_URL").ok());
-    let portfolio_url = portfolio_url.or_else(|| std::env::var("KAMINO_PORTFOLIO_URL").ok());
-    let metrics_url = metrics_url.or_else(|| std::env::var("KAMINO_METRICS_URL").ok());
-    let mut config = HostConfig::standard();
-    if let Some(url) = rpc_url {
-        config = config.with_rpc_url(url);
-    }
-    if let Some(url) = portfolio_url {
-        config = config.with_portfolio_url(url);
-    }
-    if let Some(url) = metrics_url {
-        config = config.with_metrics_url(url);
-    }
+    let config = build_config(rpc_url, portfolio_url, metrics_url, |key| {
+        std::env::var(key).ok()
+    });
     let mut tasks = RealTaskRunner::live(store, &config);
     let terminal = StdioTerminal;
     let mut io = TerminalHostIo::new(terminal);
@@ -150,4 +175,75 @@ fn run() -> Result<ExitCode, &'static str> {
         _ => 1,
     };
     Ok(ExitCode::from(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_config, choose_override};
+    use kamino_agent_host::HostConfig;
+
+    #[test]
+    fn endpoint_override_uses_nonblank_flag_then_nonblank_env_then_none() {
+        assert_eq!(
+            choose_override(
+                Some("  https://flag.example/rpc  ".to_string()),
+                Some("https://env.example/rpc".to_string()),
+            ),
+            Some("https://flag.example/rpc".to_string())
+        );
+        assert_eq!(
+            choose_override(None, Some("  https://env.example/rpc  ".to_string())),
+            Some("https://env.example/rpc".to_string())
+        );
+        assert_eq!(
+            choose_override(
+                Some("   ".to_string()),
+                Some("https://env.example/rpc".to_string()),
+            ),
+            Some("https://env.example/rpc".to_string())
+        );
+        assert_eq!(
+            choose_override(Some(String::new()), Some("   ".to_string())),
+            None
+        );
+        assert_eq!(choose_override(None, None), None);
+    }
+
+    #[test]
+    fn config_resolution_prefers_flag_then_env_then_default_and_ignores_blank() {
+        let default = HostConfig::standard();
+        assert_eq!(build_config(None, None, None, |_| None), default);
+        assert_eq!(
+            build_config(Some("   ".to_string()), None, None, |_| Some(
+                "  ".to_string()
+            ),),
+            default
+        );
+        assert_eq!(
+            build_config(None, None, None, |key| match key {
+                "KAMINO_RPC_URL" => Some("  https://env.example/rpc  ".to_string()),
+                _ => None,
+            }),
+            HostConfig::standard().with_rpc_url("https://env.example/rpc")
+        );
+        assert_eq!(
+            build_config(
+                Some("https://flag.example/rpc".to_string()),
+                None,
+                None,
+                |key| match key {
+                    "KAMINO_RPC_URL" => Some("https://env.example/rpc".to_string()),
+                    _ => None,
+                },
+            ),
+            HostConfig::standard().with_rpc_url("https://flag.example/rpc")
+        );
+        assert_eq!(
+            build_config(Some(" ".to_string()), None, None, |key| match key {
+                "KAMINO_RPC_URL" => Some("https://env.example/rpc".to_string()),
+                _ => None,
+            },),
+            HostConfig::standard().with_rpc_url("https://env.example/rpc")
+        );
+    }
 }
