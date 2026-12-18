@@ -82,7 +82,8 @@ fn terminal_replays_recorded_report_projection_and_redacts_rejected_input() {
         ProcessResult::Completed(rendered) => rendered.content,
         other => panic!("expected rendered json, got {other:?}"),
     };
-    assert!(rendered_text.contains("Status: complete"));
+    assert!(rendered_text.contains("Status: binding unbound"));
+    assert!(!rendered_text.to_lowercase().contains("positions"));
     assert!(rendered_json.starts_with('{') && rendered_json.ends_with('}'));
     assert!(rendered_json.contains("\"schemaVersion\""));
 

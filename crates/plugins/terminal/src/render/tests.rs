@@ -1088,9 +1088,246 @@ fn binding_commands_project_scope_network_and_state_without_old_positions() {
         assert!(text.contains(&format!("Binding: {state_text}")));
         assert!(text.contains("Network: devnet\n"));
         assert!(text.contains("Configuration: config-default\n"));
-        assert!(text.contains("Slot range: unavailable"));
-        assert!(text.contains("no positions found in the verified scope"));
+        assert!(!text.contains("Slot range:"));
+        assert!(!text.contains("Scope version:"));
+        assert!(text.contains("Read-only: "));
+        assert!(text.contains(READ_ONLY_PURPOSE));
+        assert!(text.contains("read-only query target"));
+        assert!(!text.to_lowercase().contains("positions"));
+        assert!(!text.contains("no positions found"));
+        assert!(!text.contains("verified scope"));
+        assert!(!text.contains("Result: complete"));
+        assert!(!text.contains("Result: partial"));
+        assert!(!text.contains("Result: error"));
         assert!(!text.contains("Position ["));
+    }
+}
+
+#[test]
+fn text_summary_branches_on_all_command_kinds_binding_states_and_statuses() {
+    let wallet_a = wallet(WALLET_A);
+    let bindings = [
+        ("bound", Binding::bound(Revision(2), wallet_a.clone())),
+        ("unbound", Binding::unbound(Revision(0))),
+        ("cleared", Binding::cleared(Revision(3))),
+    ];
+    let statuses = [
+        Completeness::Complete,
+        Completeness::Partial,
+        Completeness::Error,
+    ];
+
+    // Query keeps the exact complete/partial/error position summaries and only
+    // claims an empty verified scope for a complete query with zero positions.
+    for status in statuses {
+        let mut report = base_report(status);
+        report.positions.clear();
+        report.groups.clear();
+        if status == Completeness::Error {
+            report.issues = vec![issue(
+                IssueCode::Timeout,
+                vec![AffectedItem::All],
+                "query sources timed out",
+                "retry the query",
+                true,
+            )];
+        }
+        let text = expect_completed(project_output(OutputRequest {
+            report: report.clone(),
+            mode: OutputMode::Text,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+        }))
+        .content;
+        assert!(text.contains(&format!("Status: {}", status_label(status))));
+        match status {
+            Completeness::Complete => {
+                assert!(
+                    text.contains("Result: complete — no positions found in the verified scope.")
+                );
+                assert!(text.contains("Positions: none (the verified scope is empty)."));
+            }
+            Completeness::Partial => {
+                assert!(text.contains("Result: partial — coverage is incomplete"));
+                assert!(!text.contains("no positions found"));
+                assert!(text.contains(
+                    "Positions: none confirmed in the examined scope; coverage is incomplete."
+                ));
+            }
+            Completeness::Error => {
+                assert!(text.contains("Result: error — positions could not be determined"));
+                assert!(!text.contains("no positions found"));
+                assert!(text.contains("Positions: unavailable in this error result."));
+            }
+        }
+    }
+
+    let mut populated_query = rich_report();
+    populated_query.status = Completeness::Complete;
+    let populated_text = expect_completed(project_output(OutputRequest {
+        report: populated_query,
+        mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+    }))
+    .content;
+    assert!(populated_text.contains("Result: complete — 1 position record(s) listed."));
+    assert!(!populated_text.contains("no positions found"));
+
+    // Every binding command projects its own action/result wording for each
+    // binding state and report status, and never query position wording.
+    for command in [
+        CommandKind::Bind,
+        CommandKind::Rebind,
+        CommandKind::ViewBinding,
+        CommandKind::Unbind,
+    ] {
+        let action = binding_action_label(command);
+        for (binding_name, binding) in &bindings {
+            for status in statuses {
+                let mut report = base_report(status);
+                report.command = command;
+                report.binding = binding.clone();
+                report.scope = Some(Scope::new("config-default", Network::MainnetBeta));
+                report.target = None;
+                report.slot_range = None;
+                report.coverage.slot_range = None;
+                report.groups.clear();
+                report.positions.clear();
+                if status == Completeness::Error {
+                    report.issues = vec![issue(
+                        IssueCode::WriteConflict,
+                        vec![AffectedItem::All],
+                        "local binding setting revision changed",
+                        "reread the binding and retry",
+                        true,
+                    )];
+                }
+
+                // JSON structure and completeness values stay unchanged.
+                let json = parse_json(
+                    &expect_completed(project_output(OutputRequest {
+                        report: report.clone(),
+                        mode: OutputMode::Json,
+                        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+                    }))
+                    .content,
+                );
+                assert_eq!(json.get("command").as_str(), command_label(command));
+                assert_eq!(json.get("status").as_str(), status_label(status));
+                assert_eq!(
+                    json.get("binding").get("state").as_str(),
+                    binding_state_label(binding)
+                );
+                assert!(json.get("positions").as_array().is_empty());
+
+                let text = expect_completed(project_output(OutputRequest {
+                    report: report.clone(),
+                    mode: OutputMode::Text,
+                    read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+                }))
+                .content;
+                let lower = text.to_lowercase();
+                for forbidden in [
+                    "positions",
+                    "no positions",
+                    "verified scope",
+                    "complete",
+                    "partial",
+                    "error",
+                    "coverage is incomplete",
+                    "could not be determined",
+                ] {
+                    assert!(
+                        !lower.contains(forbidden),
+                        "{command:?}/{binding_name}/{status:?} text must not contain {forbidden:?}\n{text}"
+                    );
+                }
+                assert!(text.contains(&format!("Command: {}", command_label(command))));
+                assert!(text.contains(&format!(
+                    "Binding: {} (revision {})",
+                    binding_state_label(binding),
+                    binding.revision
+                )));
+                assert!(text.contains("Read-only: "));
+                assert!(text.contains(READ_ONLY_PURPOSE));
+                assert!(text.contains("Network: mainnet-beta"));
+                assert!(text.contains("Configuration: config-default"));
+                assert!(!text.contains("Slot range:"));
+                assert!(!text.contains("Scope version:"));
+                assert!(text.contains("read-only query target"));
+                assert!(
+                    text.contains("binding does not prove ownership or grant signing authority")
+                );
+                match binding.wallet() {
+                    Some(wallet) => assert!(text.contains(wallet.as_str())),
+                    None => assert!(text.contains("Wallet: none")),
+                }
+
+                let summary = status_summary(&report);
+                match status {
+                    Completeness::Complete => match (command, &binding.state) {
+                        (CommandKind::Bind, BindingState::Bound(w)) => {
+                            assert!(summary.starts_with("Result: bound — "));
+                            assert!(summary.contains(w.as_str()));
+                        }
+                        (CommandKind::Rebind, BindingState::Bound(w)) => {
+                            assert!(summary.starts_with("Result: rebound — "));
+                            assert!(summary.contains(w.as_str()));
+                        }
+                        (CommandKind::ViewBinding, BindingState::Bound(w)) => {
+                            assert!(summary.starts_with("Result: viewed — "));
+                            assert!(summary.contains(w.as_str()));
+                        }
+                        (CommandKind::Unbind, BindingState::Bound(w)) => {
+                            assert!(summary.starts_with("Result: still bound — "));
+                            assert!(summary.contains(w.as_str()));
+                        }
+                        (CommandKind::Bind, BindingState::Unbound) => {
+                            assert!(summary.starts_with("Result: not bound — "));
+                        }
+                        (CommandKind::Bind, BindingState::Cleared) => {
+                            assert!(summary.starts_with("Result: not bound — "));
+                            assert!(summary.contains("cleared"));
+                        }
+                        (CommandKind::Rebind, BindingState::Unbound) => {
+                            assert!(summary.starts_with("Result: not rebound — "));
+                        }
+                        (CommandKind::Rebind, BindingState::Cleared) => {
+                            assert!(summary.starts_with("Result: not rebound — "));
+                            assert!(summary.contains("cleared"));
+                        }
+                        (CommandKind::ViewBinding, BindingState::Unbound) => {
+                            assert!(summary.starts_with("Result: viewed — "));
+                            assert!(summary.contains("unset"));
+                        }
+                        (CommandKind::ViewBinding, BindingState::Cleared) => {
+                            assert!(summary.starts_with("Result: viewed — "));
+                            assert!(summary.contains("cleared"));
+                        }
+                        (CommandKind::Unbind, BindingState::Unbound) => {
+                            assert!(summary.starts_with("Result: unbound — "));
+                        }
+                        (CommandKind::Unbind, BindingState::Cleared) => {
+                            assert!(summary.starts_with("Result: unbound — "));
+                            assert!(summary.contains("cleared"));
+                        }
+                        _ => panic!("unexpected complete binding case"),
+                    },
+                    Completeness::Partial => {
+                        assert!(
+                            summary.starts_with(&format!("Result: {action} unfinished — ")),
+                            "{summary}"
+                        );
+                    }
+                    Completeness::Error => {
+                        assert!(
+                            summary.starts_with(&format!("Result: {action} failed — ")),
+                            "{summary}"
+                        );
+                    }
+                }
+                assert!(!lower.contains(&format!("status: {}", status_label(status))));
+            }
+        }
     }
 }
 
