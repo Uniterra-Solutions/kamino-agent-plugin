@@ -1,5 +1,5 @@
-//! Independent Signer Host skeleton: unlock state machine and binary contract
-//! only. T3 adds serve/unlock/lock/status, sockets, caching and OpenSSL tasks.
+//! Independent Signer Host library: unlock cache state machine, `kamino-signer`
+//! binary contract, sign/control socket servers and control clients.
 //!
 //! The Signer Host depends on data, task-contract, kernel and the
 //! openssl-signer plugin; it never depends on the CLI host:
@@ -14,7 +14,18 @@
 use kamino_agent_component_task_contract as _;
 use kamino_agent_plugin_openssl_signer as _;
 
+mod engine;
 mod host_internal;
+mod server;
+
+pub use engine::{
+    AuditEvent, DEFAULT_COOLDOWN_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_MAX_FRAME_BYTES,
+    DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, LockReason, MAX_COOLDOWN_SECS,
+    MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS, MAX_SOCKET_TIMEOUT_SECS,
+    MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS,
+    MIN_SOCKET_TIMEOUT_SECS, SignerEngine, SignerHostConfig,
+};
+pub use server::{CONTROL_MAX_FRAME_BYTES, lock_command, serve, status_command, unlock_command};
 
 /// Binary name of the independent Signer Host executable.
 pub const SIGNER_HOST_BINARY: &str = "kamino-signer";

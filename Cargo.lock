@@ -489,10 +489,17 @@ dependencies = [
 name = "kamino-agent-host-signer"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
  "kamino-agent-plugin-openssl-signer",
+ "kamino-agent-plugin-signer-client",
+ "openssl",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -554,6 +561,8 @@ dependencies = [
  "kamino-agent-component-task-contract",
  "kamino-agent-data",
  "kamino-agent-kernel",
+ "serde",
+ "serde_json",
  "sha2",
 ]
 
