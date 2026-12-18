@@ -89,7 +89,7 @@ fn klend_timeout_refusal_error_format_and_partial_success() {
     let error_format = run_klend(ScanPage::Page {
         accounts: vec![malformed],
         next_cursor: None,
-        context_slot: None,
+        context_slot: Some(Slot(1000)),
     });
     assert_eq!(error_format.terminal, klend_read_flow::State::Undecidable);
     assert_eq!(error_format.evidence.outcome, EvidenceOutcome::Failed);
