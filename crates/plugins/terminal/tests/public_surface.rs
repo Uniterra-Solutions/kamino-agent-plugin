@@ -12,16 +12,19 @@ use std::path::{Path, PathBuf};
 const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     // Crate root re-exports and the declared output-write task handle.
     "pub mod task;",
-    "pub use input::{AddressInputTask, ConfirmationInputTask, StdioTerminal, TerminalIo};",
-    "pub use render::OutputProjectionTask;",
+    "pub use input::{",
+    "pub use render::{OutputProjectionTask, WritePreviewProjectionTask, WriteReportProjectionTask};",
     "pub use task::{",
+    "pub use write::{WritePreviewProjectionTask, WriteReportProjectionTask};",
     "pub struct OutputWriteTask<'a> {",
     "pub fn run(&mut self, rendered: &RenderedOutput) -> OutputWriteOutcome {",
     // Declared task state machines.
     "pub address_input_flow {",
     "pub confirmation_input_flow {",
+    "pub enum WriteConfirmationAnswer {",
     "pub output_projection_flow {",
     "pub output_write_flow {",
+    "pub write_confirmation_input_flow {",
     // Declared outcome/result-class types and their public answer fields.
     "pub struct AddressInputOutcome<T> {",
     "pub struct ConfirmationInputOutcome {",
@@ -31,21 +34,31 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub terminal: confirmation_input_flow::State,",
     "pub terminal: output_projection_flow::State,",
     "pub terminal: output_write_flow::State,",
+    "pub terminal: write_confirmation_input_flow::State,",
     "pub result: ProcessResult<T>,",
+    "pub result: ProcessResult<WriteConfirmationAnswer>,",
     "pub result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,",
     "pub result: ProcessResult<RenderedOutput>,",
     "pub result: ProcessResult<()>,",
     // Declared task handles and terminal I/O port.
     "pub trait TerminalIo {",
     "pub struct StdioTerminal;",
+    "pub struct WriteConfirmationInputOutcome {",
+    "pub struct WriteConfirmationInputTask<'a> {",
+    "pub struct WritePreviewProjectionTask;",
+    "pub struct WriteReportProjectionTask;",
     "pub struct AddressInputTask<'a> {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
+    "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
+    "pub fn run(&mut self, preview: &Preview, mode: OutputMode) -> WriteConfirmationInputOutcome {",
     "pub fn run(&mut self) -> AddressInputOutcome<AddressCandidate> {",
     "pub struct ConfirmationInputTask<'a> {",
     "pub fn run(&mut self, confirmation: &RebindConfirmation) -> ConfirmationInputOutcome {",
     "pub struct OutputProjectionTask;",
+    "pub fn run(preview: &Preview, mode: OutputMode) -> ProcessResult<RenderedOutput> {",
+    "pub fn run(report: &WriteReport, mode: OutputMode) -> ProcessResult<RenderedOutput> {",
     "pub fn run(request: OutputRequest) -> OutputProjectionOutcome {",
 ];
 
@@ -56,10 +69,12 @@ const ALLOWED_CRATE_VISIBLE_DECLARATIONS: &[&str] = &[
     "pub(crate) fn new(",
     "pub(crate) fn new(terminal: address_input_flow::State, result: ProcessResult<T>) -> Self {",
     "pub(crate) fn new(terminal: output_write_flow::State, result: ProcessResult<()>) -> Self {",
+    "pub(crate) fn new_write(",
     "pub(crate) fn advance_confirmation(",
     "pub(crate) fn advance_address(",
     "pub(crate) fn advance_projection(",
     "pub(crate) fn advance_write(",
+    "pub(crate) fn advance_write_confirmation(",
 ];
 
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {

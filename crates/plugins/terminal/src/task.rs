@@ -116,6 +116,97 @@ kamino_agent_kernel::machine! {
     }
 }
 
+kamino_agent_kernel::machine! {
+    /// Write-preview confirmation input: prompt only on an interactive TTY in
+    /// text mode; otherwise the request needs the two-stage digest. Blank or
+    /// mismatched answers never confirm.
+    pub write_confirmation_input_flow {
+        initial: Accepted;
+        states { Accepted, Prompting, Reading, Deciding }
+        terminal { Confirmed, Declined, RequiresDigest, DigestMismatch, Failed }
+        events {
+            Begin, PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed,
+            NonInteractive, AnsweredConfirmed, AnsweredDeclined, AnsweredMismatch
+        }
+        open { Accepted, Prompting, Reading, Deciding }
+        transitions {
+            Accepted {
+                Begin => Prompting,
+                PromptWritten => Prompting,
+                PromptFailed => Failed,
+                LineRead => Accepted,
+                EndOfInput => RequiresDigest,
+                ReadFailed => Failed,
+                NonInteractive => RequiresDigest,
+                AnsweredConfirmed => Confirmed,
+                AnsweredDeclined => Declined,
+                AnsweredMismatch => DigestMismatch,
+            }
+            Prompting {
+                Begin => Prompting,
+                PromptWritten => Reading,
+                PromptFailed => Failed,
+                LineRead => Prompting,
+                EndOfInput => RequiresDigest,
+                ReadFailed => Failed,
+                NonInteractive => RequiresDigest,
+                AnsweredConfirmed => Confirmed,
+                AnsweredDeclined => Declined,
+                AnsweredMismatch => DigestMismatch,
+            }
+            Reading {
+                Begin => Reading,
+                PromptWritten => Reading,
+                PromptFailed => Failed,
+                LineRead => Deciding,
+                EndOfInput => RequiresDigest,
+                ReadFailed => Failed,
+                NonInteractive => RequiresDigest,
+                AnsweredConfirmed => Confirmed,
+                AnsweredDeclined => Declined,
+                AnsweredMismatch => DigestMismatch,
+            }
+            Deciding {
+                Begin => Deciding,
+                PromptWritten => Deciding,
+                PromptFailed => Failed,
+                LineRead => Deciding,
+                EndOfInput => RequiresDigest,
+                ReadFailed => Failed,
+                NonInteractive => RequiresDigest,
+                AnsweredConfirmed => Confirmed,
+                AnsweredDeclined => Declined,
+                AnsweredMismatch => DigestMismatch,
+            }
+        }
+    }
+}
+
+/// Answer class of a write-preview confirmation input task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteConfirmationAnswer {
+    Confirmed,
+    Declined,
+    RequiresDigest,
+    DigestMismatch,
+}
+
+/// Terminal outcome of a write-preview confirmation input task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteConfirmationInputOutcome {
+    pub terminal: write_confirmation_input_flow::State,
+    pub result: ProcessResult<WriteConfirmationAnswer>,
+}
+
+impl WriteConfirmationInputOutcome {
+    pub(crate) fn new_write(
+        terminal: write_confirmation_input_flow::State,
+        result: ProcessResult<WriteConfirmationAnswer>,
+    ) -> Self {
+        Self { terminal, result }
+    }
+}
+
 /// Terminal outcome of a rebind confirmation input task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationInputOutcome {
@@ -217,6 +308,18 @@ pub(crate) fn advance_write(
     state.step(event).unwrap_or_else(|| {
         panic!(
             "output_write_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+pub(crate) fn advance_write_confirmation(
+    state: write_confirmation_input_flow::State,
+    event: write_confirmation_input_flow::Event,
+) -> write_confirmation_input_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "write_confirmation_input_flow has no cell from {:?} on {:?}",
             state, event
         )
     })

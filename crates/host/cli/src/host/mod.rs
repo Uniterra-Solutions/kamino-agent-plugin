@@ -14,9 +14,11 @@ mod rpc;
 mod tasks;
 #[cfg(test)]
 mod tests;
+mod write;
 
 pub use lifecycle::HostLifecycle;
 pub use tasks::RealTaskRunner;
+pub use write::{WriteHostOutcome, WriteHostRequest};
 
 use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query_flow};
 
@@ -34,8 +36,17 @@ use kamino_agent_component_wallet_binding::binding_task::{
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
+use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
+use kamino_agent_data::write::*;
+use kamino_agent_plugin_klend::{
+    DepositPlanRequest, ObligationDiscoveryRequest, ReserveTargetRequest, WithdrawPlanRequest,
+};
+use kamino_agent_plugin_solana_tx::{AssembleRequest, CompileRequest};
 use kamino_agent_plugin_terminal as terminal;
-use kamino_agent_plugin_terminal::TerminalIo;
+use kamino_agent_plugin_terminal::{
+    TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask,
+};
+use kamino_agent_plugin_tx_submit::{Blockhash, SendOutcome, SignatureStatus};
 
 /// Canonical KLend program id used for direct obligation scans.
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -122,6 +133,10 @@ pub struct HostConfig {
     metrics_url: Option<String>,
     rpc_timeout: Duration,
     retry_policy: HostRetryPolicy,
+    signer_socket: Option<SignerSocketPath>,
+    write_confirmation_ttl: Duration,
+    write_status_attempts: usize,
+    write_resend_attempts: usize,
 }
 
 impl HostConfig {
@@ -138,6 +153,10 @@ impl HostConfig {
             metrics_url: None,
             rpc_timeout: rpc::DEFAULT_RPC_TIMEOUT,
             retry_policy: HostRetryPolicy::standard(),
+            signer_socket: None,
+            write_confirmation_ttl: Duration::from_secs(300),
+            write_status_attempts: 3,
+            write_resend_attempts: 2,
         }
     }
 
@@ -195,6 +214,27 @@ impl HostConfig {
 
     pub fn with_retry_policy(mut self, retry_policy: HostRetryPolicy) -> Self {
         self.retry_policy = retry_policy;
+        self
+    }
+
+    /// Configure the Signer Host Unix sign socket. Only the socket path is
+    /// retained; no key path, key bytes or secret input exists in the Host.
+    pub fn with_signer_socket(mut self, signer_socket: SignerSocketPath) -> Self {
+        self.signer_socket = Some(signer_socket);
+        self
+    }
+
+    /// Maximum elapsed time between preview creation and confirmation.
+    pub fn with_write_confirmation_ttl(mut self, ttl: Duration) -> Self {
+        self.write_confirmation_ttl = ttl;
+        self
+    }
+
+    /// Bounded status checks and same-bytes resend attempts for a signed
+    /// transaction. Scheduling stays outside every state table.
+    pub fn with_write_attempts(mut self, status_attempts: usize, resend_attempts: usize) -> Self {
+        self.write_status_attempts = status_attempts.max(1);
+        self.write_resend_attempts = resend_attempts;
         self
     }
 }
@@ -265,6 +305,16 @@ pub trait HostIo {
     fn read_address(&mut self) -> ProcessResult<AddressCandidate>;
     /// Write one rendered document (prompts are on a separate stream).
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()>;
+    /// Ask for explicit write confirmation. Defaults to requiring the
+    /// two-stage `--confirm-digest` path; only an interactive terminal adapter
+    /// prompts on the prompt stream.
+    fn confirm_write(
+        &mut self,
+        _preview: &Preview,
+        _mode: OutputMode,
+    ) -> ProcessResult<WriteConfirmationAnswer> {
+        ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest)
+    }
     /// Cooperative cancellation signal checked between trusted task steps.
     fn cancel_requested(&mut self) -> bool {
         false
@@ -293,6 +343,16 @@ impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
         terminal::OutputWriteTask::new(&mut self.terminal)
             .run(rendered)
+            .result
+    }
+
+    fn confirm_write(
+        &mut self,
+        preview: &Preview,
+        mode: OutputMode,
+    ) -> ProcessResult<WriteConfirmationAnswer> {
+        WriteConfirmationInputTask::new(&mut self.terminal)
+            .run(preview, mode)
             .result
     }
 }
@@ -344,6 +404,178 @@ pub trait HostTasks {
         task: TaskDescriptor,
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput>;
+
+    /// Read the public signer identity through the sign socket.
+    fn signer_identity(
+        &mut self,
+        _socket: &SignerSocketPath,
+    ) -> Result<SignerIdentity, WriteErrorCode> {
+        Err(WriteErrorCode::SignerUnavailable)
+    }
+
+    /// Discover the wallet-owned obligation target for one write intent.
+    fn discover_klend_obligations(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: ObligationDiscoveryRequest,
+    ) -> Result<ObligationResolution, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Read and verify one reserve target including its liquidity mint.
+    fn read_reserve_target(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: ReserveTargetRequest,
+    ) -> Result<ReserveSnapshot, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Read and verify one existing obligation target.
+    fn read_obligation_target(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: kamino_agent_plugin_klend::ObligationTargetRequest,
+    ) -> Result<ObligationSnapshot, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Query one rent-exemption estimate for an account size.
+    fn read_rent_exemption(
+        &mut self,
+        _bytes: u32,
+        _slot: Slot,
+    ) -> Result<RentEstimate, WriteErrorCode> {
+        Err(WriteErrorCode::RentEstimateUnavailable)
+    }
+
+    /// Best-effort wallet SOL balance query for preview display and preflight.
+    fn read_wallet_balance(&mut self, _wallet: &WalletAddress) -> Option<u64> {
+        None
+    }
+
+    /// Plan the canonical deposit-collateral transaction.
+    fn plan_klend_deposit(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: DepositPlanRequest,
+    ) -> Result<TransactionPlan, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Plan the canonical withdraw-collateral transaction.
+    fn plan_klend_withdraw(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: WithdrawPlanRequest,
+    ) -> Result<TransactionPlan, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Fetch a fresh recent blockhash.
+    fn latest_blockhash(&mut self) -> Result<Blockhash, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Compile the canonical plan into an unsigned message and its digest.
+    fn compile_transaction(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: CompileRequest,
+    ) -> Result<(UnsignedMessage, MessageDigest), WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Simulate the exact unsigned message before any signature request.
+    fn simulate_transaction(
+        &mut self,
+        _task: TaskDescriptor,
+        _message: &UnsignedMessage,
+    ) -> Result<SimulationOutcome, WriteErrorCode> {
+        Err(WriteErrorCode::SimulationFailed)
+    }
+
+    /// Best-effort fee quote for an unsigned message.
+    fn fee_for_message(&mut self, _message: &UnsignedMessage) -> Option<u64> {
+        None
+    }
+
+    /// Sign one exact unsigned message through the signer socket.
+    fn sign_message(
+        &mut self,
+        _task: TaskDescriptor,
+        _request_id: RequestId,
+        _message: &UnsignedMessage,
+        _context: &str,
+        _expected_signer: &SignerPublicKey,
+    ) -> Result<SignedMessage, WriteErrorCode> {
+        Err(WriteErrorCode::SignerUnavailable)
+    }
+
+    /// Assemble and locally verify the signed transaction bytes.
+    fn assemble_signed_transaction(
+        &mut self,
+        _request: AssembleRequest,
+    ) -> Result<SignedTransaction, WriteErrorCode> {
+        Err(WriteErrorCode::SignerIdentityMismatch)
+    }
+
+    /// Broadcast the frozen signed transaction once.
+    fn submit_transaction(
+        &mut self,
+        _task: TaskDescriptor,
+        _signed: &SignedTransaction,
+    ) -> Result<SendOutcome, WriteErrorCode> {
+        Err(WriteErrorCode::SubmitUnknown)
+    }
+
+    /// Resend the exact same frozen signed transaction bytes.
+    fn resend_transaction(
+        &mut self,
+        _signed: &SignedTransaction,
+    ) -> Result<SendOutcome, WriteErrorCode> {
+        Err(WriteErrorCode::SubmitUnknown)
+    }
+
+    /// Query the current signature status without re-signing.
+    fn signature_status(
+        &mut self,
+        _task: TaskDescriptor,
+        _signature: &SignatureBytes,
+    ) -> Result<SignatureStatus, WriteErrorCode> {
+        Err(WriteErrorCode::SubmitUnknown)
+    }
+
+    /// Current block height used for blockhash expiry decisions.
+    fn block_height(&mut self) -> Result<u64, WriteErrorCode> {
+        Err(WriteErrorCode::ContractViolation)
+    }
+
+    /// Project one write preview into text or JSON.
+    fn project_write_preview(
+        &mut self,
+        _task: TaskDescriptor,
+        _preview: Preview,
+        _mode: OutputMode,
+    ) -> ProcessResult<RenderedOutput> {
+        ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "write preview projection is unavailable",
+        ))
+    }
+
+    /// Project one write report into text or JSON.
+    fn project_write_report(
+        &mut self,
+        _task: TaskDescriptor,
+        _report: WriteReport,
+        _mode: OutputMode,
+    ) -> ProcessResult<RenderedOutput> {
+        ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "write report projection is unavailable",
+        ))
+    }
 
     /// External results that arrived outside a Host dispatch. The default is
     /// empty; a double can inject late, duplicate or wrong-typed results.
@@ -447,6 +679,7 @@ pub struct Host<'a> {
     clock: &'a dyn HostClock,
     io: &'a mut dyn HostIo,
     config: HostConfig,
+    sleeper: Option<&'a dyn HostSleeper>,
 }
 
 impl<'a> Host<'a> {
@@ -461,6 +694,26 @@ impl<'a> Host<'a> {
             clock,
             io,
             config,
+            sleeper: None,
+        }
+    }
+
+    /// Construct a Host with an injected sleeper for deterministic retry and
+    /// status scheduling. The sleeper is used only outside declared state
+    /// tables.
+    pub fn new_with_sleeper(
+        tasks: &'a mut dyn HostTasks,
+        clock: &'a dyn HostClock,
+        io: &'a mut dyn HostIo,
+        config: HostConfig,
+        sleeper: &'a dyn HostSleeper,
+    ) -> Self {
+        Self {
+            tasks,
+            clock,
+            io,
+            config,
+            sleeper: Some(sleeper),
         }
     }
 

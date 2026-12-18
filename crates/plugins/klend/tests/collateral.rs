@@ -13,7 +13,8 @@ use kamino_agent_data::write::*;
 use kamino_agent_plugin_klend::{
     AccountResponse, AccountScanQuery, CollateralPlanContext, DepositPlanRequest,
     KlendAccountSource, KlendCollateralTask, KlendSimulationClassifier, ObligationDiscoveryRequest,
-    ObligationTargetRequest, ScanPage, SimulationFailure, WithdrawPlanRequest,
+    ObligationTargetRequest, ReserveTargetRequest, ScanPage, SimulationFailure,
+    WithdrawPlanRequest,
 };
 use solana_pubkey::Pubkey;
 
@@ -2574,4 +2575,60 @@ fn public_surface_does_not_use_floating_point() {
             }
         }
     }
+}
+
+#[test]
+fn reserve_target_reads_verified_mint_decimals_and_market_relations() {
+    let world = fixture_accounts("existing-7u3.json");
+    let mut source = ScriptedSource::from_accounts(world);
+    let reserve = KlendCollateralTask::new(&mut source)
+        .read_reserve_target(&ReserveTargetRequest {
+            program_id: AccountId::new(PROGRAM),
+            market: AccountId::new(MARKET_7U3),
+            reserve: AccountId::new(RESERVE_7U3),
+        })
+        .unwrap();
+    assert_eq!(reserve.reserve().as_str(), RESERVE_7U3);
+    assert_eq!(reserve.market().as_str(), MARKET_7U3);
+    assert_eq!(reserve.liquidity_mint().0, USDC_MINT);
+    assert_eq!(reserve.liquidity_decimals(), 6);
+    assert_eq!(reserve.collateral_decimals(), 6);
+    assert_eq!(reserve.reserve_version(), 1);
+    assert!(!reserve.obsolete());
+    assert!(!reserve.emergency_mode());
+    assert!(!reserve.stale());
+
+    // Market mismatch and missing reserve fail closed.
+    let mut world = fixture_accounts("existing-7u3.json");
+    world.insert(
+        MARKET_BTU.to_string(),
+        ChainAccount {
+            address: AccountId::new(MARKET_BTU),
+            owner: AccountId::new(PROGRAM),
+            data: vec![0u8; 8],
+            slot: Some(Slot(SLOT)),
+        },
+    );
+    let mut source = ScriptedSource::from_accounts(world.clone());
+    assert_eq!(
+        KlendCollateralTask::new(&mut source)
+            .read_reserve_target(&ReserveTargetRequest {
+                program_id: AccountId::new(PROGRAM),
+                market: AccountId::new(MARKET_BTU),
+                reserve: AccountId::new(RESERVE_7U3),
+            })
+            .unwrap_err(),
+        WriteErrorCode::ReserveMarketMismatch
+    );
+    let mut source = ScriptedSource::from_accounts(world);
+    assert_eq!(
+        KlendCollateralTask::new(&mut source)
+            .read_reserve_target(&ReserveTargetRequest {
+                program_id: AccountId::new(PROGRAM),
+                market: AccountId::new(MARKET_7U3),
+                reserve: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
+            })
+            .unwrap_err(),
+        WriteErrorCode::ReserveNotFound
+    );
 }

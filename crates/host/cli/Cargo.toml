@@ -24,11 +24,16 @@ kamino-agent-plugin-solana-tx.workspace = true
 kamino-agent-plugin-store.workspace = true
 kamino-agent-plugin-terminal.workspace = true
 kamino-agent-plugin-tx-submit.workspace = true
+serde_json.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+bs58.workspace = true
+ed25519-dalek.workspace = true
 kamino-agent-component-position-reconcile.workspace = true
 serde_json.workspace = true
+solana-pubkey.workspace = true
 
 [lints.cargo]
 unused_dependencies = "allow"

@@ -1,0 +1,167 @@
+//! CLI "does not read keys" boundary scans for PR5 write wiring.
+//!
+//! The CLI Host dependency tree, binary strings and source must not contain
+//! OpenSSL key parsing, Signer Host control protocol types or control-socket
+//! clients. Key material never enters CLI argument, environment or fixture
+//! surfaces.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+    {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[test]
+fn cli_dependency_tree_and_manifest_exclude_openssl_and_signer_host() {
+    let root = workspace_root();
+    let manifest = fs::read_to_string(root.join("crates/host/cli/Cargo.toml")).unwrap();
+    for forbidden in [
+        "openssl",
+        "kamino-agent-plugin-openssl-signer",
+        "kamino-agent-host-signer",
+        "host-signer",
+    ] {
+        assert!(
+            !manifest.contains(forbidden),
+            "CLI manifest must not name {forbidden}"
+        );
+    }
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "kamino-agent-host",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+        ])
+        .current_dir(&root)
+        .output()
+        .expect("run cargo tree");
+    assert!(
+        output.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8_lossy(&output.stdout);
+    for line in tree.lines() {
+        let lower = line.to_ascii_lowercase();
+        assert!(
+            !lower.contains("openssl"),
+            "CLI dependency tree contains OpenSSL: {line}"
+        );
+        assert!(
+            !lower.contains("host-signer") && !lower.contains("openssl-signer"),
+            "CLI dependency tree contains Signer Host: {line}"
+        );
+    }
+}
+
+#[test]
+fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    collect_rs(&root.join("crates/host/cli/src"), &mut files);
+    let forbidden = [
+        "kamino_agent_plugin_openssl_signer",
+        "kamino_agent_host_signer",
+        "ControlRequest",
+        "ControlResponse",
+        "PassphraseBytes",
+        "UnlockRequest",
+        "control_socket",
+        "control-socket",
+        "PRIVATE KEY",
+        "pkeyutl",
+        "genpkey",
+        "private_key_from_pem",
+        "PKCS#8",
+        "key_path",
+        "passphrase",
+    ];
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        for token in forbidden {
+            assert!(
+                !text.contains(token),
+                "{} must not contain forbidden CLI token {token:?}",
+                file.display()
+            );
+        }
+    }
+    let binary_path = PathBuf::from(env!("CARGO_BIN_EXE_kamino-agent"));
+    let binary = fs::read(&binary_path).expect("read kamino-agent binary");
+    for token in [
+        "PRIVATE KEY",
+        "pkeyutl",
+        "genpkey",
+        "private_key_from_pem",
+        "ControlRequest",
+        "ControlResponse",
+        "PassphraseBytes",
+        "UnlockRequest",
+        "control_socket",
+        "control-socket",
+        "kamino-agent-host-signer",
+        "kamino-agent-plugin-openssl-signer",
+    ] {
+        assert!(
+            !contains_bytes(&binary, token.as_bytes()),
+            "kamino-agent binary contains forbidden symbol/string {token:?}"
+        );
+    }
+}
+
+#[test]
+fn workspace_has_no_secret_material_in_fixtures_or_repository_files() {
+    let root = workspace_root();
+    for relative in [
+        "fixtures/klend/collateral/manifest.json",
+        "fixtures/klend/collateral/existing-7u3.json",
+        "fixtures/klend/collateral/existing-btu.json",
+        "fixtures/klend/collateral/no-obligation-7u3.json",
+        "fixtures/klend/collateral/user-metadata.json",
+        "fixtures/klend/collateral/rounding-vectors.json",
+    ] {
+        let text = fs::read_to_string(root.join(relative)).unwrap();
+        for token in [
+            "PRIVATE KEY",
+            "passphrase",
+            "secretKey",
+            "seed_phrase",
+            "BEGIN ENCRYPTED PRIVATE KEY",
+        ] {
+            assert!(!text.contains(token), "{relative} must not contain {token}");
+        }
+    }
+}

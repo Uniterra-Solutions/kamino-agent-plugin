@@ -4,18 +4,21 @@
 //! plugin returns only the raw text wrapped in the redacting candidate shape.
 //! Raw input is never echoed in a prompt, an error or an output stream.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
+use kamino_agent_data::contracts::OutputMode;
 use kamino_agent_data::contracts::{
     AddressCandidate, ConfirmationOutcome, ProcessResult, RebindConfirmation,
 };
 #[cfg(test)]
 use kamino_agent_data::shapes::Network;
 use kamino_agent_data::shapes::{SafeError, SafeErrorCode};
+use kamino_agent_data::write::Preview;
 
 use super::task::{
-    AddressInputOutcome, ConfirmationInputOutcome, address_input_flow, advance_address,
-    advance_confirmation, confirmation_input_flow,
+    AddressInputOutcome, ConfirmationInputOutcome, WriteConfirmationAnswer,
+    WriteConfirmationInputOutcome, address_input_flow, advance_address, advance_confirmation,
+    advance_write_confirmation, confirmation_input_flow, write_confirmation_input_flow,
 };
 
 const ADDRESS_PROMPT: &str =
@@ -36,6 +39,12 @@ pub trait TerminalIo {
     fn write_prompt(&mut self, prompt: &str) -> Result<(), SafeError>;
     fn read_line(&mut self) -> Result<Option<String>, SafeError>;
     fn write_output(&mut self, content: &str) -> Result<(), SafeError>;
+    /// Whether explicit interactive prompt confirmation is available. Test
+    /// doubles default to non-interactive and therefore require the staged
+    /// `--confirm-digest` input.
+    fn is_interactive(&self) -> bool {
+        false
+    }
 }
 
 /// Standard terminal adapter: prompts on stderr, report output on stdout.
@@ -78,6 +87,10 @@ impl TerminalIo for StdioTerminal {
         stdout
             .flush()
             .map_err(|_| SafeError::new(SafeErrorCode::OutputFailed, OUTPUT_WRITE_FAILED))
+    }
+
+    fn is_interactive(&self) -> bool {
+        io::stdin().is_terminal() && io::stderr().is_terminal()
     }
 }
 
@@ -262,6 +275,111 @@ fn prompt_for_rebind_confirmation(
     confirmation: &RebindConfirmation,
 ) -> ProcessResult<ConfirmationOutcome> {
     prompt_for_rebind_confirmation_outcome(io, confirmation).result
+}
+
+/// Parse a typed write confirmation answer. Only the full confirmation digest
+/// confirms; blank, wrong digest and explicit cancel never confirm.
+fn parse_write_confirmation_answer(raw: &str, digest: &str) -> WriteConfirmationAnswer {
+    let answer = strip_line_ending(raw).trim();
+    if answer.is_empty() {
+        return WriteConfirmationAnswer::RequiresDigest;
+    }
+    if answer.eq_ignore_ascii_case("no")
+        || answer.eq_ignore_ascii_case("n")
+        || answer.eq_ignore_ascii_case("cancel")
+    {
+        return WriteConfirmationAnswer::Declined;
+    }
+    if answer.eq_ignore_ascii_case(digest) {
+        WriteConfirmationAnswer::Confirmed
+    } else {
+        WriteConfirmationAnswer::DigestMismatch
+    }
+}
+
+/// Write-preview confirmation input task. On an interactive TTY in text mode
+/// it prompts for the full confirmation digest; every other mode returns
+/// `RequiresDigest` so the Host uses the explicit two-stage digest flow.
+pub struct WriteConfirmationInputTask<'a> {
+    io: &'a mut dyn TerminalIo,
+}
+
+impl<'a> WriteConfirmationInputTask<'a> {
+    pub fn new(io: &'a mut dyn TerminalIo) -> Self {
+        Self { io }
+    }
+
+    pub fn run(&mut self, preview: &Preview, mode: OutputMode) -> WriteConfirmationInputOutcome {
+        let digest = preview.confirmation_digest().to_hex();
+        let mut flow = advance_write_confirmation(
+            write_confirmation_input_flow::State::Accepted,
+            write_confirmation_input_flow::Event::Begin,
+        );
+        if mode != OutputMode::Text || !self.io.is_interactive() {
+            flow = advance_write_confirmation(
+                flow,
+                write_confirmation_input_flow::Event::NonInteractive,
+            );
+            return WriteConfirmationInputOutcome::new_write(
+                flow,
+                ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest),
+            );
+        }
+        let prompt = format!(
+            "Confirm this write by typing the full confirmation digest, or type no to cancel.\nConfirmation digest: {digest}\n> "
+        );
+        if let Err(error) = self.io.write_prompt(&prompt) {
+            flow = advance_write_confirmation(
+                flow,
+                write_confirmation_input_flow::Event::PromptFailed,
+            );
+            return WriteConfirmationInputOutcome::new_write(flow, ProcessResult::Failed(error));
+        }
+        flow =
+            advance_write_confirmation(flow, write_confirmation_input_flow::Event::PromptWritten);
+        match self.io.read_line() {
+            Ok(Some(line)) => {
+                flow = advance_write_confirmation(
+                    flow,
+                    write_confirmation_input_flow::Event::LineRead,
+                );
+                let answer = parse_write_confirmation_answer(&line, &digest);
+                let event = match answer {
+                    WriteConfirmationAnswer::Confirmed => {
+                        write_confirmation_input_flow::Event::AnsweredConfirmed
+                    }
+                    WriteConfirmationAnswer::Declined => {
+                        write_confirmation_input_flow::Event::AnsweredDeclined
+                    }
+                    WriteConfirmationAnswer::RequiresDigest => {
+                        write_confirmation_input_flow::Event::EndOfInput
+                    }
+                    WriteConfirmationAnswer::DigestMismatch => {
+                        write_confirmation_input_flow::Event::AnsweredMismatch
+                    }
+                };
+                flow = advance_write_confirmation(flow, event);
+                WriteConfirmationInputOutcome::new_write(flow, ProcessResult::Completed(answer))
+            }
+            Ok(None) => {
+                flow = advance_write_confirmation(
+                    flow,
+                    write_confirmation_input_flow::Event::EndOfInput,
+                );
+                WriteConfirmationInputOutcome::new_write(
+                    flow,
+                    ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest),
+                )
+            }
+            Err(error) => {
+                flow = advance_write_confirmation(
+                    flow,
+                    write_confirmation_input_flow::Event::ReadFailed,
+                );
+                WriteConfirmationInputOutcome::new_write(flow, ProcessResult::Failed(error))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
