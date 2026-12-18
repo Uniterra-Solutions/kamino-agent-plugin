@@ -21,13 +21,14 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> &'static str {
-    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>]\n       kamino-agent --version"
+    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>]\n       kamino-agent --version"
 }
 
 fn run() -> Result<ExitCode, &'static str> {
     let mut json = false;
     let mut network = Network::MainnetBeta;
     let mut config_id = DEFAULT_CONFIG_ID.to_string();
+    let mut rpc_url: Option<String> = None;
     let mut command: Option<String> = None;
     let mut show_version = false;
     let mut args = std::env::args().skip(1);
@@ -49,6 +50,12 @@ fn run() -> Result<ExitCode, &'static str> {
                     return Err("configuration id must not be empty");
                 }
                 config_id = value;
+            }
+            "--rpc-url" => {
+                let Some(value) = args.next() else {
+                    return Err("missing mainnet RPC endpoint");
+                };
+                rpc_url = Some(value);
             }
             "--help" | "-h" | "help" => {
                 println!("{}", usage());
@@ -87,7 +94,12 @@ fn run() -> Result<ExitCode, &'static str> {
     let clock = SystemClock;
     let store =
         LocalStore::at_default_location().map_err(|_| "local setting location is unavailable")?;
-    let mut tasks = RealTaskRunner::offline(store);
+    let rpc_url = rpc_url.or_else(|| std::env::var("KAMINO_RPC_URL").ok());
+    let mut config = HostConfig::standard();
+    if let Some(url) = rpc_url {
+        config = config.with_rpc_url(url);
+    }
+    let mut tasks = RealTaskRunner::live(store, &config);
     let terminal = StdioTerminal;
     let mut io = TerminalHostIo::new(terminal);
     let mode = if json {
@@ -104,7 +116,7 @@ fn run() -> Result<ExitCode, &'static str> {
         mode,
     };
     let outcome = {
-        let mut host = Host::new(&mut tasks, &clock, &mut io, HostConfig::standard());
+        let mut host = Host::new(&mut tasks, &clock, &mut io, config);
         host.run(request)
     };
 

@@ -182,6 +182,38 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "host/mod.rs",
             "pub fn with_page_version(mut self, page_version: PageVersion) -> Self {",
         ),
+        (
+            "host/mod.rs",
+            "pub fn with_rpc_url(mut self, rpc_url: impl Into<String>) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn with_rpc_timeout(mut self, timeout: Duration) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn with_retry_policy(mut self, retry_policy: HostRetryPolicy) -> Self {",
+        ),
+        // Host-owned bounded retry/backoff policy and injected sleeper.
+        ("host/mod.rs", "pub struct HostRetryPolicy {"),
+        ("host/mod.rs", "pub fn standard() -> Self {"),
+        (
+            "host/mod.rs",
+            "pub fn new(max_attempts: usize, initial_backoff: Duration, max_backoff: Duration) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn max_attempts(&self) -> usize {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn initial_backoff(&self) -> Duration {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn max_backoff(&self) -> Duration {",
+        ),
+        ("host/mod.rs", "pub trait HostSleeper {"),
         ("host/mod.rs", "pub enum HostCommand {"),
         ("host/mod.rs", "pub struct HostRequest {"),
         ("host/mod.rs", "pub request_id: RequestId,"),
@@ -245,6 +277,11 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "host/tasks.rs",
             "pub fn offline(store: LocalStore) -> Self {",
         ),
+        (
+            "host/tasks.rs",
+            "pub fn live(store: LocalStore, config: &HostConfig) -> Self {",
+        ),
+        ("host/tasks.rs", "pub fn live_with("),
         ("host/tasks.rs", "pub fn new("),
     ]
     .into_iter()
