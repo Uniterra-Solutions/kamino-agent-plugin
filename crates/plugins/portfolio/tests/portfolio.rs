@@ -3,7 +3,8 @@
 //! Every HTTP exchange is a local double or a checked-in fixture; no live
 //! network is used.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason,
@@ -12,11 +13,10 @@ use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
 
 const WALLET: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const READ_AT: i64 = 1_700_000_000_000;
+const MULTIPLY_LTV_APY_SLOT: u64 = 8;
 
 struct FakeTransport<F> {
     handler: F,
@@ -85,7 +85,7 @@ where
     F: Fn(&str) -> Result<HttpResponse, TransportError>,
 {
     let (transport, calls) = fake(handler);
-    let config = PortfolioConfig::new("https://portfolio.test/v1");
+    let config = PortfolioConfig::new("https://portfolio.test");
     let evidence = PortfolioTask::new(&transport, config)
         .run(request, Timestamp::from_millis(READ_AT))
         .evidence;
@@ -119,25 +119,38 @@ fn decimal(text: &str) -> ObservationValue {
     ObservationValue::Decimal(ExactDecimal::parse(text).unwrap())
 }
 
-fn section_from_url(url: &str) -> String {
-    let rest = url
-        .split("section=")
-        .nth(1)
-        .unwrap_or_else(|| panic!("missing section query in {url}"));
-    rest.split('&').next().unwrap().to_string()
-}
-
-fn empty_section_body(section: &str, slot: u64) -> String {
+fn section_status(indexed: bool, slot: u64, errors: &str) -> String {
     format!(
-        r#"{{"section":"{section}","indexed":true,"appliedSlot":{slot},"minSlot":{slot},"records":[]}}"#
+        r#"{{"indexed":{indexed},"positionsRefreshedOn":"2026-12-17T11:00:00.000Z","pricesRefreshedOn":"2026-12-17T11:30:00.000Z","errors":[{errors}],"appliedSlot":{slot}}}"#
     )
 }
 
-fn all_sections_valid_empty(slot: u64) -> impl Fn(&str) -> Result<HttpResponse, TransportError> {
-    move |url| {
-        let section = section_from_url(url);
-        Ok(HttpResponse::ok(empty_section_body(&section, slot)))
-    }
+fn wire_response(sections: &[(&str, String)], arrays: &[(&str, &str)]) -> String {
+    let sections_json = sections
+        .iter()
+        .map(|(name, status)| format!(r#""{name}":{status}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let arrays_json = arrays
+        .iter()
+        .map(|(name, array)| format!(r#""{name}":{array}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"timestamp":"2026-12-17T12:00:00.000Z","sections":{{{sections_json}}},{arrays_json}}}"#
+    )
+}
+
+fn all_sections_valid_empty_body(slot: u64) -> String {
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), section_status(true, slot, "")))
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), "[]"))
+        .collect();
+    wire_response(&sections, &arrays)
 }
 
 #[test]
@@ -149,7 +162,10 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
     assert_eq!(evidence.target, request.target);
     assert_eq!(evidence.source.origin, SourceOrigin::PortfolioApi);
     assert_eq!(evidence.observed_at, Timestamp::from_millis(READ_AT));
-    assert_eq!(calls.borrow().len(), 8);
+    assert_eq!(
+        calls.borrow().as_slice(),
+        &[format!("https://portfolio.test/portfolio/{WALLET}")]
+    );
     assert_eq!(evidence.sections.len(), 8);
     assert!(evidence.accounts.is_empty());
     assert!(
@@ -157,7 +173,7 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
             evidence.outcome,
             EvidenceOutcome::Partial(StopReason::SourceFailed)
         ),
-        "pending/unavailable fields must make evidence partial, got {:?}",
+        "gap issues must make evidence partial, got {:?}",
         evidence.outcome
     );
 
@@ -180,7 +196,7 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         assert_eq!(found.outcome, SectionOutcome::Responded);
         assert_eq!(found.indexed, Some(true));
         assert_eq!(found.applied_slot, Some(Slot(slot)));
-        assert_eq!(found.min_slot, Some(Slot(2000)));
+        assert_eq!(found.min_slot, None);
         assert_eq!(found.read_at, Timestamp::from_millis(READ_AT));
     }
     let ticket_section = evidence
@@ -198,7 +214,7 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         Some(SlotRange::new(Some(Slot(2000)), Some(Slot(2007))))
     );
 
-    // Lending (Borrowing group): deposit + borrow lines and identity.
+    // Lending (Borrowing group): real netValue/LTV/APY and deposit line.
     assert_eq!(
         observation_for(&evidence, "borrowing.market").value,
         ObservationValue::Text("GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq".to_string())
@@ -208,11 +224,37 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         ObservationValue::Text("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT".to_string())
     );
     assert_eq!(
+        observation_for(&evidence, "borrowing.net_value").value,
+        decimal("500")
+    );
+    assert_eq!(
+        observation_for(&evidence, "borrowing.ltv").value,
+        decimal("0")
+    );
+    assert_eq!(
+        observation_for(&evidence, "borrowing.applicable_yield").value,
+        decimal("0.05")
+    );
+    assert_eq!(
         observation_for(&evidence, "borrowing.deposit_quantity").value,
         decimal("10")
     );
+    assert_eq!(
+        observation_for(&evidence, "borrowing.deposit_usd").value,
+        decimal("500")
+    );
+    let deposit = observation_for(&evidence, "borrowing.deposit_quantity");
+    assert_eq!(
+        deposit.line.as_ref().map(|line| line.direction),
+        Some(Direction::Deposit)
+    );
+    assert_eq!(deposit.slot, Some(Slot(2000)));
+    assert_eq!(
+        deposit.data_time,
+        Some(Timestamp::from_millis(1_797_505_200_500))
+    );
 
-    // Multiply: valuation, ratio zero, truncated P&L and unknown period.
+    // Multiply: valuation, ratios, lines and preserved declared mints.
     assert_eq!(
         observation_for(&evidence, "multiply.net_value").value,
         decimal("500")
@@ -222,33 +264,42 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         decimal("0")
     );
     assert_eq!(
+        observation_for(&evidence, "multiply.net_apy").value,
+        decimal("0.1")
+    );
+    assert_eq!(
+        observation_for(&evidence, "multiply.leverage").value,
+        decimal("2.5")
+    );
+    assert_eq!(
         observation_for(&evidence, "multiply.pnl").value,
         ObservationValue::Missing(MissingReason::TruncatedHistory)
     );
-    assert_eq!(
-        observation_for(&evidence, "multiply.net_apy").value,
-        ObservationValue::Missing(MissingReason::UnknownPeriod)
-    );
+    assert!(evidence.observations.iter().any(|observation| {
+        observation.field.as_str() == "multiply.extra_columns"
+            && observation.line.as_ref().map(|line| line.direction) == Some(Direction::Deposit)
+            && observation.line.as_ref().map(|line| line.mint.0.as_str())
+                == Some("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+    }));
+    assert!(evidence.observations.iter().any(|observation| {
+        observation.field.as_str() == "multiply.extra_columns"
+            && observation.line.as_ref().map(|line| line.direction) == Some(Direction::Borrow)
+            && observation.line.as_ref().map(|line| line.mint.0.as_str())
+                == Some("So11111111111111111111111111111111111111112")
+    }));
 
-    // Leverage keeps its own classification and both sides.
+    // Leverage keeps its own classification and both sides as decimal lines.
     assert_eq!(
         observation_for(&evidence, "leverage.classification").value,
         ObservationValue::Text("leverage".to_string())
     );
-    let collateral: Vec<_> = observations_for(&evidence, "leverage.collateral_quantity")
-        .into_iter()
-        .map(|observation| observation.value.clone())
-        .collect();
     assert_eq!(
-        collateral,
-        vec![
-            ObservationValue::Text("2 SOL".to_string()),
-            ObservationValue::Text("30 USDC".to_string())
-        ]
+        observation_for(&evidence, "leverage.collateral_quantity").value,
+        decimal("2")
     );
     assert_eq!(
         observation_for(&evidence, "leverage.debt_quantity").value,
-        ObservationValue::Text("0.5 SOL".to_string())
+        decimal("0.5")
     );
 
     // Earn keeps vault mint/balance and explicit unknown APY period.
@@ -261,12 +312,12 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         decimal("100")
     );
     assert_eq!(
-        observation_for(&evidence, "earn.apy").value,
-        ObservationValue::Missing(MissingReason::UnknownPeriod)
+        observation_for(&evidence, "earn.balance_usd").value,
+        decimal("100")
     );
     assert_eq!(
-        observation_for(&evidence, "earn.staked_split").value,
-        ObservationValue::Missing(MissingReason::Unavailable)
+        observation_for(&evidence, "earn.apy").value,
+        ObservationValue::Missing(MissingReason::UnknownPeriod)
     );
 
     // Private credit keeps vault identity, label and shares.
@@ -283,7 +334,7 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         decimal("5")
     );
 
-    // Liquidity keeps strategy, share mint, both components and pending rate.
+    // Liquidity keeps strategy, share mint, both component objects and rate.
     assert_eq!(
         observation_for(&evidence, "liquidity.strategy").value,
         ObservationValue::Text("365C2aTKVmZBb3FLUpVjLXDDxu6ckuVm13zbpnZGT499".to_string())
@@ -293,12 +344,27 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
         ObservationValue::Text("2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK".to_string())
     );
     assert_eq!(
+        observation_for(&evidence, "liquidity.share_quantity").value,
+        decimal("3")
+    );
+    assert_eq!(
+        observation_for(&evidence, "liquidity.net_value").value,
+        decimal("150")
+    );
+    assert_eq!(
         observation_for(&evidence, "liquidity.token_a").value,
-        ObservationValue::Text("1 SOL".to_string())
+        decimal("1")
+    );
+    assert_eq!(
+        observation_for(&evidence, "liquidity.token_a")
+            .line
+            .as_ref()
+            .map(|line| line.direction),
+        Some(Direction::TokenA)
     );
     assert_eq!(
         observation_for(&evidence, "liquidity.token_b").value,
-        ObservationValue::Text("2 USDC".to_string())
+        decimal("2")
     );
     assert_eq!(
         observation_for(&evidence, "liquidity.yield_rate").value,
@@ -352,10 +418,11 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
 
     for code in [
         IssueCode::StreamHeld,
-        IssueCode::PnlTruncated,
-        IssueCode::PeriodUnknown,
         IssueCode::RateUnavailable,
+        IssueCode::PeriodUnknown,
+        IssueCode::PnlTruncated,
         IssueCode::PendingVerification,
+        IssueCode::UnknownProduct,
     ] {
         assert!(has_issue(&evidence, code), "missing issue {code:?}");
     }
@@ -364,27 +431,18 @@ fn reads_all_seven_product_sections_and_withdraw_tickets_from_public_sample() {
 
 #[test]
 fn missing_sections_and_unknown_products_preserve_known_information() {
-    let body = format!(
-        r#"{{
-          "wallet":"{WALLET}",
-          "sections":[
-            {{
-              "section":"lending","indexed":true,"appliedSlot":100,"minSlot":100,
-              "records":[{{
-                "obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-                "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-                "side":"deposit",
-                "mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-                "decimals":9,
-                "amount":"10"
-              }}]
-            }}
-          ],
-          "unknownProducts":[{{
-            "name":"Example Omni Position",
-            "id":"3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B"
-          }}]
-        }}"#
+    let body = wire_response(
+        &[("lending", section_status(true, 100, ""))],
+        &[
+            (
+                "lending",
+                r#"[{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"10","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"10","value":"10"}],"borrows":[]}]"#,
+            ),
+            (
+                "omni",
+                r#"[{"name":"Example Omni Position","id":"3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B"}]"#,
+            ),
+        ],
     );
     let req = request(&[
         PortfolioSection::Lending,
@@ -429,211 +487,100 @@ fn missing_sections_and_unknown_products_preserve_known_information() {
 }
 
 #[test]
-fn pagination_is_internal_and_preserves_every_page_and_duplicates() {
-    let page1 = r#"{
-          "section":"lending","indexed":true,"appliedSlot":1000,"minSlot":1000,
-          "hasNextPage":true,"nextCursor":"page-2",
-          "records":[
-            {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-              "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-              "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"10"},
-            {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-              "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-              "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"10"}
-          ]
-        }"#
-    .to_string();
-    let page2 = r#"{
-      "section":"lending","indexed":true,"appliedSlot":1001,"minSlot":1000,
-      "hasNextPage":false,
-      "records":[
-        {"obligation":"oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
-         "market":"LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
-         "market_new_deposits_halted":true,
-         "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-         "decimals":9,"amount":"2"},
-        {"obligation":"oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
-         "market":"LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
-         "side":"borrow","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-         "decimals":9,"amount":"0.5"}
-      ]
-    }"#
-    .to_string();
+fn duplicates_and_conflicting_rows_are_preserved() {
+    let body = wire_response(
+        &[("lending", section_status(true, 1000, ""))],
+        &[(
+            "lending",
+            r#"[
+              {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"10","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"10","value":"10"}],"borrows":[]},
+              {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"11","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"11","value":"11"}],"borrows":[]},
+              {"obligation":"oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9","market":"LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY","netValue":"2","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"2","value":"2"}],"borrows":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"0.5","value":"0.5"}]}
+            ]"#,
+        )],
+    );
     let req = request(&[PortfolioSection::Lending]);
-    let (evidence, calls) = collect(
-        move |url| {
-            if url.contains("section=lending") {
-                if url.contains("cursor=page-2") {
-                    Ok(HttpResponse::ok(page2.clone()))
-                } else {
-                    Ok(HttpResponse::ok(page1.clone()))
-                }
-            } else {
-                let section = section_from_url(url);
-                Ok(HttpResponse::ok(empty_section_body(&section, 1000)))
-            }
-        },
-        &req,
-    );
-
-    assert!(
-        calls
-            .borrow()
-            .iter()
-            .any(|url| url.contains("cursor=page-2"))
-    );
-    let deposits = observations_for(&evidence, "borrowing.deposit_quantity");
-    assert_eq!(
-        deposits.len(),
-        3,
-        "duplicate A1 plus page-2 A3 deposit preserved"
-    );
-    assert_eq!(deposits[0].value, decimal("10"));
-    assert_eq!(deposits[1].value, decimal("10"));
-    assert_eq!(deposits[2].value, decimal("2"));
+    let (evidence, calls) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
+    assert_eq!(calls.borrow().len(), 1);
+    let deposits: Vec<_> = observations_for(&evidence, "borrowing.deposit_quantity")
+        .into_iter()
+        .map(|observation| observation.value.clone())
+        .collect();
+    assert_eq!(deposits, vec![decimal("10"), decimal("11"), decimal("2")]);
     let borrows = observations_for(&evidence, "borrowing.borrow_quantity");
     assert_eq!(borrows.len(), 1);
     assert_eq!(borrows[0].value, decimal("0.5"));
     assert_eq!(evidence.sections[0].outcome, SectionOutcome::Responded);
-    assert_eq!(evidence.sections[0].applied_slot, Some(Slot(1001)));
-    assert_eq!(evidence.sections[0].min_slot, Some(Slot(1000)));
+    assert_eq!(evidence.sections[0].applied_slot, Some(Slot(1000)));
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+}
+
+#[test]
+fn indexed_false_with_applied_slot_and_no_errors_is_proven_empty() {
+    let sections: Vec<(&str, String)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), section_status(false, 500, "")))
+        .collect();
+    let arrays: Vec<(&str, &str)> = PortfolioSection::ALL
+        .iter()
+        .map(|section| (section.as_str(), "[]"))
+        .collect();
+    let body = wire_response(&sections, &arrays);
+    let req = request(PortfolioSection::ALL);
+    let (evidence, calls) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
+    assert_eq!(calls.borrow().len(), 1);
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(evidence.observations.is_empty());
     assert!(evidence.issues.is_empty());
     assert!(evidence.unexamined.is_empty());
+    assert_eq!(
+        evidence.slot_range,
+        Some(SlotRange::new(Some(Slot(500)), Some(Slot(500))))
+    );
+    assert!(evidence.sections.iter().all(|section| {
+        section.outcome == SectionOutcome::Responded
+            && section.indexed == Some(false)
+            && section.applied_slot == Some(Slot(500))
+    }));
 }
 
 #[test]
-fn pagination_interruption_keeps_page_one_and_reports_unexamined_scope() {
-    let page1 = r#"{
-      "section":"lending","indexed":true,"appliedSlot":1000,"minSlot":1000,
-      "hasNextPage":true,"nextCursor":"page-2",
-      "records":[
-        {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-         "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-         "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-         "decimals":9,"amount":"10"}
-      ]
-    }"#
-    .to_string();
-    let req = request(&[PortfolioSection::Lending]);
-    let (evidence, _) = collect(
-        move |url| {
-            if url.contains("cursor=page-2") {
-                Err(TransportError::Timeout)
-            } else {
-                Ok(HttpResponse::ok(page1.clone()))
-            }
-        },
-        &req,
+fn indexed_false_missing_slot_and_contradictory_records_are_reported() {
+    let body = wire_response(
+        &[
+            ("lending", section_status(true, 900, "")),
+            (
+                "earn",
+                r#"{"indexed":false,"positionsRefreshedOn":null,"pricesRefreshedOn":null,"errors":[],"appliedSlot":null}"#.to_string(),
+            ),
+            (
+                "multiply",
+                r#"{"indexed":false,"positionsRefreshedOn":"2026-12-17T11:01:00.000Z","pricesRefreshedOn":"2026-12-17T11:31:00.000Z","errors":[],"appliedSlot":901}"#.to_string(),
+            ),
+        ],
+        &[
+            (
+                "lending",
+                r#"[{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"10","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"10","value":"10"}],"borrows":[]}]"#,
+            ),
+            ("earn", "[]"),
+            (
+                "multiply",
+                r#"[{"obligation":"jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"5","deposits":[],"borrows":[]}]"#,
+            ),
+        ],
     );
-
-    assert_eq!(
-        observation_for(&evidence, "borrowing.deposit_quantity").value,
-        decimal("10")
-    );
-    assert!(has_issue(&evidence, IssueCode::PaginationInterrupted));
-    assert_eq!(evidence.sections[0].outcome, SectionOutcome::Responded);
-    assert_eq!(
-        evidence.sections[0].issue.as_ref().map(|issue| issue.code),
-        Some(IssueCode::PaginationInterrupted)
-    );
-    assert_eq!(
-        evidence.outcome,
-        EvidenceOutcome::Partial(StopReason::PaginationInterrupted)
-    );
-    assert_eq!(evidence.unexamined.len(), 1);
-    assert_eq!(
-        evidence.unexamined[0].section,
-        Some(PortfolioSection::Lending)
-    );
-}
-
-#[test]
-fn page_limit_and_duplicate_cursor_terminate_and_keep_data() {
-    let page = r#"{
-      "section":"lending","indexed":true,"appliedSlot":1000,"minSlot":1000,
-      "hasNextPage":true,"nextCursor":"same-cursor",
-      "records":[
-        {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-         "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-         "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-         "decimals":9,"amount":"10"}
-      ]
-    }"#
-    .to_string();
-    let req = request(&[PortfolioSection::Lending]);
-    let (transport, calls) = fake({
-        let page = page.clone();
-        move |_| Ok(HttpResponse::ok(page.clone()))
-    });
-    let limited = PortfolioTask::new(
-        &transport,
-        PortfolioConfig::new("https://portfolio.test/v1").with_max_pages(1),
-    )
-    .run(&req, Timestamp::from_millis(READ_AT))
-    .evidence;
-    assert!(has_issue(&limited, IssueCode::LimitReached));
-    assert_eq!(
-        limited.outcome,
-        EvidenceOutcome::Partial(StopReason::LimitReached)
-    );
-    assert_eq!(calls.borrow().len(), 1);
-    assert_eq!(
-        observation_for(&limited, "borrowing.deposit_quantity").value,
-        decimal("10")
-    );
-
-    let (transport, calls) = fake(move |_| Ok(HttpResponse::ok(page.clone())));
-    let duplicate = PortfolioTask::new(
-        &transport,
-        PortfolioConfig::new("https://portfolio.test/v1"),
-    )
-    .run(&req, Timestamp::from_millis(READ_AT))
-    .evidence;
-    assert!(has_issue(&duplicate, IssueCode::DuplicateCursor));
-    assert_eq!(
-        duplicate.outcome,
-        EvidenceOutcome::Partial(StopReason::DuplicateCursor)
-    );
-    assert_eq!(calls.borrow().len(), 2);
-    let duplicate_deposits = observations_for(&duplicate, "borrowing.deposit_quantity");
-    assert_eq!(duplicate_deposits.len(), 2);
-    assert!(
-        duplicate_deposits
-            .iter()
-            .all(|observation| observation.value == decimal("10"))
-    );
-}
-
-#[test]
-fn sync_lag_indexed_false_and_missing_slot_evidence_are_reported() {
-    let body = r#"{
-      "wallet":"4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a",
-      "sections":[
-        {"section":"lending","indexed":true,"appliedSlot":900,"minSlot":1000,
-         "records":[
-           {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-            "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-            "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-            "decimals":9,"amount":"10"}
-         ]},
-        {"section":"earn","indexed":false,"records":[]}
-      ]
-    }"#
-    .to_string();
-    let req = request(&[PortfolioSection::Lending, PortfolioSection::Earn]);
+    let req = request(&[
+        PortfolioSection::Lending,
+        PortfolioSection::Earn,
+        PortfolioSection::Multiply,
+    ]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
 
     let lending = &evidence.sections[0];
     assert_eq!(lending.applied_slot, Some(Slot(900)));
-    assert_eq!(lending.min_slot, Some(Slot(1000)));
-    assert_eq!(
-        lending.issue.as_ref().map(|issue| issue.code),
-        Some(IssueCode::SyncLag)
-    );
-    assert!(has_issue(&evidence, IssueCode::SyncLag));
+    assert_eq!(lending.min_slot, None);
+    assert!(lending.issue.is_none());
     assert_eq!(
         observation_for(&evidence, "borrowing.deposit_quantity").value,
         decimal("10")
@@ -642,29 +589,41 @@ fn sync_lag_indexed_false_and_missing_slot_evidence_are_reported() {
     let earn = &evidence.sections[1];
     assert_eq!(earn.indexed, Some(false));
     assert_eq!(earn.applied_slot, None);
-    assert_eq!(earn.min_slot, None);
     assert!(has_issue(&evidence, IssueCode::IndexedFalseUnproven));
     assert!(has_issue(&evidence, IssueCode::AppliedSlotUnknown));
+
+    let multiply = &evidence.sections[2];
+    assert_eq!(multiply.indexed, Some(false));
+    assert_eq!(multiply.applied_slot, Some(Slot(901)));
+    assert_eq!(
+        multiply.issue.as_ref().map(|issue| issue.code),
+        Some(IssueCode::IndexedFalseUnproven)
+    );
+    assert_eq!(
+        evidence.outcome,
+        EvidenceOutcome::Partial(StopReason::SourceFailed)
+    );
     assert_eq!(evidence.unexamined.len(), 0);
 }
 
 #[test]
 fn invalid_and_stream_held_ticket_preserves_known_fields() {
-    let body = r#"{
-      "section":"withdrawTickets","indexed":true,"appliedSlot":2007,"minSlot":2000,
-      "streamHeld":true,
-      "records":[
-        {"ticket":"3Dt1KZuVHSYcQRVHVq2d8NhgUvEAAohaAncNqBBFtfTq",
-         "remaining_certificate":"0",
-         "underlying":"2.5",
-         "decimals":6,
-         "reserve":null,
-         "vault":null,
-         "unlinked":true,
-         "invalid":true}
-      ]
-    }"#
-    .to_string();
+    let token_mint_field = concat!("token", "Mint");
+    let ticket_mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    let ticket_array = format!(
+        r#"[{{"ticket":"3Dt1KZuVHSYcQRVHVq2d8NhgUvEAAohaAncNqBBFtfTq","reserve":null,"{token_mint_field}":"{ticket_mint}","vault":null,"collateralAmount":"0","amount":"2.5","unlinked":true,"invalid":true}}]"#
+    );
+    let body = wire_response(
+        &[(
+            "withdrawTickets",
+            section_status(
+                true,
+                2007,
+                r#"{"code":"klend-withdraw-ticket-stream-held"}"#,
+            ),
+        )],
+        &[("withdrawTickets", ticket_array.as_str())],
+    );
     let req = request(&[PortfolioSection::WithdrawTickets]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
 
@@ -681,6 +640,15 @@ fn invalid_and_stream_held_ticket_preserves_known_fields() {
         observation_for(&evidence, "withdraw_ticket.underlying_quantity").value,
         decimal("2.5")
     );
+    let underlying = observation_for(&evidence, "withdraw_ticket.underlying_quantity");
+    assert_eq!(
+        underlying.line.as_ref().map(|line| line.mint.0.as_str()),
+        Some(ticket_mint)
+    );
+    assert!(evidence.observations.iter().any(|observation| {
+        observation.field.as_str() == "withdraw_ticket.extra_columns"
+            && observation.value == ObservationValue::Text(format!("tokenMint={ticket_mint}"))
+    }));
     assert_eq!(
         observation_for(&evidence, "withdraw_ticket.reserve").value,
         ObservationValue::Null
@@ -704,9 +672,10 @@ fn invalid_and_stream_held_ticket_preserves_known_fields() {
 }
 
 #[test]
-fn complete_empty_is_distinct_from_source_failure_with_empty_array() {
+fn complete_empty_is_distinct_from_section_errors_with_empty_array() {
     let req = request(PortfolioSection::ALL);
-    let (empty, _) = collect(all_sections_valid_empty(500), &req);
+    let empty_body = all_sections_valid_empty_body(500);
+    let (empty, _) = collect(move |_| Ok(HttpResponse::ok(empty_body.clone())), &req);
     assert_eq!(empty.outcome, EvidenceOutcome::Complete);
     assert!(empty.observations.is_empty());
     assert!(empty.issues.is_empty());
@@ -721,73 +690,162 @@ fn complete_empty_is_distinct_from_source_failure_with_empty_array() {
             && section.applied_slot == Some(Slot(500))
     }));
 
-    let failed_body = r#"{"section":"lending","status":"failed","records":[]}"#.to_string();
+    let failed_body = wire_response(
+        &[(
+            "lending",
+            section_status(true, 10, r#"{"code":"unrecognized-section-error"}"#),
+        )],
+        &[("lending", "[]")],
+    );
     let failed_req = request(&[PortfolioSection::Lending]);
     let (failed, _) = collect(
         move |_| Ok(HttpResponse::ok(failed_body.clone())),
         &failed_req,
     );
     assert_ne!(failed.outcome, EvidenceOutcome::Complete);
-    assert_eq!(failed.sections[0].outcome, SectionOutcome::Failed);
+    assert_eq!(failed.sections[0].outcome, SectionOutcome::Responded);
     assert!(has_issue(&failed, IssueCode::SourceFailed));
-    assert_eq!(failed.unexamined.len(), 1);
     assert!(failed.observations.is_empty());
+    assert_eq!(failed.sections.len(), 1);
 }
 
 #[test]
-fn http_status_failures_timeouts_and_malformed_bodies_are_not_swallowed() {
-    let req = request(&[
-        PortfolioSection::Lending,
-        PortfolioSection::Multiply,
-        PortfolioSection::Earn,
-        PortfolioSection::Liquidity,
-        PortfolioSection::Staking,
-    ]);
-    let (evidence, _) = collect(
-        move |url| {
-            let section = section_from_url(url);
-            match section.as_str() {
-                "lending" => Ok(HttpResponse::new(503, "")),
-                "multiply" => Ok(HttpResponse::new(429, "")),
-                "earn" => Ok(HttpResponse::new(403, "")),
-                "liquidity" => Ok(HttpResponse::ok("{ not json")),
-                "staking" => Err(TransportError::Timeout),
-                other => panic!("unexpected section {other}"),
-            }
-        },
-        &req,
+fn section_error_codes_map_to_rate_price_stream_and_unknown_gaps() {
+    let body = wire_response(
+        &[
+            (
+                "withdrawTickets",
+                section_status(
+                    true,
+                    20,
+                    r#"{"code":"klend-withdraw-ticket-rate-unavailable"},{"code":"klend-withdraw-ticket-price-unavailable"},{"code":"klend-withdraw-ticket-stream-held"}"#,
+                ),
+            ),
+            (
+                "lending",
+                section_status(true, 20, r#"{"code":"other-error"}"#),
+            ),
+        ],
+        &[("withdrawTickets", "[]"), ("lending", "[]")],
     );
-    assert!(
-        !matches!(evidence.outcome, EvidenceOutcome::Complete),
-        "failures must not look complete"
-    );
-    assert!(evidence.observations.is_empty());
-    assert_eq!(evidence.unexamined.len(), 5);
-    assert!(
-        evidence
-            .sections
-            .iter()
-            .all(|section| section.outcome == SectionOutcome::Failed)
-    );
+    let req = request(&[PortfolioSection::WithdrawTickets, PortfolioSection::Lending]);
+    let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
     for code in [
+        IssueCode::RateUnavailable,
+        IssueCode::PriceUnavailable,
+        IssueCode::StreamHeld,
         IssueCode::SourceFailed,
-        IssueCode::LimitReached,
-        IssueCode::SourceRejected,
-        IssueCode::Timeout,
     ] {
         assert!(has_issue(&evidence, code), "missing issue {code:?}");
     }
-    assert_eq!(
-        evidence.sections[0].issue.as_ref().map(|issue| issue.code),
-        Some(IssueCode::SourceFailed)
+    assert!(evidence.sections[0].stream_held);
+    assert!(matches!(evidence.outcome, EvidenceOutcome::Partial(_)));
+}
+
+#[test]
+fn missing_section_metadata_fields_and_malformed_shapes_are_gaps() {
+    let body = wire_response(
+        &[(
+            "lending",
+            r#"{"indexed":true,"appliedSlot":10}"#.to_string(),
+        )],
+        &[("lending", "[]"), ("earn", "[]")],
+    );
+    let req = request(&[PortfolioSection::Lending, PortfolioSection::Earn]);
+    let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
+    assert_ne!(evidence.outcome, EvidenceOutcome::Complete);
+    assert!(
+        evidence
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::DecodeFailure)
+    );
+    assert!(has_issue(&evidence, IssueCode::MissingSection));
+    let earn = evidence
+        .sections
+        .iter()
+        .find(|section| section.section == PortfolioSection::Earn)
+        .unwrap();
+    assert_eq!(earn.outcome, SectionOutcome::Missing);
+
+    let missing_applied_slot = wire_response(
+        &[(
+            "lending",
+            r#"{"indexed":true,"positionsRefreshedOn":null,"pricesRefreshedOn":null,"errors":[],"appliedSlot":null}"#.to_string(),
+        )],
+        &[("lending", "[]")],
+    );
+    let req = request(&[PortfolioSection::Lending]);
+    let (evidence, _) = collect(
+        move |_| Ok(HttpResponse::ok(missing_applied_slot.clone())),
+        &req,
+    );
+    assert!(has_issue(&evidence, IssueCode::AppliedSlotUnknown));
+    assert!(matches!(evidence.outcome, EvidenceOutcome::Partial(_)));
+
+    let malformed = r#"{"timestamp":"2026-12-17T12:00:00.000Z","sections":[]}"#.to_string();
+    let (malformed_evidence, _) = collect(move |_| Ok(HttpResponse::ok(malformed.clone())), &req);
+    assert_eq!(malformed_evidence.outcome, EvidenceOutcome::Failed);
+    assert!(has_issue(&malformed_evidence, IssueCode::DecodeFailure));
+    assert!(malformed_evidence.observations.is_empty());
+    assert_eq!(malformed_evidence.unexamined.len(), 1);
+}
+
+#[test]
+fn http_status_failures_timeouts_and_malformed_bodies_are_gaps_not_empty() {
+    let req = request(&[PortfolioSection::Lending, PortfolioSection::Earn]);
+
+    let (not_found, calls) = collect(move |_| Ok(HttpResponse::new(404, "")), &req);
+    assert_eq!(calls.borrow().len(), 1);
+    assert_eq!(not_found.outcome, EvidenceOutcome::Failed);
+    assert!(not_found.observations.is_empty());
+    assert_eq!(not_found.unexamined.len(), 2);
+    assert!(has_issue(&not_found, IssueCode::MissingSection));
+    assert!(
+        not_found
+            .sections
+            .iter()
+            .all(|section| section.outcome == SectionOutcome::Missing)
     );
 
-    let all_timeout_req = request(&[PortfolioSection::Lending, PortfolioSection::Earn]);
-    let (timed_out, _) = collect(move |_| Err(TransportError::Timeout), &all_timeout_req);
+    let (server_failed, _) = collect(move |_| Ok(HttpResponse::new(503, "")), &req);
+    assert_eq!(server_failed.outcome, EvidenceOutcome::Failed);
+    assert!(server_failed.observations.is_empty());
+    assert!(has_issue(&server_failed, IssueCode::SourceFailed));
+
+    let (rate_limited, _) = collect(move |_| Ok(HttpResponse::new(429, "")), &req);
+    assert_eq!(rate_limited.outcome, EvidenceOutcome::LimitReached);
+    assert!(rate_limited.observations.is_empty());
+    assert!(has_issue(&rate_limited, IssueCode::LimitReached));
+    assert_eq!(rate_limited.unexamined.len(), 2);
+
+    let (rejected, _) = collect(move |_| Ok(HttpResponse::new(403, "")), &req);
+    assert_eq!(rejected.outcome, EvidenceOutcome::Rejected);
+    assert!(has_issue(&rejected, IssueCode::SourceRejected));
+
+    let (unauthorized, _) = collect(move |_| Ok(HttpResponse::new(401, "")), &req);
+    assert_eq!(unauthorized.outcome, EvidenceOutcome::Rejected);
+
+    let (gateway_timeout, _) = collect(move |_| Ok(HttpResponse::new(504, "")), &req);
+    assert_eq!(gateway_timeout.outcome, EvidenceOutcome::TimedOut);
+    assert!(has_issue(&gateway_timeout, IssueCode::Timeout));
+
+    let (malformed, _) = collect(move |_| Ok(HttpResponse::ok("{ not json")), &req);
+    assert_eq!(malformed.outcome, EvidenceOutcome::Failed);
+    assert!(malformed.observations.is_empty());
+    assert!(has_issue(&malformed, IssueCode::DecodeFailure));
+    assert_eq!(malformed.unexamined.len(), 2);
+
+    let (timed_out, _) = collect(move |_| Err(TransportError::Timeout), &req);
     assert_eq!(timed_out.outcome, EvidenceOutcome::TimedOut);
     assert!(has_issue(&timed_out, IssueCode::Timeout));
     assert!(timed_out.observations.is_empty());
     assert_eq!(timed_out.unexamined.len(), 2);
+
+    let (connection_failed, _) = collect(move |_| Err(TransportError::ConnectionFailed), &req);
+    assert_eq!(connection_failed.outcome, EvidenceOutcome::Failed);
+    assert!(connection_failed.observations.is_empty());
+    assert!(has_issue(&connection_failed, IssueCode::SourceFailed));
 }
 
 #[test]
@@ -813,30 +871,37 @@ fn unsupported_network_is_reported_without_falling_back_to_mainnet() {
 
 #[test]
 fn price_and_rate_unavailable_never_zero_principal() {
-    let body = r#"{
-      "section":"earn","indexed":true,"appliedSlot":10,"minSlot":10,
-      "priceAvailable":false,"rateAvailable":false,
-      "records":[
-        {"vault":"32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
-         "mint":"2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
-         "balance":"10","decimals":6,
-         "balance_usd":"100","apy":"0.05","apy_period":"all_time"}
-      ]
-    }"#
-    .to_string();
-    let req = request(&[PortfolioSection::Earn]);
+    let body = wire_response(
+        &[(
+            "lending",
+            section_status(
+                true,
+                10,
+                r#"{"code":"klend-withdraw-ticket-price-unavailable"},{"code":"klend-withdraw-ticket-rate-unavailable"}"#,
+            ),
+        )],
+        &[(
+            "lending",
+            r#"[{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"100","ltv":"0.5","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"10","value":"100"}],"borrows":[]}]"#,
+        )],
+    );
+    let req = request(&[PortfolioSection::Lending]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
 
     assert_eq!(
-        observation_for(&evidence, "earn.balance_token").value,
+        observation_for(&evidence, "borrowing.deposit_quantity").value,
         decimal("10")
     );
     assert_eq!(
-        observation_for(&evidence, "earn.balance_usd").value,
+        observation_for(&evidence, "borrowing.deposit_usd").value,
         ObservationValue::Missing(MissingReason::PriceUnavailable)
     );
     assert_eq!(
-        observation_for(&evidence, "earn.apy").value,
+        observation_for(&evidence, "borrowing.net_value").value,
+        ObservationValue::Missing(MissingReason::PriceUnavailable)
+    );
+    assert_eq!(
+        observation_for(&evidence, "borrowing.ltv").value,
         ObservationValue::Missing(MissingReason::RateUnavailable)
     );
     assert!(has_issue(&evidence, IssueCode::PriceUnavailable));
@@ -846,20 +911,16 @@ fn price_and_rate_unavailable_never_zero_principal() {
 
 #[test]
 fn conflicting_duplicate_observations_are_both_preserved() {
-    let body = r#"{
-      "section":"lending","indexed":true,"appliedSlot":42,"minSlot":42,
-      "records":[
-        {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-         "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-         "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-         "decimals":9,"amount":"10"},
-        {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-         "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-         "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-         "decimals":9,"amount":"11"}
-      ]
-    }"#
-    .to_string();
+    let body = wire_response(
+        &[("lending", section_status(true, 42, ""))],
+        &[(
+            "lending",
+            r#"[
+              {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"10","value":"10"}],"borrows":[]},
+              {"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"11","value":"11"}],"borrows":[]}
+            ]"#,
+        )],
+    );
     let req = request(&[PortfolioSection::Lending]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
     let deposits: Vec<_> = observations_for(&evidence, "borrowing.deposit_quantity")
@@ -871,24 +932,19 @@ fn conflicting_duplicate_observations_are_both_preserved() {
 
 #[test]
 fn wrong_wallet_records_are_not_attributed_and_missing_keys_keep_row() {
-    let body = r#"{
-          "section":"lending","indexed":true,"appliedSlot":77,"minSlot":77,
-          "records":[
-            {"obligation":"skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV",
-              "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-              "wallet":"CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz",
-              "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"99"},
-            {"market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-              "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"7"}
-          ]
-        }"#
-    .to_string();
+    let body = wire_response(
+        &[("lending", section_status(true, 77, ""))],
+        &[(
+            "lending",
+            r#"[
+              {"obligation":"skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","wallet":"CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"99","value":"99"}],"borrows":[]},
+              {"market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","deposits":[{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"7","value":"7"}],"borrows":[]}
+            ]"#,
+        )],
+    );
     let req = request(&[PortfolioSection::Lending]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
 
-    // The first row is another wallet: its amount must not appear.
     assert!(
         !evidence
             .observations
@@ -896,7 +952,6 @@ fn wrong_wallet_records_are_not_attributed_and_missing_keys_keep_row() {
             .any(|observation| observation.value == decimal("99"))
     );
     assert!(has_issue(&evidence, IssueCode::OwnerMismatch));
-    // The second row lacks an obligation key: preserved with a gap, not merged.
     assert_eq!(
         observation_for(&evidence, "borrowing.deposit_quantity").value,
         decimal("7")
@@ -912,15 +967,15 @@ fn wrong_wallet_records_are_not_attributed_and_missing_keys_keep_row() {
 
 #[test]
 fn response_wallet_mismatch_rejects_the_whole_response() {
-    let body = r#"{
+    let body = format!(
+        r#"{{
           "wallet":"CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz",
-          "sections":[{"section":"lending","indexed":true,"appliedSlot":1,"minSlot":1,
-            "records":[{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-              "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-              "side":"deposit","mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-              "decimals":9,"amount":"10"}]}]
-        }"#
-    .to_string();
+          "timestamp":"2026-12-17T12:00:00.000Z",
+          "sections":{{"lending":{}}},
+          "lending":[{{"obligation":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","deposits":[{{"mint":"2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK","amount":"10"}}],"borrows":[]}}]
+        }}"#,
+        section_status(true, 1, "")
+    );
     let req = request(&[PortfolioSection::Lending]);
     let (evidence, _) = collect(move |_| Ok(HttpResponse::ok(body.clone())), &req);
     assert!(evidence.observations.is_empty());
@@ -930,20 +985,21 @@ fn response_wallet_mismatch_rejects_the_whole_response() {
 }
 
 #[test]
-fn collect_portfolio_free_function_matches_client_and_keeps_duplicate_conflicts() {
-    let body = r#"{
-      "section":"multiply","indexed":true,"appliedSlot":8,"minSlot":8,
-      "priceUpdatedAt":1700000000000,"equityUpdatedAt":1700000000500,
-      "records":[
-        {"obligation":"jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
-         "market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-         "net_value_usd":"500","ltv":"0.25","pnl":"-2.5","pnl_status":"complete",
-         "net_apy":"0.1","net_apy_status":"complete"}
-      ]
-    }"#
-    .to_string();
+fn multiply_record_keeps_valuation_ratios_lines_and_refresh_times() {
+    let body = wire_response(
+        &[(
+            "multiply",
+            format!(
+                r#"{{"indexed":true,"positionsRefreshedOn":"2026-12-17T11:00:00.500Z","pricesRefreshedOn":"2026-12-17T11:30:00.000Z","errors":[],"appliedSlot":{MULTIPLY_LTV_APY_SLOT}}}"#
+            ),
+        )],
+        &[(
+            "multiply",
+            r#"[{"obligation":"jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo","market":"GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq","netValue":"500","ltv":"0.25","netApy":"0.1","leverage":"2.25","deposits":[{"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","symbol":"USDC","amount":"500","value":"500","reserve":"2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc"}],"borrows":[]}]"#,
+        )],
+    );
     let (transport, _) = fake(move |_| Ok(HttpResponse::ok(body.clone())));
-    let config = PortfolioConfig::new("https://portfolio.test/v1");
+    let config = PortfolioConfig::new("https://portfolio.test");
     let req = request(&[PortfolioSection::Multiply]);
     let evidence = PortfolioTask::new(&transport, config)
         .run(&req, Timestamp::from_millis(READ_AT))
@@ -952,35 +1008,30 @@ fn collect_portfolio_free_function_matches_client_and_keeps_duplicate_conflicts(
     let section = &evidence.sections[0];
     assert_eq!(
         section.price_updated_at,
-        Some(Timestamp::from_millis(1_700_000_000_000))
+        Some(Timestamp::from_millis(1_797_507_000_000))
     );
     assert_eq!(
         section.equity_updated_at,
-        Some(Timestamp::from_millis(1_700_000_000_500))
+        Some(Timestamp::from_millis(1_797_505_200_500))
     );
     let net_value = observation_for(&evidence, "multiply.net_value");
     assert_eq!(net_value.value, decimal("500"));
     assert_eq!(net_value.unit, Unit::Usd);
-    assert_eq!(net_value.slot, Some(Slot(8)));
+    assert_eq!(net_value.slot, Some(Slot(MULTIPLY_LTV_APY_SLOT)));
     assert_eq!(
         net_value.data_time,
-        Some(Timestamp::from_millis(1_700_000_000_500))
+        Some(Timestamp::from_millis(1_797_505_200_500))
     );
     assert_eq!(
         observation_for(&evidence, "multiply.ltv").value,
         decimal("0.25")
     );
     assert_eq!(
-        observation_for(&evidence, "multiply.pnl").value,
-        decimal("-2.5")
-    );
-    assert_eq!(
         observation_for(&evidence, "multiply.net_apy").value,
         decimal("0.1")
     );
-    // Keep a map usage check to ensure deterministic fixture parsing helpers
-    // remain exercised without external serialization dependencies.
-    let mut map = BTreeMap::new();
-    map.insert("slot", 8u64);
-    assert_eq!(map.get("slot"), Some(&8));
+    assert_eq!(
+        observation_for(&evidence, "multiply.leverage").value,
+        decimal("2.25")
+    );
 }

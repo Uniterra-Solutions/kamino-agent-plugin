@@ -1,166 +1,278 @@
 {
   "fixture_id": "public_deidentified_sample_2026_12_17",
-  "note": "De-identified synthetic sample shaped after public Kamino Portfolio documentation; no real wallet, no secret. Used to exercise seven product sections plus withdrawal tickets and pending UI header gaps.",
+  "note": "De-identified synthetic sample shaped after the real 2026-12-18 Kamino Portfolio response contract; no real wallet, no secret. Exercises seven product sections plus withdrawal tickets, section errors and pending UI header gaps.",
   "network": "mainnet-beta",
-  "wallet": "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a",
   "wallet_note": "Generated test address, not a real user wallet.",
-  "sections": [
-    {
-      "section": "lending",
-      "indexed": true,
-      "applied_slot": 2000,
-      "min_slot": 2000,
-      "records": [
-        {
-          "obligation": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
-          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "side": "deposit",
-          "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-          "amount": "10",
-          "obligation_pnl_status": "complete"
-        }
-      ]
-    },
-    {
-      "section": "multiply",
-      "indexed": true,
-      "applied_slot": 2001,
-      "min_slot": 2000,
-      "records": [
-        {
-          "obligation": "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
-          "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "net_value_usd": "500",
-          "ltv": "0",
-          "pnl_status": "truncatedHistory",
-          "net_apy_status": "unknown_period"
-        }
-      ]
-    },
-    {
-      "section": "leverage",
-      "indexed": true,
-      "applied_slot": 2002,
-      "min_slot": 2000,
-      "records": [
-        {
-          "obligation": "oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
-          "market": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
-          "classification": "leverage",
-          "collateral": [
-            "2 SOL",
-            "30 USDC"
-          ],
-          "debt": [
-            "0.5 SOL"
-          ]
-        }
-      ]
-    },
-    {
-      "section": "earn",
-      "indexed": true,
-      "applied_slot": 2003,
-      "min_slot": 2000,
-      "records": [
-        {
-          "vault": "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
-          "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
-          "balance": "100",
-          "apy_period": "unknown",
-          "staked_split": "unavailable"
-        }
-      ]
-    },
-    {
-      "section": "privateCredit",
-      "indexed": true,
-      "applied_slot": 2004,
-      "min_slot": 2000,
-      "records": [
-        {
-          "vault": "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
-          "product_label": "example-credit",
-          "shares": "5"
-        }
-      ]
-    },
-    {
-      "section": "liquidity",
-      "indexed": true,
-      "applied_slot": 2005,
-      "min_slot": 2000,
-      "records": [
-        {
-          "strategy": "365C2aTKVmZBb3FLUpVjLXDDxu6ckuVm13zbpnZGT499",
-          "share_mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-          "token_a": "1 SOL",
-          "token_b": "2 USDC",
-          "yield_rate_type": "pending"
-        }
-      ]
-    },
-    {
-      "section": "staking",
-      "indexed": true,
-      "applied_slot": 2006,
-      "min_slot": 2000,
-      "records": [
-        {
-          "farm": "39ybg5BQPc3tzjNJzKmBESxTDufPTrbfavJVKysGAroV",
-          "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-          "staked": "3",
-          "sub_account": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"
-        }
-      ]
-    },
-    {
-      "section": "withdrawTickets",
-      "indexed": true,
-      "applied_slot": 2007,
-      "min_slot": 2000,
-      "stream_held": true,
-      "records": [
-        {
-          "ticket": "3Dt1KZuVHSYcQRVHVq2d8NhgUvEAAohaAncNqBBFtfTq",
-          "remaining_certificate": "0",
-          "underlying": "unavailable",
-          "reserve": null,
-          "vault": "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
-          "unlinked": false,
-          "invalid": false
-        }
-      ]
-    }
-  ],
-  "extra_samples": [
-    {
-      "kind": "unknown_product",
-      "name": "Example Omni Position",
-      "id": "3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B",
-      "expected_issue_code": "unknown_product"
-    },
-    {
-      "kind": "same_name_different_mint",
-      "symbol": "USDC",
-      "mints": [
-        "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
-        "2ciZWVtsqzVAGQ9T4hWfH8wZBXrMt2caxu7rC3v6MNC1"
-      ],
-      "expected_separate": true
-    },
-    {
-      "kind": "tiny_nonzero",
-      "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
-      "decimals": 9,
-      "amount": "0.000000001"
-    }
-  ],
   "expected_section_count": 8,
-  "expected_pending_headers": [
-    "borrowing.full_header",
-    "liquidity.full_header",
-    "metrics.yield_period",
-    "metrics.pnl_basis"
+  "metadata": {
+    "expected_pending_headers": [
+      "borrowing.full_header",
+      "liquidity.full_header",
+      "metrics.yield_period",
+      "metrics.pnl_basis"
+    ],
+    "extra_samples": [
+      {
+        "kind": "unknown_product",
+        "name": "Example Omni Position",
+        "id": "3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B",
+        "expected_issue_code": "unknown_product"
+      },
+      {
+        "kind": "same_name_different_mint",
+        "symbol": "USDC",
+        "mints": [
+          "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+          "2ciZWVtsqzVAGQ9T4hWfH8wZBXrMt2caxu7rC3v6MNC1"
+        ],
+        "expected_separate": true
+      },
+      {
+        "kind": "tiny_nonzero",
+        "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+        "decimals": 9,
+        "amount": "0.000000001"
+      }
+    ]
+  },
+  "timestamp": "2026-12-17T12:00:00.000Z",
+  "sections": {
+    "lending": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:00:00.500Z",
+      "pricesRefreshedOn": "2026-12-17T11:30:00.000Z",
+      "errors": [],
+      "appliedSlot": 2000
+    },
+    "multiply": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:01:00.000Z",
+      "pricesRefreshedOn": "2026-12-17T11:31:00.000Z",
+      "errors": [],
+      "appliedSlot": 2001
+    },
+    "leverage": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:02:00.000Z",
+      "pricesRefreshedOn": "2026-12-17T11:32:00.000Z",
+      "errors": [],
+      "appliedSlot": 2002
+    },
+    "earn": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:03:00.000Z",
+      "pricesRefreshedOn": "2026-12-17T11:33:00.000Z",
+      "errors": [],
+      "appliedSlot": 2003
+    },
+    "privateCredit": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:04:00.000Z",
+      "pricesRefreshedOn": "2026-12-17T11:34:00.000Z",
+      "errors": [],
+      "appliedSlot": 2004
+    },
+    "liquidity": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:05:00.000Z",
+      "pricesRefreshedOn": "2026-12-17T11:35:00.000Z",
+      "errors": [],
+      "appliedSlot": 2005
+    },
+    "staking": {
+      "indexed": true,
+      "positionsRefreshedOn": "2026-12-17T11:06:00.000Z",
+      "pricesRefreshedOn": "2026-12-17T11:36:00.000Z",
+      "errors": [],
+      "appliedSlot": 2006
+    },
+    "withdrawTickets": {
+      "indexed": true,
+      "positionsRefreshedOn": null,
+      "pricesRefreshedOn": null,
+      "errors": [
+        {
+          "code": "klend-withdraw-ticket-stream-held"
+        },
+        {
+          "code": "klend-withdraw-ticket-rate-unavailable"
+        }
+      ],
+      "appliedSlot": 2007
+    }
+  },
+  "lending": [
+    {
+      "obligation": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+      "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+      "tag": "Vanilla",
+      "netValue": "500",
+      "totalDepositValue": "500",
+      "totalBorrowValue": "0",
+      "ltv": "0",
+      "maxLtv": "0.8",
+      "liquidationLtv": "0.9",
+      "leverage": "1",
+      "netApy": "0.05",
+      "baseApy": "0.04",
+      "farmRewardsApy": "0.01",
+      "assetYieldApy": "0",
+      "deposits": [
+        {
+          "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+          "symbol": "SOL",
+          "amount": "10",
+          "value": "500",
+          "price": "50",
+          "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+          "maxLtv": "0.8",
+          "liquidationLtv": "0.9",
+          "farmRewardsApy": "0",
+          "farmRewards": []
+        }
+      ],
+      "borrows": []
+    }
+  ],
+  "multiply": [
+    {
+      "obligation": "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
+      "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+      "tag": "Multiply",
+      "netValue": "500",
+      "totalDepositValue": "900",
+      "totalBorrowValue": "400",
+      "ltv": "0",
+      "maxLtv": "0.8",
+      "liquidationLtv": "0.9",
+      "leverage": "2.5",
+      "netApy": "0.1",
+      "pnlStatus": "truncatedHistory",
+      "baseApy": "0.08",
+      "farmRewardsApy": "0.01",
+      "assetYieldApy": "0.01",
+      "depositMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "borrowMint": "So11111111111111111111111111111111111111112"
+    }
+  ],
+  "leverage": [
+    {
+      "obligation": "oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
+      "market": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+      "tag": "leverage",
+      "netValue": "120",
+      "ltv": "0.25",
+      "leverage": "1.5",
+      "netApy": "0.04",
+      "baseApy": "0.03",
+      "farmRewardsApy": "0.01",
+      "assetYieldApy": "0",
+      "deposits": [
+        {
+          "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+          "symbol": "SOL",
+          "amount": "2",
+          "value": "100",
+          "price": "50",
+          "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG",
+          "maxLtv": "0.8",
+          "liquidationLtv": "0.9",
+          "farmRewardsApy": "0",
+          "farmRewards": []
+        }
+      ],
+      "borrows": [
+        {
+          "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+          "symbol": "USDC",
+          "amount": "0.5",
+          "value": "20",
+          "price": "40",
+          "reserve": "2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc",
+          "borrowFactor": "1.1",
+          "farmRewardsApy": "0",
+          "farmRewards": []
+        }
+      ]
+    }
+  ],
+  "earn": [
+    {
+      "vault": "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
+      "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+      "symbol": "USDC",
+      "name": "Example Earn Vault",
+      "shares": "100",
+      "amount": "100",
+      "netValue": "100",
+      "apy": "0.05"
+    }
+  ],
+  "privateCredit": [
+    {
+      "vault": "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
+      "name": "example-credit",
+      "mint": "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+      "symbol": "USDC",
+      "shares": "5",
+      "amount": "5",
+      "netValue": "100"
+    }
+  ],
+  "liquidity": [
+    {
+      "strategy": "365C2aTKVmZBb3FLUpVjLXDDxu6ckuVm13zbpnZGT499",
+      "shareMint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+      "shares": "3",
+      "netValue": "150",
+      "yieldRateType": "pending",
+      "tokenA": {
+        "mint": "So11111111111111111111111111111111111111112",
+        "symbol": "SOL",
+        "amount": "1",
+        "value": "100",
+        "price": "100",
+        "reserve": "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG"
+      },
+      "tokenB": {
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "symbol": "USDC",
+        "amount": "2",
+        "value": "2",
+        "price": "1",
+        "reserve": "2QzT5CyhU2CWJvezcPerCQgLRMWco4ixEkqR8HFWARYc"
+      }
+    }
+  ],
+  "staking": [
+    {
+      "farm": "39ybg5BQPc3tzjNJzKmBESxTDufPTrbfavJVKysGAroV",
+      "mint": "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+      "amount": "3",
+      "value": "30",
+      "symbol": "SOL",
+      "subAccount": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"
+    }
+  ],
+  "withdrawTickets": [
+    {
+      "ticket": "3Dt1KZuVHSYcQRVHVq2d8NhgUvEAAohaAncNqBBFtfTq",
+      "reserve": null,
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "vault": "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo",
+      "product": "earn",
+      "collateralAmount": "0",
+      "amount": "2.5",
+      "netValue": "2.5",
+      "apy": "0.05",
+      "invalid": false,
+      "createdOn": "2026-12-17T00:00:00.000Z"
+    }
+  ],
+  "omni": [
+    {
+      "name": "Example Omni Position",
+      "id": "3HnQy4daBH3Kp7cG1LJ52JSujvnvskoUkevGLNVFcU8B"
+    }
   ]
 }

@@ -1,19 +1,34 @@
 //! Translation from the public portfolio HTTP wire shape into shared evidence
-//! types. Field names, camelCase/snake_case aliases and provider error codes
-//! are handled here and never cross the plugin boundary.
+//! types. The real 2026-12-18 endpoint returns one object with a top-level
+//! ISO timestamp, a `sections` status map keyed by the eight section names and
+//! eight top-level product arrays. No legacy wrapper or response wallet field
+//! exists; wallet identity comes from the frozen target and request URL.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use kamino_agent_data::shapes::*;
 
 use super::json::{self, Json};
 
-const KNOWN_SECTIONS: &[PortfolioSection] = PortfolioSection::ALL;
+pub(crate) fn section_from_str(name: &str) -> Option<PortfolioSection> {
+    match name {
+        "lending" => Some(PortfolioSection::Lending),
+        "multiply" => Some(PortfolioSection::Multiply),
+        "leverage" => Some(PortfolioSection::Leverage),
+        "earn" => Some(PortfolioSection::Earn),
+        "privateCredit" => Some(PortfolioSection::PrivateCredit),
+        "liquidity" => Some(PortfolioSection::Liquidity),
+        "staking" => Some(PortfolioSection::Staking),
+        "withdrawTickets" => Some(PortfolioSection::WithdrawTickets),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WireFailure {
     Timeout,
     LimitReached,
     Rejected,
-    Unsupported,
     SourceFailed,
     DecodeFailure,
 }
@@ -24,8 +39,8 @@ impl WireFailure {
             WireFailure::Timeout => IssueCode::Timeout,
             WireFailure::LimitReached => IssueCode::LimitReached,
             WireFailure::Rejected => IssueCode::SourceRejected,
-            WireFailure::Unsupported => IssueCode::UnsupportedNetwork,
-            WireFailure::SourceFailed | WireFailure::DecodeFailure => IssueCode::SourceFailed,
+            WireFailure::SourceFailed => IssueCode::SourceFailed,
+            WireFailure::DecodeFailure => IssueCode::DecodeFailure,
         }
     }
 
@@ -34,7 +49,6 @@ impl WireFailure {
             WireFailure::Timeout => kamino_agent_data::contracts::StopReason::Timeout,
             WireFailure::LimitReached => kamino_agent_data::contracts::StopReason::LimitReached,
             WireFailure::Rejected => kamino_agent_data::contracts::StopReason::Rejected,
-            WireFailure::Unsupported => kamino_agent_data::contracts::StopReason::Unsupported,
             WireFailure::SourceFailed | WireFailure::DecodeFailure => {
                 kamino_agent_data::contracts::StopReason::SourceFailed
             }
@@ -43,264 +57,236 @@ impl WireFailure {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ParsedSection {
+pub(crate) struct SectionMeta {
+    pub(crate) object: bool,
     pub(crate) indexed: Option<bool>,
     pub(crate) applied_slot: Option<Slot>,
-    pub(crate) min_slot: Option<Slot>,
     pub(crate) price_updated_at: Option<Timestamp>,
     pub(crate) equity_updated_at: Option<Timestamp>,
-    pub(crate) stream_held: bool,
-    pub(crate) has_next_page: bool,
-    pub(crate) next_cursor: Option<String>,
-    pub(crate) records: Vec<Json>,
-    pub(crate) explicit_failure: Option<WireFailure>,
-    pub(crate) price_available: Option<bool>,
-    pub(crate) rate_available: Option<bool>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) errors_present: bool,
+    pub(crate) errors_valid: bool,
+    pub(crate) timestamp_issue: bool,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct UnknownProductEntry {
-    pub(crate) name: Option<String>,
-    pub(crate) id: Option<String>,
+impl SectionMeta {
+    fn malformed() -> Self {
+        Self {
+            object: false,
+            indexed: None,
+            applied_slot: None,
+            price_updated_at: None,
+            equity_updated_at: None,
+            errors: Vec::new(),
+            errors_present: false,
+            errors_valid: false,
+            timestamp_issue: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedResponse {
-    pub(crate) section: Option<ParsedSection>,
+    pub(crate) timestamp: Timestamp,
     pub(crate) wallet: Option<String>,
-    pub(crate) unknown_products: Vec<UnknownProductEntry>,
-    pub(crate) unknown_sections: Vec<(String, Vec<Json>)>,
+    pub(crate) sections: BTreeMap<PortfolioSection, SectionMeta>,
+    pub(crate) arrays: BTreeMap<PortfolioSection, Vec<Json>>,
+    pub(crate) invalid_arrays: BTreeSet<PortfolioSection>,
+    pub(crate) unknown_arrays: Vec<(String, Vec<Json>)>,
 }
 
-pub(crate) fn parse_response(
-    body: &str,
-    requested: PortfolioSection,
-) -> Result<ParsedResponse, ()> {
+pub(crate) fn parse_response(body: &str) -> Result<ParsedResponse, ()> {
     let root = json::parse(body).map_err(|_| ())?;
-    if !matches!(root, Json::Object(_)) {
+    let Json::Object(root_entries) = &root else {
         return Err(());
-    }
-    let root_failure = failure_from_json(&root);
+    };
+    let timestamp_text = root.get("timestamp").and_then(Json::as_str).ok_or(())?;
+    let timestamp = parse_iso8601(timestamp_text).ok_or(())?;
+    let sections_value = root.get("sections").ok_or(())?;
+    let Json::Object(section_entries) = sections_value else {
+        return Err(());
+    };
     let wallet = root
         .get("wallet")
         .and_then(Json::as_str)
         .map(str::to_string);
-    let unknown_products = extract_unknown_products(&root);
-    let mut unknown_sections = Vec::new();
-    let mut section = None;
 
-    if let Some(sections) = root.get("sections") {
-        let entries = sections.as_array().ok_or(())?;
-        for entry in entries {
-            match entry.get("section").and_then(Json::as_str) {
-                Some(name) if name == requested.as_str() => {
-                    section = Some(parse_section(entry));
-                }
-                Some(name) if KNOWN_SECTIONS.iter().any(|s| s.as_str() == name) => {}
-                Some(name) => {
-                    let records = entry
-                        .get("records")
-                        .and_then(Json::as_array)
-                        .map(|items| items.to_vec())
-                        .unwrap_or_else(|| vec![entry.clone()]);
-                    unknown_sections.push((name.to_string(), records));
-                }
-                None => {}
-            }
+    let mut sections = BTreeMap::new();
+    for (name, value) in section_entries {
+        if let Some(section) = section_from_str(name) {
+            sections.insert(section, parse_section_meta(value));
         }
-    } else if let Some(name) = root.get("section").and_then(Json::as_str) {
-        if name == requested.as_str() {
-            section = Some(parse_section(&root));
-        } else if KNOWN_SECTIONS.iter().any(|s| s.as_str() == name) {
-            // A response for another known section does not satisfy this request.
-        } else {
-            let records = root
-                .get("records")
-                .and_then(Json::as_array)
-                .map(|items| items.to_vec())
-                .unwrap_or_else(|| vec![root.clone()]);
-            unknown_sections.push((name.to_string(), records));
-        }
-    } else {
-        section = Some(parse_section(&root));
     }
 
-    if let Some(parsed) = section.as_mut()
-        && parsed.explicit_failure.is_none()
-    {
-        parsed.explicit_failure = root_failure;
+    let mut arrays = BTreeMap::new();
+    let mut invalid_arrays = BTreeSet::new();
+    let mut unknown_arrays = Vec::new();
+    for (key, value) in root_entries {
+        if matches!(key.as_str(), "timestamp" | "sections" | "wallet") {
+            continue;
+        }
+        if let Some(section) = section_from_str(key) {
+            match value.as_array() {
+                Some(items) => {
+                    arrays.insert(section, items.to_vec());
+                }
+                None => {
+                    invalid_arrays.insert(section);
+                }
+            }
+        } else if let Some(items) = value.as_array() {
+            unknown_arrays.push((key.clone(), items.to_vec()));
+        }
     }
 
     Ok(ParsedResponse {
-        section,
+        timestamp,
         wallet,
-        unknown_products,
-        unknown_sections,
+        sections,
+        arrays,
+        invalid_arrays,
+        unknown_arrays,
     })
 }
 
-fn parse_section(entry: &Json) -> ParsedSection {
-    let indexed = entry.get("indexed").and_then(Json::as_bool);
-    let applied_slot = entry
+fn parse_section_meta(value: &Json) -> SectionMeta {
+    if !matches!(value, Json::Object(_)) {
+        return SectionMeta::malformed();
+    }
+    let indexed = value.get("indexed").and_then(Json::as_bool);
+    let applied_slot = value
         .get_any(&["appliedSlot", "applied_slot"])
         .and_then(Json::as_u64)
         .map(Slot);
-    let min_slot = entry
-        .get_any(&["minSlot", "min_slot"])
-        .and_then(Json::as_u64)
-        .map(Slot);
-    let price_updated_at = entry
-        .get_any(&["priceUpdatedAt", "price_updated_at"])
-        .and_then(Json::as_i64)
-        .map(Timestamp::from_millis);
-    let equity_updated_at = entry
-        .get_any(&["equityUpdatedAt", "equity_updated_at"])
-        .and_then(Json::as_i64)
-        .map(Timestamp::from_millis);
-    let stream_held = entry
-        .get_any(&["streamHeld", "stream_held"])
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
-    let has_next_page = entry
-        .get_any(&["hasNextPage", "has_next_page"])
-        .and_then(Json::as_bool)
-        .unwrap_or(false);
-    let next_cursor = entry
-        .get_any(&["nextCursor", "next_cursor"])
-        .and_then(Json::as_str)
-        .map(str::to_string);
-    let records = entry
-        .get("records")
-        .and_then(Json::as_array)
-        .map(|items| items.to_vec())
-        .unwrap_or_default();
-    let explicit_failure = failure_from_json(entry);
-    let price_available = entry
-        .get_any(&["priceAvailable", "price_available"])
-        .and_then(Json::as_bool);
-    let rate_available = entry
-        .get_any(&["rateAvailable", "rate_available"])
-        .and_then(Json::as_bool);
+    let mut timestamp_issue = false;
+    let price_updated_at = parse_optional_timestamp(
+        value.get_any(&["pricesRefreshedOn", "prices_refreshed_on"]),
+        &mut timestamp_issue,
+    );
+    let equity_updated_at = parse_optional_timestamp(
+        value.get_any(&["positionsRefreshedOn", "positions_refreshed_on"]),
+        &mut timestamp_issue,
+    );
 
-    ParsedSection {
+    let errors_present = value.get("errors").is_some();
+    let mut errors = Vec::new();
+    let mut errors_valid = errors_present;
+    if let Some(raw_errors) = value.get("errors") {
+        match raw_errors.as_array() {
+            Some(items) => {
+                for item in items {
+                    match item.get("code").and_then(Json::as_str) {
+                        Some(code) if !code.trim().is_empty() => errors.push(code.to_string()),
+                        _ => errors_valid = false,
+                    }
+                }
+            }
+            None => errors_valid = false,
+        }
+    }
+
+    SectionMeta {
+        object: true,
         indexed,
         applied_slot,
-        min_slot,
         price_updated_at,
         equity_updated_at,
-        stream_held,
-        has_next_page,
-        next_cursor,
-        records,
-        explicit_failure,
-        price_available,
-        rate_available,
+        errors,
+        errors_present,
+        errors_valid,
+        timestamp_issue,
     }
 }
 
-fn failure_from_json(value: &Json) -> Option<WireFailure> {
-    if let Some(status) = value.get("status").and_then(Json::as_str) {
-        let normalized = normalize_token(status);
-        if matches!(
-            normalized.as_str(),
-            "failed" | "error" | "failure" | "rejected" | "timeout"
-        ) {
-            return Some(map_failure_text(status, value));
+fn parse_optional_timestamp(raw: Option<&Json>, issue: &mut bool) -> Option<Timestamp> {
+    match raw {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => match parse_iso8601(text) {
+            Some(timestamp) => Some(timestamp),
+            None => {
+                *issue = true;
+                None
+            }
+        },
+        Some(_) => {
+            *issue = true;
+            None
         }
     }
-    if value.get("success").and_then(Json::as_bool) == Some(false) {
-        return Some(map_failure_text("", value));
-    }
-    if let Some(error) = value.get("error")
-        && error.non_empty()
-    {
-        return Some(map_failure_text(&error_text(error), value));
-    }
-    for key in ["errorCode", "error_code"] {
-        if let Some(code) = value.get(key)
-            && code.non_empty()
-        {
-            return Some(map_failure_text(
-                &code.scalar_text().unwrap_or_default(),
-                value,
-            ));
-        }
-    }
-    None
 }
 
-fn error_text(error: &Json) -> String {
-    if let Some(text) = error.as_str() {
-        return text.to_string();
+/// Parse an ISO-8601 UTC timestamp such as `2026-12-18T15:45:22.341Z` into
+/// epoch milliseconds without depending on a date-time crate or local clock.
+pub(crate) fn parse_iso8601(text: &str) -> Option<Timestamp> {
+    let text = text.trim();
+    let (date, time_and_zone) = text.split_once(['T', 't'])?;
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
     }
-    if let Some(code) = error.get_any(&["code", "errorCode", "error_code", "name"])
-        && let Some(text) = code.scalar_text()
-    {
-        return text;
-    }
-    if let Some(message) = error.get("message")
-        && let Some(text) = message.as_str()
-    {
-        return text.to_string();
-    }
-    error.scalar_text().unwrap_or_default()
-}
 
-fn map_failure_text(text: &str, value: &Json) -> WireFailure {
-    let mut haystack = normalize_token(text);
-    if let Some(code) = value
-        .get_any(&["errorCode", "error_code", "code"])
-        .and_then(Json::scalar_text)
+    let (time, offset_seconds) = if let Some(stripped) = time_and_zone
+        .strip_suffix('Z')
+        .or_else(|| time_and_zone.strip_suffix('z'))
     {
-        haystack.push(' ');
-        haystack.push_str(&normalize_token(&code));
-    }
-    if haystack.contains("timeout") || haystack.contains("timedout") || haystack.contains("504") {
-        WireFailure::Timeout
-    } else if haystack.contains("ratelimit")
-        || haystack.contains("toomany")
-        || haystack.contains("limit")
-        || haystack.contains("429")
-    {
-        WireFailure::LimitReached
-    } else if haystack.contains("reject")
-        || haystack.contains("forbidden")
-        || haystack.contains("unauthor")
-        || haystack.contains("403")
-        || haystack.contains("401")
-    {
-        WireFailure::Rejected
-    } else if haystack.contains("unsupported") || haystack.contains("network") {
-        WireFailure::Unsupported
-    } else if haystack.contains("decode")
-        || haystack.contains("parse")
-        || haystack.contains("malformed")
-    {
-        WireFailure::DecodeFailure
+        (stripped, 0i64)
+    } else if let Some(index) = time_and_zone.rfind(['+', '-']) {
+        let (time, zone) = time_and_zone.split_at(index);
+        let sign = if zone.starts_with('-') { -1i64 } else { 1i64 };
+        let zone = &zone[1..];
+        let (hours, minutes) = zone.split_once(':').unwrap_or((zone, "00"));
+        let hours: i64 = hours.parse().ok()?;
+        let minutes: i64 = minutes.parse().ok()?;
+        (time, sign * (hours * 3600 + minutes * 60))
     } else {
-        WireFailure::SourceFailed
+        (time_and_zone, 0i64)
+    };
+
+    let (clock, fraction) = match time.split_once('.') {
+        Some((clock, fraction)) => (clock, Some(fraction)),
+        None => (time, None),
+    };
+    let mut clock_parts = clock.split(':');
+    let hour: i64 = clock_parts.next()?.parse().ok()?;
+    let minute: i64 = clock_parts.next()?.parse().ok()?;
+    let second: i64 = clock_parts.next()?.parse().ok()?;
+    if clock_parts.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
     }
+    let millis = match fraction {
+        None => 0i64,
+        Some(fraction) => {
+            if fraction.is_empty() || !fraction.chars().all(|ch| ch.is_ascii_digit()) {
+                return None;
+            }
+            let mut padded = fraction.chars().take(3).collect::<String>();
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            padded.parse().ok()?
+        }
+    };
+    let days = days_from_civil(year, month, day);
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(offset_seconds)?;
+    Some(Timestamp::from_millis(
+        seconds.checked_mul(1000)?.checked_add(millis)?,
+    ))
 }
 
-fn extract_unknown_products(root: &Json) -> Vec<UnknownProductEntry> {
-    let mut out = Vec::new();
-    for key in ["unknownProducts", "unknown_products"] {
-        let Some(items) = root.get(key).and_then(Json::as_array) else {
-            continue;
-        };
-        for item in items {
-            let name = item
-                .get_any(&["name", "product_name", "productName", "label"])
-                .and_then(Json::as_str)
-                .map(str::to_string);
-            let id = item
-                .get_any(&["id", "product_id", "productId", "address"])
-                .and_then(Json::as_str)
-                .map(str::to_string);
-            out.push(UnknownProductEntry { name, id });
-        }
-    }
-    out
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 pub(crate) struct TranslateContext<'a> {
@@ -338,15 +324,6 @@ pub(crate) fn translate_record(ctx: &TranslateContext<'_>, record: &Json) -> Rec
         };
     }
     if is_unknown_product_record(record) {
-        return translate_unknown_product(ctx, record);
-    }
-    let kind = record.get_any(&["kind", "type"]).and_then(Json::as_str);
-    if let Some(kind) = kind
-        && matches!(
-            normalize_token(kind).as_str(),
-            "unknownproduct" | "unrecognizedproduct" | "omni"
-        )
-    {
         return translate_unknown_product(ctx, record);
     }
 
@@ -490,7 +467,7 @@ fn build_key(ctx: &TranslateContext<'_>, record: &Json) -> (PositionKey, bool) {
                 EquityKind::PrivateCredit,
                 PositionSubject::Vault(VaultLocator {
                     vault: AccountId::new(vault),
-                    product_label: string(&["product_label", "productLabel"]),
+                    product_label: string(&["product_label", "productLabel", "name", "product"]),
                 }),
                 false,
             ),
@@ -513,7 +490,7 @@ fn build_key(ctx: &TranslateContext<'_>, record: &Json) -> (PositionKey, bool) {
         }
         PortfolioSection::Staking => {
             let farm = string(&["farm"]);
-            let mint = string(&["mint"]);
+            let mint = string(&["mint", "tokenMint", "token_mint"]);
             let sub_account = string(&["sub_account", "subAccount"]).map(AccountId::new);
             match (farm, mint) {
                 (Some(farm), Some(mint)) => (
@@ -670,15 +647,6 @@ impl<'a> Translator<'a> {
         });
     }
 
-    fn push_identifier(&mut self, field: &str, value: &str) {
-        self.push_text_obs(
-            None,
-            field,
-            ObservationValue::Text(value.to_string()),
-            Unit::Identifier,
-        );
-    }
-
     fn push_identifier_field(&mut self, field: &str, raw: Option<&Json>) {
         match raw {
             None => self.push_text_obs(
@@ -716,6 +684,13 @@ impl<'a> Translator<'a> {
                     );
                 }
             }
+        }
+    }
+
+    fn push_identifier_from(&mut self, field: &str, record: &Json, keys: &[&str]) {
+        let raw = record.get_any(keys);
+        if let Some(raw) = raw {
+            self.push_identifier_field(field, Some(raw));
         }
     }
 
@@ -764,25 +739,6 @@ impl<'a> Translator<'a> {
                     );
                 }
             }
-        }
-    }
-
-    fn push_decimal_line(
-        &mut self,
-        line: Option<AssetLine>,
-        field: &str,
-        raw: Option<&Json>,
-        unit: Unit,
-        policy: MissingPolicy,
-    ) {
-        match raw {
-            None => self.push_text_obs(
-                line,
-                field,
-                ObservationValue::Missing(MissingReason::FieldAbsent),
-                unit,
-            ),
-            Some(value) => self.push_decimal_value(line, field, value, unit, policy),
         }
     }
 
@@ -895,6 +851,20 @@ impl<'a> Translator<'a> {
                     true,
                 );
             }
+        }
+    }
+
+    fn push_optional_decimal(
+        &mut self,
+        line: Option<AssetLine>,
+        field: &str,
+        record: &Json,
+        keys: &[&str],
+        unit: Unit,
+        policy: MissingPolicy,
+    ) {
+        if let Some(raw) = record.get_any(keys) {
+            self.push_decimal_value(line, field, raw, unit, policy);
         }
     }
 
@@ -1032,6 +1002,29 @@ impl<'a> Translator<'a> {
         Some(ObservationValue::Missing(reason))
     }
 
+    fn push_extra_pairs(
+        &mut self,
+        field: &str,
+        line: Option<AssetLine>,
+        pairs: &[(&str, Option<&Json>)],
+    ) {
+        let mut parts = Vec::new();
+        for (name, raw) in pairs {
+            if let Some(text) = raw.and_then(raw_scalar) {
+                parts.push(format!("{name}={text}"));
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        self.push_text_obs(
+            line,
+            field,
+            ObservationValue::Text(parts.join("; ")),
+            Unit::Text,
+        );
+    }
+
     fn translate_section_fields(&mut self, record: &Json) {
         match self.ctx.section {
             PortfolioSection::Lending => self.translate_lending(record),
@@ -1046,74 +1039,74 @@ impl<'a> Translator<'a> {
     }
 
     fn translate_lending(&mut self, record: &Json) {
-        if let Some(market) = record.get("market").and_then(Json::as_str) {
-            self.push_identifier("borrowing.market", market);
-        }
-        if let Some(obligation) = record
-            .get_any(&["obligation", "account"])
-            .and_then(Json::as_str)
-        {
-            self.push_identifier("borrowing.account", obligation);
-        }
-        if let Some(lines) = record.get("lines").and_then(Json::as_array) {
-            for line in lines {
-                self.translate_obligation_line(line, false);
-            }
-        } else if record.get_any(&["side", "direction"]).is_some() {
-            self.translate_obligation_line(record, false);
-        }
-        if let Some(raw) = record.get_any(&["net_value_usd", "netValueUsd", "net_value"]) {
-            self.push_decimal_value(
-                None,
-                "borrowing.net_value",
-                raw,
-                Unit::Usd,
-                MissingPolicy::Price,
-            );
-        }
-        if let Some(raw) = record.get("ltv") {
-            self.push_decimal_value(None, "borrowing.ltv", raw, Unit::Ratio, MissingPolicy::Rate);
-        }
-        if let Some(raw) = record.get_any(&["deposit_usd", "depositUsd"]) {
-            self.push_decimal_value(
-                None,
-                "borrowing.deposit_usd",
-                raw,
-                Unit::Usd,
-                MissingPolicy::Price,
-            );
-        }
-        if let Some(raw) = record.get_any(&["borrow_usd", "borrowUsd"]) {
-            self.push_decimal_value(
-                None,
-                "borrowing.borrow_usd",
-                raw,
-                Unit::Usd,
-                MissingPolicy::Price,
-            );
-        }
-        if let Some(raw) =
-            record.get_any(&["applicable_yield", "applicableYield", "net_apy", "netApy"])
-        {
-            self.push_decimal_value(
-                None,
-                "borrowing.applicable_yield",
-                raw,
-                Unit::Ratio,
-                MissingPolicy::Rate,
-            );
-        }
-        self.translate_status_field(
+        self.push_identifier_from("borrowing.market", record, &["market"]);
+        self.push_identifier_from("borrowing.account", record, &["obligation", "account"]);
+        self.push_optional_decimal(
+            None,
+            "borrowing.net_value",
             record,
-            &[
-                "obligation_pnl_status",
-                "obligationPnlStatus",
-                "pnl_status",
-                "pnlStatus",
-            ],
-            "borrowing.applicable_yield",
+            &["netValue", "net_value_usd", "netValueUsd", "net_value"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.ltv",
+            record,
+            &["ltv"],
             Unit::Ratio,
-            MissingPolicy::Pnl,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.applicable_yield",
+            record,
+            &["netApy", "net_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "borrowing.apr_apy_rewards",
+            record,
+            &["farmRewardsApy", "farm_rewards_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_extra_pairs(
+            "borrowing.extra_columns",
+            None,
+            &[
+                ("tag", record.get("tag")),
+                (
+                    "totalDepositValue",
+                    record.get_any(&["totalDepositValue", "total_deposit_value"]),
+                ),
+                (
+                    "totalBorrowValue",
+                    record.get_any(&["totalBorrowValue", "total_borrow_value"]),
+                ),
+                ("leverage", record.get_any(&["leverage"])),
+                ("baseApy", record.get_any(&["baseApy", "base_apy"])),
+                (
+                    "assetYieldApy",
+                    record.get_any(&["assetYieldApy", "asset_yield_apy"]),
+                ),
+                ("maxLtv", record.get_any(&["maxLtv", "max_ltv"])),
+                (
+                    "liquidationLtv",
+                    record.get_any(&["liquidationLtv", "liquidation_ltv"]),
+                ),
+            ],
+        );
+        self.translate_obligation_tokens(
+            record,
+            "borrowing.deposit_quantity",
+            "borrowing.deposit_usd",
+            "borrowing.borrow_quantity",
+            "borrowing.borrow_usd",
+            "borrowing.extra_columns",
+            true,
         );
     }
 
@@ -1134,29 +1127,46 @@ impl<'a> Translator<'a> {
                 Unit::Identifier,
             );
         }
-        if let Some(raw) =
-            record.get_any(&["net_value_usd", "netValueUsd", "net_value", "netValue"])
-        {
-            self.push_decimal_value(
-                None,
-                "multiply.net_value",
-                raw,
-                Unit::Usd,
-                MissingPolicy::Price,
-            );
-        }
-        if let Some(raw) = record.get("ltv") {
-            self.push_decimal_value(None, "multiply.ltv", raw, Unit::Ratio, MissingPolicy::Rate);
-        }
-        if let Some(raw) = record.get_any(&["net_apy", "netApy"]) {
-            self.push_decimal_value(
-                None,
-                "multiply.net_apy",
-                raw,
-                Unit::Ratio,
-                MissingPolicy::Rate,
-            );
-        }
+        self.push_optional_decimal(
+            None,
+            "multiply.net_value",
+            record,
+            &["netValue", "net_value_usd", "netValueUsd", "net_value"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.ltv",
+            record,
+            &["ltv"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.net_apy",
+            record,
+            &["netApy", "net_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.leverage",
+            record,
+            &["leverage"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "multiply.pnl",
+            record,
+            &["pnl", "pnl_usd", "pnlUsd"],
+            Unit::Text,
+            MissingPolicy::Pnl,
+        );
         self.translate_status_field(
             record,
             &["pnl_status", "pnlStatus"],
@@ -1164,9 +1174,6 @@ impl<'a> Translator<'a> {
             Unit::Text,
             MissingPolicy::Pnl,
         );
-        if let Some(raw) = record.get_any(&["pnl", "pnl_usd", "pnlUsd"]) {
-            self.push_decimal_value(None, "multiply.pnl", raw, Unit::Text, MissingPolicy::Pnl);
-        }
         self.translate_status_field(
             record,
             &["net_apy_status", "netApyStatus", "apy_status", "apyStatus"],
@@ -1174,29 +1181,42 @@ impl<'a> Translator<'a> {
             Unit::Ratio,
             MissingPolicy::Period,
         );
-        if let Some(raw) = record.get("leverage") {
-            self.push_text_field(
-                "multiply.leverage",
-                Some(raw),
-                Unit::Text,
-                MissingPolicy::Generic,
-            );
-        }
-        if let Some(lines) = record.get("lines").and_then(Json::as_array) {
-            for line in lines {
-                self.translate_obligation_line(line, true);
-            }
-        }
+        self.push_extra_pairs(
+            "multiply.extra_columns",
+            None,
+            &[
+                ("tag", record.get("tag")),
+                ("baseApy", record.get_any(&["baseApy", "base_apy"])),
+                (
+                    "farmRewardsApy",
+                    record.get_any(&["farmRewardsApy", "farm_rewards_apy"]),
+                ),
+                (
+                    "assetYieldApy",
+                    record.get_any(&["assetYieldApy", "asset_yield_apy"]),
+                ),
+                ("maxLtv", record.get_any(&["maxLtv", "max_ltv"])),
+                (
+                    "liquidationLtv",
+                    record.get_any(&["liquidationLtv", "liquidation_ltv"]),
+                ),
+            ],
+        );
+        self.translate_obligation_tokens(
+            record,
+            "borrowing.deposit_quantity",
+            "borrowing.deposit_usd",
+            "borrowing.borrow_quantity",
+            "borrowing.borrow_usd",
+            "multiply.extra_columns",
+            true,
+        );
+        self.translate_declared_mints(record, "multiply.extra_columns");
     }
 
     fn translate_leverage(&mut self, record: &Json) {
-        if let Some(obligation) = record
-            .get_any(&["obligation", "account"])
-            .and_then(Json::as_str)
-        {
-            self.push_identifier("leverage.obligation", obligation);
-        }
-        if let Some(raw) = record.get_any(&["classification", "label"]) {
+        self.push_identifier_from("leverage.obligation", record, &["obligation", "account"]);
+        if let Some(raw) = record.get_any(&["classification", "tag", "label"]) {
             self.push_text_field(
                 "leverage.classification",
                 Some(raw),
@@ -1204,85 +1224,198 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        if let Some(collateral) = record.get("collateral") {
-            self.translate_leverage_side(
-                collateral,
+        self.push_extra_pairs(
+            "leverage.extra_columns",
+            None,
+            &[
+                ("market", record.get("market")),
+                (
+                    "netValue",
+                    record.get_any(&["netValue", "net_value_usd", "netValueUsd"]),
+                ),
+                ("ltv", record.get("ltv")),
+                ("netApy", record.get_any(&["netApy", "net_apy"])),
+                ("leverage", record.get("leverage")),
+                ("baseApy", record.get_any(&["baseApy", "base_apy"])),
+                (
+                    "farmRewardsApy",
+                    record.get_any(&["farmRewardsApy", "farm_rewards_apy"]),
+                ),
+                (
+                    "assetYieldApy",
+                    record.get_any(&["assetYieldApy", "asset_yield_apy"]),
+                ),
+                ("maxLtv", record.get_any(&["maxLtv", "max_ltv"])),
+                (
+                    "liquidationLtv",
+                    record.get_any(&["liquidationLtv", "liquidation_ltv"]),
+                ),
+            ],
+        );
+        self.translate_obligation_tokens(
+            record,
+            "leverage.collateral_quantity",
+            "",
+            "leverage.debt_quantity",
+            "",
+            "leverage.extra_columns",
+            false,
+        );
+        self.translate_declared_mints(record, "leverage.extra_columns");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn translate_obligation_tokens(
+        &mut self,
+        record: &Json,
+        deposit_field: &str,
+        deposit_usd_field: &str,
+        borrow_field: &str,
+        borrow_usd_field: &str,
+        extra_field: &str,
+        include_usd: bool,
+    ) {
+        for (key, direction, quantity_field, usd_field) in [
+            (
+                "deposits",
                 Direction::Deposit,
-                "leverage.collateral_quantity",
-            );
-        }
-        if let Some(debt) = record.get("debt") {
-            self.translate_leverage_side(debt, Direction::Borrow, "leverage.debt_quantity");
-        }
-        if let Some(raw) = record.get_any(&["collateral_quantity", "collateralQuantity"]) {
-            self.push_decimal_value(
-                None,
-                "leverage.collateral_quantity",
-                raw,
-                Unit::TokenAmount(record_decimals(record)),
-                MissingPolicy::Generic,
-            );
-        }
-        if let Some(raw) = record.get_any(&["debt_quantity", "debtQuantity"]) {
-            self.push_decimal_value(
-                None,
-                "leverage.debt_quantity",
-                raw,
-                Unit::TokenAmount(record_decimals(record)),
-                MissingPolicy::Generic,
-            );
-        }
-        if let Some(lines) = record.get("lines").and_then(Json::as_array) {
-            for line in lines {
-                self.translate_obligation_line(line, true);
+                deposit_field,
+                deposit_usd_field,
+            ),
+            ("borrows", Direction::Borrow, borrow_field, borrow_usd_field),
+        ] {
+            if let Some(items) = record.get(key).and_then(Json::as_array) {
+                for token in items {
+                    self.translate_obligation_token(
+                        token,
+                        direction,
+                        quantity_field,
+                        usd_field,
+                        extra_field,
+                        include_usd,
+                    );
+                }
             }
         }
     }
 
-    fn translate_leverage_side(&mut self, value: &Json, direction: Direction, field: &str) {
-        match value {
-            Json::Array(items) => {
-                for item in items {
-                    if let Some(text) = item.as_str() {
-                        self.push_text_obs(
-                            None,
-                            field,
-                            ObservationValue::Text(text.to_string()),
-                            Unit::Text,
-                        );
-                    } else if matches!(item, Json::Object(_)) {
-                        self.translate_obligation_line_with(item, direction, field);
-                    }
-                }
-            }
-            Json::String(text) => {
-                if let Some(decoded) = self.decode_token(text, field, MissingPolicy::Generic) {
-                    self.push_text_obs(None, field, decoded, Unit::Text);
-                } else {
-                    self.push_text_obs(
-                        None,
-                        field,
-                        ObservationValue::Text(text.to_string()),
-                        Unit::Text,
-                    );
-                }
-            }
-            Json::Null => self.push_text_obs(None, field, ObservationValue::Null, Unit::Text),
-            other => self.push_decimal_value(
-                None,
-                field,
-                other,
-                Unit::TokenAmount(record_decimals(&Json::Null)),
+    fn translate_obligation_token(
+        &mut self,
+        token: &Json,
+        direction: Direction,
+        quantity_field: &str,
+        usd_field: &str,
+        extra_field: &str,
+        include_usd: bool,
+    ) {
+        let mint = token
+            .get_any(&["mint", "tokenMint", "token_mint"])
+            .and_then(Json::as_str);
+        let line = mint.map(|mint| AssetLine {
+            direction,
+            reserve: token
+                .get("reserve")
+                .and_then(Json::as_str)
+                .map(AccountId::new),
+            mint: MintId(mint.to_string()),
+        });
+        if mint.is_none() {
+            self.push_issue(
+                IssueCode::MissingUniqueKey,
+                Some(quantity_field),
+                "asset line lacks a mint identity",
+                "retry after the source returns the asset mint",
+                true,
+            );
+        }
+        let decimals = token_decimals(token);
+        if let Some(amount) = token.get_any(&["amount", "quantity"]) {
+            self.push_decimal_value(
+                line.clone(),
+                quantity_field,
+                amount,
+                Unit::TokenAmount(decimals),
                 MissingPolicy::Generic,
-            ),
+            );
+        }
+        if include_usd
+            && let Some(value) = token.get_any(&["value", "valueUsd", "value_usd", "netValue"])
+        {
+            self.push_decimal_value(
+                line.clone(),
+                usd_field,
+                value,
+                Unit::Usd,
+                MissingPolicy::Price,
+            );
+        }
+        self.push_extra_pairs(
+            extra_field,
+            line,
+            &[
+                ("mint", token.get_any(&["mint", "tokenMint", "token_mint"])),
+                ("symbol", token.get("symbol")),
+                (
+                    "value",
+                    token.get_any(&["value", "valueUsd", "value_usd", "netValue"]),
+                ),
+                ("price", token.get("price")),
+                ("maxLtv", token.get_any(&["maxLtv", "max_ltv"])),
+                (
+                    "liquidationLtv",
+                    token.get_any(&["liquidationLtv", "liquidation_ltv"]),
+                ),
+                (
+                    "borrowFactor",
+                    token.get_any(&["borrowFactor", "borrow_factor"]),
+                ),
+                (
+                    "farmRewardsApy",
+                    token.get_any(&["farmRewardsApy", "farm_rewards_apy"]),
+                ),
+            ],
+        );
+    }
+
+    fn translate_declared_mints(&mut self, record: &Json, extra_field: &str) {
+        for (key, direction) in [
+            (["depositMint", "deposit_mint"], Direction::Deposit),
+            (["borrowMint", "borrow_mint"], Direction::Borrow),
+        ] {
+            let Some(mint) = record.get_any(&key).and_then(Json::as_str) else {
+                continue;
+            };
+            if mint.trim().is_empty() {
+                continue;
+            }
+            let line = Some(AssetLine {
+                direction,
+                reserve: None,
+                mint: MintId(mint.to_string()),
+            });
+            self.push_text_obs(
+                line,
+                extra_field,
+                ObservationValue::Text(format!("mint={mint}")),
+                Unit::Text,
+            );
         }
     }
 
     fn translate_earn(&mut self, record: &Json) {
-        if let Some(raw) = record.get_any(&["mint", "asset"]) {
-            self.push_identifier_field("earn.asset", Some(raw));
-        }
-        if let Some(raw) = record.get_any(&["balance", "balance_token", "balanceToken"]) {
+        self.push_identifier_from(
+            "earn.asset",
+            record,
+            &["tokenMint", "token_mint", "mint", "asset"],
+        );
+        let balance = record.get_any(&[
+            "amount",
+            "balance",
+            "balance_token",
+            "balanceToken",
+            "shares",
+        ]);
+        if let Some(raw) = balance {
             self.push_decimal_value(
                 None,
                 "earn.balance_token",
@@ -1291,15 +1424,20 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        if let Some(raw) = record.get_any(&["balance_usd", "balanceUsd"]) {
-            self.push_decimal_value(
-                None,
-                "earn.balance_usd",
-                raw,
-                Unit::Usd,
-                MissingPolicy::Price,
-            );
-        }
+        self.push_optional_decimal(
+            None,
+            "earn.balance_usd",
+            record,
+            &[
+                "netValue",
+                "net_value_usd",
+                "netValueUsd",
+                "balanceUsd",
+                "balance_usd",
+            ],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
         if let Some(raw) = record.get_any(&["apy", "apy_ratio", "apyRatio"]) {
             if record.get_any(&["apy_period", "apyPeriod"]).is_some() {
                 self.push_decimal_value(None, "earn.apy", raw, Unit::Ratio, MissingPolicy::Rate);
@@ -1341,21 +1479,24 @@ impl<'a> Translator<'a> {
                 false,
             );
         }
-        if let Some(raw) = record.get_any(&["staked_split", "stakedSplit"]) {
-            self.push_text_field(
-                "earn.staked_split",
-                Some(raw),
-                Unit::Text,
-                MissingPolicy::Generic,
-            );
+        let mut extras = vec![
+            ("symbol", record.get("symbol")),
+            ("name", record.get("name")),
+            ("shares", record.get_any(&["shares"])),
+            (
+                "staked_split",
+                record.get_any(&["staked_split", "stakedSplit"]),
+            ),
+        ];
+        if record.get_any(&["amount"]).is_none() {
+            extras.push(("amount", record.get_any(&["amount"])));
         }
+        self.push_extra_pairs("earn.extra_columns", None, &extras);
     }
 
     fn translate_private_credit(&mut self, record: &Json) {
-        if let Some(raw) = record.get_any(&["vault"]) {
-            self.push_identifier_field("private_credit.vault", Some(raw));
-        }
-        if let Some(raw) = record.get_any(&["product_label", "productLabel"]) {
+        self.push_identifier_from("private_credit.vault", record, &["vault"]);
+        if let Some(raw) = record.get_any(&["product_label", "productLabel", "name", "product"]) {
             self.push_text_field(
                 "private_credit.product_label",
                 Some(raw),
@@ -1363,7 +1504,8 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
-        if let Some(raw) = record.get_any(&["shares", "share_quantity", "shareQuantity"]) {
+        if let Some(raw) = record.get_any(&["shares", "share_quantity", "shareQuantity", "amount"])
+        {
             self.push_decimal_value(
                 None,
                 "private_credit.share_quantity",
@@ -1372,32 +1514,56 @@ impl<'a> Translator<'a> {
                 MissingPolicy::Generic,
             );
         }
+        self.push_extra_pairs(
+            "private_credit.extra_columns",
+            None,
+            &[
+                (
+                    "tokenMint",
+                    record.get_any(&["tokenMint", "token_mint", "mint"]),
+                ),
+                ("symbol", record.get("symbol")),
+                ("name", record.get("name")),
+                ("amount", record.get("amount")),
+                (
+                    "netValue",
+                    record.get_any(&["netValue", "net_value_usd", "netValueUsd"]),
+                ),
+            ],
+        );
     }
 
     fn translate_liquidity(&mut self, record: &Json) {
-        if let Some(raw) = record.get_any(&["strategy", "strategy_id", "strategyId"]) {
-            self.push_identifier_field("liquidity.strategy", Some(raw));
-        }
-        if let Some(raw) = record.get_any(&["share_mint", "shareMint"]) {
-            self.push_identifier_field("liquidity.share_mint", Some(raw));
-        }
-        if let Some(raw) = record.get_any(&["share_quantity", "shareQuantity", "shares"]) {
-            self.push_decimal_value(
-                None,
-                "liquidity.share_quantity",
-                raw,
-                Unit::TokenAmount(record_decimals(record)),
-                MissingPolicy::Generic,
-            );
-        }
+        self.push_identifier_from(
+            "liquidity.strategy",
+            record,
+            &["strategy", "strategy_id", "strategyId"],
+        );
+        self.push_identifier_from("liquidity.share_mint", record, &["share_mint", "shareMint"]);
+        self.push_optional_decimal(
+            None,
+            "liquidity.share_quantity",
+            record,
+            &["share_quantity", "shareQuantity", "shares"],
+            Unit::TokenAmount(record_decimals(record)),
+            MissingPolicy::Generic,
+        );
+        self.push_optional_decimal(
+            None,
+            "liquidity.net_value",
+            record,
+            &["netValue", "net_value_usd", "netValueUsd", "net_value"],
+            Unit::Usd,
+            MissingPolicy::Price,
+        );
         for (keys, field, direction) in [
             (
-                &["token_a", "tokenA"][..],
+                &["tokenA", "token_a"][..],
                 "liquidity.token_a",
                 Direction::TokenA,
             ),
             (
-                &["token_b", "tokenB"][..],
+                &["tokenB", "token_b"][..],
                 "liquidity.token_b",
                 Direction::TokenB,
             ),
@@ -1406,15 +1572,30 @@ impl<'a> Translator<'a> {
                 self.translate_liquidity_token(raw, field, direction);
             }
         }
-        if let Some(raw) = record.get_any(&["net_value", "net_value_usd", "netValueUsd"]) {
-            self.push_decimal_value(
-                None,
-                "liquidity.net_value",
-                raw,
-                Unit::Usd,
-                MissingPolicy::Price,
-            );
-        }
+        self.push_optional_decimal(
+            None,
+            "liquidity.yield_rate",
+            record,
+            &["yieldRate", "yield_rate"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "liquidity.rewards_apy",
+            record,
+            &["rewardsApy", "rewards_apy"],
+            Unit::Ratio,
+            MissingPolicy::Rate,
+        );
+        self.push_optional_decimal(
+            None,
+            "liquidity.strategy_pnl",
+            record,
+            &["strategyPnl", "strategy_pnl", "pnl"],
+            Unit::Text,
+            MissingPolicy::Pnl,
+        );
         self.translate_status_field(
             record,
             &["yield_rate_type", "yieldRateType"],
@@ -1422,23 +1603,6 @@ impl<'a> Translator<'a> {
             Unit::Ratio,
             MissingPolicy::Generic,
         );
-        if let Some(raw) = record.get_any(&["yield_rate", "yieldRate"]) {
-            self.push_decimal_value(
-                None,
-                "liquidity.yield_rate",
-                raw,
-                Unit::Ratio,
-                MissingPolicy::Rate,
-            );
-        }
-        if let Some(raw) = record.get_any(&["strategy_pnl", "strategyPnl", "pnl"]) {
-            self.push_text_field(
-                "liquidity.strategy_pnl",
-                Some(raw),
-                Unit::Text,
-                MissingPolicy::Pnl,
-            );
-        }
         self.translate_status_field(
             record,
             &["pnl_status", "pnlStatus"],
@@ -1446,15 +1610,15 @@ impl<'a> Translator<'a> {
             Unit::Text,
             MissingPolicy::Pnl,
         );
-        if let Some(raw) = record.get_any(&["rewards_apy", "rewardsApy"]) {
-            self.push_decimal_value(
-                None,
-                "liquidity.rewards_apy",
-                raw,
-                Unit::Ratio,
-                MissingPolicy::Rate,
-            );
-        }
+        self.push_extra_pairs(
+            "liquidity.extra_columns",
+            None,
+            &[
+                ("symbol", record.get("symbol")),
+                ("name", record.get("name")),
+                ("apy", record.get("apy")),
+            ],
+        );
     }
 
     fn translate_liquidity_token(&mut self, raw: &Json, field: &str, direction: Direction) {
@@ -1471,95 +1635,116 @@ impl<'a> Translator<'a> {
             }
             return;
         }
-        if matches!(raw, Json::Object(_)) {
-            let amount = raw.get("amount");
-            let mint = raw.get("mint").and_then(Json::as_str);
-            let line = mint.map(|mint| AssetLine {
-                direction,
-                reserve: raw
-                    .get("reserve")
-                    .and_then(Json::as_str)
-                    .map(AccountId::new),
-                mint: MintId(mint.to_string()),
-            });
-            if let Some(amount) = amount {
-                self.push_decimal_value(
-                    line,
-                    field,
-                    amount,
-                    Unit::TokenAmount(json_decimals(raw)),
-                    MissingPolicy::Generic,
-                );
-            }
+        if !matches!(raw, Json::Object(_)) {
+            return;
         }
-    }
-
-    fn translate_staking(&mut self, record: &Json) {
-        if let Some(raw) = record.get("farm") {
-            self.push_identifier_field("staking.farm", Some(raw));
-        }
-        if let Some(raw) = record.get("mint") {
-            self.push_identifier_field("staking.mint", Some(raw));
-        }
-        if let Some(raw) = record.get_any(&["sub_account", "subAccount"]) {
-            self.push_identifier_field("staking.sub_account", Some(raw));
-        } else {
-            self.push_text_obs(
-                None,
-                "staking.sub_account",
-                ObservationValue::Missing(MissingReason::FieldAbsent),
-                Unit::Identifier,
-            );
-        }
-        if let Some(raw) = record.get_any(&["staked", "staked_quantity", "stakedQuantity"]) {
+        let mint = raw
+            .get_any(&["mint", "tokenMint", "token_mint"])
+            .and_then(Json::as_str);
+        let line = mint.map(|mint| AssetLine {
+            direction,
+            reserve: raw
+                .get("reserve")
+                .and_then(Json::as_str)
+                .map(AccountId::new),
+            mint: MintId(mint.to_string()),
+        });
+        if let Some(amount) = raw.get_any(&["amount", "quantity"]) {
             self.push_decimal_value(
-                None,
-                "staking.staked_quantity",
-                raw,
-                Unit::TokenAmount(record_decimals(record)),
+                line.clone(),
+                field,
+                amount,
+                Unit::TokenAmount(json_decimals(raw)),
                 MissingPolicy::Generic,
             );
         }
+        self.push_extra_pairs(
+            "liquidity.extra_columns",
+            line,
+            &[
+                ("mint", raw.get_any(&["mint", "tokenMint", "token_mint"])),
+                ("symbol", raw.get("symbol")),
+                ("value", raw.get_any(&["value", "valueUsd", "value_usd"])),
+                ("price", raw.get("price")),
+            ],
+        );
+    }
+
+    fn translate_staking(&mut self, record: &Json) {
+        self.push_identifier_from("staking.farm", record, &["farm"]);
+        self.push_identifier_from("staking.mint", record, &["mint", "tokenMint", "token_mint"]);
+        if let Some(raw) = record.get_any(&["sub_account", "subAccount"]) {
+            self.push_identifier_field("staking.sub_account", Some(raw));
+        }
+        self.push_optional_decimal(
+            None,
+            "staking.staked_quantity",
+            record,
+            &["amount", "staked", "staked_quantity", "stakedQuantity"],
+            Unit::TokenAmount(record_decimals(record)),
+            MissingPolicy::Generic,
+        );
+        self.push_extra_pairs(
+            "staking.extra_columns",
+            None,
+            &[
+                ("symbol", record.get("symbol")),
+                ("value", record.get_any(&["value", "valueUsd", "value_usd"])),
+                ("price", record.get("price")),
+            ],
+        );
     }
 
     fn translate_withdraw_ticket(&mut self, record: &Json) {
-        if let Some(raw) = record.get_any(&["ticket", "ticket_id", "ticketId"]) {
-            self.push_identifier_field("withdraw_ticket.ticket_id", Some(raw));
-        }
-        if let Some(raw) = record.get_any(&[
-            "remaining_certificate",
-            "remainingCertificate",
-            "remaining_shares",
-            "remainingShares",
-        ]) {
+        self.push_identifier_from(
+            "withdraw_ticket.ticket_id",
+            record,
+            &["ticket", "ticket_id", "ticketId"],
+        );
+        let reserve_raw = record.get("reserve");
+        let reserve = reserve_raw
+            .and_then(Json::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(AccountId::new);
+        self.push_identifier_field("withdraw_ticket.reserve", reserve_raw);
+
+        let token_mint = record
+            .get_any(&["tokenMint", "token_mint", "mint"])
+            .and_then(Json::as_str)
+            .filter(|value| !value.trim().is_empty());
+        let ticket_line = token_mint.map(|mint| AssetLine {
+            direction: Direction::Ticket,
+            reserve: reserve.clone(),
+            mint: MintId(mint.to_string()),
+        });
+
+        if let Some(raw) = record.get_any(&["collateralAmount", "collateral_amount"]) {
             self.push_decimal_value(
-                None,
+                ticket_line.clone(),
                 "withdraw_ticket.remaining_shares",
                 raw,
                 Unit::TokenAmount(record_decimals(record)),
                 MissingPolicy::Generic,
             );
         }
-        if let Some(raw) =
-            record.get_any(&["underlying", "underlying_quantity", "underlyingQuantity"])
-        {
+        if let Some(raw) = record.get_any(&["amount", "underlying", "underlying_quantity"]) {
             self.push_decimal_value(
-                None,
+                ticket_line.clone(),
                 "withdraw_ticket.underlying_quantity",
                 raw,
                 Unit::TokenAmount(record_decimals(record)),
                 MissingPolicy::Rate,
             );
         }
-        if let Some(raw) = record.get("reserve") {
-            self.push_identifier_field("withdraw_ticket.reserve", Some(raw));
-        }
-        let unlinked = record
+
+        let unlinked_flag = record
             .get_any(&["unlinked", "is_unlinked", "isUnlinked"])
             .and_then(Json::as_bool)
             .unwrap_or(false);
         let vault_raw = record.get("vault");
-        let vault = vault_raw.and_then(Json::as_str);
+        let vault = vault_raw
+            .and_then(Json::as_str)
+            .filter(|value| !value.trim().is_empty());
         if let Some(vault) = vault {
             self.push_text_obs(
                 None,
@@ -1567,12 +1752,12 @@ impl<'a> Translator<'a> {
                 ObservationValue::Text(vault.to_string()),
                 Unit::Identifier,
             );
-        } else if unlinked {
+        } else if unlinked_flag {
             self.push_text_obs(
                 None,
                 "withdraw_ticket.vault_or_unlinked",
                 ObservationValue::Text("unlinked".to_string()),
-                Unit::Text,
+                Unit::Identifier,
             );
         } else {
             self.push_text_obs(
@@ -1582,7 +1767,7 @@ impl<'a> Translator<'a> {
                 Unit::Identifier,
             );
         }
-        if unlinked || (vault_raw.is_none() && record.get("reserve").is_none_or(Json::is_null)) {
+        if unlinked_flag || (vault.is_none() && reserve.is_none()) {
             self.push_issue(
                 IssueCode::WithdrawTicketUnlinked,
                 Some("withdraw_ticket.vault_or_unlinked"),
@@ -1591,20 +1776,12 @@ impl<'a> Translator<'a> {
                 false,
             );
         }
-        if let Some(raw) = record.get_any(&["invalid", "invalid_flag", "invalidFlag"]) {
-            self.push_bool_field("withdraw_ticket.invalid_flag", Some(raw), Unit::Boolean);
-        } else {
-            self.push_text_obs(
-                None,
-                "withdraw_ticket.invalid_flag",
-                ObservationValue::Missing(MissingReason::FieldAbsent),
-                Unit::Boolean,
-            );
-        }
-        let invalid = record
-            .get_any(&["invalid", "invalid_flag", "invalidFlag"])
-            .and_then(Json::as_bool)
-            .unwrap_or(false);
+
+        let invalid_raw = record.get_any(&["invalid", "invalid_flag", "invalidFlag"]);
+        let expired_raw = record.get_any(&["expired", "is_expired", "isExpired"]);
+        let invalid_flag = invalid_raw.or(expired_raw);
+        self.push_bool_field("withdraw_ticket.invalid_flag", invalid_flag, Unit::Boolean);
+        let invalid = invalid_flag.and_then(Json::as_bool).unwrap_or(false);
         if invalid {
             self.push_issue(
                 IssueCode::WithdrawTicketExpired,
@@ -1614,59 +1791,26 @@ impl<'a> Translator<'a> {
                 false,
             );
         }
-    }
 
-    fn translate_obligation_line(&mut self, line_value: &Json, _multiply: bool) {
-        let direction = line_value
-            .get_any(&["direction", "side"])
-            .and_then(Json::as_str)
-            .map(parse_direction)
-            .unwrap_or(Direction::Deposit);
-        let field = match direction {
-            Direction::Borrow => "borrowing.borrow_quantity",
-            _ => "borrowing.deposit_quantity",
-        };
-        if !matches!(
-            self.ctx.section,
-            PortfolioSection::Lending | PortfolioSection::Multiply | PortfolioSection::Leverage
-        ) {
-            return;
-        }
-        self.translate_obligation_line_with(line_value, direction, field);
-    }
-
-    fn translate_obligation_line_with(
-        &mut self,
-        line_value: &Json,
-        direction: Direction,
-        field: &str,
-    ) {
-        let mint = line_value.get("mint").and_then(Json::as_str);
-        let line = mint.map(|mint| AssetLine {
-            direction,
-            reserve: line_value
-                .get("reserve")
-                .and_then(Json::as_str)
-                .map(AccountId::new),
-            mint: MintId(mint.to_string()),
-        });
-        if mint.is_none() {
-            self.push_issue(
-                IssueCode::MissingUniqueKey,
-                Some(field),
-                "asset line lacks a mint identity",
-                "retry after the source returns the asset mint",
-                true,
-            );
-        }
-        let amount = line_value.get("amount");
-        let decimals = json_decimals(line_value);
-        self.push_decimal_line(
-            line,
-            field,
-            amount,
-            Unit::TokenAmount(decimals),
-            MissingPolicy::Generic,
+        self.push_extra_pairs(
+            "withdraw_ticket.extra_columns",
+            ticket_line,
+            &[
+                (
+                    "tokenMint",
+                    record.get_any(&["tokenMint", "token_mint", "mint"]),
+                ),
+                (
+                    "product",
+                    record.get_any(&["product", "productLabel", "productName"]),
+                ),
+                (
+                    "netValue",
+                    record.get_any(&["netValue", "value", "valueUsd"]),
+                ),
+                ("apy", record.get("apy")),
+                ("createdOn", record.get_any(&["createdOn", "created_on"])),
+            ],
         );
     }
 
@@ -1723,25 +1867,21 @@ impl<'a> Translator<'a> {
     }
 }
 
+fn raw_scalar(raw: &Json) -> Option<String> {
+    match raw {
+        Json::Null => Some("null".to_string()),
+        Json::String(text) => Some(text.clone()),
+        Json::Number(text) => Some(text.clone()),
+        Json::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
 fn normalize_token(text: &str) -> String {
     text.chars()
         .filter(|ch| !matches!(ch, '_' | '-' | ' ' | '.'))
         .flat_map(|ch| ch.to_lowercase())
         .collect()
-}
-
-fn parse_direction(text: &str) -> Direction {
-    match normalize_token(text).as_str() {
-        "borrow" | "debt" | "borrowed" => Direction::Borrow,
-        "share" | "shares" => Direction::Share,
-        "tokena" | "a" => Direction::TokenA,
-        "tokenb" | "b" => Direction::TokenB,
-        "staked" => Direction::Staked,
-        "unstaked" => Direction::Unstaked,
-        "reward" => Direction::Reward,
-        "ticket" => Direction::Ticket,
-        _ => Direction::Deposit,
-    }
 }
 
 fn record_decimals(record: &Json) -> u8 {
@@ -1754,6 +1894,10 @@ fn record_decimals(record: &Json) -> u8 {
 
 fn json_decimals(record: &Json) -> u8 {
     record_decimals(record)
+}
+
+fn token_decimals(token: &Json) -> u8 {
+    record_decimals(token)
 }
 
 pub(crate) fn portfolio_source(locator: &str) -> SourceRef {
@@ -1772,5 +1916,23 @@ mod tests {
         assert_eq!(normalize_token("truncatedHistory"), "truncatedhistory");
         assert_eq!(normalize_token("unknown_period"), "unknownperiod");
         assert_eq!(normalize_token("price-unavailable"), "priceunavailable");
+    }
+
+    #[test]
+    fn iso8601_timestamp_parses_to_utc_millis() {
+        assert_eq!(
+            parse_iso8601("1970-01-01T00:00:00.000Z"),
+            Some(Timestamp::from_millis(0))
+        );
+        assert_eq!(
+            parse_iso8601("2026-12-18T15:45:22.341Z"),
+            Some(Timestamp::from_millis(1_797_608_722_341))
+        );
+        assert_eq!(
+            parse_iso8601("2026-12-18T23:45:22.341+08:00"),
+            Some(Timestamp::from_millis(1_797_608_722_341))
+        );
+        assert_eq!(parse_iso8601("not-a-timestamp"), None);
+        assert_eq!(parse_iso8601("2026-13-18T15:45:22.341Z"), None);
     }
 }

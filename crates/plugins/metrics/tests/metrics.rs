@@ -1122,12 +1122,12 @@ fn offline_fixture_values_underpin_metric_cases() {
     let public_sample = fs::read_to_string(fixtures.join("public-deidentified-sample.json"))
         .expect("read public de-identified sample fixture");
     for needle in [
-        "\"pnl_status\": \"truncatedHistory\"",
-        "\"apy_period\": \"unknown\"",
-        "\"yield_rate_type\": \"pending\"",
-        "\"balance\": \"100\"",
-        "\"underlying\": \"unavailable\"",
-        "\"remaining_certificate\": \"0\"",
+        "\"apy\": \"0.05\"",
+        "\"yieldRateType\": \"pending\"",
+        "\"amount\": \"100\"",
+        "\"amount\": \"2.5\"",
+        "\"collateralAmount\": \"0\"",
+        "\"klend-withdraw-ticket-stream-held\"",
     ] {
         assert!(
             public_sample.contains(needle),

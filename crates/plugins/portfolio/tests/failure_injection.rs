@@ -41,25 +41,27 @@ where
     }
 }
 
-fn section_from_url(url: &str) -> String {
-    url.split("section=")
-        .nth(1)
-        .unwrap_or_else(|| panic!("missing section in {url}"))
-        .split('&')
-        .next()
-        .unwrap()
-        .to_string()
+fn empty_section(slot: u64) -> String {
+    format!(
+        r#"{{"indexed":true,"positionsRefreshedOn":"2026-12-17T11:00:00.000Z","pricesRefreshedOn":"2026-12-17T11:30:00.000Z","errors":[],"appliedSlot":{slot}}}"#
+    )
 }
 
-fn empty_section_body(section: &str) -> String {
+fn response_with_lending_only() -> String {
     format!(
-        r#"{{"section":"{section}","indexed":true,"appliedSlot":10,"minSlot":10,"records":[]}}"#
+        r#"{{
+          "timestamp":"2026-12-17T12:00:00.000Z",
+          "sections":{{"lending":{}}},
+          "lending":[],
+          "earn":[]
+        }}"#,
+        empty_section(10)
     )
 }
 
 #[test]
 fn portfolio_timeout_refusal_error_format_and_partial_success() {
-    let config = PortfolioConfig::new("https://failure.test/v1");
+    let config = PortfolioConfig::new("https://failure.test");
     let read_at = Timestamp::from_millis(NOW);
 
     let timeout_request = PortfolioReadRequest {
@@ -67,7 +69,13 @@ fn portfolio_timeout_refusal_error_format_and_partial_success() {
         sections: vec![PortfolioSection::Lending],
     };
     let timeout = PortfolioTask::new(
-        &FnTransport(|_: &HttpRequest| Err(TransportError::Timeout)),
+        &FnTransport(|request: &HttpRequest| {
+            assert_eq!(
+                request.url,
+                format!("https://failure.test/portfolio/{WALLET_A}")
+            );
+            Err(TransportError::Timeout)
+        }),
         config.clone(),
     )
     .run(&timeout_request, read_at);
@@ -114,14 +122,7 @@ fn portfolio_timeout_refusal_error_format_and_partial_success() {
         sections: vec![PortfolioSection::Lending, PortfolioSection::Earn],
     };
     let partial = PortfolioTask::new(
-        &FnTransport(move |request: &HttpRequest| {
-            let section = section_from_url(&request.url);
-            if section == "lending" {
-                Ok(HttpResponse::ok(empty_section_body(&section)))
-            } else {
-                Err(TransportError::Timeout)
-            }
-        }),
+        &FnTransport(move |_: &HttpRequest| Ok(HttpResponse::ok(response_with_lending_only()))),
         config,
     )
     .run(&partial_request, read_at);

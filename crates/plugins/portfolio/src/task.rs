@@ -1,72 +1,46 @@
 //! Portfolio read task state machine and terminal result classes.
 //!
-//! The plugin advances only through declared table cells while reading
-//! sections and pagination internally. External callers receive the terminal
-//! state, result class and shared evidence shape without knowing transport,
-//! pagination or HTTP details.
+//! The plugin performs one GET request for all requested sections, translates
+//! and checks the response sections, then reaches a terminal class. There is
+//! no continuation state.
 
 use kamino_agent_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
 
 kamino_agent_kernel::machine! {
-    /// Portfolio read task: accepted -> reading sections/pages -> terminal class.
+    /// Portfolio read task: accepted -> requesting -> translating -> terminal.
     pub portfolio_read_flow {
         initial: Accepted;
-        states { Accepted, ReadingSections, ReadingPages, Finalizing }
+        states { Accepted, Requesting, Translating, Finalizing }
         terminal {
             CompleteEvidence, PartialEvidence, Refused, UnavailableTimeout,
-            Unsupported, StoppedByBudget, StoppedDuplicateCursor, Failed
+            Unsupported, LimitReached, Failed
         }
         events {
-            Begin, NetworkUnsupported, BeginSection, PageLoaded, NextPage,
-            SectionEnded, SectionFailed, DuplicateCursorStop, BudgetExhausted,
-            Finalize, ReachComplete, ReachPartial, ReachRefused, ReachTimeout,
-            ReachUnsupported, ReachBudget, ReachDuplicateCursor, ReachFailed
+            Begin, NetworkUnsupported, ResponseReceived, RequestFailed,
+            SectionsChecked, Finalize, ReachComplete, ReachPartial, ReachRefused,
+            ReachTimeout, ReachUnsupported, ReachLimitReached, ReachFailed
         }
-        open { Accepted, ReadingSections, ReadingPages, Finalizing }
+        open { Accepted, Requesting, Translating, Finalizing }
         transitions {
             Accepted {
-                Begin => ReadingSections,
+                Begin => Requesting,
                 NetworkUnsupported => Unsupported,
             }
-            ReadingSections {
-                BeginSection => ReadingPages,
-                SectionEnded => ReadingSections,
-                SectionFailed => ReadingSections,
-                Finalize => Finalizing,
-                ReachComplete => CompleteEvidence,
-                ReachPartial => PartialEvidence,
-                ReachRefused => Refused,
-                ReachTimeout => UnavailableTimeout,
-                ReachUnsupported => Unsupported,
-                ReachBudget => StoppedByBudget,
-                ReachDuplicateCursor => StoppedDuplicateCursor,
-                ReachFailed => Failed,
+            Requesting {
+                ResponseReceived => Translating,
+                RequestFailed => Finalizing,
             }
-            ReadingPages {
-                PageLoaded => ReadingPages,
-                NextPage => ReadingPages,
-                SectionEnded => ReadingSections,
-                SectionFailed => ReadingSections,
-                DuplicateCursorStop => ReadingSections,
-                BudgetExhausted => ReadingSections,
-                Finalize => Finalizing,
-                ReachComplete => CompleteEvidence,
-                ReachPartial => PartialEvidence,
-                ReachRefused => Refused,
-                ReachTimeout => UnavailableTimeout,
-                ReachUnsupported => Unsupported,
-                ReachBudget => StoppedByBudget,
-                ReachDuplicateCursor => StoppedDuplicateCursor,
-                ReachFailed => Failed,
+            Translating {
+                SectionsChecked => Finalizing,
             }
             Finalizing {
+                Finalize => Finalizing,
                 ReachComplete => CompleteEvidence,
                 ReachPartial => PartialEvidence,
                 ReachRefused => Refused,
                 ReachTimeout => UnavailableTimeout,
                 ReachUnsupported => Unsupported,
-                ReachBudget => StoppedByBudget,
-                ReachDuplicateCursor => StoppedDuplicateCursor,
+                ReachLimitReached => LimitReached,
                 ReachFailed => Failed,
             }
         }
@@ -81,8 +55,7 @@ pub enum PortfolioResultClass {
     Refused,
     UnavailableTimeout,
     Unsupported,
-    StoppedByBudget,
-    StoppedDuplicateCursor,
+    LimitReached,
     Failed,
 }
 
@@ -94,8 +67,7 @@ impl PortfolioResultClass {
             Self::Refused => portfolio_read_flow::State::Refused,
             Self::UnavailableTimeout => portfolio_read_flow::State::UnavailableTimeout,
             Self::Unsupported => portfolio_read_flow::State::Unsupported,
-            Self::StoppedByBudget => portfolio_read_flow::State::StoppedByBudget,
-            Self::StoppedDuplicateCursor => portfolio_read_flow::State::StoppedDuplicateCursor,
+            Self::LimitReached => portfolio_read_flow::State::LimitReached,
             Self::Failed => portfolio_read_flow::State::Failed,
         }
     }
@@ -107,10 +79,7 @@ impl PortfolioResultClass {
             portfolio_read_flow::State::Refused => Some(Self::Refused),
             portfolio_read_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
             portfolio_read_flow::State::Unsupported => Some(Self::Unsupported),
-            portfolio_read_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
-            portfolio_read_flow::State::StoppedDuplicateCursor => {
-                Some(Self::StoppedDuplicateCursor)
-            }
+            portfolio_read_flow::State::LimitReached => Some(Self::LimitReached),
             portfolio_read_flow::State::Failed => Some(Self::Failed),
             _ => None,
         }
@@ -144,14 +113,14 @@ pub(crate) fn classify_portfolio_outcome(
             portfolio_read_flow::Event::ReachUnsupported,
         ),
         EvidenceOutcome::LimitReached => (
-            PortfolioResultClass::StoppedByBudget,
-            portfolio_read_flow::Event::ReachBudget,
-        ),
-        EvidenceOutcome::DuplicateCursor => (
-            PortfolioResultClass::StoppedDuplicateCursor,
-            portfolio_read_flow::Event::ReachDuplicateCursor,
+            PortfolioResultClass::LimitReached,
+            portfolio_read_flow::Event::ReachLimitReached,
         ),
         EvidenceOutcome::Failed => (
+            PortfolioResultClass::Failed,
+            portfolio_read_flow::Event::ReachFailed,
+        ),
+        _ => (
             PortfolioResultClass::Failed,
             portfolio_read_flow::Event::ReachFailed,
         ),
@@ -159,7 +128,6 @@ pub(crate) fn classify_portfolio_outcome(
 }
 
 /// Pure aggregation of stop reasons and gap evidence into the final outcome.
-/// This mirrors the existing classification rules exactly.
 pub(crate) fn aggregate_portfolio_outcome(
     first_stop: Option<StopReason>,
     all_stops_equal: bool,
@@ -175,10 +143,9 @@ pub(crate) fn aggregate_portfolio_outcome(
                 StopReason::Timeout => EvidenceOutcome::TimedOut,
                 StopReason::Rejected => EvidenceOutcome::Rejected,
                 StopReason::LimitReached => EvidenceOutcome::LimitReached,
-                StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
                 StopReason::Unsupported => EvidenceOutcome::Unsupported,
                 StopReason::SourceFailed => EvidenceOutcome::Failed,
-                StopReason::PaginationInterrupted => EvidenceOutcome::Partial(first),
+                _ => EvidenceOutcome::Partial(first),
             }
         } else {
             EvidenceOutcome::Partial(first)

@@ -1,29 +1,21 @@
 //! Portfolio source plugin.
 //!
 //! Reads the public portfolio product sections (lending, multiply, leverage,
-//! earn, privateCredit, liquidity, staking and withdrawal tickets) through an
-//! injected HTTP transport and translates the wire payload into shared
+//! earn, privateCredit, liquidity, staking and withdrawal tickets) through one
+//! injected HTTP GET request against `{base}/portfolio/{wallet}`, and
+//! translates the real response into shared
 //! [`kamino_agent_data::contracts::ExternalEvidence`].
 //!
-//! The plugin owns transport pagination, HTTP status/error translation,
-//! unsupported-network reporting, duplicate/conflict preservation and
-//! per-section sync evidence. It never swallows a source error into an empty
-//! observation list.
+//! The plugin owns HTTP status/error translation, unsupported-network
+//! reporting, duplicate/conflict preservation and per-section sync evidence.
+//! It never swallows a source error into an empty observation list.
 //!
 //! Only the task machine, the task handle and the declared input/answer types
 //! are public; reader, wire, JSON, HTTP and pure judgement internals stay
 //! private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::decide_page_continuation;
-//! ```
-//!
-//! ```compile_fail
 //! use kamino_agent_plugin_portfolio::reader::PortfolioTask;
-//! ```
-//!
-//! ```compile_fail
-//! use kamino_agent_plugin_portfolio::reader::{PageContinuation, decide_page_continuation};
 //! ```
 //!
 //! ```compile_fail
@@ -51,17 +43,13 @@
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::DEFAULT_MAX_PAGES;
-//! ```
-//!
-//! ```compile_fail
 //! use kamino_agent_plugin_portfolio::PortfolioConfig;
-//! let _ = PortfolioConfig { base_url: String::new(), max_pages: 1 };
+//! let _ = PortfolioConfig { base_url: String::new() };
 //! ```
 //!
 //! ```compile_fail
 //! let config = kamino_agent_plugin_portfolio::PortfolioConfig::new("https://example.test");
-//! let _ = config.max_pages;
+//! let _ = config.base_url;
 //! ```
 //!
 //! ```compile_fail

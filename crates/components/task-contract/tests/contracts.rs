@@ -1167,16 +1167,12 @@ fn synthetic_wallet_fixture_matches_r4_expected_set() {
 #[test]
 fn public_deidentified_sample_covers_sections_and_tickets() {
     let value = fixture("public-deidentified-sample.json");
-    let sections = value["sections"].as_array().unwrap();
+    let sections = value["sections"].as_object().unwrap();
     assert_eq!(sections.len(), 8);
     assert_eq!(
         value["expected_section_count"].as_u64().unwrap(),
         sections.len() as u64
     );
-    let names: BTreeSet<&str> = sections
-        .iter()
-        .map(|s| s["section"].as_str().unwrap())
-        .collect();
     for expected in [
         "lending",
         "multiply",
@@ -1188,17 +1184,23 @@ fn public_deidentified_sample_covers_sections_and_tickets() {
         "withdrawTickets",
     ] {
         assert!(
-            names.contains(expected),
+            sections.contains_key(expected),
             "sample missing section {expected}"
         );
+        assert!(
+            value[expected].is_array(),
+            "sample missing array {expected}"
+        );
     }
-    let tickets = sections
-        .iter()
-        .find(|s| s["section"] == "withdrawTickets")
-        .unwrap();
-    assert_eq!(tickets["stream_held"], true);
-    let ticket = &tickets["records"][0];
-    assert_eq!(ticket["remaining_certificate"], "0");
+    assert!(
+        sections["withdrawTickets"]["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["code"] == "klend-withdraw-ticket-stream-held")
+    );
+    let ticket = &value["withdrawTickets"][0];
+    assert_eq!(ticket["collateralAmount"], "0");
     assert!(ticket.get("invalid").is_some());
     assert!(
         value["wallet_note"]
@@ -1207,7 +1209,9 @@ fn public_deidentified_sample_covers_sections_and_tickets() {
             .contains("not a real")
     );
     assert!(value.get("private_key").is_none());
-    let pending_headers = value["expected_pending_headers"].as_array().unwrap();
+    let pending_headers = value["metadata"]["expected_pending_headers"]
+        .as_array()
+        .unwrap();
     assert!(!pending_headers.is_empty());
 }
 
