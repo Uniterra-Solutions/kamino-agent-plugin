@@ -1,13 +1,15 @@
 //! Offline record/replay and failure-injection tests for the HTTP-backed
-//! metrics source. Every response is a hand-written fixed JSON payload; no
-//! network access or credentials are used.
+//! metrics source. Responses come from the 2026-12-18 contract fixtures or
+//! fixed synthetic payloads; no network access or credentials are used.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use kamino_agent_data::contracts::{
-    Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
+    Currency, EvidenceOutcome, ExternalEvidence, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason,
 };
 use kamino_agent_data::positions::PAGE_VERSION;
@@ -17,15 +19,21 @@ use kamino_agent_plugin_metrics::{
     MetricsReadTask, MetricsSource, TransportError,
 };
 
-const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
-const MARKET: &str = "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq";
-const OBLIGATION_A1: &str = "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT";
-const VAULT: &str = "32AnP5jEbw4UBM8MyKEHSbTzhtXr3xPrRBgiKbFGjFUo";
-const STRATEGY: &str = "365C2aTKVmZBb3FLUpVjLXDDxu6ckuVm13zbpnZGT499";
-const MINT_SOL: &str = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
+const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
+const OBLIGATION: &str = "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh";
+const VAULT: &str = "HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E";
+const STRATEGY: &str = "3VXtabCgrd3RYuHa6HisufMfiE4aUk84Hu5quDFhqECD";
+const SHARE_MINT: &str = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
 const BASE: &str = "https://metrics.recorded.test/v1";
+const DEFAULT_BASE: &str = "https://api.kamino.finance";
 const READ_AT: i64 = 1_767_000_000_000;
-const DATA_TIME: i64 = 1_767_000_000_400;
+
+const OBLIGATION_FIXTURE: &str = "metrics-obligation-pnl-2026-12-18.json";
+const VAULT_METRICS_FIXTURE: &str = "metrics-vault-metrics-2026-12-18.json";
+const STRATEGY_METRICS_FIXTURE: &str = "metrics-strategy-metrics-2026-12-18.json";
+const VAULT_PNL_FIXTURE: &str = "metrics-vault-pnl-2026-12-18.json";
+const LIQUIDITY_PNL_FIXTURE: &str = "metrics-liquidity-pnl-2026-12-18.json";
 
 type Handler = Box<dyn FnMut(&HttpRequest) -> Result<HttpResponse, TransportError>>;
 
@@ -79,8 +87,16 @@ impl HttpTransport for ScriptedTransport {
     }
 }
 
+fn fixture(name: &str) -> String {
+    let path = format!(
+        "{}/../../../fixtures/positions/contracts/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path}: {error}"))
+}
+
 fn wallet() -> WalletAddress {
-    WalletAddress::parse(WALLET_A).unwrap()
+    WalletAddress::parse(WALLET).unwrap()
 }
 
 fn target(network: Network) -> QueryTarget {
@@ -94,8 +110,8 @@ fn target(network: Network) -> QueryTarget {
     }
 }
 
-fn obligation_key(network: Network, kind: EquityKind) -> PositionKey {
-    PositionKey::obligation(network, wallet(), kind, MARKET, OBLIGATION_A1)
+fn obligation_key(kind: EquityKind) -> PositionKey {
+    PositionKey::obligation(Network::MainnetBeta, wallet(), kind, MARKET, OBLIGATION)
 }
 
 fn vault_key() -> PositionKey {
@@ -117,7 +133,7 @@ fn strategy_key() -> PositionKey {
         kind: EquityKind::Liquidity,
         subject: PositionSubject::Strategy(StrategyLocator {
             strategy: AccountId::new(STRATEGY),
-            share_mint: MintId(MINT_SOL.to_string()),
+            share_mint: MintId(SHARE_MINT.to_string()),
         }),
     }
 }
@@ -133,8 +149,7 @@ fn usd(period: ObservationPeriod) -> PricingBasis {
 fn request(
     network: Network,
     key: PositionKey,
-    fields: &[&str],
-    pricing: PricingBasis,
+    fields: &[(&str, PricingBasis)],
 ) -> MetricsReadRequest {
     let target = target(network);
     MetricsReadRequest {
@@ -142,9 +157,32 @@ fn request(
         requests: vec![FieldRequest {
             target,
             key,
-            fields: fields.iter().map(|field| FieldId::new(*field)).collect(),
-            pricing,
+            fields: fields
+                .iter()
+                .map(|(field, _)| FieldId::new(*field))
+                .collect(),
+            pricing: fields[0].1.clone(),
         }],
+    }
+}
+
+fn request_multi(
+    network: Network,
+    key: PositionKey,
+    requests: &[(&[&str], PricingBasis)],
+) -> MetricsReadRequest {
+    let target = target(network);
+    MetricsReadRequest {
+        target: target.clone(),
+        requests: requests
+            .iter()
+            .map(|(fields, pricing)| FieldRequest {
+                target: target.clone(),
+                key: key.clone(),
+                fields: fields.iter().map(|field| FieldId::new(*field)).collect(),
+                pricing: pricing.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -174,385 +212,553 @@ fn run(
 }
 
 #[test]
-fn obligation_pnl_replay_uses_documented_endpoint_and_preserves_exact_values() {
-    let body = r#"{
-      "status":"complete",
-      "reasons":[],
-      "accountingVersion":"v1",
-      "truncatedHistory":false,
-      "period":"all_time",
-      "currency":"usd",
-      "dataTime":1767000000400,
-      "slot":4242,
-      "pnl":"-125.50"
-    }"#;
-    let transport = ScriptedTransport::fixed(body);
-    let key = obligation_key(Network::MainnetBeta, EquityKind::Multiply);
+fn obligation_pnl_fixture_replays_real_endpoint_without_wallet_query() {
+    let transport = ScriptedTransport::fixed(fixture(OBLIGATION_FIXTURE));
+    let key = obligation_key(EquityKind::Multiply);
+    let expected_url = format!("{BASE}/v2/kamino-market/{MARKET}/obligations/{OBLIGATION}/pnl");
     let outcome = run(
         &transport,
         MetricsConfig::new(format!("{BASE}/")),
         request(
             Network::MainnetBeta,
             key.clone(),
-            &["multiply.pnl"],
-            usd(ObservationPeriod::AllTime),
+            &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
         ),
     );
     let evidence = outcome.evidence();
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
-    assert_eq!(
-        evidence.source.origin,
-        SourceOrigin::MetricsApi,
-        "metrics evidence keeps its declared origin"
-    );
+    assert_eq!(evidence.source.origin, SourceOrigin::MetricsApi);
     let fact = observation(evidence, "multiply.pnl");
-    assert_eq!(fact.value, decimal("-125.50"));
+    assert_eq!(fact.value, decimal("152.73311112951129319"));
     assert_eq!(fact.unit, Unit::Usd);
     assert_eq!(fact.key, key);
     assert_eq!(fact.observed_at, Timestamp::from_millis(READ_AT));
-    assert_eq!(fact.data_time, Some(Timestamp::from_millis(DATA_TIME)));
-    assert_eq!(fact.slot, Some(Slot(4242)));
-    assert_eq!(fact.source.origin, SourceOrigin::MetricsApi);
+    assert_eq!(fact.data_time, None);
+    assert_eq!(fact.slot, None);
+    assert_eq!(fact.source.locator, expected_url);
+    let answer = &outcome.collection.answers[0];
     assert_eq!(
-        fact.source.locator,
-        format!(
-            "{BASE}/borrow/user-and-loans-data/obligation-pnl?wallet={WALLET_A}&obligation={OBLIGATION_A1}"
-        )
+        answer.requested_basis,
+        usd(ObservationPeriod::SinceInception)
     );
     assert_eq!(
-        outcome.collection.answers[0].source_basis,
-        Some(usd(ObservationPeriod::AllTime))
+        answer.source_basis,
+        Some(usd(ObservationPeriod::SinceInception))
     );
-    assert!(issue_codes(evidence).contains(&IssueCode::PendingVerification));
+    assert!(!issue_codes(evidence).contains(&IssueCode::PnlTruncated));
     let requests = transport.requests();
     assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, expected_url);
+    assert!(!requests[0].url.contains("wallet="));
     assert_eq!(requests[0].url, fact.source.locator);
 }
 
 #[test]
-fn vault_pnl_and_metrics_replay_cover_all_fields_and_deduplicate_identical_reads() {
-    let transport = ScriptedTransport::new(|request| {
-        if request.url.contains("/earn/user-data/user-vault-pnl") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"30d","currency":"usd","pnl":"12.34","total_earned":"3.21"}"#,
-            ))
-        } else if request.url.contains("/earn/vault-data/vault-metrics") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"30d","apy":"0.08"}"#,
-            ))
-        } else {
-            panic!("unexpected metrics URL: {}", request.url);
+fn obligation_pnl_status_reasons_truncation_unavailable_and_version_are_preserved() {
+    let key = obligation_key(EquityKind::Multiply);
+    let cases: Vec<(String, ObservationValue, Option<IssueCode>)> = vec![
+        (
+            r#"{"accountingVersion":2,"status":"partial","reasons":["history-short"],"usd":"10.5"}"#
+                .to_string(),
+            ObservationValue::Missing(MissingReason::TruncatedHistory),
+            Some(IssueCode::PnlTruncated),
+        ),
+        (
+            r#"{"accountingVersion":2,"status":"complete","reasons":["limited"],"usd":"10.5"}"#
+                .to_string(),
+            ObservationValue::Missing(MissingReason::TruncatedHistory),
+            Some(IssueCode::PnlTruncated),
+        ),
+        (
+            r#"{"accountingVersion":2,"status":"complete","reasons":[],"truncatedHistory":true,"usd":"10.5"}"#
+                .to_string(),
+            ObservationValue::Missing(MissingReason::TruncatedHistory),
+            Some(IssueCode::PnlTruncated),
+        ),
+        (
+            r#"{"accountingVersion":2,"status":"unavailable","reasons":["no-history"],"usd":"10.5"}"#
+                .to_string(),
+            ObservationValue::Missing(MissingReason::Unavailable),
+            Some(IssueCode::SourceFailed),
+        ),
+        (
+            r#"{"accountingVersion":2,"status":"complete","reasons":[],"usd":null}"#.to_string(),
+            ObservationValue::Null,
+            None,
+        ),
+        (
+            r#"{"accountingVersion":2,"status":"complete","reasons":[]}"#.to_string(),
+            ObservationValue::Missing(MissingReason::FieldAbsent),
+            None,
+        ),
+    ];
+    for (body, expected_value, expected_issue) in cases {
+        let transport = ScriptedTransport::fixed(body.clone());
+        let outcome = run(
+            &transport,
+            MetricsConfig::new(BASE),
+            request(
+                Network::MainnetBeta,
+                key.clone(),
+                &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
+            ),
+        );
+        let evidence = outcome.evidence();
+        let fact = observation(evidence, "multiply.pnl");
+        assert_eq!(fact.value, expected_value, "body {body}");
+        assert_eq!(
+            outcome.collection.answers[0].source_basis,
+            Some(usd(ObservationPeriod::SinceInception))
+        );
+        if let Some(code) = expected_issue {
+            assert!(
+                issue_codes(evidence).contains(&code),
+                "body {body} missing issue {code:?}: {:?}",
+                evidence.issues
+            );
         }
-    });
+    }
+
+    for body in [
+        r#"{"status":"complete","usd":"10.5"}"#,
+        r#"{"accountingVersion":"v1","status":"complete","usd":"10.5"}"#,
+        r#"{"accountingVersion":3,"status":"complete","usd":"10.5"}"#,
+    ] {
+        let transport = ScriptedTransport::fixed(body);
+        let outcome = run(
+            &transport,
+            MetricsConfig::new(BASE),
+            request(
+                Network::MainnetBeta,
+                key.clone(),
+                &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
+            ),
+        );
+        let evidence = outcome.evidence();
+        assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
+        assert!(evidence.observations.is_empty());
+        assert!(issue_codes(evidence).contains(&IssueCode::SourceFailed));
+    }
+}
+
+#[test]
+fn obligation_pnl_period_is_since_inception_and_mismatch_is_not_defaulted() {
+    let key = obligation_key(EquityKind::Multiply);
+    let transport = ScriptedTransport::fixed(fixture(OBLIGATION_FIXTURE));
     let outcome = run(
         &transport,
         MetricsConfig::new(BASE),
         request(
             Network::MainnetBeta,
-            vault_key(),
-            &["earn.pnl_usd", "earn.total_earned", "earn.apy"],
-            usd(ObservationPeriod::ThirtyDays),
+            key,
+            &[("multiply.pnl", usd(ObservationPeriod::AllTime))],
         ),
     );
     let evidence = outcome.evidence();
     assert_eq!(
-        observation(evidence, "earn.pnl_usd").value,
-        decimal("12.34")
+        outcome.collection.answers[0].source_basis,
+        Some(usd(ObservationPeriod::SinceInception))
     );
     assert_eq!(
-        observation(evidence, "earn.total_earned").value,
-        decimal("3.21")
+        observation(evidence, "multiply.pnl").value,
+        ObservationValue::Missing(MissingReason::UnknownPeriod)
     );
-    let apy = observation(evidence, "earn.apy");
-    assert_eq!(apy.value, decimal("0.08"));
-    assert_eq!(apy.unit, Unit::Ratio);
+    assert!(issue_codes(evidence).contains(&IssueCode::PeriodUnknown));
+
+    // An explicit response period is honored; an unknown one stays Unknown.
+    let explicit = ScriptedTransport::fixed(
+        r#"{"accountingVersion":2,"status":"complete","reasons":[],"period":"30d","usd":"10.5"}"#,
+    );
+    let outcome = run(
+        &explicit,
+        MetricsConfig::new(BASE),
+        request(
+            Network::MainnetBeta,
+            obligation_key(EquityKind::Multiply),
+            &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
+        ),
+    );
     assert_eq!(
         outcome.collection.answers[0].source_basis,
         Some(usd(ObservationPeriod::ThirtyDays))
     );
-    // Two fields share the same vault P&L endpoint and read time: one read.
-    assert_eq!(transport.requests().len(), 2);
-    let urls: Vec<String> = transport
-        .requests()
-        .into_iter()
-        .map(|request| request.url)
-        .collect();
-    assert!(urls.iter().any(|url| url
-        == &format!("{BASE}/earn/user-data/user-vault-pnl?wallet={WALLET_A}&vault={VAULT}")));
-    assert!(
-        urls.iter()
-            .any(|url| url == &format!("{BASE}/earn/vault-data/vault-metrics?vault={VAULT}"))
+    assert_eq!(
+        observation(outcome.evidence(), "multiply.pnl").value,
+        ObservationValue::Missing(MissingReason::UnknownPeriod)
     );
-    assert!(issue_codes(evidence).contains(&IssueCode::PendingVerification));
 }
 
 #[test]
-fn liquidity_pnl_and_strategy_metrics_respect_rate_type_without_interchange() {
-    let transport = ScriptedTransport::new(|request| {
-        if request.url.contains("/liquidity/user-data/user-pnl") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"30d","currency":"usd","pnl":"-4.5"}"#,
-            ))
-        } else if request
-            .url
-            .contains("/liquidity/strategy-data/strategy-metrics")
-        {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"thirty_days","apr":"0.10","apy":"0.12","rewards_apy":"0.02","yield_rate_type":"apy"}"#,
-            ))
-        } else {
-            panic!("unexpected metrics URL: {}", request.url);
-        }
-    });
+fn vault_pnl_fixture_replays_required_total_pnl_shape_and_missing_values() {
+    let key = vault_key();
+    let expected_url = format!("{BASE}/kvaults/users/{WALLET}/vaults/{VAULT}/pnl");
+    let transport = ScriptedTransport::fixed(fixture(VAULT_PNL_FIXTURE));
     let outcome = run(
         &transport,
         MetricsConfig::new(BASE),
         request(
             Network::MainnetBeta,
-            strategy_key(),
-            &[
-                "liquidity.strategy_pnl",
-                "liquidity.yield_rate",
-                "liquidity.rewards_apy",
-            ],
-            usd(ObservationPeriod::ThirtyDays),
+            key.clone(),
+            &[("earn.pnl_usd", usd(ObservationPeriod::SinceInception))],
         ),
     );
     let evidence = outcome.evidence();
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    let fact = observation(evidence, "earn.pnl_usd");
+    assert_eq!(fact.value, decimal("0"));
+    assert_eq!(fact.unit, Unit::Usd);
+    assert_eq!(fact.source.locator, expected_url);
     assert_eq!(
-        observation(evidence, "liquidity.strategy_pnl").value,
-        decimal("-4.5")
+        outcome.collection.answers[0].source_basis,
+        Some(usd(ObservationPeriod::SinceInception))
     );
-    assert_eq!(
-        observation(evidence, "liquidity.yield_rate").value,
-        decimal("0.12")
-    );
-    assert_eq!(
-        observation(evidence, "liquidity.rewards_apy").value,
-        decimal("0.02")
-    );
-    assert_eq!(transport.requests().len(), 2);
-    for request in transport.requests() {
-        assert!(
-            !request.url.contains("wallet=")
-                || request.url.contains("/liquidity/user-data/user-pnl")
+    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(transport.requests()[0].url, expected_url);
+
+    let cases = [
+        (
+            r#"{"totalPnl":{"usd":null},"totalCostBasis":null,"queuedValue":null}"#,
+            ObservationValue::Null,
+        ),
+        (
+            r#"{"totalPnl":{},"totalCostBasis":{},"queuedValue":{}}"#,
+            ObservationValue::Missing(MissingReason::FieldAbsent),
+        ),
+    ];
+    for (body, expected) in cases {
+        let transport = ScriptedTransport::fixed(body);
+        let outcome = run(
+            &transport,
+            MetricsConfig::new(BASE),
+            request(
+                Network::MainnetBeta,
+                key.clone(),
+                &[("earn.pnl_usd", usd(ObservationPeriod::SinceInception))],
+            ),
+        );
+        assert_eq!(
+            observation(outcome.evidence(), "earn.pnl_usd").value,
+            expected
         );
     }
 
-    // Without an explicit yield rate type, APR/APY/rewards are not
-    // interchanged: the field stays missing/pending with no decimal value.
-    let ambiguous = ScriptedTransport::fixed(
-        r#"{"status":"complete","period":"thirty_days","apr":"0.10","apy":"0.12","rewards_apy":"0.02"}"#,
-    );
-    let outcome = run(
-        &ambiguous,
-        MetricsConfig::new(BASE),
-        request(
-            Network::MainnetBeta,
-            strategy_key(),
-            &["liquidity.yield_rate"],
-            usd(ObservationPeriod::ThirtyDays),
-        ),
-    );
-    let evidence = outcome.evidence();
-    let fact = observation(evidence, "liquidity.yield_rate");
-    assert_eq!(
-        fact.value,
-        ObservationValue::Missing(MissingReason::PendingVerification)
-    );
-    assert!(!matches!(fact.value, ObservationValue::Decimal(_)));
-    assert!(issue_codes(evidence).contains(&IssueCode::PendingVerification));
+    for body in [r#"{}"#, r#"{"totalPnl":null}"#, r#"{"totalPnl":[]}"#] {
+        let transport = ScriptedTransport::fixed(body);
+        let outcome = run(
+            &transport,
+            MetricsConfig::new(BASE),
+            request(
+                Network::MainnetBeta,
+                key.clone(),
+                &[("earn.pnl_usd", usd(ObservationPeriod::SinceInception))],
+            ),
+        );
+        let evidence = outcome.evidence();
+        assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
+        assert!(evidence.observations.is_empty());
+        assert!(issue_codes(evidence).contains(&IssueCode::SourceFailed));
+    }
 }
 
 #[test]
-fn quality_flags_null_absent_pending_truncated_and_not_applicable_stay_distinct() {
-    let transport = ScriptedTransport::new(|request| {
-        if request.url.contains("/earn/user-data/user-vault-pnl") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"all_time","currency":"usd","truncatedHistory":true,"pnl":"42.5","total_earned":null}"#,
-            ))
-        } else if request.url.contains("/earn/vault-data/vault-metrics") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"all_time"}"#,
-            ))
-        } else {
-            panic!("unexpected metrics URL: {}", request.url);
-        }
-    });
+fn vault_metrics_fixture_replays_current_snapshot_apy_without_window_defaults() {
+    let key = vault_key();
+    let expected_url = format!("{BASE}/kvaults/vaults/{VAULT}/metrics");
+    let transport = ScriptedTransport::fixed(fixture(VAULT_METRICS_FIXTURE));
     let outcome = run(
         &transport,
         MetricsConfig::new(BASE),
         request(
             Network::MainnetBeta,
-            vault_key(),
-            &["earn.pnl_usd", "earn.total_earned", "earn.apy"],
-            usd(ObservationPeriod::AllTime),
+            key.clone(),
+            &[("earn.apy", usd(ObservationPeriod::Current))],
         ),
     );
     let evidence = outcome.evidence();
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
+    let fact = observation(evidence, "earn.apy");
+    assert_eq!(fact.value, decimal("0.035256142639481514"));
+    assert_eq!(fact.unit, Unit::Ratio);
+    assert_eq!(fact.source.locator, expected_url);
     assert_eq!(
-        observation(evidence, "earn.pnl_usd").value,
-        ObservationValue::Missing(MissingReason::TruncatedHistory)
+        outcome.collection.answers[0].source_basis,
+        Some(usd(ObservationPeriod::Current))
     );
-    assert_eq!(
-        observation(evidence, "earn.total_earned").value,
-        ObservationValue::Missing(MissingReason::TruncatedHistory)
-    );
-    assert_eq!(
-        observation(evidence, "earn.apy").value,
-        ObservationValue::Missing(MissingReason::FieldAbsent)
-    );
-    assert!(issue_codes(evidence).contains(&IssueCode::PnlTruncated));
-    assert!(issue_codes(evidence).contains(&IssueCode::PendingVerification));
-    assert!(
-        evidence
-            .observations
-            .iter()
-            .all(|observation| !matches!(observation.value, ObservationValue::Decimal(_)))
-    );
+    assert_eq!(transport.requests()[0].url, expected_url);
 
-    // A literal source null stays Null when the response is not truncated.
-    let null_transport = ScriptedTransport::new(|request| {
-        if request.url.contains("/earn/user-data/user-vault-pnl") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"all_time","currency":"usd","total_earned":null}"#,
-            ))
-        } else {
-            panic!("unexpected metrics URL: {}", request.url);
-        }
-    });
-    let outcome = run(
-        &null_transport,
-        MetricsConfig::new(BASE),
-        request(
-            Network::MainnetBeta,
-            vault_key(),
-            &["earn.total_earned"],
-            usd(ObservationPeriod::AllTime),
+    let cases = [
+        (r#"{"apy":null}"#, ObservationValue::Null),
+        (
+            r#"{}"#,
+            ObservationValue::Missing(MissingReason::FieldAbsent),
         ),
-    );
-    assert_eq!(
-        observation(outcome.evidence(), "earn.total_earned").value,
-        ObservationValue::Null
-    );
+        (
+            r#"{"apy7d":"0.05","apy30d":"0.04","apyTheoretical":"0.03"}"#,
+            ObservationValue::Missing(MissingReason::FieldAbsent),
+        ),
+    ];
+    for (body, expected) in cases {
+        let transport = ScriptedTransport::fixed(body);
+        let outcome = run(
+            &transport,
+            MetricsConfig::new(BASE),
+            request(
+                Network::MainnetBeta,
+                key.clone(),
+                &[("earn.apy", usd(ObservationPeriod::Current))],
+            ),
+        );
+        assert_eq!(observation(outcome.evidence(), "earn.apy").value, expected);
+    }
 
-    // Explicit not-applicable with a rule reference is an asserted gap.
-    let not_applicable = ScriptedTransport::fixed(
-        r#"{"status":"not_applicable","rule":"no vault shares held","period":"all_time","currency":"usd","pnl":"0"}"#,
-    );
+    // 503/no snapshot is a gap, never zero.
+    let unavailable = ScriptedTransport::new(|_| Ok(HttpResponse::new(503, "")));
     let outcome = run(
-        &not_applicable,
+        &unavailable,
         MetricsConfig::new(BASE),
         request(
             Network::MainnetBeta,
-            vault_key(),
-            &["earn.pnl_usd"],
-            usd(ObservationPeriod::AllTime),
+            key,
+            &[("earn.apy", usd(ObservationPeriod::Current))],
         ),
     );
     let evidence = outcome.evidence();
-    let fact = observation(evidence, "earn.pnl_usd");
-    assert_eq!(
-        fact.value,
-        ObservationValue::Missing(MissingReason::NotApplicable)
-    );
-    assert_eq!(fact.source.origin, SourceOrigin::Contract);
-    assert_eq!(fact.source.locator, "no vault shares held");
-    assert!(matches!(
-        outcome.collection.answers[0].answer,
-        FieldAnswer::Known(_)
-    ));
-
-    // Pending source status keeps the fact explicitly pending, not accepted.
-    let pending = ScriptedTransport::fixed(
-        r#"{"status":"pending","period":"all_time","currency":"usd","pnl":"5"}"#,
-    );
-    let outcome = run(
-        &pending,
-        MetricsConfig::new(BASE),
-        request(
-            Network::MainnetBeta,
-            vault_key(),
-            &["earn.pnl_usd"],
-            usd(ObservationPeriod::AllTime),
-        ),
-    );
-    assert!(issue_codes(outcome.evidence()).contains(&IssueCode::PendingVerification));
-    assert!(matches!(
-        outcome.collection.answers[0].answer,
-        FieldAnswer::Partial(_, _)
-    ));
+    assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
+    assert!(evidence.observations.is_empty());
+    assert!(issue_codes(evidence).contains(&IssueCode::SourceFailed));
 }
 
 #[test]
-fn periods_are_taken_from_the_response_and_never_defaulted() {
-    // Missing response period: source basis is Unknown, value withheld.
-    let missing_period = ScriptedTransport::fixed(
-        r#"{"status":"complete","currency":"usd","accountingVersion":"v1","pnl":"99"}"#,
-    );
+fn liquidity_pnl_and_strategy_metrics_fixtures_replay_real_endpoints() {
+    let key = strategy_key();
+    let pnl_url =
+        format!("{BASE}/v2/strategies/{STRATEGY}/shareholders/{WALLET}/pnl?env=mainnet-beta");
+    let pnl_transport = ScriptedTransport::fixed(fixture(LIQUIDITY_PNL_FIXTURE));
     let outcome = run(
-        &missing_period,
+        &pnl_transport,
         MetricsConfig::new(BASE),
         request(
             Network::MainnetBeta,
-            obligation_key(Network::MainnetBeta, EquityKind::Multiply),
-            &["multiply.pnl"],
-            usd(ObservationPeriod::AllTime),
+            key.clone(),
+            &[(
+                "liquidity.strategy_pnl",
+                usd(ObservationPeriod::SinceInception),
+            )],
+        ),
+    );
+    let evidence = outcome.evidence();
+    let fact = observation(evidence, "liquidity.strategy_pnl");
+    assert_eq!(fact.value, decimal("0"));
+    assert_eq!(fact.unit, Unit::Usd);
+    assert_eq!(fact.source.locator, pnl_url);
+    assert_eq!(
+        outcome.collection.answers[0].source_basis,
+        Some(usd(ObservationPeriod::SinceInception))
+    );
+    assert_eq!(pnl_transport.requests()[0].url, pnl_url);
+    assert!(pnl_url.ends_with("?env=mainnet-beta"));
+
+    let missing_total = ScriptedTransport::fixed(r#"{"totalCostBasis":{"usd":"0"}}"#);
+    let outcome = run(
+        &missing_total,
+        MetricsConfig::new(BASE),
+        request(
+            Network::MainnetBeta,
+            key.clone(),
+            &[(
+                "liquidity.strategy_pnl",
+                usd(ObservationPeriod::SinceInception),
+            )],
+        ),
+    );
+    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Failed);
+    assert!(issue_codes(outcome.evidence()).contains(&IssueCode::SourceFailed));
+
+    let metrics_url = format!("{BASE}/strategies/{STRATEGY}/metrics?env=mainnet-beta");
+    let metrics_transport = ScriptedTransport::fixed(fixture(STRATEGY_METRICS_FIXTURE));
+    let outcome = run(
+        &metrics_transport,
+        MetricsConfig::new(BASE),
+        request(
+            Network::MainnetBeta,
+            key.clone(),
+            &[
+                ("liquidity.yield_rate", usd(ObservationPeriod::Current)),
+                ("liquidity.rewards_apy", usd(ObservationPeriod::Current)),
+            ],
+        ),
+    );
+    let evidence = outcome.evidence();
+    assert_eq!(
+        observation(evidence, "liquidity.yield_rate").value,
+        ObservationValue::Missing(MissingReason::FieldAbsent)
+    );
+    assert_eq!(
+        observation(evidence, "liquidity.rewards_apy").value,
+        decimal("0")
+    );
+    assert_eq!(
+        observation(evidence, "liquidity.yield_rate").unit,
+        Unit::Ratio
+    );
+    assert_eq!(
+        observation(evidence, "liquidity.rewards_apy").unit,
+        Unit::Ratio
+    );
+    for answer in &outcome.collection.answers {
+        assert_eq!(answer.requested_basis, usd(ObservationPeriod::Current));
+        assert_eq!(answer.source_basis, Some(usd(ObservationPeriod::Current)));
+    }
+    // Both fields share one strategy metrics URL and read time: one request.
+    assert_eq!(metrics_transport.requests().len(), 1);
+    assert_eq!(metrics_transport.requests()[0].url, metrics_url);
+
+    // Window APY values are never used as a default when totalApy is absent.
+    let windows = ScriptedTransport::fixed(
+        r#"{"apy":{"vault":{"apy30d":"0.05","apy7d":"0.06"}},"kaminoApy":{"vault":{"apy30d":"0.01"}}}"#,
+    );
+    let outcome = run(
+        &windows,
+        MetricsConfig::new(BASE),
+        request(
+            Network::MainnetBeta,
+            key.clone(),
+            &[
+                ("liquidity.yield_rate", usd(ObservationPeriod::Current)),
+                ("liquidity.rewards_apy", usd(ObservationPeriod::Current)),
+            ],
         ),
     );
     assert_eq!(
-        outcome.collection.answers[0].source_basis,
-        Some(usd(ObservationPeriod::Unknown))
+        observation(outcome.evidence(), "liquidity.yield_rate").value,
+        ObservationValue::Missing(MissingReason::FieldAbsent)
     );
     assert_eq!(
-        observation(outcome.evidence(), "multiply.pnl").value,
-        ObservationValue::Missing(MissingReason::UnknownPeriod)
-    );
-    assert!(issue_codes(outcome.evidence()).contains(&IssueCode::PeriodUnknown));
-    assert!(
-        outcome
-            .evidence()
-            .observations
-            .iter()
-            .all(|observation| !matches!(observation.value, ObservationValue::Decimal(_)))
-    );
-    assert_eq!(
-        outcome.result_class,
-        kamino_agent_plugin_metrics::MetricsResultClass::CompleteAnswers
-    );
-    assert_eq!(
-        outcome.evidence().observations[0].field.as_str(),
-        "multiply.pnl"
-    );
-    assert_eq!(
-        outcome.evidence().outcome,
-        EvidenceOutcome::Complete,
-        "unknown period is an answer gap, not a transport failure"
+        observation(outcome.evidence(), "liquidity.rewards_apy").value,
+        ObservationValue::Missing(MissingReason::FieldAbsent)
     );
 
-    // Response period differs from the requested period: no substitution.
-    let mismatch = ScriptedTransport::fixed(
-        r#"{"status":"complete","period":"7d","currency":"usd","pnl":"99"}"#,
-    );
+    // Explicit totalApy values are mapped; null stays null.
+    let explicit =
+        ScriptedTransport::fixed(r#"{"apy":{"totalApy":"0.12"},"kaminoApy":{"totalApy":null}}"#);
     let outcome = run(
-        &mismatch,
+        &explicit,
         MetricsConfig::new(BASE),
         request(
             Network::MainnetBeta,
-            obligation_key(Network::MainnetBeta, EquityKind::Multiply),
-            &["multiply.pnl"],
-            usd(ObservationPeriod::ThirtyDays),
+            key,
+            &[
+                ("liquidity.yield_rate", usd(ObservationPeriod::Current)),
+                ("liquidity.rewards_apy", usd(ObservationPeriod::Current)),
+            ],
         ),
     );
     assert_eq!(
-        outcome.collection.answers[0].source_basis,
-        Some(usd(ObservationPeriod::SevenDays))
+        observation(outcome.evidence(), "liquidity.yield_rate").value,
+        decimal("0.12")
     );
     assert_eq!(
-        observation(outcome.evidence(), "multiply.pnl").value,
-        ObservationValue::Missing(MissingReason::UnknownPeriod)
+        observation(outcome.evidence(), "liquidity.rewards_apy").value,
+        ObservationValue::Null
     );
-    assert!(issue_codes(outcome.evidence()).contains(&IssueCode::PeriodUnknown));
+}
+
+#[test]
+fn default_config_uses_public_mainnet_base_and_blank_or_non_mainnet_issues_zero_requests() {
+    let transport = ScriptedTransport::fixed(fixture(OBLIGATION_FIXTURE));
+    let outcome = run(
+        &transport,
+        MetricsConfig::default(),
+        request(
+            Network::MainnetBeta,
+            obligation_key(EquityKind::Multiply),
+            &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
+        ),
+    );
+    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Complete);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].url.starts_with(DEFAULT_BASE));
+    assert_eq!(
+        requests[0].url,
+        format!("{DEFAULT_BASE}/v2/kamino-market/{MARKET}/obligations/{OBLIGATION}/pnl")
+    );
+
+    let blocked = ScriptedTransport::fixed(fixture(OBLIGATION_FIXTURE));
+    let outcome = run(
+        &blocked,
+        MetricsConfig::new(""),
+        request(
+            Network::MainnetBeta,
+            obligation_key(EquityKind::Multiply),
+            &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
+        ),
+    );
+    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Unsupported);
+    assert!(blocked.requests().is_empty());
+
+    let devnet_key = obligation_key(EquityKind::Multiply);
+    let devnet_key = PositionKey {
+        network: Network::Devnet,
+        ..devnet_key
+    };
+    let transport = ScriptedTransport::new(|_| panic!("non-mainnet must issue zero requests"));
+    let source = MetricsHttpSource::new(Box::new(transport.clone()), MetricsConfig::default());
+    let lookup = source.lookup_for(
+        &devnet_key,
+        &FieldId::new("multiply.pnl"),
+        &usd(ObservationPeriod::SinceInception),
+        Timestamp::from_millis(READ_AT),
+    );
+    assert!(matches!(
+        lookup,
+        MetricLookup::Failed {
+            stop: StopReason::Unsupported,
+            ..
+        }
+    ));
+    let outcome = run(
+        &transport,
+        MetricsConfig::default(),
+        request(
+            Network::Devnet,
+            devnet_key,
+            &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
+        ),
+    );
+    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Unsupported);
+    assert!(transport.requests().is_empty());
+}
+
+#[test]
+fn unsupported_fields_and_wrong_subject_keys_issue_zero_requests() {
+    let transport = ScriptedTransport::new(|_| panic!("unsupported fields must issue no request"));
+    let source = MetricsHttpSource::new(Box::new(transport.clone()), MetricsConfig::default());
+    for (key, field) in [
+        (
+            obligation_key(EquityKind::Lending),
+            "borrowing.applicable_yield",
+        ),
+        (
+            obligation_key(EquityKind::Lending),
+            "borrowing.apr_apy_rewards",
+        ),
+        (vault_key(), "earn.total_earned"),
+        (vault_key(), "liquidity.strategy_pnl"),
+        (strategy_key(), "earn.apy"),
+    ] {
+        let lookup = source.lookup_for(
+            &key,
+            &FieldId::new(field),
+            &usd(ObservationPeriod::Unknown),
+            Timestamp::from_millis(READ_AT),
+        );
+        assert!(
+            matches!(lookup, MetricLookup::NotProvided { .. }),
+            "field {field} should be NotProvided, got {lookup:?}"
+        );
+    }
+    assert!(transport.requests().is_empty());
 }
 
 #[test]
@@ -578,7 +784,19 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
             EvidenceOutcome::Rejected,
         ),
         (
+            Ok(HttpResponse::new(404, "")),
+            StopReason::Rejected,
+            IssueCode::SourceRejected,
+            EvidenceOutcome::Rejected,
+        ),
+        (
             Ok(HttpResponse::ok("{ not json")),
+            StopReason::SourceFailed,
+            IssueCode::SourceFailed,
+            EvidenceOutcome::Failed,
+        ),
+        (
+            Ok(HttpResponse::ok("[]")),
             StopReason::SourceFailed,
             IssueCode::SourceFailed,
             EvidenceOutcome::Failed,
@@ -589,14 +807,6 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
             IssueCode::SourceFailed,
             EvidenceOutcome::Failed,
         ),
-        (
-            Ok(HttpResponse::ok(
-                r#"{"status":"failed","reasons":["rate_limited"]}"#,
-            )),
-            StopReason::LimitReached,
-            IssueCode::LimitReached,
-            EvidenceOutcome::LimitReached,
-        ),
     ];
     for (expected_response, stop, issue_code, expected_outcome) in cases {
         let mut queue = VecDeque::new();
@@ -606,7 +816,7 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
         let lookup = source.lookup_for(
             &key,
             &FieldId::new("earn.pnl_usd"),
-            &usd(ObservationPeriod::AllTime),
+            &usd(ObservationPeriod::SinceInception),
             Timestamp::from_millis(READ_AT),
         );
         match lookup {
@@ -616,7 +826,10 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
             other => panic!("expected failed lookup, got {other:?}"),
         }
         let transport = ScriptedTransport::new(move |request| {
-            if request.url.contains("/earn/user-data/user-vault-pnl") {
+            if request
+                .url
+                .ends_with(&format!("/kvaults/users/{WALLET}/vaults/{VAULT}/pnl"))
+            {
                 match &expected_response {
                     Err(error) => Err(*error),
                     Ok(response) => Ok(response.clone()),
@@ -631,8 +844,7 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
             request(
                 Network::MainnetBeta,
                 key.clone(),
-                &["earn.pnl_usd"],
-                usd(ObservationPeriod::AllTime),
+                &[("earn.pnl_usd", usd(ObservationPeriod::SinceInception))],
             ),
         );
         let evidence = outcome.evidence();
@@ -643,12 +855,17 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
 
     // One field succeeds while another endpoint times out: known data is kept
     // and the evidence outcome is partial with the stop reason preserved.
-    let transport = ScriptedTransport::new(|request| {
-        if request.url.contains("/earn/user-data/user-vault-pnl") {
-            Ok(HttpResponse::ok(
-                r#"{"status":"complete","period":"all_time","currency":"usd","pnl":"12.34"}"#,
-            ))
-        } else if request.url.contains("/earn/vault-data/vault-metrics") {
+    let pnl_body = fixture(VAULT_PNL_FIXTURE);
+    let transport = ScriptedTransport::new(move |request| {
+        if request
+            .url
+            .ends_with(&format!("/kvaults/users/{WALLET}/vaults/{VAULT}/pnl"))
+        {
+            Ok(HttpResponse::ok(pnl_body.clone()))
+        } else if request
+            .url
+            .ends_with(&format!("/kvaults/vaults/{VAULT}/metrics"))
+        {
             Err(TransportError::Timeout)
         } else {
             panic!("unexpected URL: {}", request.url);
@@ -657,11 +874,13 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
     let outcome = run(
         &transport,
         MetricsConfig::new(BASE),
-        request(
+        request_multi(
             Network::MainnetBeta,
-            vault_key(),
-            &["earn.pnl_usd", "earn.apy"],
-            usd(ObservationPeriod::AllTime),
+            key,
+            &[
+                (&["earn.pnl_usd"], usd(ObservationPeriod::SinceInception)),
+                (&["earn.apy"], usd(ObservationPeriod::Current)),
+            ],
         ),
     );
     let evidence = outcome.evidence();
@@ -669,10 +888,7 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::Timeout)
     );
-    assert_eq!(
-        observation(evidence, "earn.pnl_usd").value,
-        decimal("12.34")
-    );
+    assert_eq!(observation(evidence, "earn.pnl_usd").value, decimal("0"));
     assert!(
         evidence
             .observations
@@ -682,80 +898,42 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
     assert!(issue_codes(evidence).contains(&IssueCode::Timeout));
 }
 
-#[test]
-fn non_mainnet_missing_base_url_and_unsupported_fields_issue_zero_requests() {
-    let devnet_key = obligation_key(Network::Devnet, EquityKind::Multiply);
-    let transport = ScriptedTransport::new(|_| panic!("non-mainnet must issue zero requests"));
-    let source = MetricsHttpSource::new(Box::new(transport.clone()), MetricsConfig::new(BASE));
-    let lookup = source.lookup_for(
-        &devnet_key,
-        &FieldId::new("multiply.pnl"),
-        &usd(ObservationPeriod::AllTime),
-        Timestamp::from_millis(READ_AT),
-    );
-    assert!(matches!(
-        lookup,
-        MetricLookup::Failed {
-            stop: StopReason::Unsupported,
-            ..
+fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries =
+        fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_rust_files(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
         }
-    ));
-    assert!(transport.requests().is_empty());
+    }
+}
 
-    let outcome = run(
-        &transport,
-        MetricsConfig::new(BASE),
-        request(
-            Network::Devnet,
-            devnet_key.clone(),
-            &["multiply.pnl"],
-            usd(ObservationPeriod::AllTime),
-        ),
-    );
-    assert_eq!(
-        outcome.evidence().outcome,
-        EvidenceOutcome::Unsupported,
-        "non-mainnet task reaches the unsupported source without any request"
-    );
-    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Unsupported);
-    assert!(transport.requests().is_empty());
-
-    let mainnet_key = obligation_key(Network::MainnetBeta, EquityKind::Multiply);
-    let outcome = run(
-        &transport,
-        MetricsConfig::default(),
-        request(
-            Network::MainnetBeta,
-            mainnet_key.clone(),
-            &["multiply.pnl"],
-            usd(ObservationPeriod::AllTime),
-        ),
-    );
-    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Unsupported);
-    assert!(
-        outcome
-            .evidence()
-            .issues
-            .iter()
-            .any(|issue| issue.retryable || !issue.retryable)
-    );
-    assert!(transport.requests().is_empty());
-
-    let lookup = source.lookup_for(
-        &mainnet_key,
-        &FieldId::new("borrowing.applicable_yield"),
-        &usd(ObservationPeriod::AllTime),
-        Timestamp::from_millis(READ_AT),
-    );
-    assert!(matches!(lookup, MetricLookup::NotProvided { .. }));
-    assert!(transport.requests().is_empty());
-
-    let lookup = source.lookup_for(
-        &vault_key(),
-        &FieldId::new("liquidity.strategy_pnl"),
-        &usd(ObservationPeriod::AllTime),
-        Timestamp::from_millis(READ_AT),
-    );
-    assert!(matches!(lookup, MetricLookup::NotProvided { .. }));
-    assert!(transport.requests().is_empty());
+#[test]
+fn old_metrics_stub_paths_are_absent_from_workspace_sources_and_tests() {
+    let forbidden = [
+        ["/borrow/", "user-and-loans-data", "/obligation-pnl"].concat(),
+        ["/earn/", "user-data", "/user-vault-pnl"].concat(),
+        ["/earn/", "vault-data", "/vault-metrics"].concat(),
+        ["/liquidity/", "user-data", "/user-pnl"].concat(),
+        ["/liquidity/", "strategy-data", "/strategy-metrics"].concat(),
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join("crates");
+    let mut files = Vec::new();
+    collect_rust_files(&root, &mut files);
+    assert!(!files.is_empty());
+    for path in files {
+        let text = fs::read_to_string(&path).expect("read rust source");
+        for stub in &forbidden {
+            assert!(
+                !text.contains(stub.as_str()),
+                "old metrics stub path {stub} still present in {}",
+                path.display()
+            );
+        }
+    }
 }

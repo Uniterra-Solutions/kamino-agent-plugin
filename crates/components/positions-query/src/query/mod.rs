@@ -15,7 +15,7 @@ pub(crate) use seal::{
 };
 #[cfg(test)]
 pub(crate) use seal::{may_claim_no_positions, requires_retry};
-pub use session::{QueryDispatch, QueryPlan, QueryReply, QueryStart};
+pub use session::{MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart};
 pub(crate) use session::{
     QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query,
 };

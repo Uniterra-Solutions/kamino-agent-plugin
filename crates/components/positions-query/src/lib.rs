@@ -79,6 +79,6 @@ mod tests;
 pub mod query_task;
 
 pub use query_task::{
-    QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskReport, QueryTaskSession, query_flow,
+    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask,
+    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, QueryTaskSession, query_flow,
 };

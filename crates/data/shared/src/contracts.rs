@@ -182,6 +182,7 @@ data! {
         ThirtyDays,
         AllTime,
         SinceInception,
+        Current,
         Unknown,
     }
 }

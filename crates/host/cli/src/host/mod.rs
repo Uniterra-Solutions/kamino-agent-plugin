@@ -109,10 +109,10 @@ pub trait HostSleeper {
 ///
 /// RPC uses the explicit mainnet public default unless overridden; a failure
 /// of a configured or default RPC endpoint is a gap and never falls back to
-/// another endpoint. Metrics endpoints remain runtime parameters only: there
-/// is no built-in default mainnet metrics endpoint and no substitution of
-/// another network when absent. The portfolio base URL follows the plugin
-/// default unless explicitly overridden.
+/// another endpoint. Portfolio and metrics base URLs follow their plugin
+/// mainnet defaults (`https://api.kamino.finance`) unless explicitly
+/// overridden; blank overrides keep the default and no other network is ever
+/// substituted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
@@ -125,20 +125,14 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
-    /// Standard configuration: full Positions page contract and all portfolio
-    /// sections plus a direct KLend account scan.
+    /// Standard configuration: full Positions page contract, all portfolio
+    /// sections, a direct KLend account scan and the standard per-key-class
+    /// metrics plan. Endpoint overrides stay unset so plugin mainnet defaults
+    /// apply.
     pub fn standard() -> Self {
         Self {
             page_version: PageVersion::new(PAGE_VERSION),
-            query_plan: QueryPlan {
-                portfolio_sections: PortfolioSection::ALL.to_vec(),
-                klend_program_id: AccountId::new(KLEND_PROGRAM_ID),
-                required_metrics_fields: Vec::new(),
-                pricing: PricingBasis {
-                    currency: Currency::Usd,
-                    period: ObservationPeriod::Unknown,
-                },
-            },
+            query_plan: QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID)),
             rpc_url: Some(DEFAULT_MAINNET_RPC_URL.to_string()),
             portfolio_url: None,
             metrics_url: None,
@@ -181,8 +175,8 @@ impl HostConfig {
         self
     }
 
-    /// Configure the metrics API base URL. No default metrics endpoint is
-    /// assumed; absent or blank reports unsupported and issues zero requests.
+    /// Override the metrics API base URL. When absent the metrics plugin's
+    /// default mainnet endpoint is used; a blank value keeps that default.
     pub fn with_metrics_url(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         let trimmed = url.trim();

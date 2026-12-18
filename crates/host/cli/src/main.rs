@@ -245,5 +245,31 @@ mod tests {
             },),
             HostConfig::standard().with_rpc_url("https://env.example/rpc")
         );
+        assert_eq!(
+            build_config(None, None, Some("   ".to_string()), |key| match key {
+                "KAMINO_METRICS_URL" => Some("  ".to_string()),
+                _ => None,
+            }),
+            default
+        );
+        assert_eq!(
+            build_config(None, None, None, |key| match key {
+                "KAMINO_METRICS_URL" => Some("  https://env.example/metrics  ".to_string()),
+                _ => None,
+            }),
+            HostConfig::standard().with_metrics_url("https://env.example/metrics")
+        );
+        assert_eq!(
+            build_config(
+                None,
+                None,
+                Some("https://flag.example/metrics".to_string()),
+                |key| match key {
+                    "KAMINO_METRICS_URL" => Some("https://env.example/metrics".to_string()),
+                    _ => None,
+                },
+            ),
+            HostConfig::standard().with_metrics_url("https://flag.example/metrics")
+        );
     }
 }

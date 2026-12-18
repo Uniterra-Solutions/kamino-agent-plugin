@@ -977,15 +977,7 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
     assert_eq!(h.tasks.query_starts.len(), 1);
     assert_eq!(
         h.tasks.query_plans,
-        vec![QueryPlan {
-            portfolio_sections: PortfolioSection::ALL.to_vec(),
-            klend_program_id: AccountId::new(KLEND_PROGRAM_ID),
-            required_metrics_fields: Vec::new(),
-            pricing: PricingBasis {
-                currency: Currency::Usd,
-                period: ObservationPeriod::Unknown,
-            },
-        }]
+        vec![QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID))]
     );
     assert_eq!(h.tasks.portfolio_requests, vec![portfolio_request]);
     assert_eq!(h.tasks.klend_requests, vec![klend_request]);

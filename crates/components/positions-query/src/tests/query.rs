@@ -243,14 +243,26 @@ fn fixture(name: &str) -> serde_json::Value {
 }
 
 fn start_plan(required_fields: Vec<FieldId>) -> QueryPlan {
+    let mut metrics_requirements = BTreeMap::new();
+    if !required_fields.is_empty() {
+        metrics_requirements.insert(
+            EquityKind::Lending,
+            required_fields
+                .into_iter()
+                .map(|field| MetricFieldRequirement {
+                    field,
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period: ObservationPeriod::Unknown,
+                    },
+                })
+                .collect(),
+        );
+    }
     QueryPlan {
         portfolio_sections: PortfolioSection::ALL.to_vec(),
         klend_program_id: AccountId::new(PROGRAM_ID),
-        required_metrics_fields: required_fields,
-        pricing: PricingBasis {
-            currency: Currency::Usd,
-            period: ObservationPeriod::Unknown,
-        },
+        metrics_requirements,
     }
 }
 

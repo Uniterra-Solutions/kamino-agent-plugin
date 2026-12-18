@@ -8,7 +8,9 @@
 
 use std::collections::VecDeque;
 
-pub use crate::query::{QueryDispatch, QueryPlan, QueryReply, QueryStart, query_flow};
+pub use crate::query::{
+    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, query_flow,
+};
 use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
 use crate::results::issue_from_safe_error;
 use kamino_agent_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
