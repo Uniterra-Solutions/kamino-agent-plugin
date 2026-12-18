@@ -12,16 +12,23 @@ path = "src/main.rs"
 kamino-agent-component-positions-query.workspace = true
 kamino-agent-component-task-contract.workspace = true
 kamino-agent-component-wallet-binding.workspace = true
+kamino-agent-component-write-transaction.workspace = true
 kamino-agent-data.workspace = true
 kamino-agent-kernel.workspace = true
 kamino-agent-plugin-klend.workspace = true
 kamino-agent-plugin-metrics.workspace = true
 kamino-agent-plugin-portfolio.workspace = true
 kamino-agent-plugin-rpc.workspace = true
+kamino-agent-plugin-signer-client.workspace = true
+kamino-agent-plugin-solana-tx.workspace = true
 kamino-agent-plugin-store.workspace = true
 kamino-agent-plugin-terminal.workspace = true
+kamino-agent-plugin-tx-submit.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
 kamino-agent-component-position-reconcile.workspace = true
 serde_json.workspace = true
+
+[lints.cargo]
+unused_dependencies = "allow"

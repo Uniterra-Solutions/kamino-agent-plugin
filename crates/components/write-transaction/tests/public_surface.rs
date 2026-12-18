@@ -1,0 +1,128 @@
+//! Dependency-free allowlist test for this crate's frozen public surface.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+    {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_sources(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn public_surface_and_layer_dependencies_are_allowlisted() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lib = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
+    let public_modules: Vec<&str> = lib
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("pub mod "))
+        .collect();
+    assert_eq!(public_modules, vec!["pub mod write_task;"]);
+
+    // Every public item in src must be one of the frozen task/session items.
+    let mut files = Vec::new();
+    collect_sources(&root.join("src"), &mut files);
+    files.sort();
+    let mut public_lines = Vec::new();
+    for path in &files {
+        let relative = path
+            .strip_prefix(root.join("src"))
+            .expect("source under src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(path).expect("read source");
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("pub ")
+                || trimmed.starts_with("pub enum ")
+                || trimmed.starts_with("pub struct ")
+            {
+                public_lines.push(format!("{relative}: {trimmed}"));
+            }
+        }
+    }
+    public_lines.sort();
+    for required in [
+        "lib.rs: pub mod write_task;",
+        "lib.rs: pub use write_task::{",
+        "write_task.rs: pub use crate::intent::write_intent_flow;",
+        "write_task.rs: pub use crate::execute::write_execution_flow;",
+        "write_task.rs: pub enum ConfirmationEvent {",
+        "write_task.rs: pub struct ConfirmationTask {",
+        "write_task.rs: pub enum ExecutionEvent {",
+        "write_task.rs: pub struct ExecutionOutcome {",
+        "write_task.rs: pub struct ExecutionTask {",
+    ] {
+        assert!(
+            public_lines.iter().any(|line| line
+                .ends_with(required.strip_prefix("write_task.rs: ").unwrap_or(required))
+                || line.contains(required)),
+            "missing frozen public declaration {required}"
+        );
+    }
+    // Internal modules and helpers are never public.
+    let forbidden = [
+        "pub mod digest;",
+        "pub mod intent;",
+        "pub mod execute;",
+        "pub fn compute_confirmation_digest",
+        "pub fn validate_intent",
+        "pub fn validate_quote",
+        "pub fn preview_warnings",
+        "pub fn instruction_summary",
+    ];
+    for file in &files {
+        let text = fs::read_to_string(file).expect("read source");
+        for token in forbidden {
+            assert!(
+                !text.contains(token),
+                "{} leaks internal declaration {token}",
+                file.display()
+            );
+        }
+    }
+
+    // Component depends only on kernel, data, task-contract and non-layer
+    // support crates (sha2); no plugin, host or sibling component impl crate.
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    let allowed = [
+        "kamino-agent-component-task-contract",
+        "kamino-agent-data",
+        "kamino-agent-kernel",
+    ];
+    for line in cargo.lines().map(str::trim) {
+        if !line.starts_with("kamino-agent-") {
+            continue;
+        }
+        assert!(
+            allowed
+                .iter()
+                .any(|allowed| line.starts_with(&format!("{allowed}.workspace"))),
+            "forbidden dependency edge: {line}"
+        );
+    }
+    let mut all_sources = Vec::new();
+    collect_sources(&root.join("src"), &mut all_sources);
+    for path in all_sources {
+        let text = fs::read_to_string(&path).expect("read source");
+        for token in [
+            "kamino_agent_plugin",
+            "kamino_agent_host",
+            "LocalStore",
+            "StdioTerminal",
+        ] {
+            assert!(
+                !text.contains(token),
+                "{} names forbidden layer token {token}",
+                path.display()
+            );
+        }
+    }
+}

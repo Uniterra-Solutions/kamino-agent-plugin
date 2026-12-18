@@ -52,3 +52,9 @@ pub mod contracts;
 
 /// Embedded contract file shapes, constants and compile-time loaders.
 pub mod positions;
+
+/// Pure data shapes for KLend collateral write intents, plans and reports.
+pub mod write;
+
+/// Pure CLI-facing signer protocol data (no control protocol or secrets).
+pub mod signer;

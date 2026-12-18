@@ -12,6 +12,8 @@ use std::marker::PhantomData;
 
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
+use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
+use kamino_agent_data::write::*;
 use kamino_agent_kernel::data;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +28,12 @@ data! {
         ProposeConditionalWrite,
         /// Host-owned, cross-process locked conditional store with revision check.
         HostExclusiveSharedWrite,
+        /// Signs one exact unsigned message digest through the Signer Host
+        /// OpenSSL provider task only.
+        SignExactDigest,
+        /// Broadcasts one frozen signed transaction through the tx-submit
+        /// plugin only; never a local settings write.
+        ExternalTransactionBroadcast,
     }
 }
 
@@ -49,6 +57,19 @@ data! {
         ProjectOutput,
         BindingTask,
         QueryTask,
+        ValidateWriteIntent,
+        ConfirmWriteIntent,
+        DiscoverKlendObligations,
+        ReadObligationTarget,
+        PlanKlendObligationInit,
+        PlanKlendDepositCollateral,
+        PlanKlendWithdrawCollateral,
+        CompileTransaction,
+        SimulateTransaction,
+        SignMessage,
+        SubmitTransaction,
+        CheckSignatureStatus,
+        ProjectWriteOutput,
     }
 }
 
@@ -177,6 +198,123 @@ impl TaskContract for ProjectOutputTask {
     type Input = OutputRequest;
     type Output = ProcessResult<RenderedOutput>;
     const KIND: TaskKind = TaskKind::ProjectOutput;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Validates one write intent before any chain read or signer access.
+pub struct ValidateWriteIntentTask;
+impl TaskContract for ValidateWriteIntentTask {
+    type Input = WriteIntent;
+    type Output = ProcessResult<Preview>;
+    const KIND: TaskKind = TaskKind::ValidateWriteIntent;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Binds a previewed write intent to its explicit confirmation digest.
+pub struct ConfirmWriteIntentTask;
+impl TaskContract for ConfirmWriteIntentTask {
+    type Input = Preview;
+    type Output = ProcessResult<ConfirmationDigest>;
+    const KIND: TaskKind = TaskKind::ConfirmWriteIntent;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Performs the complete wallet-owned obligation scan for a target market.
+pub struct DiscoverKlendObligationsTask;
+impl TaskContract for DiscoverKlendObligationsTask {
+    type Input = WriteIntent;
+    type Output = ProcessResult<ObligationResolution>;
+    const KIND: TaskKind = TaskKind::DiscoverKlendObligations;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Reads and verifies the obligation/reserve target snapshot.
+pub struct ReadObligationTargetTask;
+impl TaskContract for ReadObligationTargetTask {
+    type Input = WriteIntent;
+    type Output = ProcessResult<ObligationSnapshot>;
+    const KIND: TaskKind = TaskKind::ReadObligationTarget;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Plans the Vanilla obligation and optional user-metadata initialization.
+pub struct PlanKlendObligationInitTask;
+impl TaskContract for PlanKlendObligationInitTask {
+    type Input = WriteIntent;
+    type Output = ProcessResult<TransactionPlan>;
+    const KIND: TaskKind = TaskKind::PlanKlendObligationInit;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Plans the canonical KLend deposit-collateral transaction.
+pub struct PlanKlendDepositCollateralTask;
+impl TaskContract for PlanKlendDepositCollateralTask {
+    type Input = WriteIntent;
+    type Output = ProcessResult<TransactionPlan>;
+    const KIND: TaskKind = TaskKind::PlanKlendDepositCollateral;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Plans the canonical KLend withdraw-collateral transaction.
+pub struct PlanKlendWithdrawCollateralTask;
+impl TaskContract for PlanKlendWithdrawCollateralTask {
+    type Input = WriteIntent;
+    type Output = ProcessResult<TransactionPlan>;
+    const KIND: TaskKind = TaskKind::PlanKlendWithdrawCollateral;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Compiles a canonical plan into unsigned message bytes.
+pub struct CompileTransactionTask;
+impl TaskContract for CompileTransactionTask {
+    type Input = TransactionPlan;
+    type Output = ProcessResult<UnsignedMessage>;
+    const KIND: TaskKind = TaskKind::CompileTransaction;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Simulates the exact unsigned message before any signature request.
+pub struct SimulateTransactionTask;
+impl TaskContract for SimulateTransactionTask {
+    type Input = UnsignedMessage;
+    type Output = ProcessResult<SimulationOutcome>;
+    const KIND: TaskKind = TaskKind::SimulateTransaction;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Signs one exact unsigned message through the Signer Host.
+pub struct SignMessageTask;
+impl TaskContract for SignMessageTask {
+    type Input = SignMessageRequest;
+    type Output = ProcessResult<SignedMessage>;
+    const KIND: TaskKind = TaskKind::SignMessage;
+    const AUTHORITY: WriteAuthority = WriteAuthority::SignExactDigest;
+}
+
+/// Broadcasts one frozen signed transaction through tx-submit.
+pub struct SubmitTransactionTask;
+impl TaskContract for SubmitTransactionTask {
+    type Input = SignedTransaction;
+    type Output = ProcessResult<SignatureBytes>;
+    const KIND: TaskKind = TaskKind::SubmitTransaction;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ExternalTransactionBroadcast;
+}
+
+/// Checks signature status without re-signing or rebuilding bytes.
+pub struct CheckSignatureStatusTask;
+impl TaskContract for CheckSignatureStatusTask {
+    type Input = SignatureBytes;
+    type Output = ProcessResult<WriteStatus>;
+    const KIND: TaskKind = TaskKind::CheckSignatureStatus;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Projects the single write report into text or JSON output.
+pub struct ProjectWriteOutputTask;
+impl TaskContract for ProjectWriteOutputTask {
+    type Input = WriteReport;
+    type Output = ProcessResult<RenderedOutput>;
+    const KIND: TaskKind = TaskKind::ProjectWriteOutput;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
