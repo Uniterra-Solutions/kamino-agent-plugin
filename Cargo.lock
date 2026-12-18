@@ -244,6 +244,7 @@ dependencies = [
  "kamino-agent-plugin-rpc",
  "kamino-agent-plugin-store",
  "kamino-agent-plugin-terminal",
+ "serde_json",
  "ureq",
 ]
 
