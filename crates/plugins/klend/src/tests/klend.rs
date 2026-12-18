@@ -10,15 +10,15 @@ use crate::layout::{
     decode_obligation, decode_reserve,
 };
 use crate::read::collect_klend_evidence;
-use crate::rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason,
 };
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::{
-    AccountId, Direction, ExactDecimal, MissingReason, Network, Observation, ObservationValue,
-    PageVersion, PositionSubject, QueryTarget, RequestId, Revision, Scope, Slot, Timestamp, Unit,
-    WalletAddress,
+    AccountId, ChainAccount, Direction, ExactDecimal, MissingReason, Network, Observation,
+    ObservationValue, PageVersion, PositionSubject, QueryTarget, RequestId, Revision, Scope, Slot,
+    Timestamp, Unit, WalletAddress,
 };
 
 const PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -364,7 +364,7 @@ impl ObligationSpec {
         data
     }
 
-    fn raw(&self) -> RawRpcAccount {
+    fn raw(&self) -> ChainAccount {
         raw_account(
             &self.address,
             &self.program_owner,
@@ -435,7 +435,7 @@ impl ReserveSpec {
         data
     }
 
-    fn raw(&self) -> RawRpcAccount {
+    fn raw(&self) -> ChainAccount {
         raw_account(
             &self.address,
             &self.program_owner,
@@ -445,8 +445,8 @@ impl ReserveSpec {
     }
 }
 
-fn raw_account(address: &str, owner: &str, data: Vec<u8>, slot: Option<Slot>) -> RawRpcAccount {
-    RawRpcAccount {
+fn raw_account(address: &str, owner: &str, data: Vec<u8>, slot: Option<Slot>) -> ChainAccount {
+    ChainAccount {
         address: AccountId::new(address),
         owner: AccountId::new(owner),
         data,
@@ -460,7 +460,7 @@ struct ScriptedSource {
 }
 
 impl ScriptedSource {
-    fn new(pages: Vec<ScanPage>, reserve_accounts: Vec<RawRpcAccount>) -> Self {
+    fn new(pages: Vec<ScanPage>, reserve_accounts: Vec<ChainAccount>) -> Self {
         let mut accounts = BTreeMap::new();
         for account in reserve_accounts {
             accounts.insert(
@@ -481,17 +481,17 @@ impl ScriptedSource {
 }
 
 impl KlendAccountSource for ScriptedSource {
-    fn scan_program_accounts(&mut self, _program_id: &AccountId, cursor: Option<&str>) -> ScanPage {
+    fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
         self.pages
             .pop_front()
-            .unwrap_or_else(|| panic!("unexpected extra scan call with cursor {cursor:?}"))
+            .unwrap_or_else(|| panic!("unexpected extra scan call with cursor {:?}", query.cursor))
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
         self.accounts
             .get(address.as_str())
             .cloned()
-            .unwrap_or(AccountResponse::NotFound)
+            .unwrap_or(AccountResponse::NotFound { context_slot: None })
     }
 }
 
@@ -753,8 +753,8 @@ struct ExpectedLine {
 }
 
 struct SyntheticWorld {
-    raw_pages: Vec<Vec<RawRpcAccount>>,
-    reserves: Vec<RawRpcAccount>,
+    raw_pages: Vec<Vec<ChainAccount>>,
+    reserves: Vec<ChainAccount>,
     expected_lines: Vec<ExpectedLine>,
     expected_obligations: BTreeSet<String>,
 }
@@ -901,7 +901,7 @@ fn build_synthetic_world() -> SyntheticWorld {
     }
 }
 
-fn run_pages(raw_pages: &[Vec<RawRpcAccount>], reserves: &[RawRpcAccount]) -> ExternalEvidence {
+fn run_pages(raw_pages: &[Vec<ChainAccount>], reserves: &[ChainAccount]) -> ExternalEvidence {
     let mut pages = Vec::new();
     for (index, accounts) in raw_pages.iter().enumerate() {
         let next_cursor = if index + 1 < raw_pages.len() {
@@ -912,6 +912,7 @@ fn run_pages(raw_pages: &[Vec<RawRpcAccount>], reserves: &[RawRpcAccount]) -> Ex
         pages.push(ScanPage::Page {
             accounts: accounts.clone(),
             next_cursor,
+            context_slot: None,
         });
     }
     let request = read_request(WALLET_A, PROGRAM_ID);
@@ -1097,7 +1098,7 @@ fn synthetic_wallet_fixture_enumerates_cross_market_accounts_without_duplicates(
     assert_eq!(a1_occurrences, 1, "duplicate A1 is counted once");
 
     // Reordering records and pages changes nothing about the account set or facts.
-    let mut reordered_pages: Vec<Vec<RawRpcAccount>> = world
+    let mut reordered_pages: Vec<Vec<ChainAccount>> = world
         .raw_pages
         .iter()
         .map(|page| {
@@ -1130,11 +1131,12 @@ fn simple_scenario(
     reserves: Vec<ReserveSpec>,
     reserve_overrides: Vec<(String, AccountResponse)>,
 ) -> ExternalEvidence {
-    let reserve_accounts: Vec<RawRpcAccount> = reserves.iter().map(ReserveSpec::raw).collect();
+    let reserve_accounts: Vec<ChainAccount> = reserves.iter().map(ReserveSpec::raw).collect();
     let mut source = ScriptedSource::new(
         vec![ScanPage::Page {
             accounts: vec![obligation.raw()],
             next_cursor: None,
+            context_slot: None,
         }],
         reserve_accounts,
     );
@@ -1193,6 +1195,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         vec![ScanPage::Page {
             accounts: vec![base_ob.raw(), bad_raw.clone()],
             next_cursor: None,
+            context_slot: None,
         }],
         vec![base_reserve.raw()],
     );
@@ -1220,6 +1223,7 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         vec![ScanPage::Page {
             accounts: vec![bad_raw],
             next_cursor: None,
+            context_slot: None,
         }],
         vec![],
     );
@@ -1320,7 +1324,10 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         vec![],
         vec![(
             reserve.clone(),
-            AccountResponse::Failed(StopReason::Timeout),
+            AccountResponse::Failed {
+                reason: StopReason::Timeout,
+                context_slot: None,
+            },
         )],
     );
     assert!(has_issue(
@@ -1588,6 +1595,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         vec![ScanPage::Page {
             accounts: Vec::new(),
             next_cursor: None,
+            context_slot: None,
         }],
         vec![],
     );
@@ -1600,7 +1608,13 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     assert_eq!(evidence.slot_range, None);
 
     // Source failure returning an empty list is not proven empty.
-    let mut source = ScriptedSource::new(vec![ScanPage::Failed(StopReason::SourceFailed)], vec![]);
+    let mut source = ScriptedSource::new(
+        vec![ScanPage::Failed {
+            reason: StopReason::SourceFailed,
+            context_slot: None,
+        }],
+        vec![],
+    );
     let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
     assert!(!evidence.unexamined.is_empty());
@@ -1610,7 +1624,13 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     ));
 
     // Full timeout.
-    let mut source = ScriptedSource::new(vec![ScanPage::Failed(StopReason::Timeout)], vec![]);
+    let mut source = ScriptedSource::new(
+        vec![ScanPage::Failed {
+            reason: StopReason::Timeout,
+            context_slot: None,
+        }],
+        vec![],
+    );
     let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::TimedOut);
     assert!(has_issue(
@@ -1619,7 +1639,13 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
     ));
 
     // Rejected source.
-    let mut source = ScriptedSource::new(vec![ScanPage::Failed(StopReason::Rejected)], vec![]);
+    let mut source = ScriptedSource::new(
+        vec![ScanPage::Failed {
+            reason: StopReason::Rejected,
+            context_slot: None,
+        }],
+        vec![],
+    );
     let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::Rejected);
     assert!(has_issue(
@@ -1636,6 +1662,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         vec![ScanPage::Interrupted {
             accounts: vec![ob.raw()],
             reason: StopReason::PaginationInterrupted,
+            context_slot: None,
         }],
         vec![reserve_spec.raw()],
     );
@@ -1659,10 +1686,12 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
             ScanPage::Page {
                 accounts: vec![ob.raw()],
                 next_cursor: Some("cursor-1".to_string()),
+                context_slot: None,
             },
             ScanPage::Page {
                 accounts: Vec::new(),
                 next_cursor: Some("cursor-1".to_string()),
+                context_slot: None,
             },
         ],
         vec![reserve_spec.raw()],

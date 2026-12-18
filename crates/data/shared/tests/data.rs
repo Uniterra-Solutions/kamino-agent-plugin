@@ -29,6 +29,8 @@ fn every_data_shape_is_declared_with_the_data_macro() {
     assert_valid_shape::<FieldId>();
     assert_valid_shape::<Revision>();
     assert_valid_shape::<Slot>();
+    assert_valid_shape::<ChainAccount>();
+    assert_valid_shape::<AccountFilter>();
     assert_valid_shape::<Timestamp>();
     assert_valid_shape::<ExactDecimal>();
     assert_valid_shape::<FormatVersion>();
@@ -412,4 +414,45 @@ fn deserializing_illegal_observation_decimal_fails_at_construction() {
         .to_string();
     assert!(error.contains(FIXED_DECIMAL_ERROR));
     assert!(!error.contains("+1"));
+}
+
+#[test]
+fn chain_account_and_account_filter_round_trip_and_reject_malformed_input() {
+    let account = ChainAccount {
+        address: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
+        owner: AccountId::new("KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"),
+        data: vec![1, 2, 3, 4],
+        slot: Some(Slot(42)),
+    };
+    let encoded = serde_json::to_string(&account).unwrap();
+    let decoded: ChainAccount = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, account);
+
+    let filter = AccountFilter {
+        offset: 64,
+        value: vec![0xAA, 0xBB, 0xCC],
+    };
+    let encoded = serde_json::to_string(&filter).unwrap();
+    let decoded: AccountFilter = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, filter);
+
+    assert!(
+        serde_json::from_str::<ChainAccount>(r#"{"address":"a","owner":"b","slot":null}"#).is_err(),
+        "a ChainAccount without data must be rejected"
+    );
+    assert!(
+        serde_json::from_str::<ChainAccount>(
+            r#"{"address":"a","owner":"b","data":"not-bytes","slot":null}"#
+        )
+        .is_err(),
+        "non-byte account data must be rejected"
+    );
+    assert!(
+        serde_json::from_str::<AccountFilter>(r#"{"offset":-1,"value":[]}"#).is_err(),
+        "a negative filter offset must be rejected"
+    );
+    assert!(
+        serde_json::from_str::<AccountFilter>(r#"{"offset":0}"#).is_err(),
+        "a filter without value must be rejected"
+    );
 }

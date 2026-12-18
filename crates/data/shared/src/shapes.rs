@@ -229,6 +229,26 @@ impl FieldId {
 }
 
 data! {
+    /// One on-chain account returned by a program-account scan or account read.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct ChainAccount {
+        pub address: AccountId,
+        pub owner: AccountId,
+        pub data: Vec<u8>,
+        pub slot: Option<Slot>,
+    }
+}
+
+data! {
+    /// One byte filter a provider may apply before returning accounts.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct AccountFilter {
+        pub offset: u64,
+        pub value: Vec<u8>,
+    }
+}
+
+data! {
     /// Monotonic revision token guarding every binding write and delete.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(transparent)]

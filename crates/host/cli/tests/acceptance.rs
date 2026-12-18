@@ -31,7 +31,7 @@ use kamino_agent_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome, HostRequest, HostStatus,
     HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
-use kamino_agent_plugin_klend::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_plugin_metrics::{MetricFact, MetricQuality, MetricTable};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
@@ -486,7 +486,7 @@ struct ScriptedKlend {
     state: Rc<RefCell<KlendState>>,
 }
 
-type ScanHandler = Box<dyn FnMut(&AccountId, Option<&str>) -> ScanPage>;
+type ScanHandler = Box<dyn FnMut(&AccountScanQuery) -> ScanPage>;
 
 struct KlendState {
     scan: ScanHandler,
@@ -497,15 +497,16 @@ struct KlendState {
 impl ScriptedKlend {
     fn empty_complete() -> Self {
         Self::from_handler(
-            |_, _| ScanPage::Page {
+            |_| ScanPage::Page {
                 accounts: Vec::new(),
                 next_cursor: None,
+                context_slot: None,
             },
             Vec::new(),
         )
     }
 
-    fn from_pages(pages: Vec<Vec<RawRpcAccount>>, reserves: Vec<RawRpcAccount>) -> Self {
+    fn from_pages(pages: Vec<Vec<ChainAccount>>, reserves: Vec<ChainAccount>) -> Self {
         let mut queue: VecDeque<ScanPage> = VecDeque::new();
         let count = pages.len();
         for (index, accounts) in pages.into_iter().enumerate() {
@@ -517,22 +518,24 @@ impl ScriptedKlend {
             queue.push_back(ScanPage::Page {
                 accounts,
                 next_cursor,
+                context_slot: None,
             });
         }
         Self::from_handler(
-            move |_, _| {
+            move |_| {
                 queue.pop_front().unwrap_or_else(|| ScanPage::Page {
                     accounts: Vec::new(),
                     next_cursor: None,
+                    context_slot: None,
                 })
             },
             reserves,
         )
     }
 
-    fn from_handler<F>(handler: F, reserves: Vec<RawRpcAccount>) -> Self
+    fn from_handler<F>(handler: F, reserves: Vec<ChainAccount>) -> Self
     where
-        F: FnMut(&AccountId, Option<&str>) -> ScanPage + 'static,
+        F: FnMut(&AccountScanQuery) -> ScanPage + 'static,
     {
         let mut accounts = BTreeMap::new();
         for reserve in reserves {
@@ -556,10 +559,10 @@ impl ScriptedKlend {
 }
 
 impl KlendAccountSource for ScriptedKlend {
-    fn scan_program_accounts(&mut self, program_id: &AccountId, cursor: Option<&str>) -> ScanPage {
+    fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
         let mut state = self.state.borrow_mut();
         state.scan_calls += 1;
-        (state.scan)(program_id, cursor)
+        (state.scan)(query)
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
@@ -568,7 +571,7 @@ impl KlendAccountSource for ScriptedKlend {
             .accounts
             .get(address.as_str())
             .cloned()
-            .unwrap_or(AccountResponse::NotFound)
+            .unwrap_or(AccountResponse::NotFound { context_slot: None })
     }
 }
 
@@ -847,8 +850,8 @@ impl ObligationSpec {
         data
     }
 
-    fn raw(&self) -> RawRpcAccount {
-        RawRpcAccount {
+    fn raw(&self) -> ChainAccount {
+        ChainAccount {
             address: AccountId::new(self.address.clone()),
             owner: AccountId::new(KLEND_PROGRAM_ID),
             data: self.build(),
@@ -916,8 +919,8 @@ impl ReserveSpec {
         data
     }
 
-    fn raw(&self) -> RawRpcAccount {
-        RawRpcAccount {
+    fn raw(&self) -> ChainAccount {
+        ChainAccount {
             address: AccountId::new(self.address.clone()),
             owner: AccountId::new(KLEND_PROGRAM_ID),
             data: self.build(),
@@ -947,8 +950,8 @@ fn decimal_to_atoms(text: &str, decimals: u8) -> u64 {
 }
 
 struct SyntheticWorld {
-    raw_pages: Vec<Vec<RawRpcAccount>>,
-    reserves: Vec<RawRpcAccount>,
+    raw_pages: Vec<Vec<ChainAccount>>,
+    reserves: Vec<ChainAccount>,
 }
 
 fn build_synthetic_world() -> SyntheticWorld {
@@ -993,7 +996,7 @@ fn build_synthetic_world() -> SyntheticWorld {
             spec
         });
     }
-    let reserves: Vec<RawRpcAccount> = reserve_specs.values().map(ReserveSpec::raw).collect();
+    let reserves: Vec<ChainAccount> = reserve_specs.values().map(ReserveSpec::raw).collect();
 
     let mut raw_pages = Vec::new();
     for page in pages {
@@ -1726,7 +1729,7 @@ fn synthetic_wallet_fixture_finds_each_account_once_across_pages_and_orderings()
 
     // Reordering pages and records, or changing strategy labels, changes
     // nothing about the account set or facts.
-    let mut reversed_pages: Vec<Vec<RawRpcAccount>> = world
+    let mut reversed_pages: Vec<Vec<ChainAccount>> = world
         .raw_pages
         .iter()
         .map(|page| {
@@ -1936,7 +1939,7 @@ fn build_vector_world(reverse_borrow_factor: bool) -> VectorWorld {
         );
     }
 
-    let raw_obligations: Vec<RawRpcAccount> = obligations.iter().map(ObligationSpec::raw).collect();
+    let raw_obligations: Vec<ChainAccount> = obligations.iter().map(ObligationSpec::raw).collect();
     let klend = ScriptedKlend::from_pages(vec![raw_obligations], reserves);
     VectorWorld {
         klend,
@@ -2124,7 +2127,7 @@ fn decode_failure_world() -> ScriptedKlend {
             .raw(),
         );
     }
-    accounts.push(RawRpcAccount {
+    accounts.push(ChainAccount {
         address: AccountId::new(address_from_seed(0xA3)),
         owner: AccountId::new(KLEND_PROGRAM_ID),
         data: vec![0u8; LOCAL_OBL_LEN],
@@ -2231,8 +2234,13 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     // Full timeout with no usable facts is an error, never no positions.
     let temp = TempDir::new("timeout");
     let transport = ScriptedTransport::new(|_| Err(TransportError::Timeout));
-    let klend =
-        ScriptedKlend::from_handler(|_, _| ScanPage::Failed(StopReason::Timeout), Vec::new());
+    let klend = ScriptedKlend::from_handler(
+        |_| ScanPage::Failed {
+            reason: StopReason::Timeout,
+            context_slot: None,
+        },
+        Vec::new(),
+    );
     let (outcome, output) = query_with(&temp.path, transport, klend, OutputMode::Text);
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Error);
@@ -2655,7 +2663,10 @@ fn run_output_script(root: &Path, mode: OutputMode) -> Vec<String> {
 
     app.set_transport(ScriptedTransport::new(|_| Err(TransportError::Timeout)));
     app.set_klend(ScriptedKlend::from_handler(
-        |_, _| ScanPage::Failed(StopReason::Timeout),
+        |_| ScanPage::Failed {
+            reason: StopReason::Timeout,
+            context_slot: None,
+        },
         Vec::new(),
     ));
     app.run(HostCommand::Query, mode);

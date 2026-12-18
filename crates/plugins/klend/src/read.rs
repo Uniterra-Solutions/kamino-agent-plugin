@@ -22,8 +22,9 @@ use super::fixed::{
     FixedPointError, accrue_borrow_to_token_amount, certificate_to_token_amount, liquidity_sf,
 };
 use super::layout::{DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve};
-use super::rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use super::task::{KlendTaskOutcome, classify_klend_outcome, klend_read_flow};
+use kamino_agent_data::shapes::ChainAccount;
 
 const MAX_SCAN_PAGES: usize = 256;
 
@@ -156,7 +157,7 @@ enum ScanTerminal {
 }
 
 struct ScanResult {
-    accounts: Vec<RawRpcAccount>,
+    accounts: Vec<ChainAccount>,
     terminal: ScanTerminal,
     issue: Option<Issue>,
     unexamined: Vec<UnexaminedScope>,
@@ -174,10 +175,17 @@ fn scan_all(
 
     loop {
         pages += 1;
-        match source.scan_program_accounts(program_id, cursor.as_deref()) {
+        let query = AccountScanQuery {
+            program_id: program_id.clone(),
+            // T3 fills the owner memcmp filter at the layout offset.
+            filters: Vec::new(),
+            cursor: cursor.clone(),
+        };
+        match source.scan_program_accounts(&query) {
             ScanPage::Page {
                 accounts: mut page_accounts,
                 next_cursor,
+                context_slot: _,
             } => {
                 *flow = advance_state(*flow, klend_read_flow::Event::ScanPage);
                 accounts.append(&mut page_accounts);
@@ -235,6 +243,7 @@ fn scan_all(
             ScanPage::Interrupted {
                 accounts: mut page_accounts,
                 reason,
+                context_slot: _,
             } => {
                 *flow = advance_state(*flow, klend_read_flow::Event::ScanInterrupted);
                 accounts.append(&mut page_accounts);
@@ -254,7 +263,10 @@ fn scan_all(
                     }],
                 };
             }
-            ScanPage::Failed(reason) => {
+            ScanPage::Failed {
+                reason,
+                context_slot: _,
+            } => {
                 *flow = advance_state(*flow, klend_read_flow::Event::ScanFailed);
                 return ScanResult {
                     accounts,
@@ -354,7 +366,7 @@ impl KlendReader<'_> {
         });
     }
 
-    fn process_raw_account(&mut self, raw: RawRpcAccount) {
+    fn process_raw_account(&mut self, raw: ChainAccount) {
         self.advance(klend_read_flow::Event::AccountReceived);
         self.record_slot(raw.slot);
         let address = raw.address.as_str().to_string();
@@ -440,7 +452,7 @@ impl KlendReader<'_> {
 
     fn process_obligation(
         &mut self,
-        raw: &RawRpcAccount,
+        raw: &ChainAccount,
         obligation: &super::layout::DecodedObligation,
     ) {
         let obligation_address = raw.address.as_str().to_string();
@@ -833,12 +845,15 @@ impl KlendReader<'_> {
                     }
                 }
             }
-            AccountResponse::NotFound => ReserveState::Failed(ReserveFailure {
+            AccountResponse::NotFound { context_slot: _ } => ReserveState::Failed(ReserveFailure {
                 code: IssueCode::MissingConverter,
                 missing: MissingReason::RateUnavailable,
                 detail: "reserve account was not found".to_string(),
             }),
-            AccountResponse::Failed(reason) => ReserveState::Failed(ReserveFailure {
+            AccountResponse::Failed {
+                reason,
+                context_slot: _,
+            } => ReserveState::Failed(ReserveFailure {
                 code: stop_issue_code(reason),
                 missing: stop_missing_reason(reason),
                 detail: format!("reserve account read failed: {}", stop_reason_label(reason)),

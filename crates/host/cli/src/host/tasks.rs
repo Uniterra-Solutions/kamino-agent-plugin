@@ -15,7 +15,9 @@ use kamino_agent_component_wallet_binding::binding_task::{
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 
-use kamino_agent_plugin_klend::{AccountResponse, KlendAccountSource, KlendTask, ScanPage};
+use kamino_agent_plugin_klend::{
+    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
+};
 use kamino_agent_plugin_metrics::{MetricTable, MetricsReadTask, MetricsSource};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
@@ -26,6 +28,11 @@ use kamino_agent_plugin_terminal::{
 };
 
 use super::HostTasks;
+
+// T4 wires these declarations into the Host RPC transport; the references keep
+// the selected blocking TLS client and RPC plugin declared on the Host crate.
+const _: Option<kamino_agent_plugin_rpc::RpcCallRequest> = None;
+const _: Option<ureq::Agent> = None;
 
 /// Concrete task runner for the real CLI and offline acceptance harnesses.
 pub struct RealTaskRunner {
@@ -192,15 +199,17 @@ impl HttpTransport for OfflineHttpTransport {
 struct OfflineKlendSource;
 
 impl KlendAccountSource for OfflineKlendSource {
-    fn scan_program_accounts(
-        &mut self,
-        _program_id: &AccountId,
-        _cursor: Option<&str>,
-    ) -> ScanPage {
-        ScanPage::Failed(StopReason::SourceFailed)
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
+        ScanPage::Failed {
+            reason: StopReason::SourceFailed,
+            context_slot: None,
+        }
     }
 
     fn get_account(&mut self, _address: &AccountId) -> AccountResponse {
-        AccountResponse::Failed(StopReason::SourceFailed)
+        AccountResponse::Failed {
+            reason: StopReason::SourceFailed,
+            context_slot: None,
+        }
     }
 }

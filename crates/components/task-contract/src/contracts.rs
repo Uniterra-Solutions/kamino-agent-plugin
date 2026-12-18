@@ -42,6 +42,8 @@ data! {
         CollectPortfolio,
         CollectKlend,
         CollectMetrics,
+        /// Read-only generic JSON-RPC exchange.
+        CallRpc,
         ReconcilePositions,
         SealReport,
         ProjectOutput,
