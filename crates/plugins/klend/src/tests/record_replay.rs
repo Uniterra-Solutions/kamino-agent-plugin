@@ -6,7 +6,7 @@ use crate::layout::{
     OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
 };
 use crate::read::KlendTask;
-use crate::rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use crate::task::klend_read_flow;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
@@ -94,7 +94,7 @@ fn factor_limbs(factor: u128) -> [u64; 4] {
     [factor as u64, (factor >> 64) as u64, 0, 0]
 }
 
-fn recorded_reserve() -> RawRpcAccount {
+fn recorded_reserve() -> ChainAccount {
     let scale = 1_u128 << 60;
     let mut data = vec![0_u8; RESERVE_DATA_LEN];
     data[..8].copy_from_slice(&RESERVE_DISCRIMINATOR);
@@ -113,7 +113,7 @@ fn recorded_reserve() -> RawRpcAccount {
     write_u128(&mut data, RES_REFERRER_FEES_SF, 4_000 * scale);
     write_u128(&mut data, RES_PENDING_REFERRER_FEES_SF, 2_000 * scale);
     write_u64(&mut data, RES_COLLATERAL_SUPPLY, 1_000_000);
-    RawRpcAccount {
+    ChainAccount {
         address: AccountId::new(RESERVE.to_string()),
         owner: AccountId::new(PROGRAM_ID.to_string()),
         data,
@@ -121,7 +121,7 @@ fn recorded_reserve() -> RawRpcAccount {
     }
 }
 
-fn recorded_obligation() -> RawRpcAccount {
+fn recorded_obligation() -> ChainAccount {
     let mut data = vec![0_u8; OBLIGATION_DATA_LEN];
     data[..8].copy_from_slice(&OBLIGATION_DISCRIMINATOR);
     write_u64(&mut data, OBL_LAST_UPDATE_SLOT, 1000);
@@ -130,7 +130,7 @@ fn recorded_obligation() -> RawRpcAccount {
     write_pubkey(&mut data, OBL_OWNER, WALLET_A);
     write_pubkey(&mut data, OBL_DEPOSITS + OBL_DEPOSIT_RESERVE, RESERVE);
     write_u64(&mut data, OBL_DEPOSITS + OBL_DEPOSIT_AMOUNT, 800_000);
-    RawRpcAccount {
+    ChainAccount {
         address: AccountId::new(OBLIGATION.to_string()),
         owner: AccountId::new(PROGRAM_ID.to_string()),
         data,
@@ -140,7 +140,7 @@ fn recorded_obligation() -> RawRpcAccount {
 
 struct RecordedKlend {
     pages: VecDeque<ScanPage>,
-    reserves: BTreeMap<String, RawRpcAccount>,
+    reserves: BTreeMap<String, ChainAccount>,
 }
 
 impl RecordedKlend {
@@ -149,6 +149,7 @@ impl RecordedKlend {
             pages: VecDeque::from([ScanPage::Page {
                 accounts: vec![recorded_obligation()],
                 next_cursor: None,
+                context_slot: None,
             }]),
             reserves: BTreeMap::from([(RESERVE.to_string(), recorded_reserve())]),
         }
@@ -156,18 +157,14 @@ impl RecordedKlend {
 }
 
 impl KlendAccountSource for RecordedKlend {
-    fn scan_program_accounts(
-        &mut self,
-        _program_id: &AccountId,
-        _cursor: Option<&str>,
-    ) -> ScanPage {
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
         self.pages.pop_front().expect("recorded page")
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
         match self.reserves.get(address.as_str()) {
             Some(account) => AccountResponse::Found(account.clone()),
-            None => AccountResponse::NotFound,
+            None => AccountResponse::NotFound { context_slot: None },
         }
     }
 }

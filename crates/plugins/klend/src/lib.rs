@@ -86,5 +86,5 @@ mod tests;
 pub mod task;
 
 pub use read::KlendTask;
-pub use rpc::{AccountResponse, KlendAccountSource, RawRpcAccount, ScanPage};
+pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};

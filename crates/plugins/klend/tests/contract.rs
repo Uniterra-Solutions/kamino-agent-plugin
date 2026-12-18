@@ -7,7 +7,7 @@ use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
 use kamino_agent_kernel::{MachineSpec, validate_machine};
 use kamino_agent_plugin_klend::{
-    AccountResponse, KlendAccountSource, KlendTask, RawRpcAccount, ScanPage, klend_read_flow,
+    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage, klend_read_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -126,22 +126,18 @@ fn klend_task_machine_has_declared_transition_paths() {
 
 struct ScriptedKlend {
     pages: VecDeque<ScanPage>,
-    reserves: BTreeMap<String, RawRpcAccount>,
+    reserves: BTreeMap<String, ChainAccount>,
 }
 
 impl KlendAccountSource for ScriptedKlend {
-    fn scan_program_accounts(
-        &mut self,
-        _program_id: &AccountId,
-        _cursor: Option<&str>,
-    ) -> ScanPage {
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
         self.pages.pop_front().expect("scripted scan page")
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
         match self.reserves.get(address.as_str()) {
             Some(account) => AccountResponse::Found(account.clone()),
-            None => AccountResponse::NotFound,
+            None => AccountResponse::NotFound { context_slot: None },
         }
     }
 }
@@ -149,19 +145,16 @@ impl KlendAccountSource for ScriptedKlend {
 struct EmptyKlend;
 
 impl KlendAccountSource for EmptyKlend {
-    fn scan_program_accounts(
-        &mut self,
-        _program_id: &AccountId,
-        _cursor: Option<&str>,
-    ) -> ScanPage {
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
         ScanPage::Page {
             accounts: Vec::new(),
             next_cursor: None,
+            context_slot: None,
         }
     }
 
     fn get_account(&mut self, _address: &AccountId) -> AccountResponse {
-        AccountResponse::NotFound
+        AccountResponse::NotFound { context_slot: None }
     }
 }
 
@@ -175,6 +168,7 @@ fn klend_task_contract_is_implementation_independent() {
         pages: VecDeque::from([ScanPage::Page {
             accounts: Vec::new(),
             next_cursor: None,
+            context_slot: None,
         }]),
         reserves: BTreeMap::new(),
     };
