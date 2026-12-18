@@ -12,7 +12,25 @@ use std::path::{Path, PathBuf};
 const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     // Crate root: task module re-export and declared metric input/answer types.
     "pub mod task;",
+    "pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};",
+    "pub use http_source::{MetricsConfig, MetricsHttpSource};",
     "pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};",
+    // Declared metrics HTTP boundary types.
+    "pub struct HttpRequest {",
+    "pub url: String,",
+    "pub fn get(url: impl Into<String>) -> Self {",
+    "pub struct HttpResponse {",
+    "pub status: u16,",
+    "pub body: String,",
+    "pub fn new(status: u16, body: impl Into<String>) -> Self {",
+    "pub fn ok(body: impl Into<String>) -> Self {",
+    "pub enum TransportError {",
+    "pub trait HttpTransport {",
+    // HTTP-backed metrics source configuration and constructor.
+    "pub struct MetricsConfig {",
+    "pub fn new(base_url: impl Into<String>) -> Self {",
+    "pub struct MetricsHttpSource {",
+    "pub fn new(transport: Box<dyn HttpTransport>, config: MetricsConfig) -> Self {",
     "pub enum MetricQuality {",
     "pub struct MetricFact {",
     "pub observation: Observation,",

@@ -188,6 +188,14 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         (
             "host/mod.rs",
+            "pub fn with_portfolio_url(mut self, url: impl Into<String>) -> Self {",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn with_metrics_url(mut self, url: impl Into<String>) -> Self {",
+        ),
+        (
+            "host/mod.rs",
             "pub fn with_rpc_timeout(mut self, timeout: Duration) -> Self {",
         ),
         (
@@ -282,6 +290,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "pub fn live(store: LocalStore, config: &HostConfig) -> Self {",
         ),
         ("host/tasks.rs", "pub fn live_with("),
+        ("host/tasks.rs", "pub fn live_with_sources("),
         ("host/tasks.rs", "pub fn new("),
     ]
     .into_iter()

@@ -32,7 +32,11 @@ use kamino_agent_host::{
     HostStatus, HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
 use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
-use kamino_agent_plugin_metrics::{MetricFact, MetricQuality, MetricTable};
+use kamino_agent_plugin_metrics::{
+    HttpRequest as MetricsHttpRequest, HttpResponse as MetricsHttpResponse,
+    HttpTransport as MetricsHttpTransport, MetricFact, MetricQuality, MetricTable,
+    TransportError as MetricsTransportError,
+};
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
@@ -3523,6 +3527,8 @@ fn run_binary(
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
         .env_remove("KAMINO_RPC_URL")
+        .env("KAMINO_PORTFOLIO_URL", "http://[")
+        .env_remove("KAMINO_METRICS_URL")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -3832,16 +3838,67 @@ fn rpc_account_object(account: &ChainAccount) -> String {
     )
 }
 
+#[derive(Clone)]
+struct ScriptedMetricsTransport {
+    state: Rc<RefCell<MetricsTransportState>>,
+}
+
+type MetricsHandler =
+    Box<dyn FnMut(&MetricsHttpRequest) -> Result<MetricsHttpResponse, MetricsTransportError>>;
+
+struct MetricsTransportState {
+    handler: MetricsHandler,
+    requests: Vec<MetricsHttpRequest>,
+}
+
+impl ScriptedMetricsTransport {
+    fn new<F>(handler: F) -> Self
+    where
+        F: FnMut(&MetricsHttpRequest) -> Result<MetricsHttpResponse, MetricsTransportError>
+            + 'static,
+    {
+        Self {
+            state: Rc::new(RefCell::new(MetricsTransportState {
+                handler: Box::new(handler),
+                requests: Vec::new(),
+            })),
+        }
+    }
+
+    fn requests(&self) -> Vec<MetricsHttpRequest> {
+        self.state.borrow().requests.clone()
+    }
+}
+
+impl MetricsHttpTransport for ScriptedMetricsTransport {
+    fn send(
+        &self,
+        request: &MetricsHttpRequest,
+    ) -> Result<MetricsHttpResponse, MetricsTransportError> {
+        let mut state = self.state.borrow_mut();
+        state.requests.push(request.clone());
+        (state.handler)(request)
+    }
+}
+
 fn run_live_query(
     root: &Path,
     scope: Scope,
     config: &HostConfig,
     rpc_transport: ScriptedRpcTransport,
+    portfolio_transport: ScriptedTransport,
+    metrics_transport: ScriptedMetricsTransport,
     sleeper: RecordingSleeper,
 ) -> (HostOutcome, TestIo) {
     let store = LocalStore::new(root);
-    let mut tasks =
-        RealTaskRunner::live_with(store, config, Box::new(rpc_transport), Box::new(sleeper));
+    let mut tasks = RealTaskRunner::live_with_sources(
+        store,
+        config,
+        Box::new(rpc_transport),
+        Box::new(portfolio_transport),
+        Box::new(metrics_transport),
+        Box::new(sleeper),
+    );
     let clock = FixedClock::new(Timestamp::from_millis(NOW));
     let mut io = TestIo::new();
     let request = HostRequest {
@@ -3909,11 +3966,17 @@ fn live_replay_captured_rpc_responses_drive_complete_kled_query_offline() {
     });
     let sleeper = RecordingSleeper::new();
     let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
+    let portfolio_transport = ScriptedTransport::empty_all(1000);
+    let metrics_transport = ScriptedMetricsTransport::new(|_| {
+        panic!("no metrics fields were requested in this RPC-only replay")
+    });
     let (outcome, io) = run_live_query(
         &temp.path,
         default_scope(),
         &config,
         transport.clone(),
+        portfolio_transport.clone(),
+        metrics_transport,
         sleeper.clone(),
     );
     assert_eq!(outcome.status, HostStatus::Reported);
@@ -3971,11 +4034,17 @@ fn live_query_non_mainnet_reports_unsupported_with_zero_requests() {
     });
     let sleeper = RecordingSleeper::new();
     let config = HostConfig::standard().with_rpc_url(RPC_ENDPOINT);
+    let portfolio_transport =
+        ScriptedTransport::new(|_| panic!("non-mainnet portfolio must issue zero requests"));
+    let metrics_transport =
+        ScriptedMetricsTransport::new(|_| panic!("non-mainnet metrics must issue zero requests"));
     let (outcome, _) = run_live_query(
         &temp.path,
         devnet,
         &config,
         transport.clone(),
+        portfolio_transport.clone(),
+        metrics_transport.clone(),
         sleeper.clone(),
     );
     assert_eq!(outcome.status, HostStatus::Reported);
@@ -3989,6 +4058,8 @@ fn live_query_non_mainnet_reports_unsupported_with_zero_requests() {
             .any(|issue| issue.code == IssueCode::UnsupportedNetwork)
     );
     assert!(transport.requests().is_empty());
+    assert_eq!(portfolio_transport.call_count(), 0);
+    assert!(metrics_transport.requests().is_empty());
     assert!(sleeper.sleeps().is_empty());
 }
 
@@ -4007,11 +4078,17 @@ fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet()
     });
     let sleeper = RecordingSleeper::new();
     let config = HostConfig::standard();
+    let portfolio_transport = ScriptedTransport::new(|_| Err(TransportError::ConnectionFailed));
+    let metrics_transport = ScriptedMetricsTransport::new(|_| {
+        panic!("no metrics fields were requested in the missing-endpoint case")
+    });
     let (outcome, _) = run_live_query(
         &temp.path,
         default_scope(),
         &config,
         transport.clone(),
+        portfolio_transport,
+        metrics_transport,
         sleeper.clone(),
     );
     assert_eq!(outcome.status, HostStatus::Reported);
@@ -4026,4 +4103,197 @@ fn live_query_missing_endpoint_is_explicit_unsupported_without_default_mainnet()
     );
     assert!(transport.requests().is_empty());
     assert!(sleeper.sleeps().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// T5 live portfolio and metrics HTTP assembly: replay, failures and overrides
+// ---------------------------------------------------------------------------
+
+const PORTFOLIO_BASE: &str = "https://portfolio.recorded.test/v1/portfolio";
+const METRICS_BASE: &str = "https://metrics.recorded.test/v1";
+
+fn live_query_plan() -> QueryPlan {
+    let mut plan = QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID));
+    plan.required_metrics_fields = vec![FieldId::new("multiply.pnl")];
+    plan.pricing = PricingBasis {
+        currency: Currency::Usd,
+        period: ObservationPeriod::AllTime,
+    };
+    plan
+}
+
+fn empty_program_accounts_rpc() -> ScriptedRpcTransport {
+    ScriptedRpcTransport::new(|request| {
+        if request.body.contains(r#""method":"getProgramAccounts""#) {
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1000},"value":[]}}"#
+                    .to_string(),
+            })
+        } else {
+            panic!("unexpected RPC request body: {}", request.body)
+        }
+    })
+}
+
+#[test]
+fn live_sources_replay_recorded_portfolio_and_metrics_json_offline() {
+    let temp = TempDir::new("live-portfolio-metrics");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let portfolio_transport = ScriptedTransport::new(|request| {
+        let section = section_from_url(&request.url);
+        if section == "multiply" {
+            Ok(HttpResponse::ok(format!(
+                r#"{{"section":"multiply","indexed":true,"appliedSlot":1003,"minSlot":1000,"records":[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","net_value_usd":"500","ltv":"0.25"}}]}}"#
+            )))
+        } else {
+            Ok(HttpResponse::ok(empty_section_body(&section, 1003)))
+        }
+    });
+    let expected_metrics_url = format!(
+        "{METRICS_BASE}/borrow/user-and-loans-data/obligation-pnl?wallet={WALLET_A}&obligation={OBLIGATION_A1}"
+    );
+    let metrics_transport = ScriptedMetricsTransport::new({
+        let expected_metrics_url = expected_metrics_url.clone();
+        move |request| {
+            assert_eq!(request.url, expected_metrics_url);
+            Ok(MetricsHttpResponse::ok(
+                r#"{"status":"complete","reasons":[],"accountingVersion":"v1","truncatedHistory":false,"period":"all_time","currency":"usd","dataTime":1700000000400,"slot":1003,"pnl":"-125.50"}"#,
+            ))
+        }
+    });
+    let rpc_transport = empty_program_accounts_rpc();
+    let config = HostConfig::standard()
+        .with_rpc_url(RPC_ENDPOINT)
+        .with_portfolio_url(PORTFOLIO_BASE)
+        .with_metrics_url(METRICS_BASE)
+        .with_query_plan(live_query_plan());
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        rpc_transport.clone(),
+        portfolio_transport.clone(),
+        metrics_transport.clone(),
+        RecordingSleeper::new(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("live query report");
+    assert_eq!(report.status, Completeness::Partial);
+    assert!(has_issue(&report, IssueCode::PendingVerification));
+
+    let portfolio_value = field_observation(&report, "multiply.net_value");
+    assert_eq!(
+        portfolio_value.value,
+        ObservationValue::Decimal(ExactDecimal::parse("500").unwrap())
+    );
+    assert_eq!(portfolio_value.source.origin, SourceOrigin::PortfolioApi);
+    let metric = field_observation(&report, "multiply.pnl");
+    assert_eq!(
+        metric.value,
+        ObservationValue::Decimal(ExactDecimal::parse("-125.50").unwrap())
+    );
+    assert_eq!(metric.source.origin, SourceOrigin::MetricsApi);
+    assert_eq!(metric.source.locator, expected_metrics_url);
+    assert_eq!(metric.slot, Some(Slot(1003)));
+    assert_eq!(
+        metric.data_time,
+        Some(Timestamp::from_millis(1_700_000_000_400))
+    );
+    assert_eq!(portfolio_transport.call_count(), 8);
+    assert!(
+        portfolio_transport
+            .state
+            .borrow()
+            .calls
+            .iter()
+            .all(|url| url.starts_with(&format!("{PORTFOLIO_BASE}/mainnet-beta/{WALLET_A}/")))
+    );
+    let metric_requests = metrics_transport.requests();
+    assert_eq!(metric_requests.len(), 1);
+    assert_eq!(metric_requests[0].url, expected_metrics_url);
+    assert_eq!(rpc_transport.requests().len(), 1);
+}
+
+#[test]
+fn live_sources_keep_http_failures_as_gaps_and_never_claim_empty() {
+    let temp = TempDir::new("live-portfolio-failure");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    // Portfolio 429 rate limit: all sections fail as gaps, never empty complete.
+    let limited_portfolio = ScriptedTransport::new(|_| Ok(HttpResponse::new(429, "")));
+    let metrics_transport = ScriptedMetricsTransport::new(|_| {
+        panic!("no metrics field should be requested when no position was found")
+    });
+    let config = HostConfig::standard()
+        .with_rpc_url(RPC_ENDPOINT)
+        .with_portfolio_url(PORTFOLIO_BASE)
+        .with_metrics_url(METRICS_BASE)
+        .with_query_plan(live_query_plan());
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        empty_program_accounts_rpc(),
+        limited_portfolio.clone(),
+        metrics_transport,
+        RecordingSleeper::new(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("rate limit report");
+    assert_eq!(report.status, Completeness::Error);
+    assert!(!report_may_claim_empty(&report));
+    assert!(has_issue(&report, IssueCode::LimitReached));
+    assert_eq!(limited_portfolio.call_count(), 8);
+
+    // Portfolio success plus metrics timeout: known portfolio facts survive and
+    // the metrics gap keeps the report partial with a retryable timeout issue.
+    let temp = TempDir::new("live-metrics-timeout");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+    let portfolio_transport = ScriptedTransport::new(|request| {
+        let section = section_from_url(&request.url);
+        if section == "multiply" {
+            Ok(HttpResponse::ok(format!(
+                r#"{{"section":"multiply","indexed":true,"appliedSlot":1003,"minSlot":1000,"records":[{{"obligation":"{OBLIGATION_A1}","market":"{MARKET_1}","net_value_usd":"500","ltv":"0.25"}}]}}"#
+            )))
+        } else {
+            Ok(HttpResponse::ok(empty_section_body(&section, 1003)))
+        }
+    });
+    let timeout_metrics = ScriptedMetricsTransport::new(|_| Err(MetricsTransportError::Timeout));
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        empty_program_accounts_rpc(),
+        portfolio_transport,
+        timeout_metrics.clone(),
+        RecordingSleeper::new(),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("metrics timeout report");
+    assert_eq!(report.status, Completeness::Partial);
+    assert!(!report_may_claim_empty(&report));
+    assert!(has_issue(&report, IssueCode::Timeout));
+    assert_eq!(
+        field_observation(&report, "multiply.net_value").value,
+        ObservationValue::Decimal(ExactDecimal::parse("500").unwrap())
+    );
+    assert_eq!(timeout_metrics.requests().len(), 1);
 }
