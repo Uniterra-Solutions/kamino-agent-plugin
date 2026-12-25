@@ -33,21 +33,38 @@
 //!     let _ = TxSubmitTask { transport, config, frozen: None };
 //! }
 //! ```
+//!
+//! The v2 position RPC module is private; only its task type and declared
+//! result shapes are re-exported:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_tx_submit::position::PositionRpcTask;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_tx_submit::{PositionRpcTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = PositionRpcTask { transport, config, frozen: None };
+//! }
+//! ```
 
 use kamino_agent_component_task_contract::contracts::{
     CheckSignatureStatusTask, SimulateTransactionTask, SubmitTransactionTask, TaskContract,
     TaskKind,
 };
 use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, Slot};
+use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, Slot, WalletAddress};
 use kamino_agent_data::write::{
     SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage, WriteErrorCode,
 };
 
+mod position;
 mod rpc;
 
 #[cfg(test)]
 mod tests;
+
+pub use position::PositionRpcTask;
 
 /// Public RPC transaction-submit task machine and outcome shapes.
 pub mod task;
@@ -177,7 +194,10 @@ pub enum TxSubmitError {
     MalformedResponse,
     BlockhashExpired,
     FeeUnavailable,
+    FeeExceeded,
+    RentExceeded,
     ResendMismatch,
+    RetryLimitExceeded,
     SignatureMismatch,
 }
 
@@ -196,7 +216,10 @@ impl TxSubmitError {
             Self::MalformedResponse => "MalformedResponse",
             Self::BlockhashExpired => "BlockhashExpired",
             Self::FeeUnavailable => "FeeUnavailable",
+            Self::FeeExceeded => "FeeExceeded",
+            Self::RentExceeded => "RentExceeded",
             Self::ResendMismatch => "ResendMismatch",
+            Self::RetryLimitExceeded => "RetryLimitExceeded",
             Self::SignatureMismatch => "SignatureMismatch",
         }
     }
@@ -209,6 +232,8 @@ impl TxSubmitError {
             Self::InvalidRequest | Self::ResendMismatch | Self::FeeUnavailable => {
                 WriteErrorCode::ContractViolation
             }
+            Self::FeeExceeded | Self::RentExceeded => WriteErrorCode::BoundsExceeded,
+            Self::RetryLimitExceeded => WriteErrorCode::SubmitUnknown,
             Self::Timeout
             | Self::ConnectionFailed
             | Self::ConnectionReset
@@ -224,7 +249,11 @@ impl TxSubmitError {
         let code = match self {
             Self::UnsupportedNetwork => SafeErrorCode::UnsupportedSource,
             Self::Timeout => SafeErrorCode::TimedOut,
-            Self::InvalidRequest | Self::ResendMismatch => SafeErrorCode::InvalidInput,
+            Self::InvalidRequest
+            | Self::ResendMismatch
+            | Self::FeeExceeded
+            | Self::RentExceeded
+            | Self::RetryLimitExceeded => SafeErrorCode::InvalidInput,
             _ => SafeErrorCode::SourceFailed,
         };
         ProcessResult::Failed(SafeError::new(code, self.as_str()))
@@ -301,6 +330,13 @@ pub struct FeeQuote {
     pub context_slot: Slot,
 }
 
+/// Wallet lamport balance with the context slot that produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalletBalance {
+    pub lamports: u64,
+    pub context_slot: Slot,
+}
+
 /// RPC transaction-submit task handle over an injected transport.
 pub struct TxSubmitTask<'a> {
     transport: &'a dyn SolanaRpcTransport,
@@ -347,7 +383,7 @@ impl<'a> TxSubmitTask<'a> {
             move || {
                 Ok((
                     "simulateTransaction",
-                    rpc::simulate_params(message, commitment),
+                    rpc::simulate_params(message, commitment, &[])?,
                 ))
             },
             rpc::parse_simulation,
@@ -478,6 +514,18 @@ impl<'a> TxSubmitTask<'a> {
                 ))
             },
             rpc::parse_fee_for_message,
+        )
+    }
+
+    pub fn get_balance(&self, wallet: &WalletAddress) -> TxSubmitOutcome<WalletBalance> {
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        rpc::call(
+            transport,
+            config,
+            move || Ok(("getBalance", rpc::balance_params(wallet, commitment))),
+            rpc::parse_balance,
         )
     }
 }

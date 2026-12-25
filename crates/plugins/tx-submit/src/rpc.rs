@@ -4,10 +4,14 @@
 //! No function here sleeps, retries, polls or backs off. Timeout, retry and
 //! polling scheduling stay in the Host outside this plugin.
 
+use std::collections::BTreeSet;
+
 use base64::Engine as _;
-use kamino_agent_data::shapes::{Network, Slot, WalletAddress};
+use kamino_agent_data::position::MAX_ACCOUNT_DATA_BYTES;
+use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
 use kamino_agent_data::write::{
-    SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage, WriteErrorCode,
+    MAX_TRANSACTION_BYTES, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
+    WriteErrorCode,
 };
 use serde_json::{Value, json};
 
@@ -15,10 +19,11 @@ use crate::task::{TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
 use crate::{
     Blockhash, Commitment, FeeQuote, RentExemption, RpcHttpRequest, RpcHttpResponse,
     RpcTransportError, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport,
-    TxSubmitConfig, TxSubmitError,
+    TxSubmitConfig, TxSubmitError, WalletBalance,
 };
 
 const RPC_ID: u64 = 1;
+const ZERO_SIGNATURE: [u8; 64] = [0u8; 64];
 
 fn step(state: tx_submit_flow::State, event: tx_submit_flow::Event) -> tx_submit_flow::State {
     state
@@ -72,7 +77,10 @@ pub(crate) fn class_for_error(error: TxSubmitError) -> TxSubmitResultClass {
         TxSubmitError::InvalidRequest
         | TxSubmitError::FeeUnavailable
         | TxSubmitError::ResendMismatch
-        | TxSubmitError::SignatureMismatch => TxSubmitResultClass::Failed,
+        | TxSubmitError::SignatureMismatch
+        | TxSubmitError::FeeExceeded
+        | TxSubmitError::RentExceeded
+        | TxSubmitError::RetryLimitExceeded => TxSubmitResultClass::Failed,
     }
 }
 
@@ -229,17 +237,67 @@ pub(crate) fn latest_blockhash_params(commitment: Commitment) -> Value {
     json!([{ "commitment": commitment.as_str() }])
 }
 
-pub(crate) fn simulate_params(message: &UnsignedMessage, commitment: Commitment) -> Value {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(message.bytes());
-    json!([
-        encoded,
-        {
-            "encoding": "base64",
-            "sigVerify": false,
-            "replaceRecentBlockhash": false,
-            "commitment": commitment.as_str(),
+/// Build the complete one-signature placeholder transaction envelope for an
+/// unsigned v0 message: compact-u16 signature count `1`, 64 zero signature
+/// bytes, then the exact message bytes. Simulation must never receive a bare
+/// message.
+pub(crate) fn unsigned_transaction_bytes(
+    message: &UnsignedMessage,
+) -> Result<Vec<u8>, TxSubmitError> {
+    if message.is_empty() {
+        return Err(TxSubmitError::InvalidRequest);
+    }
+    let total = 1usize
+        .checked_add(ZERO_SIGNATURE.len())
+        .and_then(|size| size.checked_add(message.len()))
+        .ok_or(TxSubmitError::InvalidRequest)?;
+    if total > MAX_TRANSACTION_BYTES {
+        return Err(TxSubmitError::InvalidRequest);
+    }
+    let mut bytes = Vec::with_capacity(total);
+    bytes.push(1);
+    bytes.extend_from_slice(&ZERO_SIGNATURE);
+    bytes.extend_from_slice(message.bytes());
+    Ok(bytes)
+}
+
+pub(crate) fn simulate_params(
+    message: &UnsignedMessage,
+    commitment: Commitment,
+    post_accounts: &[AccountId],
+) -> Result<Value, TxSubmitError> {
+    let envelope = unsigned_transaction_bytes(message)?;
+    if post_accounts.len() > 256 {
+        return Err(TxSubmitError::InvalidRequest);
+    }
+    let mut seen = BTreeSet::new();
+    let mut addresses = Vec::with_capacity(post_accounts.len());
+    for account in post_accounts {
+        let canonical =
+            WalletAddress::parse(account.as_str()).map_err(|_| TxSubmitError::InvalidRequest)?;
+        if !seen.insert(canonical.as_str().to_string()) {
+            return Err(TxSubmitError::InvalidRequest);
         }
-    ])
+        addresses.push(canonical.as_str().to_string());
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(envelope);
+    let mut config = json!({
+        "encoding": "base64",
+        "sigVerify": false,
+        "replaceRecentBlockhash": false,
+        "commitment": commitment.as_str(),
+    });
+    if !addresses.is_empty() {
+        config["accounts"] = json!({
+            "encoding": "base64",
+            "addresses": addresses,
+        });
+    }
+    Ok(json!([encoded, config]))
+}
+
+pub(crate) fn balance_params(wallet: &WalletAddress, commitment: Commitment) -> Value {
+    json!([wallet.as_str(), { "commitment": commitment.as_str() }])
 }
 
 pub(crate) fn send_params(signed: &SignedTransaction, commitment: Commitment) -> Value {
@@ -282,8 +340,19 @@ pub(crate) fn fee_for_message_params(message: &UnsignedMessage, commitment: Comm
     ])
 }
 
-fn get_result(root: &Value) -> Result<&Value, TxSubmitError> {
+fn rpc_object(root: &Value) -> Result<&serde_json::Map<String, Value>, TxSubmitError> {
     let object = root.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(TxSubmitError::MalformedResponse);
+    }
+    if object.get("id").and_then(Value::as_u64) != Some(RPC_ID) {
+        return Err(TxSubmitError::MalformedResponse);
+    }
+    Ok(object)
+}
+
+fn get_result(root: &Value) -> Result<&Value, TxSubmitError> {
+    let object = rpc_object(root)?;
     if let Some(error) = object.get("error")
         && !error.is_null()
     {
@@ -331,9 +400,28 @@ pub(crate) fn parse_latest_blockhash(root: &Value) -> Result<Blockhash, TxSubmit
     })
 }
 
+pub(crate) struct SimulationPostAccount {
+    pub(crate) lamports: u64,
+    pub(crate) owner: AccountId,
+    pub(crate) data: Vec<u8>,
+}
+
+pub(crate) struct ParsedSimulation {
+    pub(crate) context_slot: Slot,
+    pub(crate) outcome: SimulationOutcome,
+    pub(crate) post_accounts: Vec<SimulationPostAccount>,
+}
+
 pub(crate) fn parse_simulation(root: &Value) -> Result<SimulationOutcome, TxSubmitError> {
+    parse_simulation_detailed(root, &[]).map(|parsed| parsed.outcome)
+}
+
+pub(crate) fn parse_simulation_detailed(
+    root: &Value,
+    expected_accounts: &[AccountId],
+) -> Result<ParsedSimulation, TxSubmitError> {
     let result = get_result(root)?;
-    let _ = context_slot(result)?;
+    let context_slot = context_slot(result)?;
     let value = result
         .get("value")
         .and_then(Value::as_object)
@@ -359,27 +447,101 @@ pub(crate) fn parse_simulation(root: &Value) -> Result<SimulationOutcome, TxSubm
         Some(_) => return Err(TxSubmitError::MalformedResponse),
     };
 
-    if !err_value.is_null() {
+    let mut post_accounts = Vec::new();
+    if !expected_accounts.is_empty() {
+        let items = value
+            .get("accounts")
+            .and_then(Value::as_array)
+            .ok_or(TxSubmitError::MalformedResponse)?;
+        if items.len() != expected_accounts.len() {
+            return Err(TxSubmitError::MalformedResponse);
+        }
+        for entry in items {
+            let object = entry.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+            let lamports = object
+                .get("lamports")
+                .and_then(Value::as_u64)
+                .ok_or(TxSubmitError::MalformedResponse)?;
+            let owner_text = object
+                .get("owner")
+                .and_then(Value::as_str)
+                .ok_or(TxSubmitError::MalformedResponse)?;
+            let owner =
+                WalletAddress::parse(owner_text).map_err(|_| TxSubmitError::MalformedResponse)?;
+            let data_array = object
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or(TxSubmitError::MalformedResponse)?;
+            if data_array.len() != 2 || data_array[1].as_str() != Some("base64") {
+                return Err(TxSubmitError::MalformedResponse);
+            }
+            let data_text = data_array[0]
+                .as_str()
+                .ok_or(TxSubmitError::MalformedResponse)?;
+            if data_text.len() > MAX_ACCOUNT_DATA_BYTES.saturating_mul(2) + 4 {
+                return Err(TxSubmitError::MalformedResponse);
+            }
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(data_text)
+                .map_err(|_| TxSubmitError::MalformedResponse)?;
+            if data.len() > MAX_ACCOUNT_DATA_BYTES {
+                return Err(TxSubmitError::MalformedResponse);
+            }
+            if let Some(executable) = object.get("executable")
+                && !executable.is_boolean()
+            {
+                return Err(TxSubmitError::MalformedResponse);
+            }
+            post_accounts.push(SimulationPostAccount {
+                lamports,
+                owner: AccountId::new(owner.as_str()),
+                data,
+            });
+        }
+    } else if let Some(accounts) = value.get("accounts")
+        && !accounts.is_null()
+        && !accounts.is_array()
+    {
+        return Err(TxSubmitError::MalformedResponse);
+    }
+
+    let outcome = if !err_value.is_null() {
         let mut text = err_value.to_string();
         for log in &logs {
             text.push('\n');
             text.push_str(log);
         }
-        let code = classify_text(&text);
-        return Ok(SimulationOutcome::failed(code, units_consumed));
-    }
-    if log_indicates_error(&logs) {
-        let code = classify_text(&logs.join("\n"));
-        return Ok(SimulationOutcome::failed(code, units_consumed));
-    }
-    Ok(SimulationOutcome::passed(units_consumed))
+        SimulationOutcome::failed(classify_text(&text), units_consumed)
+    } else if log_indicates_error(&logs) {
+        SimulationOutcome::failed(classify_text(&logs.join("\n")), units_consumed)
+    } else {
+        SimulationOutcome::passed(units_consumed)
+    };
+    Ok(ParsedSimulation {
+        context_slot,
+        outcome,
+        post_accounts,
+    })
+}
+
+pub(crate) fn parse_balance(root: &Value) -> Result<WalletBalance, TxSubmitError> {
+    let result = get_result(root)?;
+    let context_slot = context_slot(result)?;
+    let lamports = result
+        .get("value")
+        .and_then(Value::as_u64)
+        .ok_or(TxSubmitError::MalformedResponse)?;
+    Ok(WalletBalance {
+        lamports,
+        context_slot,
+    })
 }
 
 pub(crate) fn parse_send(
     root: &Value,
     signed: &SignedTransaction,
 ) -> Result<SendOutcome, TxSubmitError> {
-    let object = root.as_object().ok_or(TxSubmitError::MalformedResponse)?;
+    let object = rpc_object(root)?;
     if let Some(error) = object.get("error")
         && !error.is_null()
     {

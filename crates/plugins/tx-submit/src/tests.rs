@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
@@ -193,6 +194,10 @@ fn non_mainnet_is_rejected_with_zero_requests_for_every_method() {
             task.get_block_height().error,
             task.get_minimum_balance_for_rent_exemption(1032).error,
             task.get_fee_for_message(&unsigned()).error,
+            task.get_balance(&kamino_agent_data::shapes::WalletAddress::from_bytes(
+                [7u8; 32],
+            ))
+            .error,
         ];
         for error in outcomes {
             assert_eq!(error, Some(TxSubmitError::UnsupportedNetwork));
@@ -296,7 +301,17 @@ fn simulate_transaction_sends_unsigned_flags_and_classifies_passed_failed_logs()
     assert_eq!(passed.result, Some(SimulationOutcome::passed(Some(12345))));
     let body = request_json(&transport.requests()[0]);
     assert_eq!(body["method"], "simulateTransaction");
-    assert_eq!(body["params"][0], "AQIDBA==");
+    let mut envelope = vec![1u8];
+    envelope.extend_from_slice(&[0u8; 64]);
+    envelope.extend_from_slice(message.bytes());
+    assert_eq!(
+        body["params"][0],
+        base64::engine::general_purpose::STANDARD.encode(envelope)
+    );
+    assert_ne!(
+        body["params"][0], "AQIDBA==",
+        "simulate must not send bare message"
+    );
     assert_eq!(body["params"][1]["encoding"], "base64");
     assert_eq!(body["params"][1]["sigVerify"], false);
     assert_eq!(body["params"][1]["replaceRecentBlockhash"], false);
