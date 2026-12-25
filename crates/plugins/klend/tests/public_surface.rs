@@ -379,8 +379,8 @@ fn unregistered_position_action_returns_unsupported_operation() {
     use kamino_agent_data::write::WriteErrorCode;
     use kamino_agent_plugin_klend::PositionPlannerTask;
 
-    // C0–C2: repay is not yet registered in the private exhaustive table.
-    let (request, snapshot) = minimal_registry_inputs(PositionAction::repay(40).unwrap());
+    // C0–C3: borrow is not yet registered in the private exhaustive table.
+    let (request, snapshot) = minimal_registry_inputs(PositionAction::borrow(40).unwrap());
     let error = PositionPlannerTask
         .plan(&request, &snapshot)
         .expect_err("unregistered action must refuse");

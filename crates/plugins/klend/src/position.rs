@@ -87,7 +87,7 @@ fn registered(action: PositionAction) -> Option<RegisteredOperation> {
     match action {
         PositionAction::Deposit(_) => Some(RegisteredOperation::Deposit),
         PositionAction::Withdraw(_) => Some(RegisteredOperation::Withdraw),
-        PositionAction::Repay(_) => None,
+        PositionAction::Repay(_) => Some(RegisteredOperation::Repay),
         PositionAction::Borrow(_) => None,
     }
 }

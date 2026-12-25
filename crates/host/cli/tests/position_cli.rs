@@ -16,6 +16,9 @@ mod deposit;
 #[path = "position_cases/withdraw.rs"]
 mod withdraw;
 
+#[path = "position_cases/repay.rs"]
+mod repay;
+
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -786,6 +789,121 @@ fn c2_withdraw_cli_accept_cases_simulate_and_reject_cases_refuse_with_zero_effec
                     case.id
                 ),
             }
+        }
+    }
+}
+
+
+// ------------------------------ C3 repay ------------------------------
+
+#[test]
+fn c3_repay_cli_accept_and_reject_cases_run_through_the_shared_entry() {
+    let fixture = fixture_json("klend/position/repay.json");
+    let roles = fixture["roles"].as_object().unwrap();
+    let market = roles["market"].as_str().unwrap().to_string();
+    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
+    let obligation = roles["obligation"].as_str().unwrap().to_string();
+    let wallet = roles["wallet"].as_str().unwrap().to_string();
+    let accounts = load_fixture_accounts("klend/position/repay.json");
+    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
+
+    for case in repay::REPAY_CLI_CASES {
+        let argv: Vec<String> = vec![
+            "repay".to_string(),
+            "--market".to_string(),
+            market.clone(),
+            "--reserve".to_string(),
+            reserve.clone(),
+            "--obligation".to_string(),
+            obligation.clone(),
+            "--wallet".to_string(),
+            wallet.clone(),
+            "--liquidity-base-units".to_string(),
+            case.amount.to_string(),
+            "--rpc-url".to_string(),
+            ENDPOINT.to_string(),
+            "--json".to_string(),
+        ];
+        if case.expected_exit == 0 {
+            for simulate_only in [false, true] {
+                let root = TempRoot::new("position-cli-repay");
+                let mut args = argv.clone();
+                if simulate_only {
+                    args.push("--simulate-only".to_string());
+                }
+                let run = run_injected(&root, &args, accounts.clone(), &batch, 5_000, &[]);
+                run.signer.assert_zero_contact();
+                assert_eq!(hosted_exit_code(&run.outcome), 0, "case {}", case.name);
+                assert_eq!(run.outcome.status, HostStatus::Reported);
+                assert_eq!(run.io.outputs.len(), 1);
+                run.io.assert_no_prompts();
+                assert_eq!(run.signer.connection_count(), 0);
+                assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
+                assert_eq!(signature_status_calls(&run.rpc), 0);
+                let payloads = simulate_payloads(&run.rpc);
+                assert_eq!(payloads.len(), 1);
+                let payload = base64::engine::general_purpose::STANDARD
+                    .decode(&payloads[0])
+                    .unwrap();
+                let inspected = inspect_transaction(&payload, &[]).expect("complete v0 repay tx");
+                assert_eq!(inspected.message.version, position_support::wire::WireVersion::V0);
+                assert_eq!(inspected.signatures.len(), 1);
+                assert!(inspected.signatures[0].iter().all(|byte| *byte == 0));
+                let main = inspected.message.instructions.last().unwrap();
+                assert_eq!(&main.data[..8], &[116, 174, 213, 76, 180, 53, 210, 144]);
+                assert_eq!(
+                    u64::from_le_bytes(main.data[8..16].try_into().unwrap()),
+                    case.amount.parse::<u64>().unwrap()
+                );
+                let value: Value = serde_json::from_str(&capture_json(&run)).unwrap();
+                assert_eq!(value["schemaVersion"], "tx-output/v2");
+                assert_eq!(value["command"], "repay");
+                assert_eq!(value["mode"], "simulate");
+                assert_eq!(value["status"], case.expected_status);
+                assert_eq!(value["submitted"], false);
+                assert!(value["signature"].is_null());
+                assert_eq!(value["quote"]["kind"], "repay");
+                assert_eq!(value["quote"]["requestedCap"], case.amount);
+                assert_eq!(
+                    value["quote"]["actualDebit"],
+                    case.expected_debit.unwrap()
+                );
+                assert_eq!(value["quote"]["penaltyLiquidity"], "0");
+            }
+        } else {
+            let root = TempRoot::new("position-cli-repay-reject");
+            let run = run_injected(&root, &argv, accounts.clone(), &batch, 5_000, &[]);
+            run.signer.assert_zero_contact();
+            assert_eq!(hosted_exit_code(&run.outcome), 1, "case {}", case.name);
+            assert_eq!(run.signer.connection_count(), 0);
+            assert_eq!(run.io.prompts.len(), 0);
+            assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
+            assert_eq!(signature_status_calls(&run.rpc), 0);
+            assert_eq!(simulate_payloads(&run.rpc).len(), 0);
+            let parsed = match parse_position_argv(&argv, None) {
+                kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => parsed,
+                other => panic!("repay parse failed: {other:?}"),
+            };
+            let request = parsed.request().clone();
+            let chain = PositionChainContext::new(
+                Network::MainnetBeta,
+                AccountId::new(FIXED_GENESIS_HASH),
+                Slot(FIXED_SLOT),
+                None,
+                None,
+                Timestamp::from_millis(FIXED_NOW_MILLIS),
+            )
+            .unwrap();
+            let snapshot = snapshot_from_accounts(&request, &chain, &accounts);
+            let error = KlendPlannerTask
+                .plan(&request, &snapshot)
+                .expect_err("repay 101 must refuse");
+            assert_eq!(
+                error.code(),
+                case.expected_error.unwrap(),
+                "case {}",
+                case.name
+            );
         }
     }
 }
