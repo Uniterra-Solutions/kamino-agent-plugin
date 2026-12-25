@@ -192,6 +192,51 @@ kamino_agent_kernel::machine! {
 }
 
 kamino_agent_kernel::machine! {
+    /// v2 position Host flow: lower task/machine answers advance one step,
+    /// a terminal decision report moves to projection, and one rendered
+    /// document is written exactly once.
+    pub(super) host_position_flow {
+        initial: NextTask;
+        states { NextTask, ProjectReport, WritingOutput }
+        terminal { Completed, Failed }
+        events {
+            TaskAdvanced, TaskStopped, Terminal, Projected, ProjectionFailed,
+            Written, WriteFailed
+        }
+        open {}
+        transitions {
+            NextTask {
+                TaskAdvanced => NextTask,
+                TaskStopped => Failed,
+                Terminal => ProjectReport,
+                Projected => Failed,
+                ProjectionFailed => Failed,
+                Written => Failed,
+                WriteFailed => Failed,
+            }
+            ProjectReport {
+                TaskAdvanced => ProjectReport,
+                TaskStopped => ProjectReport,
+                Terminal => ProjectReport,
+                Projected => WritingOutput,
+                ProjectionFailed => Failed,
+                Written => Failed,
+                WriteFailed => Failed,
+            }
+            WritingOutput {
+                TaskAdvanced => WritingOutput,
+                TaskStopped => WritingOutput,
+                Terminal => WritingOutput,
+                Projected => Failed,
+                ProjectionFailed => Failed,
+                Written => Completed,
+                WriteFailed => Failed,
+            }
+        }
+    }
+}
+
+kamino_agent_kernel::machine! {
     /// Lifecycle resource stack: acquisition, one-by-one release, and
     /// reverse-order shutdown on start failure, interruption or shutdown.
     pub host_lifecycle_flow {

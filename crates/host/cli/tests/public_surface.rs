@@ -140,6 +140,8 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         "src/host/mod.rs",
         "src/host/machine.rs",
         "src/host/lifecycle.rs",
+        "src/host/position.rs",
+        "src/host/position_io.rs",
         "src/host/tasks.rs",
         "src/host/tests.rs",
     ] {
@@ -163,11 +165,35 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         // type contract.
         ("host/mod.rs", "pub mod machine;"),
         ("host/mod.rs", "pub use lifecycle::HostLifecycle;"),
+        ("host/mod.rs", "pub use position::{"),
         ("host/mod.rs", "pub use tasks::RealTaskRunner;"),
         (
             "host/mod.rs",
             "pub use write::{WriteHostOutcome, WriteHostRequest};",
         ),
+        // v2 position simulation session and injected planner/nonce ports.
+        ("host/position.rs", "pub acquired_resources: Vec<String>,"),
+        ("host/position.rs", "pub contract_errors: Vec<SafeError>,"),
+        ("host/position.rs", "pub errors: Vec<PositionError>,"),
+        ("host/position.rs", "pub fn new("),
+        (
+            "host/position.rs",
+            "pub fn run(&mut self, input: PositionHostRequest) -> PositionHostOutcome {",
+        ),
+        ("host/position.rs", "pub output_mode: OutputMode,"),
+        ("host/position.rs", "pub output_written: bool,"),
+        ("host/position.rs", "pub released_resources: Vec<String>,"),
+        ("host/position.rs", "pub rendered: Option<RenderedOutput>,"),
+        ("host/position.rs", "pub report: Option<PositionReport>,"),
+        ("host/position.rs", "pub request: PositionRequest,"),
+        ("host/position.rs", "pub request_id: RequestId,"),
+        ("host/position.rs", "pub status: HostStatus,"),
+        ("host/position.rs", "pub struct HostPositionSession<'a> {"),
+        ("host/position.rs", "pub struct PositionHostOutcome {"),
+        ("host/position.rs", "pub struct PositionHostRequest {"),
+        ("host/position.rs", "pub task_order: Vec<TaskKind>,"),
+        ("host/position.rs", "pub trait PositionNonceSource {"),
+        ("host/position.rs", "pub trait PositionPlannerPort {"),
         (
             "host/mod.rs",
             "pub const KLEND_PROGRAM_ID: &str = \"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD\";",
@@ -374,9 +400,13 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
     assert_eq!(public_modules, vec!["pub mod host;"]);
     let host_mod = fs::read_to_string(source_root.join("host/mod.rs")).expect("read host/mod.rs");
     assert!(host_mod.contains("\nmod lifecycle;"));
+    assert!(host_mod.contains("\nmod position;"));
+    assert!(host_mod.contains("\nmod position_io;"));
     assert!(host_mod.contains("\nmod tasks;"));
     assert!(host_mod.contains("#[cfg(test)]\nmod tests;"));
     assert!(!host_mod.contains("pub mod lifecycle;"));
+    assert!(!host_mod.contains("pub mod position;"));
+    assert!(!host_mod.contains("pub mod position_io;"));
     assert!(!host_mod.contains("pub mod tasks;"));
     assert!(!host_mod.contains("pub mod tests;"));
 
