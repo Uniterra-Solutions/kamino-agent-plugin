@@ -1,0 +1,1088 @@
+//! T18 original-preview replay, field tamper, expiry boundary and cross-process
+//! revalidation/claim competition tests.
+//!
+//! The execute flow mounts the production T10 confirmation machine through the
+//! Host session and the path-included authorization/execution modules. Two OS
+//! processes share one real temp root: both load and revalidate the same
+//! original record, then race the single CAS claim; exactly one wins, signs
+//! once and broadcasts once, while the loser produces no signature or bytes.
+
+mod position_support;
+
+#[path = "../src/host/tasks/authorization.rs"]
+mod authorization;
+
+#[path = "../src/host/tasks/execution.rs"]
+mod execution;
+
+use std::fs;
+use std::process::{Command, Stdio};
+use std::str::FromStr;
+use std::thread;
+use std::time::Duration;
+
+use kamino_agent_component_task_contract::contracts::{
+    CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
+    SubmitTransactionTask, TaskContract, TaskDescriptor,
+};
+use kamino_agent_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use kamino_agent_data::contracts::{
+    AddressCandidate, ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence,
+    KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
+    ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
+};
+use kamino_agent_data::position::{
+    PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
+    PreviewRecord, PreviewState,
+};
+use kamino_agent_data::shapes::{
+    AccountId, Binding, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
+};
+use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
+use kamino_agent_data::write::{
+    ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
+    UnsignedMessage,
+};
+use kamino_agent_host::{
+    HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
+    PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+};
+use kamino_agent_plugin_rpc::PositionReadEndpoint;
+use kamino_agent_plugin_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
+use kamino_agent_plugin_tx_submit::SendOutcome;
+use serde_json::{Value, json};
+
+use position_support::wire::{WireHeader, WireInstruction, WireMessage, WireVersion};
+use position_support::*;
+
+const ENDPOINT: &str = "https://rpc.position-replay.invalid/rpc";
+const FIXTURE_NONCE: &str = "nonce_01-AbC";
+
+fn fixture_vector() -> Value {
+    let path = fixture_path("transactions/position-digest.json");
+    let root: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    root["vectors"][0].clone()
+}
+
+fn replace_strings(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => {
+            if text == from {
+                *text = to.to_string();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                replace_strings(item, from, to);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                replace_strings(item, from, to);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn plan_for_wallet(wallet: &WalletAddress) -> PositionPlan {
+    let vector = fixture_vector();
+    let old_wallet = vector["plan"]["wallet"].as_str().unwrap().to_string();
+    let mut value = vector["plan"].clone();
+    replace_strings(&mut value, &old_wallet, wallet.as_str());
+    let wallet_text = value["wallet"].clone();
+    let market = value["market"].clone();
+    let obligation = value["obligation"].clone();
+    let reserve = value["reserve"].clone();
+    let mint = value["liquidityMint"].clone();
+    let compute_budget_program = format!("ComputeBudget{}", "1".repeat(30));
+    value["instructions"] = json!([
+        {
+            "kind": "compute_budget",
+            "program_id": compute_budget_program,
+            "accounts": [],
+            "data": [2, 64, 66, 15, 0],
+        },
+        {
+            "kind": "repay_v2",
+            "program_id": KLEND_PROGRAM_ID,
+            "accounts": [
+                {"address": wallet_text, "is_signer": true, "is_writable": true},
+                {"address": obligation, "is_signer": false, "is_writable": true},
+                {"address": market, "is_signer": false, "is_writable": false},
+                {"address": reserve, "is_signer": false, "is_writable": true},
+                {"address": mint, "is_signer": false, "is_writable": false},
+            ],
+            "data": [116, 174, 213, 76, 180, 53, 210, 144, 40, 0, 0, 0, 0, 0, 0, 0],
+        },
+    ]);
+    serde_json::from_value(value).unwrap()
+}
+
+fn request_for(plan: &PositionPlan, mode: PositionMode) -> PositionRequest {
+    PositionRequest::new(
+        plan.scope().clone(),
+        Some(plan.wallet().clone()),
+        plan.market().clone(),
+        plan.obligation().cloned(),
+        plan.reserve().clone(),
+        plan.action(),
+        mode,
+    )
+    .unwrap()
+}
+
+fn batch_addresses(plan: &PositionPlan) -> Vec<AccountId> {
+    let mut out = Vec::new();
+    for address in [
+        plan.market().clone(),
+        plan.reserve().clone(),
+        plan.obligation().cloned().unwrap(),
+    ] {
+        if !out.contains(&address) {
+            out.push(address);
+        }
+    }
+    out
+}
+
+fn accounts_json(plan: &PositionPlan, lamports_base: u64, data: &str) -> Vec<Value> {
+    batch_addresses(plan)
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            json!({
+                "lamports": lamports_base + index as u64,
+                "owner": KLEND_PROGRAM_ID,
+                "data": [data, "base64"],
+                "executable": false,
+                "rentEpoch": 0u64,
+            })
+        })
+        .collect()
+}
+
+fn push_read(rpc: &ScriptedRpc, plan: &PositionPlan) {
+    rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
+    rpc.push_http_json(
+        "getProgramAccounts",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
+    );
+    rpc.push_http_json(
+        "getMultipleAccounts",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": accounts_json(plan, 7_000, "AQ==")}),
+    );
+}
+
+fn push_compile_and_sim(rpc: &ScriptedRpc, plan: &PositionPlan, blockhash: &str) {
+    rpc.push_http_json(
+        "getLatestBlockhash",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {"blockhash": blockhash, "lastValidBlockHeight": FIXED_LAST_VALID_BLOCK_HEIGHT},
+        }),
+    );
+    rpc.push_http_json(
+        "getFeeForMessage",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": 5_000}),
+    );
+    for _ in plan.rent() {
+        rpc.push_http_json("getMinimumBalanceForRentExemption", 200, json!(2_000_000));
+    }
+    rpc.push_http_json(
+        "simulateTransaction",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {
+                "err": null,
+                "logs": [],
+                "unitsConsumed": 12345u64,
+                "accounts": accounts_json(plan, 8_000, "Ag=="),
+            },
+        }),
+    );
+}
+
+fn push_happy_execute(rpc: &ScriptedRpc, plan: &PositionPlan) {
+    push_read(rpc, plan);
+    push_compile_and_sim(rpc, plan, FIXED_BLOCKHASH);
+    rpc.push_http_json("getBlockHeight", 200, json!(FIXED_BLOCK_HEIGHT));
+    rpc.push_response(
+        "sendTransaction",
+        ScriptResponse::EchoSubmittedSignature { status: 200 },
+    );
+    rpc.push_http_json(
+        "getSignatureStatuses",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": [{"slot": FIXED_SLOT, "confirmations": 1, "err": null, "confirmationStatus": "confirmed"}],
+        }),
+    );
+}
+
+struct ScriptedPlanner {
+    plan: PositionPlan,
+}
+
+impl PositionPlannerPort for ScriptedPlanner {
+    fn plan_position(
+        &mut self,
+        _task: TaskDescriptor,
+        _input: (PositionRequest, PositionSnapshot),
+    ) -> ProcessResult<PositionPlan> {
+        ProcessResult::Completed(self.plan.clone())
+    }
+}
+
+struct FixedNonce;
+
+impl PositionNonceSource for FixedNonce {
+    fn next_nonce(&mut self, _now: Timestamp) -> String {
+        FIXTURE_NONCE.to_string()
+    }
+}
+
+struct AuthorizedTasks {
+    store: LocalStore,
+    transport: ScriptedTxTransport,
+    endpoint: String,
+    socket: SignerSocketPath,
+    wiring: authorization::FormalExecutionWiring,
+    engine: execution::PositionExecutionState,
+}
+
+impl AuthorizedTasks {
+    fn new(root: &TempRoot, rpc: &ScriptedRpc, socket: SignerSocketPath) -> Self {
+        Self {
+            store: root.store(),
+            transport: rpc.tx_transport(),
+            endpoint: rpc.endpoint().to_string(),
+            socket,
+            wiring: authorization::FormalExecutionWiring::reviewed_d1_b(),
+            engine: execution::PositionExecutionState::new(),
+        }
+    }
+    fn enabled(&self) -> bool {
+        self.wiring.authority()
+            == kamino_agent_component_write_transaction::PositionExecutionAuthority::ExplicitlyAuthorized
+    }
+}
+
+impl HostTasks for AuthorizedTasks {
+    fn binding_task(&mut self, _: TaskDescriptor, _: BindingTaskInput) -> BindingTaskOutcome {
+        unimplemented!("position harness never dispatches binding tasks")
+    }
+    fn query_task(
+        &mut self,
+        _: TaskDescriptor,
+        _: kamino_agent_component_positions_query::query_task::QueryTaskInput,
+    ) -> kamino_agent_component_positions_query::query_task::QueryTaskOutcome {
+        unimplemented!("position harness never dispatches query tasks")
+    }
+    fn query_task_intruder(
+        &mut self,
+        _: TaskDescriptor,
+        _: kamino_agent_component_positions_query::query_task::QueryReply,
+    ) -> SafeError {
+        unimplemented!("position harness never dispatches query tasks")
+    }
+    fn validate_address(
+        &mut self,
+        _: TaskDescriptor,
+        _: AddressCandidate,
+    ) -> ProcessResult<WalletAddress> {
+        unimplemented!("position harness never validates addresses")
+    }
+    fn read_binding(&mut self, _: TaskDescriptor, _: Scope) -> ProcessResult<Binding> {
+        unimplemented!("position harness uses explicit wallet")
+    }
+    fn confirm_rebind(
+        &mut self,
+        _: TaskDescriptor,
+        _: RebindConfirmation,
+    ) -> ProcessResult<ConfirmationOutcome> {
+        unimplemented!("position harness never confirms rebind")
+    }
+    fn store_binding(
+        &mut self,
+        _: TaskDescriptor,
+        _: ConditionalWriteProposal,
+    ) -> StoreWriteResult {
+        unimplemented!("position harness never stores binding")
+    }
+    fn collect_portfolio(
+        &mut self,
+        _: TaskDescriptor,
+        _: PortfolioReadRequest,
+    ) -> ExternalEvidence {
+        unimplemented!("position harness never collects portfolio")
+    }
+    fn collect_klend(&mut self, _: TaskDescriptor, _: KlendReadRequest) -> ExternalEvidence {
+        unimplemented!("position harness never collects legacy klend")
+    }
+    fn collect_metrics(&mut self, _: TaskDescriptor, _: MetricsReadRequest) -> ExternalEvidence {
+        unimplemented!("position harness never collects metrics")
+    }
+    fn project_output(
+        &mut self,
+        _: TaskDescriptor,
+        _: OutputRequest,
+    ) -> ProcessResult<RenderedOutput> {
+        unimplemented!("position harness uses report projection task")
+    }
+    fn position_execution_authority(
+        &mut self,
+    ) -> kamino_agent_component_write_transaction::PositionExecutionAuthority {
+        self.wiring.authority()
+    }
+    fn position_load_preview(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::load_preview(&self.store, task, digest, now, &mut self.engine)
+    }
+    fn position_claim_preview(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::claim_preview(
+            &self.store,
+            task,
+            digest,
+            expected_revision,
+            now,
+            &mut self.engine,
+        )
+    }
+    fn position_signer_identity(
+        &mut self,
+        task: TaskDescriptor,
+    ) -> Result<SignerPublicKey, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::signer_identity(task, Some(&self.socket))
+    }
+    fn position_signer_request(
+        &mut self,
+        task: TaskDescriptor,
+        input: (UnsignedMessage, RequestId, String),
+    ) -> Result<SignMessageRequest, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::prepare_signer_request(task, input)
+    }
+    fn position_sign_message(
+        &mut self,
+        task: TaskDescriptor,
+        request: SignMessageRequest,
+        expected_signer: &SignerPublicKey,
+    ) -> Result<SignedMessage, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::sign_message(task, Some(&self.socket), request, expected_signer)
+    }
+    fn position_assemble_signed(
+        &mut self,
+        task: TaskDescriptor,
+        message: &UnsignedMessage,
+        signed: &SignedMessage,
+    ) -> Result<SignedTransaction, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::assemble_signed(task, message, signed, &mut self.engine)
+    }
+    fn position_record_signature(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        signature: SignatureBytes,
+        stage: kamino_agent_plugin_store::PreviewSignatureStage,
+        now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::record_signature(
+            &self.store,
+            task,
+            digest,
+            expected_revision,
+            signature,
+            stage,
+            now,
+            &mut self.engine,
+        )
+    }
+    fn position_broadcast(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::broadcast(
+            &mut self.engine,
+            &self.store,
+            task,
+            signed,
+            &self.transport,
+            Some(&self.endpoint),
+        )
+    }
+    fn position_resend(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::resend(
+            &mut self.engine,
+            task,
+            signed,
+            &self.transport,
+            Some(&self.endpoint),
+        )
+    }
+    fn position_signature_status(
+        &mut self,
+        task: TaskDescriptor,
+        signature: &SignatureBytes,
+    ) -> Result<PositionStatus, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::signature_status(
+            &mut self.engine,
+            &self.store,
+            task,
+            signature,
+            &self.transport,
+            Some(&self.endpoint),
+        )
+    }
+    fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::block_height(task, &self.transport, Some(&self.endpoint))
+    }
+}
+
+struct Harness {
+    root: TempRoot,
+    signer: FakeSignerServer,
+    plan: PositionPlan,
+    digest: ConfirmationDigest,
+}
+
+fn prepare(prefix: &str) -> Harness {
+    let root = TempRoot::new(prefix);
+    let key = RuntimeKey::generate();
+    let plan = plan_for_wallet(&key.wallet());
+    let signer = FakeSignerServer::start(root.path(), key.clone(), SignerMode::Normal);
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_read(&rpc, &plan);
+    push_compile_and_sim(&rpc, &plan, FIXED_BLOCKHASH);
+    let request = request_for(&plan, PositionMode::Simulate);
+    let clock = TestClock::fixed(FIXED_NOW_MILLIS);
+    let mut io = ScriptedHostIo::new();
+    let mut tasks = RealTaskRunner::offline(root.store());
+    let mut planner = ScriptedPlanner { plan: plan.clone() };
+    let mut nonce = FixedNonce;
+    let endpoint = PositionReadEndpoint::parse(ENDPOINT).unwrap();
+    let outcome = {
+        let mut session = HostPositionSession::new(
+            &mut tasks,
+            &clock,
+            &mut io,
+            endpoint,
+            Box::new(rpc.read_transport()),
+            Box::new(rpc.tx_transport()),
+            HostRetryPolicy::standard(),
+            Box::new(RecordingSleeper::new()),
+            root.store(),
+            &mut planner,
+            &mut nonce,
+        );
+        session.run(PositionHostRequest {
+            request,
+            request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+            output_mode: OutputMode::Json,
+        })
+    };
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let digest = outcome
+        .report
+        .as_ref()
+        .unwrap()
+        .confirmation_digest()
+        .expect("preview digest");
+    let _ = &key;
+    Harness {
+        root,
+        signer,
+        plan,
+        digest,
+    }
+}
+
+fn run_execute(
+    harness: &Harness,
+    rpc: &ScriptedRpc,
+    clock_millis: i64,
+) -> (PositionHostOutcome, ScriptedHostIo) {
+    let clock = TestClock::fixed(clock_millis);
+    let mut io = ScriptedHostIo::new();
+    let mut tasks = AuthorizedTasks::new(&harness.root, rpc, harness.signer.socket_path());
+    let mut planner = ScriptedPlanner {
+        plan: harness.plan.clone(),
+    };
+    let mut nonce = FixedNonce;
+    let endpoint = PositionReadEndpoint::parse(rpc.endpoint()).unwrap();
+    let request = request_for(&harness.plan, PositionMode::Execute(harness.digest));
+    let outcome = {
+        let mut session = HostPositionSession::new(
+            &mut tasks,
+            &clock,
+            &mut io,
+            endpoint,
+            Box::new(rpc.read_transport()),
+            Box::new(rpc.tx_transport()),
+            HostRetryPolicy::standard(),
+            Box::new(RecordingSleeper::new()),
+            harness.root.store(),
+            &mut planner,
+            &mut nonce,
+        );
+        session.run(PositionHostRequest {
+            request,
+            request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+            output_mode: OutputMode::Json,
+        })
+    };
+    (outcome, io)
+}
+
+fn preview_path(root: &TempRoot, digest: ConfirmationDigest) -> std::path::PathBuf {
+    root.path()
+        .join("position-previews/v2")
+        .join(format!("{}.json", digest.to_hex()))
+}
+
+fn mutate_preview(root: &TempRoot, digest: ConfirmationDigest, mutate: impl FnOnce(&mut Value)) {
+    let path = preview_path(root, digest);
+    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    mutate(&mut value);
+    let bytes = serde_json::to_vec(&value).unwrap();
+    fs::write(&path, bytes).unwrap();
+}
+
+// ------------------------------ negative cases first ----------------------
+
+#[test]
+fn exact_ttl_expiry_and_backwards_clock_are_refused_with_zero_effects() {
+    let harness = prepare("replay-expiry");
+    // Exactly 300000 ms after issue is expired.
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS);
+    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert!(
+        outcome.errors.iter().any(|error| *error
+            == PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ConfirmationExpired
+            }),
+        "expected ConfirmationExpired, got {:?}",
+        outcome.errors
+    );
+    harness.signer.assert_zero_contact();
+    rpc.assert_no_calls();
+    io.assert_no_prompts();
+    assert!(io.outputs.is_empty());
+
+    // Backwards clock before issue is also refused.
+    let harness = prepare("replay-backwards");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS - 1);
+    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert!(!outcome.errors.is_empty());
+    harness.signer.assert_zero_contact();
+    rpc.assert_no_calls();
+}
+
+#[test]
+fn one_ms_before_original_expiry_execute_succeeds() {
+    let harness = prepare("replay-299999");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_happy_execute(&rpc, &harness.plan);
+    let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS - 1);
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    let report = outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Confirmed);
+    assert_eq!(harness.signer.sign_calls(), 1);
+    assert_eq!(rpc.sent_transaction_bytes().len(), 1);
+    assert_eq!(io.outputs.len(), 1);
+}
+
+#[test]
+fn tampered_preview_fields_are_rejected_before_signing_and_sending() {
+    let mutations: Vec<(&str, fn(&mut Value))> = vec![
+        ("canonical_payload", |value| {
+            let payload = value["canonicalPayload"].as_array_mut().unwrap();
+            let last = payload.last_mut().unwrap();
+            *last = Value::from(last.as_u64().unwrap() ^ 0x01);
+        }),
+        ("digest", |value| {
+            value["digest"] = Value::from("ab".repeat(32));
+        }),
+        ("nonce", |value| {
+            value["nonce"] = Value::from("tampered_nonce_1");
+        }),
+        ("issued_at_shifted_with_expiry", |value| {
+            value["issuedAt"] = Value::from(FIXED_NOW_MILLIS + 1_000);
+            value["expiresAt"] = Value::from(FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS + 1_000);
+        }),
+        ("state_consumed", |value| {
+            value["state"] = json!({"claimed": {"claimed_at": FIXED_NOW_MILLIS}});
+        }),
+        ("unknown_schema_version", |value| {
+            value["schemaVersion"] = Value::from("position-preview/v1");
+        }),
+    ];
+    for (name, mutate) in mutations {
+        let harness = prepare("replay-tamper");
+        mutate_preview(&harness.root, harness.digest, mutate);
+        let rpc = ScriptedRpc::empty(ENDPOINT);
+        push_happy_execute(&rpc, &harness.plan);
+        let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS);
+        let rejected = outcome.report.as_ref().is_some_and(|report| {
+            matches!(
+                report.status(),
+                PositionStatus::NeedsPreview | PositionStatus::Refused
+            )
+        }) || !outcome.errors.is_empty();
+        assert!(rejected, "tampered field {name} must be rejected");
+        harness.signer.assert_zero_contact();
+        assert!(
+            rpc.sent_transaction_bytes().is_empty(),
+            "tampered field {name} must not send bytes"
+        );
+        assert!(
+            !rpc.methods()
+                .iter()
+                .any(|method| method == "sendTransaction"),
+            "tampered field {name} must not broadcast"
+        );
+        assert!(
+            !rpc.methods()
+                .iter()
+                .any(|method| method == "getSignatureStatuses"),
+            "tampered field {name} must not query status"
+        );
+    }
+}
+
+#[test]
+fn consumed_preview_replay_is_refused_without_second_sign_or_send() {
+    let harness = prepare("replay-consumed");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_happy_execute(&rpc, &harness.plan);
+    let (first, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS);
+    assert_eq!(first.status, HostStatus::Reported, "{:?}", first.errors);
+    assert_eq!(
+        first.report.as_ref().unwrap().status(),
+        PositionStatus::Confirmed
+    );
+    assert_eq!(harness.signer.identity_calls(), 1);
+    assert_eq!(harness.signer.sign_calls(), 1);
+    assert_eq!(rpc.sent_transaction_bytes().len(), 1);
+    let trace_len = rpc.trace().len();
+
+    // Replaying the same digest hits the consumed preview before identity,
+    // signer, send or status effects.
+    let (second, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS);
+    assert_eq!(second.status, HostStatus::Reported, "{:?}", second.errors);
+    let report = second.report.as_ref().expect("needs preview report");
+    assert_eq!(report.status(), PositionStatus::NeedsPreview);
+    assert_eq!(report.error(), Some(PositionError::PreviewConsumed));
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert_eq!(harness.signer.identity_calls(), 1);
+    assert_eq!(harness.signer.sign_calls(), 1);
+    assert_eq!(rpc.sent_transaction_bytes().len(), 1);
+    assert_eq!(rpc.trace().len(), trace_len, "no new RPC on replay");
+    assert_eq!(io.outputs.len(), 1);
+}
+
+// ------------------------------ cross-process race -------------------------
+
+fn wire_message_for_wallet(wallet: WalletAddress) -> UnsignedMessage {
+    let message = WireMessage {
+        version: WireVersion::V0,
+        header: WireHeader {
+            num_required_signatures: 1,
+            num_readonly_signed_accounts: 0,
+            num_readonly_unsigned_accounts: 0,
+        },
+        account_keys: vec![
+            wallet.bytes(),
+            solana_pubkey::Pubkey::from_str(KLEND_PROGRAM_ID)
+                .unwrap()
+                .to_bytes(),
+        ],
+        recent_blockhash: [0x11u8; 32],
+        instructions: vec![WireInstruction {
+            program_id_index: 1,
+            accounts: vec![],
+            data: vec![2, 64, 66, 15, 0],
+        }],
+        lookups: vec![],
+    };
+    UnsignedMessage::new(message.encode().expect("wire message")).unwrap()
+}
+
+#[test]
+#[ignore = "spawned by two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sends"]
+fn cross_process_execute_child() {
+    let root_path = std::env::var("KAMINO_T18_REPLAY_ROOT").expect("root env");
+    let digest_text = std::env::var("KAMINO_T18_REPLAY_DIGEST").expect("digest env");
+    let wallet_text = std::env::var("KAMINO_T18_REPLAY_WALLET").expect("wallet env");
+    let socket_text = std::env::var("KAMINO_T18_REPLAY_SOCKET").expect("socket env");
+    let ready_path = std::env::var("KAMINO_T18_REPLAY_READY").expect("ready env");
+    let go_path = std::env::var("KAMINO_T18_REPLAY_GO").expect("go env");
+
+    let root = TempRoot::open_shared(&root_path);
+    let store = root.store();
+    let digest = ConfirmationDigest::parse_hex(&digest_text).unwrap();
+    let wallet = WalletAddress::parse(&wallet_text).unwrap();
+    let socket = SignerSocketPath::parse(&socket_text).unwrap();
+    let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
+
+    let mut state = execution::PositionExecutionState::new();
+    // Both processes successfully load and revalidate the same original record
+    // before the barrier.
+    let loaded = execution::load_preview(
+        &store,
+        PreviewStoreTask::descriptor(),
+        digest,
+        now,
+        &mut state,
+    )
+    .expect("original preview must load and revalidate in both processes");
+    assert_eq!(loaded.digest(), digest);
+    assert_eq!(loaded.revision(), Revision::INITIAL);
+    assert!(matches!(loaded.state(), PreviewState::Available));
+    assert!(now.as_millis() < loaded.expires_at().as_millis());
+    assert_eq!(
+        loaded.expires_at().as_millis(),
+        loaded.issued_at().as_millis() + PREVIEW_TTL_MILLIS
+    );
+
+    fs::write(&ready_path, b"ready").unwrap();
+    let mut started = false;
+    for _ in 0..3_000 {
+        if std::path::Path::new(&go_path).exists() {
+            started = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(started, "race barrier was not released");
+
+    match execution::claim_preview(
+        &store,
+        PreviewStoreTask::descriptor(),
+        digest,
+        loaded.revision(),
+        now,
+        &mut state,
+    ) {
+        Ok(claimed) => {
+            let claimed_fixed = claimed;
+            let identity =
+                execution::signer_identity(SignMessageTask::descriptor(), Some(&socket)).unwrap();
+            let public_key = SignerPublicKey::from_bytes(wallet.bytes());
+            assert_eq!(identity, public_key);
+            let message = wire_message_for_wallet(wallet);
+            let request = execution::prepare_signer_request(
+                PrepareSignRequestTask::descriptor(),
+                (
+                    message.clone(),
+                    RequestId(FIXED_REQUEST_ID.to_string()),
+                    "kamino-position-v2".to_string(),
+                ),
+            )
+            .unwrap();
+            let signed_message = execution::sign_message(
+                SignMessageTask::descriptor(),
+                Some(&socket),
+                request,
+                &public_key,
+            )
+            .unwrap();
+            let signed = execution::assemble_signed(
+                SignMessageTask::descriptor(),
+                &message,
+                &signed_message,
+                &mut state,
+            )
+            .unwrap();
+            let verified = execution::record_signature(
+                &store,
+                PreviewStoreTask::descriptor(),
+                digest,
+                claimed_fixed.revision(),
+                signed.signature(),
+                kamino_agent_plugin_store::PreviewSignatureStage::SignedVerified,
+                now,
+                &mut state,
+            )
+            .unwrap();
+            let frozen = execution::record_signature(
+                &store,
+                PreviewStoreTask::descriptor(),
+                digest,
+                verified.revision(),
+                signed.signature(),
+                kamino_agent_plugin_store::PreviewSignatureStage::Frozen,
+                now,
+                &mut state,
+            )
+            .unwrap();
+            assert!(matches!(frozen.state(), PreviewState::Frozen { .. }));
+            let rpc = ScriptedRpc::empty(ENDPOINT);
+            rpc.push_response(
+                "sendTransaction",
+                ScriptResponse::EchoSubmittedSignature { status: 200 },
+            );
+            rpc.push_http_json(
+                "getSignatureStatuses",
+                200,
+                json!({
+                    "context": {"slot": FIXED_SLOT},
+                    "value": [{"slot": FIXED_SLOT, "confirmations": 1, "err": null, "confirmationStatus": "confirmed"}],
+                }),
+            );
+            let transport = rpc.tx_transport();
+            let broadcast = execution::broadcast(
+                &mut state,
+                &store,
+                SubmitTransactionTask::descriptor(),
+                &signed,
+                &transport,
+                Some(ENDPOINT),
+            )
+            .unwrap();
+            assert!(matches!(broadcast, SendOutcome::Accepted { .. }));
+            let status = execution::signature_status(
+                &mut state,
+                &store,
+                CheckPositionSignatureStatusTask::descriptor(),
+                &signed.signature(),
+                &transport,
+                Some(ENDPOINT),
+            )
+            .unwrap();
+            assert_eq!(status, PositionStatus::Confirmed);
+            assert_eq!(rpc.sent_transaction_bytes().len(), 1);
+            assert_eq!(rpc.sent_transaction_bytes()[0], signed.bytes().to_vec());
+            println!("T18_CHILD_ROLE=WIN sig={} bytes=1", signed.signature());
+        }
+        Err(error) => {
+            assert!(
+                matches!(
+                    error,
+                    PositionError::PreviewConsumed
+                        | PositionError::Write {
+                            code: kamino_agent_data::write::WriteErrorCode::ConfirmationExpired
+                        }
+                ),
+                "loser must be refused at claim, got {error:?}"
+            );
+            println!("T18_CHILD_ROLE=LOSE error={}", error.code());
+        }
+    }
+}
+
+#[test]
+fn two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sends() {
+    let root = TempRoot::new("replay-race");
+    let key = RuntimeKey::generate();
+    let wallet = key.wallet();
+    let signer = FakeSignerServer::start(root.path(), key.clone(), SignerMode::Normal);
+    let digest = ConfirmationDigest::from_bytes([0x66; 32]);
+    let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
+    let expires = Timestamp::from_millis(FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS);
+    let record = PreviewRecord::new(
+        digest,
+        b"cross-process-canonical-payload".to_vec(),
+        "nonce_race_1",
+        now,
+        expires,
+        Revision::INITIAL,
+        PreviewState::Available,
+    )
+    .unwrap();
+    match StorePreviewTask::new(&root.store()).create(&record, Revision::INITIAL, now) {
+        ProcessResult::Completed(_) => {}
+        other => panic!("preview create failed: {other:?}"),
+    }
+    let ready_one = root.path().join("ready-one");
+    let ready_two = root.path().join("ready-two");
+    let go = root.path().join("go");
+    let exe = std::env::current_exe().unwrap();
+    let spawn = |ready: &std::path::Path| {
+        Command::new(&exe)
+            .arg("--ignored")
+            .arg("--exact")
+            .arg("cross_process_execute_child")
+            .arg("--nocapture")
+            .env("KAMINO_T18_REPLAY_ROOT", root.path())
+            .env("KAMINO_T18_REPLAY_DIGEST", digest.to_hex())
+            .env("KAMINO_T18_REPLAY_WALLET", wallet.as_str())
+            .env("KAMINO_T18_REPLAY_SOCKET", signer.path().to_str().unwrap())
+            .env("KAMINO_T18_REPLAY_READY", ready)
+            .env("KAMINO_T18_REPLAY_GO", &go)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = spawn(&ready_one);
+    let second = spawn(&ready_two);
+    let mut both_ready = false;
+    for _ in 0..3_000 {
+        if ready_one.exists() && ready_two.exists() {
+            both_ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        both_ready,
+        "both child processes must revalidate before the barrier"
+    );
+    fs::write(&go, b"go").unwrap();
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    assert!(
+        first.status.success(),
+        "first child failed: {}\n{}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(
+        second.status.success(),
+        "second child failed: {}\n{}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let first_out = String::from_utf8_lossy(&first.stdout);
+    let second_out = String::from_utf8_lossy(&second.stdout);
+    let wins = [first_out.as_ref(), second_out.as_ref()]
+        .into_iter()
+        .filter(|text| text.contains("T18_CHILD_ROLE=WIN"))
+        .count();
+    let losses = [first_out.as_ref(), second_out.as_ref()]
+        .into_iter()
+        .filter(|text| text.contains("T18_CHILD_ROLE=LOSE"))
+        .count();
+    assert_eq!(
+        wins, 1,
+        "exactly one process must win: {first_out} | {second_out}"
+    );
+    assert_eq!(
+        losses, 1,
+        "exactly one process must lose: {first_out} | {second_out}"
+    );
+    assert_eq!(signer.identity_calls(), 1, "only winner reads identity");
+    assert_eq!(signer.sign_calls(), 1, "only winner signs once");
+
+    let stored = match StorePreviewTask::new(&root.store())
+        .load(digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+    {
+        ProcessResult::Completed(record) => record,
+        other => panic!("winner record must persist: {other:?}"),
+    };
+    assert!(matches!(
+        stored.state(),
+        PreviewState::Confirmed { signature: _, .. }
+    ));
+    assert!(stored.revision().get() > Revision::INITIAL.get());
+    // Duplicate claim after the race is refused.
+    match StorePreviewTask::new(&root.store()).claim(digest, stored.revision(), now) {
+        ProcessResult::Refused(_) | ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {}
+        ProcessResult::Completed(_) => panic!("duplicate claim must not succeed"),
+    }
+}
+
+#[test]
+fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
+    let root = TempRoot::new("replay-dup-claim");
+    let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
+    let digest = ConfirmationDigest::from_bytes([0x67; 32]);
+    let record = PreviewRecord::new(
+        digest,
+        b"duplicate-claim-payload".to_vec(),
+        "nonce_dup_1",
+        now,
+        Timestamp::from_millis(FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS),
+        Revision::INITIAL,
+        PreviewState::Available,
+    )
+    .unwrap();
+    assert!(matches!(
+        StorePreviewTask::new(&root.store()).create(&record, Revision::INITIAL, now),
+        ProcessResult::Completed(_)
+    ));
+    let store = root.store();
+    let task = StorePreviewTask::new(&store);
+    let mut state_a = execution::PositionExecutionState::new();
+    let mut state_b = execution::PositionExecutionState::new();
+    let first = execution::claim_preview(
+        &store,
+        PreviewStoreTask::descriptor(),
+        digest,
+        Revision::INITIAL,
+        now,
+        &mut state_a,
+    );
+    assert!(first.is_ok());
+    let second = execution::claim_preview(
+        &store,
+        PreviewStoreTask::descriptor(),
+        digest,
+        Revision::INITIAL,
+        now,
+        &mut state_b,
+    );
+    assert!(second.is_err());
+    assert!(matches!(
+        task.claim(digest, Revision::INITIAL, now),
+        ProcessResult::Refused(_)
+    ));
+}

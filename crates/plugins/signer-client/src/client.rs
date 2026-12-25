@@ -9,13 +9,18 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use kamino_agent_data::shapes::{Network, RequestId, SafeError};
+use kamino_agent_component_task_contract::contracts::{
+    PrepareSignRequestTask as PrepareSignRequestContract, TaskContract, TaskDescriptor,
+};
+use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use kamino_agent_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
     SignerConnectionConfig, SignerIdentity,
 };
 use kamino_agent_data::write::{
-    MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode,
+    MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage,
+    WriteErrorCode,
 };
 use sha2::{Digest, Sha256};
 
@@ -34,9 +39,7 @@ fn map_failure(failure: ClientFailure) -> WriteErrorCode {
     }
 }
 
-/// Compute the SHA-256 message digest and construct a mainnet-beta sign
-/// request with only public fields.
-pub fn prepare_sign_request(
+fn build_sign_request(
     request_id: RequestId,
     message_bytes: &[u8],
     context: &str,
@@ -52,11 +55,69 @@ pub fn prepare_sign_request(
         context,
     )
     .map_err(|error: SafeError| match error.code {
-        kamino_agent_data::shapes::SafeErrorCode::UnsupportedSource => {
-            WriteErrorCode::UnsupportedNetwork
-        }
+        SafeErrorCode::UnsupportedSource => WriteErrorCode::UnsupportedNetwork,
         _ => WriteErrorCode::ContractViolation,
     })
+}
+
+/// Compute the SHA-256 message digest and construct a mainnet-beta sign
+/// request with only public fields.
+pub fn prepare_sign_request(
+    request_id: RequestId,
+    message_bytes: &[u8],
+    context: &str,
+) -> Result<SignMessageRequest, WriteErrorCode> {
+    build_sign_request(request_id, message_bytes, context)
+}
+
+fn prepare_sign_request_error(error: WriteErrorCode) -> SafeError {
+    match error {
+        WriteErrorCode::UnsupportedNetwork => SafeError::new(
+            SafeErrorCode::UnsupportedSource,
+            "only mainnet-beta is supported",
+        ),
+        WriteErrorCode::InvalidAmount
+        | WriteErrorCode::AmountOutOfBounds
+        | WriteErrorCode::UnsupportedOperation => SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "signer request input is invalid",
+        ),
+        _ => SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "signer request could not be prepared",
+        ),
+    }
+}
+
+/// Task-encapsulated sign-request preparation matching the declared
+/// `PrepareSignRequestTask` contract. It never contacts the signer or signs;
+/// the Host passes the declared task descriptor and the final simulated
+/// unsigned message by value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrepareSignRequestTask;
+
+impl PrepareSignRequestTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn prepare_sign_request(
+        &self,
+        task: TaskDescriptor,
+        input: (UnsignedMessage, RequestId, String),
+    ) -> ProcessResult<SignMessageRequest> {
+        if task != PrepareSignRequestContract::descriptor() {
+            return ProcessResult::Refused(SafeError::new(
+                SafeErrorCode::ContractViolation,
+                "unexpected prepare sign request task descriptor",
+            ));
+        }
+        let (message, request_id, context) = input;
+        match build_sign_request(request_id, message.bytes(), &context) {
+            Ok(request) => ProcessResult::Completed(request),
+            Err(error) => ProcessResult::Refused(prepare_sign_request_error(error)),
+        }
+    }
 }
 
 /// Sign-socket client bound to one `SignerConnectionConfig`.

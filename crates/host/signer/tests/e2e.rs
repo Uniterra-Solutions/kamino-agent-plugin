@@ -11,12 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use kamino_agent_component_task_contract::contracts::{
+    PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
+};
+use kamino_agent_data::contracts::ProcessResult;
 use kamino_agent_data::shapes::{Network, RequestId};
 use kamino_agent_data::signer::{SignerConnectionConfig, SignerProvider, SignerState};
-use kamino_agent_data::write::{SignerSocketPath, WriteErrorCode};
+use kamino_agent_data::write::{SignerSocketPath, UnsignedMessage, WriteErrorCode};
 use kamino_agent_host_signer::CONTROL_MAX_FRAME_BYTES;
 use kamino_agent_plugin_openssl_signer::verify_message;
-use kamino_agent_plugin_signer_client::{SignerClient, prepare_sign_request};
+use kamino_agent_plugin_signer_client::{PrepareSignRequestTask, SignerClient};
 use support::{DynamicKey, TempDir, write_key_file};
 
 unsafe extern "C" {
@@ -204,12 +208,17 @@ fn serve_unlock_sign_lock_key_change_and_sigterm() {
     assert_eq!(identity.signer_public_key(), &key.public_key);
     assert_eq!(identity.network_supported(), &[Network::MainnetBeta]);
     let message = b"complete unsigned message bytes";
-    let request = prepare_sign_request(
-        RequestId("req-e2e-1".to_string()),
-        message,
-        "deposit-collateral",
-    )
-    .unwrap();
+    let request = match PrepareSignRequestTask::new().prepare_sign_request(
+        PrepareSignRequestContract::descriptor(),
+        (
+            UnsignedMessage::new(message.to_vec()).unwrap(),
+            RequestId("req-e2e-1".to_string()),
+            "deposit-collateral".to_string(),
+        ),
+    ) {
+        ProcessResult::Completed(request) => request,
+        other => panic!("prepare sign request task failed: {other:?}"),
+    };
     assert_eq!(
         client.sign_message(&request).unwrap_err(),
         WriteErrorCode::SignerLocked

@@ -12,12 +12,14 @@ use kamino_agent_component_task_contract::contracts::*;
 use kamino_agent_component_wallet_binding::binding_task::{
     AddressValidationTask, BindingTaskInput, BindingTaskOutcome, BindingTaskSession,
 };
+use kamino_agent_component_write_transaction::PositionExecutionAuthority;
 use kamino_agent_data::contracts::*;
+use kamino_agent_data::position::{PositionError, PositionStatus, PreviewRecord};
 use kamino_agent_data::shapes::*;
 
 use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
 use kamino_agent_data::write::{
-    MAX_SIGNER_FRAME_BYTES, MessageDigest, ObligationResolution, ObligationSnapshot, Preview,
+    ConfirmationDigest, MessageDigest, ObligationResolution, ObligationSnapshot, Preview,
     RentEstimate, ReserveSnapshot, SignatureBytes, SignedTransaction, SignerPublicKey,
     SignerSocketPath, SimulationOutcome, TransactionPlan, UnsignedMessage, WriteErrorCode,
     WriteReport,
@@ -35,10 +37,7 @@ use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
 use kamino_agent_plugin_rpc::RpcTransport;
-use kamino_agent_plugin_signer_client::{SignerClient, prepare_sign_request};
-use kamino_agent_plugin_solana_tx::{
-    AssembleRequest, CompileRequest, TransactionAssembler, TransactionCompiler,
-};
+use kamino_agent_plugin_solana_tx::{AssembleRequest, CompileRequest, TransactionCompiler};
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
@@ -53,6 +52,9 @@ use super::http;
 use super::rpc::{self, HostKlendSource};
 use super::{HostConfig, HostSleeper, HostTasks};
 
+mod authorization;
+mod execution;
+
 /// Concrete task runner for the real CLI and offline acceptance harnesses.
 pub struct RealTaskRunner {
     store: LocalStore,
@@ -66,7 +68,8 @@ pub struct RealTaskRunner {
     write_transport: Box<dyn SolanaRpcTransport>,
     write_rpc_url: Option<String>,
     signer_socket: Option<SignerSocketPath>,
-    frozen_signed: Option<SignedTransaction>,
+    execution_wiring: authorization::FormalExecutionWiring,
+    execution: execution::PositionExecutionState,
 }
 
 impl RealTaskRunner {
@@ -86,7 +89,8 @@ impl RealTaskRunner {
             write_transport: Box::new(OfflineSolanaTransport),
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
             signer_socket: None,
-            frozen_signed: None,
+            execution_wiring: authorization::default_formal_execution_wiring(),
+            execution: execution::PositionExecutionState::new(),
         }
     }
 
@@ -156,7 +160,13 @@ impl RealTaskRunner {
             write_transport: rpc::ureq_solana_transport(config.rpc_timeout),
             write_rpc_url: config.rpc_url.clone(),
             signer_socket: config.signer_socket.clone(),
-            frozen_signed: None,
+            execution_wiring: authorization::default_formal_execution_wiring(),
+            execution: execution::PositionExecutionState::new().with_attempts(
+                config.write_status_attempts,
+                u8::try_from(config.write_resend_attempts)
+                    .unwrap_or(execution::MAX_SAME_BYTES_RESENDS)
+                    .min(execution::MAX_SAME_BYTES_RESENDS),
+            ),
         }
     }
 
@@ -181,7 +191,8 @@ impl RealTaskRunner {
             write_transport: Box::new(OfflineSolanaTransport),
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
             signer_socket: None,
-            frozen_signed: None,
+            execution_wiring: authorization::default_formal_execution_wiring(),
+            execution: execution::PositionExecutionState::new(),
         }
     }
 
@@ -331,15 +342,9 @@ impl HostTasks for RealTaskRunner {
 
     fn signer_identity(
         &mut self,
-        socket: &SignerSocketPath,
+        _socket: &SignerSocketPath,
     ) -> Result<SignerIdentity, WriteErrorCode> {
-        self.signer_socket = Some(socket.clone());
-        let config = kamino_agent_data::signer::SignerConnectionConfig::new(
-            socket.clone(),
-            u32::try_from(MAX_SIGNER_FRAME_BYTES).unwrap_or(u32::MAX),
-        )
-        .map_err(|_| WriteErrorCode::ContractViolation)?;
-        SignerClient::new(config).get_identity()
+        Err(WriteErrorCode::UnsupportedOperation)
     }
 
     fn discover_klend_obligations(
@@ -469,83 +474,42 @@ impl HostTasks for RealTaskRunner {
     fn sign_message(
         &mut self,
         _task: TaskDescriptor,
-        request_id: RequestId,
-        message: &UnsignedMessage,
-        context: &str,
-        expected_signer: &SignerPublicKey,
+        _request_id: RequestId,
+        _message: &UnsignedMessage,
+        _context: &str,
+        _expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, WriteErrorCode> {
-        let socket = self
-            .signer_socket
-            .clone()
-            .ok_or(WriteErrorCode::SignerUnavailable)?;
-        let config = kamino_agent_data::signer::SignerConnectionConfig::new(
-            socket,
-            u32::try_from(MAX_SIGNER_FRAME_BYTES).unwrap_or(u32::MAX),
-        )
-        .map_err(|_| WriteErrorCode::ContractViolation)?;
-        let request = prepare_sign_request(request_id, message.bytes(), context)?;
-        SignerClient::new(config).sign_message_expecting(expected_signer, &request)
+        Err(WriteErrorCode::UnsupportedOperation)
     }
 
     fn assemble_signed_transaction(
         &mut self,
-        request: AssembleRequest,
+        _request: AssembleRequest,
     ) -> Result<SignedTransaction, WriteErrorCode> {
-        let outcome = TransactionAssembler::new().assemble(&request);
-        match (outcome.signed_transaction, outcome.error) {
-            (Some(signed), _) => Ok(signed),
-            (_, Some(error)) => Err(error.write_error_code()),
-            _ => Err(WriteErrorCode::SignerIdentityMismatch),
-        }
+        Err(WriteErrorCode::UnsupportedOperation)
     }
 
     fn submit_transaction(
         &mut self,
         _task: TaskDescriptor,
-        signed: &SignedTransaction,
+        _signed: &SignedTransaction,
     ) -> Result<SendOutcome, WriteErrorCode> {
-        match &self.frozen_signed {
-            Some(frozen) if frozen != signed => return Err(WriteErrorCode::ContractViolation),
-            None => self.frozen_signed = Some(signed.clone()),
-            Some(_) => {}
-        }
-        let config = self.write_tx_config()?;
-        let mut task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        task.send_transaction(signed)
-            .into_result()
-            .map_err(|error| error.write_error_code())
+        Err(WriteErrorCode::UnsupportedOperation)
     }
 
     fn resend_transaction(
         &mut self,
-        signed: &SignedTransaction,
+        _signed: &SignedTransaction,
     ) -> Result<SendOutcome, WriteErrorCode> {
-        if self.frozen_signed.as_ref() != Some(signed) {
-            return Err(WriteErrorCode::ContractViolation);
-        }
-        let config = self.write_tx_config()?;
-        let mut task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        task.send_transaction(signed)
-            .into_result()
-            .map_err(|error| error.write_error_code())
+        Err(WriteErrorCode::UnsupportedOperation)
     }
 
     fn signature_status(
         &mut self,
         _task: TaskDescriptor,
-        signature: &SignatureBytes,
+        _signature: &SignatureBytes,
     ) -> Result<SignatureStatus, WriteErrorCode> {
-        let config = self.write_tx_config()?;
-        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        let statuses = task
-            .get_signature_statuses(&[*signature])
-            .into_result()
-            .map_err(|error| error.write_error_code())?;
-        statuses
-            .statuses
-            .into_iter()
-            .next()
-            .ok_or(WriteErrorCode::ContractViolation)
+        Err(WriteErrorCode::UnsupportedOperation)
     }
 
     fn block_height(&mut self) -> Result<u64, WriteErrorCode> {
@@ -554,6 +518,176 @@ impl HostTasks for RealTaskRunner {
         task.get_block_height()
             .into_result()
             .map_err(|error| error.write_error_code())
+    }
+
+    fn position_execution_authority(&mut self) -> PositionExecutionAuthority {
+        self.execution_wiring.authority()
+    }
+
+    fn position_load_preview(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::load_preview(&self.store, task, digest, now, &mut self.execution)
+    }
+
+    fn position_claim_preview(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::claim_preview(
+            &self.store,
+            task,
+            digest,
+            expected_revision,
+            now,
+            &mut self.execution,
+        )
+    }
+
+    fn position_signer_identity(
+        &mut self,
+        task: TaskDescriptor,
+    ) -> Result<SignerPublicKey, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::signer_identity(task, self.signer_socket.as_ref())
+    }
+
+    fn position_signer_request(
+        &mut self,
+        task: TaskDescriptor,
+        input: (UnsignedMessage, RequestId, String),
+    ) -> Result<kamino_agent_data::signer::SignMessageRequest, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::prepare_signer_request(task, input)
+    }
+
+    fn position_sign_message(
+        &mut self,
+        task: TaskDescriptor,
+        request: kamino_agent_data::signer::SignMessageRequest,
+        expected_signer: &SignerPublicKey,
+    ) -> Result<SignedMessage, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::sign_message(task, self.signer_socket.as_ref(), request, expected_signer)
+    }
+
+    fn position_assemble_signed(
+        &mut self,
+        task: TaskDescriptor,
+        message: &UnsignedMessage,
+        signed: &SignedMessage,
+    ) -> Result<SignedTransaction, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::assemble_signed(task, message, signed, &mut self.execution)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn position_record_signature(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        signature: SignatureBytes,
+        stage: kamino_agent_plugin_store::PreviewSignatureStage,
+        now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::record_signature(
+            &self.store,
+            task,
+            digest,
+            expected_revision,
+            signature,
+            stage,
+            now,
+            &mut self.execution,
+        )
+    }
+
+    fn position_broadcast(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::broadcast(
+            &mut self.execution,
+            &self.store,
+            task,
+            signed,
+            self.write_transport.as_ref(),
+            self.write_rpc_url.as_deref(),
+        )
+    }
+
+    fn position_resend(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::resend(
+            &mut self.execution,
+            task,
+            signed,
+            self.write_transport.as_ref(),
+            self.write_rpc_url.as_deref(),
+        )
+    }
+
+    fn position_signature_status(
+        &mut self,
+        task: TaskDescriptor,
+        signature: &SignatureBytes,
+    ) -> Result<PositionStatus, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::signature_status(
+            &mut self.execution,
+            &self.store,
+            task,
+            signature,
+            self.write_transport.as_ref(),
+            self.write_rpc_url.as_deref(),
+        )
+    }
+
+    fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
+        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::block_height(
+            task,
+            self.write_transport.as_ref(),
+            self.write_rpc_url.as_deref(),
+        )
     }
 
     fn project_write_preview(

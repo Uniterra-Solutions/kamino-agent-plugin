@@ -27,4 +27,4 @@ use sha2 as _;
 mod client;
 mod protocol;
 
-pub use client::{DEFAULT_IO_TIMEOUT, SignerClient, prepare_sign_request};
+pub use client::{DEFAULT_IO_TIMEOUT, PrepareSignRequestTask, SignerClient, prepare_sign_request};
