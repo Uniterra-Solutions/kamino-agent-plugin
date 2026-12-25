@@ -1,10 +1,10 @@
 # T20 主任獨立驗收記錄
 
 - 驗收者：董事長辦公廳主任
-- 驗收日期：2026-12-25（HKT）
-- 驗收版本：`main` `7a23cc14ba609b9e78020292ff5f8e0d4a1a0882`（PR #65 合併後）
-- 相關 PR：#61（T17 follow-up）、#62（T17）、#63（T18）、#64（T17/T18 production executor follow-up）、#65（T19）
-- 結論：**離線驗收 R1–R16 全部通過，可發布。** 未執行可選主網手動 smoke；沒有真實金鑰、真實 keychain、真實簽名或真實送出測試。
+- 驗收日期：2026-12-25（HKT，T20）；2026-12-26（HKT，T28 最後補驗）
+- 驗收版本：`main` `7a23cc14ba609b9e78020292ff5f8e0d4a1a0882`（PR #65 合併後，T20）；`main` `2789d4e7c7baf10b894e1e2108b71ee7ff2f77c0`（PR #75 合併後，T28）
+- 相關 PR：#61（T17 follow-up）、#62（T17）、#63（T18）、#64（T17/T18 production executor follow-up）、#65（T19）、#73（T26 audit follow-up）、#74（T27 正式接線）、#75（T28 真實向量）
+- 結論：**離線驗收 R1–R16 全部通過，可發布。** 可選主網手動 smoke 已作觀察（見 §7）；真實主網成功模擬仍未證明（真倉被具名拒絕），沒有真實金鑰、真實 keychain、真實簽名或真實送出測試。
 
 ## 1. 隔離環境
 
@@ -77,3 +77,16 @@ T17 PR #62 的五個獨立 commit 均在目前 `main` 歷史中，且依序為 C
 ## 6. 最終判定
 
 R1–R16 離線驗收全部通過；版本 `7a23cc14ba609b9e78020292ff5f8e0d4a1a0882`、621 個 workspace 測試與 207 個 doc 測試全綠；外連、真簽、真送計數為 0（隔離 fake 環境內）。**可發布**；可選主網手動 smoke 與真實主網交易日後由持有人自行決定是否執行。
+
+## 7. T28 真實向量與主任最後補驗（2026-12-26 HKT）
+
+- 驗收版本：`main` `2789d4e7c7baf10b894e1e2108b71ee7ff2f77c0`（PR #75 合併後；包含 PR #73 T26 audit follow-up、#74 T27 正式接線、#75 T28 真實向量）。
+- 隔離禁外網環境重跑（macOS `sandbox-exec` `deny network*`，只允許 loopback／Unix socket；全新臨時 `HOME`、`XDG_*`、`TMPDIR`；`CARGO_NET_OFFLINE=true`；全部 `--locked --offline`）：
+  - `cargo fmt --all -- --check`：PASS。
+  - `cargo check --locked --offline --workspace --all-targets`：PASS。
+  - `cargo test --locked --offline --workspace --all-targets`：**667 passed / 0 failed / 4 ignored**。
+  - `cargo test --locked --offline --workspace --doc`：**207 passed / 0 failed**。
+- 公開主網唯讀向量（`fixtures/rpc/position-mainnet/`）：四個真實序列（deposit／withdraw／repay／borrow 各 12 次 JSON-RPC exchanges，公開錢包／market／obligation／reserve、公開帳戶 base64 bytes、recorded slots、地址順序、expectedOutput）由同一正式 T27 Host／KlendPlannerAdapter 離線重播；輸出與 recorded expectedOutput 完全相等。四條真倉均在 planning／模擬前因 reserve `D6q6…` 帶未支援 Scope oracle 被具名拒絕 `UnsupportedConfiguration`，標 `incomplete_simulation`、exit 1、`simulateTransaction`／signer／send／status 各 0 次、無 preview 落盤；未偽造成功。T27 完整可行離線向量則證明每條成功路徑恰 1 次 `simulateTransaction`、0 次 signer／send／status。
+- 可選主網手動 smoke（`KAMINO_RUN_MAINNET_SMOKE=1`，只讀／不簽／不送，非發布門檻；乾淨臨時 HOME／XDG／TMPDIR）：查詢 smoke 通過；四命令 simulation smoke 在主任本次觀察中 deposit／withdraw／repay 各經 12 次唯讀 RPC 後 `UnsupportedConfiguration` 拒絕、零 simulate／signer／send／status；borrow 該次在 `getGenesisHash` 後回 `SnapshotIncomplete`（公開 RPC 觀察／限流，非簽送），零 simulate／signer／send／status。未成功主網模擬；與開發司分開手動觀察四個皆 12 次拒絕的結果一致（差別為公開 RPC 臨場回應）。
+- 已知限制與 residual：真實主網成功模擬仍未證明，因真倉 Scope oracle 未支援而正確 fail-closed；沒有真實金鑰／簽名／送出；主網成功模擬與真實交易留待持有人另案決定或擴充 Scope oracle 支援。T26 follow-up #73 保留 underscore `secret_key`／`private_key` 敏感輸出專項測試缺口，列作 residual，不影響本次 T28 判定。
+- T28 補驗判定：R1–R16 在更新版本仍全部通過；真實唯讀錄製與離線回歸、局部反例、隔離 gates 全綠；真主網不適用情境具名拒絕且未宣稱成功。**可發布（fail-closed，主網成功模擬未證）。**
