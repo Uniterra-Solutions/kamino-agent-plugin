@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_data::write::{InstructionKind, MAX_TRANSACTION_BYTES};
+use kamino_agent_data::position::PositionPlan;
+use kamino_agent_data::shapes::AccountId;
+use kamino_agent_data::write::{InstructionKind, InstructionPlan, MAX_TRANSACTION_BYTES};
 
 use crate::codec::{
     ASSOCIATED_TOKEN_PROGRAM, COMPUTE_BUDGET_PROGRAM, Header, KLEND_PROGRAM, RawInstruction,
@@ -25,7 +27,9 @@ fn expected_program(kind: InstructionKind) -> &'static str {
         | InstructionKind::RefreshReserve
         | InstructionKind::RefreshObligation
         | InstructionKind::DepositCollateralV2
-        | InstructionKind::WithdrawCollateralV2 => KLEND_PROGRAM,
+        | InstructionKind::WithdrawCollateralV2
+        | InstructionKind::RepayV2
+        | InstructionKind::BorrowV2 => KLEND_PROGRAM,
     }
 }
 
@@ -84,20 +88,55 @@ fn parse_lookup_table(table: &LookupTable) -> Result<([u8; 32], Vec<[u8; 32]>), 
     Ok((key, addresses))
 }
 
-/// Validate the compile request and collect canonical key metadata.
-pub(crate) fn validate_request(request: &CompileRequest) -> Result<Prepared, TransactionError> {
-    let plan = &request.plan;
-    let instructions = plan.instructions();
-    if instructions.is_empty() || plan.compute_unit_limit() == 0 {
+/// Crate-private shared compile input projected from either the legacy v1
+/// `TransactionPlan` or the v2 `PositionPlan`.
+pub(crate) struct CompileInput<'a> {
+    fee_payer: AccountId,
+    recent_blockhash: String,
+    compute_unit_limit: u32,
+    instructions: &'a [InstructionPlan],
+    lookup_table_addresses: &'a [AccountId],
+    lookup_tables: &'a [LookupTable],
+}
+
+impl<'a> CompileInput<'a> {
+    pub(crate) fn from_request(request: &'a CompileRequest) -> Self {
+        Self {
+            fee_payer: request.fee_payer.clone(),
+            recent_blockhash: request.recent_blockhash.clone(),
+            compute_unit_limit: request.plan.compute_unit_limit(),
+            instructions: request.plan.instructions(),
+            lookup_table_addresses: request.plan.lookup_table_addresses(),
+            lookup_tables: &request.lookup_tables,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn from_position_plan(plan: &'a PositionPlan, recent_blockhash: &str) -> Self {
+        Self {
+            fee_payer: AccountId::new(plan.payer().as_str()),
+            recent_blockhash: recent_blockhash.to_string(),
+            compute_unit_limit: plan.compute_unit_limit(),
+            instructions: plan.instructions(),
+            lookup_table_addresses: &[],
+            lookup_tables: &[],
+        }
+    }
+}
+
+/// Validate a shared compile input and collect canonical key metadata.
+pub(crate) fn validate_input(input: &CompileInput) -> Result<Prepared, TransactionError> {
+    let instructions = input.instructions;
+    if instructions.is_empty() || input.compute_unit_limit == 0 {
         return Err(TransactionError::MalformedMessage);
     }
 
-    let fee_payer = parse_account_id(&request.fee_payer)?;
-    let recent_blockhash = parse_blockhash(&request.recent_blockhash)?;
+    let fee_payer = parse_account_id(&input.fee_payer)?;
+    let recent_blockhash = parse_blockhash(&input.recent_blockhash)?;
 
     let mut plan_lookup_order = Vec::new();
     let mut plan_lookup_set = BTreeSet::new();
-    for address in plan.lookup_table_addresses() {
+    for address in input.lookup_table_addresses {
         let bytes = parse_account_id(address)?;
         if !plan_lookup_set.insert(bytes) {
             return Err(TransactionError::LookupTableInvalid);
@@ -105,9 +144,9 @@ pub(crate) fn validate_request(request: &CompileRequest) -> Result<Prepared, Tra
         plan_lookup_order.push(bytes);
     }
 
-    let mut lookup_tables = Vec::with_capacity(request.lookup_tables.len());
+    let mut lookup_tables = Vec::with_capacity(input.lookup_tables.len());
     let mut provided_keys = BTreeSet::new();
-    for table in &request.lookup_tables {
+    for table in input.lookup_tables {
         let parsed = parse_lookup_table(table)?;
         if !provided_keys.insert(parsed.0) {
             return Err(TransactionError::LookupTableInvalid);
@@ -221,6 +260,21 @@ pub(crate) fn validate_request(request: &CompileRequest) -> Result<Prepared, Tra
         key_meta,
         num_signers,
     })
+}
+
+/// Validate the legacy v1 compile request through the shared core.
+pub(crate) fn validate_request(request: &CompileRequest) -> Result<Prepared, TransactionError> {
+    validate_input(&CompileInput::from_request(request))
+}
+
+/// Validate a v2 position plan through the same private compile core. V2
+/// position plans never carry address lookup tables.
+#[allow(dead_code)]
+pub(crate) fn validate_position_plan(
+    plan: &PositionPlan,
+    recent_blockhash: &str,
+) -> Result<Prepared, TransactionError> {
+    validate_input(&CompileInput::from_position_plan(plan, recent_blockhash))
 }
 
 /// Compile a validated request into a canonical message.
@@ -387,4 +441,84 @@ pub(crate) fn check_signed_size(
         return Err(TransactionError::TransactionTooLarge);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod position_compile_tests {
+    use super::*;
+    use kamino_agent_data::write::AccountMetaPlan;
+
+    const PAYER: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+    const BLOCKHASH: &str = "11111111111111111111111111111111";
+
+    fn input<'a>(
+        instruction: &'a InstructionPlan,
+        lookups: &'a [AccountId],
+        tables: &'a [LookupTable],
+    ) -> CompileInput<'a> {
+        CompileInput {
+            fee_payer: AccountId::new(PAYER),
+            recent_blockhash: BLOCKHASH.to_string(),
+            compute_unit_limit: 200_000,
+            instructions: std::slice::from_ref(instruction),
+            lookup_table_addresses: lookups,
+            lookup_tables: tables,
+        }
+    }
+
+    fn main_instruction(kind: InstructionKind, program: &str) -> InstructionPlan {
+        let meta = AccountMetaPlan::new(AccountId::new(PAYER), true, true).unwrap();
+        InstructionPlan::new(kind, AccountId::new(program), vec![meta], vec![1, 2, 3, 4]).unwrap()
+    }
+
+    #[test]
+    fn repay_and_borrow_kinds_require_the_fixed_klend_program() {
+        for kind in [
+            InstructionKind::InitUserMetadata,
+            InstructionKind::InitObligation,
+            InstructionKind::RefreshReserve,
+            InstructionKind::RefreshObligation,
+            InstructionKind::DepositCollateralV2,
+            InstructionKind::WithdrawCollateralV2,
+            InstructionKind::RepayV2,
+            InstructionKind::BorrowV2,
+        ] {
+            assert_eq!(expected_program(kind), KLEND_PROGRAM);
+            let instruction = main_instruction(kind, KLEND_PROGRAM);
+            let tables = [];
+            let lookups = [];
+            assert!(validate_input(&input(&instruction, &lookups, &tables)).is_ok());
+        }
+        assert_eq!(
+            expected_program(InstructionKind::ComputeBudget),
+            COMPUTE_BUDGET_PROGRAM
+        );
+        assert_eq!(
+            expected_program(InstructionKind::CreateAssociatedTokenAccount),
+            ASSOCIATED_TOKEN_PROGRAM
+        );
+    }
+
+    #[test]
+    fn position_plan_compile_rejects_other_or_substituted_programs() {
+        let tables = [];
+        let lookups = [];
+        for kind in [InstructionKind::RepayV2, InstructionKind::BorrowV2] {
+            let wrong_klend = main_instruction(kind, "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a");
+            assert_eq!(
+                validate_input(&input(&wrong_klend, &lookups, &tables)).err(),
+                Some(TransactionError::UnknownProgram)
+            );
+            let other_known = main_instruction(kind, COMPUTE_BUDGET_PROGRAM);
+            assert_eq!(
+                validate_input(&input(&other_known, &lookups, &tables)).err(),
+                Some(TransactionError::ProgramIdMismatch)
+            );
+            let unknown = main_instruction(kind, "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+            assert_eq!(
+                validate_input(&input(&unknown, &lookups, &tables)).err(),
+                Some(TransactionError::ProgramIdMismatch)
+            );
+        }
+    }
 }

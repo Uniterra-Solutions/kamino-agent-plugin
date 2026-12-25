@@ -56,5 +56,8 @@ pub mod positions;
 /// Pure data shapes for KLend collateral write intents, plans and reports.
 pub mod write;
 
+/// Frozen v2 KLend position-management data shapes.
+pub mod position;
+
 /// Pure CLI-facing signer protocol data (no control protocol or secrets).
 pub mod signer;

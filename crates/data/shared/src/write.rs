@@ -1329,6 +1329,8 @@ data! {
         RefreshObligation,
         DepositCollateralV2,
         WithdrawCollateralV2,
+        RepayV2,
+        BorrowV2,
     }
 }
 
@@ -1343,6 +1345,8 @@ impl InstructionKind {
             InstructionKind::RefreshObligation => "RefreshObligation",
             InstructionKind::DepositCollateralV2 => "DepositCollateralV2",
             InstructionKind::WithdrawCollateralV2 => "WithdrawCollateralV2",
+            InstructionKind::RepayV2 => "RepayV2",
+            InstructionKind::BorrowV2 => "BorrowV2",
         }
     }
 }
@@ -1655,6 +1659,89 @@ impl WriteErrorCode {
             WriteErrorCode::ObligationClosed => "ObligationClosed",
             WriteErrorCode::ContractViolation => "ContractViolation",
         }
+    }
+}
+
+impl WriteErrorCode {
+    /// Parse the canonical fixed error code name produced by [`Self::as_str`].
+    pub fn from_code_str(name: &str) -> Option<Self> {
+        let code = match name {
+            "UnsupportedOperation" => WriteErrorCode::UnsupportedOperation,
+            "UnsupportedNetwork" => WriteErrorCode::UnsupportedNetwork,
+            "InvalidAmount" => WriteErrorCode::InvalidAmount,
+            "AmountOutOfBounds" => WriteErrorCode::AmountOutOfBounds,
+            "InsufficientAmount" => WriteErrorCode::InsufficientAmount,
+            "ObligationNotFound" => WriteErrorCode::ObligationNotFound,
+            "ObligationOwnerMismatch" => WriteErrorCode::ObligationOwnerMismatch,
+            "ObligationMarketMismatch" => WriteErrorCode::ObligationMarketMismatch,
+            "ReserveNotFound" => WriteErrorCode::ReserveNotFound,
+            "ReserveMarketMismatch" => WriteErrorCode::ReserveMarketMismatch,
+            "ObligationInitUnsupported" => WriteErrorCode::ObligationInitUnsupported,
+            "ObligationInitUnsupportedForWithdraw" => {
+                WriteErrorCode::ObligationInitUnsupportedForWithdraw
+            }
+            "MultipleObligationsInMarket" => WriteErrorCode::MultipleObligationsInMarket,
+            "ObligationDiscoveryIncomplete" => WriteErrorCode::ObligationDiscoveryIncomplete,
+            "ObligationPdaOccupied" => WriteErrorCode::ObligationPdaOccupied,
+            "UserMetadataInvalid" => WriteErrorCode::UserMetadataInvalid,
+            "RentEstimateUnavailable" => WriteErrorCode::RentEstimateUnavailable,
+            "InsufficientRentBalance" => WriteErrorCode::InsufficientRentBalance,
+            "ObligationStale" => WriteErrorCode::ObligationStale,
+            "ReserveStale" => WriteErrorCode::ReserveStale,
+            "ReserveObsolete" => WriteErrorCode::ReserveObsolete,
+            "ReserveVersionMismatch" => WriteErrorCode::ReserveVersionMismatch,
+            "ReserveEmergencyMode" => WriteErrorCode::ReserveEmergencyMode,
+            "SourceTokenAccountMissing" => WriteErrorCode::SourceTokenAccountMissing,
+            "DestinationTokenAccountUnavailable" => {
+                WriteErrorCode::DestinationTokenAccountUnavailable
+            }
+            "DepositLimitExceeded" => WriteErrorCode::DepositLimitExceeded,
+            "DepositDisabledOutsideElevationGroup" => {
+                WriteErrorCode::DepositDisabledOutsideElevationGroup
+            }
+            "SameElevationGroupMismatch" => WriteErrorCode::SameElevationGroupMismatch,
+            "MaxReservesAsCollateral" => WriteErrorCode::MaxReservesAsCollateral,
+            "WorseLtvBlocked" => WriteErrorCode::WorseLtvBlocked,
+            "NetValueRemainingTooSmall" => WriteErrorCode::NetValueRemainingTooSmall,
+            "LiabilitiesBiggerThanAssets" => WriteErrorCode::LiabilitiesBiggerThanAssets,
+            "WorseLtvThanUnhealthyLtv" => WriteErrorCode::WorseLtvThanUnhealthyLtv,
+            "ObligationCollateralEmpty" => WriteErrorCode::ObligationCollateralEmpty,
+            "ObligationInObsoleteReserve" => WriteErrorCode::ObligationInObsoleteReserve,
+            "InconsistentElevationGroup" => WriteErrorCode::InconsistentElevationGroup,
+            "WithdrawWouldViolateHealth" => WriteErrorCode::WithdrawWouldViolateHealth,
+            "InsufficientLiquidity" => WriteErrorCode::InsufficientLiquidity,
+            "WithdrawQueueRequired" => WriteErrorCode::WithdrawQueueRequired,
+            "WithdrawalCapReached" => WriteErrorCode::WithdrawalCapReached,
+            "CollateralStakedInFarm" => WriteErrorCode::CollateralStakedInFarm,
+            "SimulationFailed" => WriteErrorCode::SimulationFailed,
+            "TransactionTooLarge" => WriteErrorCode::TransactionTooLarge,
+            "BlockhashExpired" => WriteErrorCode::BlockhashExpired,
+            "ExpiredBeforeBroadcast" => WriteErrorCode::ExpiredBeforeBroadcast,
+            "BoundsExceeded" => WriteErrorCode::BoundsExceeded,
+            "SignerUnavailable" => WriteErrorCode::SignerUnavailable,
+            "SignerIdentityMismatch" => WriteErrorCode::SignerIdentityMismatch,
+            "SignerDenied" => WriteErrorCode::SignerDenied,
+            "SignerLocked" => WriteErrorCode::SignerLocked,
+            "SignerProviderUnsupported" => WriteErrorCode::SignerProviderUnsupported,
+            "HardwareSignerUnavailable" => WriteErrorCode::HardwareSignerUnavailable,
+            "UnlockFailed" => WriteErrorCode::UnlockFailed,
+            "TooManyUnlockAttempts" => WriteErrorCode::TooManyUnlockAttempts,
+            "WrongPassphrase" => WriteErrorCode::WrongPassphrase,
+            "KeyUnreadable" => WriteErrorCode::KeyUnreadable,
+            "KeyPermissionRejected" => WriteErrorCode::KeyPermissionRejected,
+            "OpenSslUnavailable" => WriteErrorCode::OpenSslUnavailable,
+            "OpenSslUnsupported" => WriteErrorCode::OpenSslUnsupported,
+            "ConfirmationRequired" => WriteErrorCode::ConfirmationRequired,
+            "ConfirmationDigestMismatch" => WriteErrorCode::ConfirmationDigestMismatch,
+            "ConfirmationExpired" => WriteErrorCode::ConfirmationExpired,
+            "SubmitRejected" => WriteErrorCode::SubmitRejected,
+            "SubmitUnknown" => WriteErrorCode::SubmitUnknown,
+            "NotConfirmed" => WriteErrorCode::NotConfirmed,
+            "ObligationClosed" => WriteErrorCode::ObligationClosed,
+            "ContractViolation" => WriteErrorCode::ContractViolation,
+            _ => return None,
+        };
+        Some(code)
     }
 }
 
@@ -2115,6 +2202,7 @@ fn decode_hex_digit(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
 }
