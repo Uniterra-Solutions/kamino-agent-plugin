@@ -1,0 +1,1413 @@
+//! T18 shared confirmation, signing and broadcast wiring acceptance.
+//!
+//! Counterexamples come first: the formal configuration stays closed and no
+//! URL/environment/test switch/HostConfig value elevates it; unknown previews,
+//! wrong signer identities/providers/signatures, fee/rent failures and missing
+//! sockets stop before broadcast with exact effect counts. Positive evidence
+//! runs the same isolated assembly (path-mounted authorization and execution
+//! modules, runtime signer key, temp root store, scripted single endpoint)
+//! through simulate -> execute -> claim -> sign once -> local verify -> freeze
+//! -> send once -> confirmed, with a fresh blockhash re-simulation.
+
+mod position_support;
+
+#[path = "../src/host/tasks/authorization.rs"]
+mod authorization;
+
+#[path = "../src/host/tasks/execution.rs"]
+mod execution;
+
+use std::cell::RefCell;
+use std::fs;
+use std::rc::Rc;
+
+use base64::Engine as _;
+use kamino_agent_component_task_contract::contracts::{
+    PreviewStoreTask, SubmitTransactionTask, TaskContract, TaskDescriptor,
+};
+use kamino_agent_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use kamino_agent_component_write_transaction::PositionExecutionAuthority;
+use kamino_agent_data::contracts::{
+    AddressCandidate, ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence,
+    KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
+    ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
+};
+use kamino_agent_data::position::{
+    PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
+    PreviewState,
+};
+use kamino_agent_data::shapes::{
+    AccountId, Binding, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
+    WalletAddress,
+};
+use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
+use kamino_agent_data::write::{
+    ConfirmationDigest, MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
+    SignerSocketPath, UnsignedMessage,
+};
+use kamino_agent_host::{
+    HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
+    PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+};
+use kamino_agent_plugin_rpc::PositionReadEndpoint;
+use kamino_agent_plugin_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
+use kamino_agent_plugin_tx_submit::SendOutcome;
+use serde_json::{Value, json};
+
+use position_support::*;
+
+const ENDPOINT: &str = "https://rpc.position-execute.invalid/rpc";
+const FIXTURE_NONCE: &str = "nonce_01-AbC";
+
+fn fixture_vector() -> Value {
+    let path = fixture_path("transactions/position-digest.json");
+    let root: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    root["vectors"][0].clone()
+}
+
+fn replace_strings(value: &mut Value, from: &str, to: &str) {
+    match value {
+        Value::String(text) => {
+            if text == from {
+                *text = to.to_string();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                replace_strings(item, from, to);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                replace_strings(item, from, to);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn plan_for_wallet(wallet: &WalletAddress) -> PositionPlan {
+    let vector = fixture_vector();
+    let old_wallet = vector["plan"]["wallet"].as_str().unwrap().to_string();
+    let mut value = vector["plan"].clone();
+    replace_strings(&mut value, &old_wallet, wallet.as_str());
+    let wallet_text = value["wallet"].clone();
+    let market = value["market"].clone();
+    let obligation = value["obligation"].clone();
+    let reserve = value["reserve"].clone();
+    let mint = value["liquidityMint"].clone();
+    let compute_budget_program = format!("ComputeBudget{}", "1".repeat(30));
+    value["instructions"] = json!([
+        {
+            "kind": "compute_budget",
+            "program_id": compute_budget_program,
+            "accounts": [],
+            "data": [2, 64, 66, 15, 0],
+        },
+        {
+            "kind": "repay_v2",
+            "program_id": KLEND_PROGRAM_ID,
+            "accounts": [
+                {"address": wallet_text, "is_signer": true, "is_writable": true},
+                {"address": obligation, "is_signer": false, "is_writable": true},
+                {"address": market, "is_signer": false, "is_writable": false},
+                {"address": reserve, "is_signer": false, "is_writable": true},
+                {"address": mint, "is_signer": false, "is_writable": false},
+            ],
+            "data": [116, 174, 213, 76, 180, 53, 210, 144, 40, 0, 0, 0, 0, 0, 0, 0],
+        },
+    ]);
+    serde_json::from_value(value).unwrap()
+}
+
+fn request_for(plan: &PositionPlan, mode: PositionMode) -> PositionRequest {
+    PositionRequest::new(
+        plan.scope().clone(),
+        Some(plan.wallet().clone()),
+        plan.market().clone(),
+        plan.obligation().cloned(),
+        plan.reserve().clone(),
+        plan.action(),
+        mode,
+    )
+    .unwrap()
+}
+
+fn batch_addresses(plan: &PositionPlan) -> Vec<AccountId> {
+    let mut out = Vec::new();
+    for address in [
+        plan.market().clone(),
+        plan.reserve().clone(),
+        plan.obligation().cloned().unwrap(),
+    ] {
+        if !out.contains(&address) {
+            out.push(address);
+        }
+    }
+    out
+}
+
+fn accounts_json(plan: &PositionPlan, lamports_base: u64, data: &str) -> Vec<Value> {
+    batch_addresses(plan)
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            json!({
+                "lamports": lamports_base + index as u64,
+                "owner": KLEND_PROGRAM_ID,
+                "data": [data, "base64"],
+                "executable": false,
+                "rentEpoch": 0u64,
+            })
+        })
+        .collect()
+}
+
+fn push_read(rpc: &ScriptedRpc, plan: &PositionPlan) {
+    rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
+    rpc.push_http_json(
+        "getProgramAccounts",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
+    );
+    rpc.push_http_json(
+        "getMultipleAccounts",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": accounts_json(plan, 7_000, "AQ==")}),
+    );
+}
+
+fn push_compile_and_sim(
+    rpc: &ScriptedRpc,
+    plan: &PositionPlan,
+    blockhash: &str,
+    last_valid: u64,
+    fee: u64,
+    rent: u64,
+) {
+    rpc.push_http_json(
+        "getLatestBlockhash",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {"blockhash": blockhash, "lastValidBlockHeight": last_valid},
+        }),
+    );
+    rpc.push_http_json(
+        "getFeeForMessage",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": fee}),
+    );
+    for _ in plan.rent() {
+        rpc.push_http_json("getMinimumBalanceForRentExemption", 200, json!(rent));
+    }
+    rpc.push_http_json(
+        "simulateTransaction",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {
+                "err": null,
+                "logs": [],
+                "unitsConsumed": 12345u64,
+                "accounts": accounts_json(plan, 8_000, "Ag=="),
+            },
+        }),
+    );
+}
+
+fn push_confirmed_status(rpc: &ScriptedRpc, status: &str) {
+    rpc.push_http_json(
+        "getSignatureStatuses",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": [{
+                "slot": FIXED_SLOT,
+                "confirmations": if status == "finalized" { Value::Null } else { json!(1) },
+                "err": null,
+                "confirmationStatus": status,
+            }],
+        }),
+    );
+}
+
+struct ScriptedPlanner {
+    plan: PositionPlan,
+    descriptors: Rc<RefCell<Vec<TaskDescriptor>>>,
+}
+
+impl ScriptedPlanner {
+    fn new(plan: PositionPlan) -> Self {
+        Self {
+            plan,
+            descriptors: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+}
+
+impl PositionPlannerPort for ScriptedPlanner {
+    fn plan_position(
+        &mut self,
+        task: TaskDescriptor,
+        _input: (PositionRequest, PositionSnapshot),
+    ) -> ProcessResult<PositionPlan> {
+        self.descriptors.borrow_mut().push(task);
+        ProcessResult::Completed(self.plan.clone())
+    }
+}
+
+struct FixedNonce {
+    calls: usize,
+}
+
+impl FixedNonce {
+    fn new() -> Self {
+        Self { calls: 0 }
+    }
+}
+
+impl PositionNonceSource for FixedNonce {
+    fn next_nonce(&mut self, _now: Timestamp) -> String {
+        self.calls += 1;
+        FIXTURE_NONCE.to_string()
+    }
+}
+
+/// Isolated test HostTasks assembly: it mounts the path-included production
+/// authorization + execution modules, wraps a real store/signer/transport and
+/// overrides only the inspected v2 execution port methods. The production
+/// `RealTaskRunner` remains default-closed and is used only for simulation.
+struct AuthorizedTasks {
+    inner: RealTaskRunner,
+    store: LocalStore,
+    transport: ScriptedTxTransport,
+    endpoint: String,
+    socket: SignerSocketPath,
+    wiring: authorization::FormalExecutionWiring,
+    engine: execution::PositionExecutionState,
+}
+
+impl AuthorizedTasks {
+    fn new(root: &TempRoot, rpc: &ScriptedRpc, socket: SignerSocketPath) -> Self {
+        let store = root.store();
+        Self {
+            inner: RealTaskRunner::offline(store.clone()),
+            store,
+            transport: rpc.tx_transport(),
+            endpoint: rpc.endpoint().to_string(),
+            socket,
+            wiring: authorization::FormalExecutionWiring::reviewed_d1_b(),
+            engine: execution::PositionExecutionState::new(),
+        }
+    }
+
+    fn enabled(&mut self) -> bool {
+        self.wiring.authority() == PositionExecutionAuthority::ExplicitlyAuthorized
+    }
+}
+
+impl HostTasks for AuthorizedTasks {
+    fn binding_task(
+        &mut self,
+        task: TaskDescriptor,
+        input: BindingTaskInput,
+    ) -> BindingTaskOutcome {
+        self.inner.binding_task(task, input)
+    }
+    fn query_task(
+        &mut self,
+        task: TaskDescriptor,
+        input: kamino_agent_component_positions_query::query_task::QueryTaskInput,
+    ) -> kamino_agent_component_positions_query::query_task::QueryTaskOutcome {
+        self.inner.query_task(task, input)
+    }
+    fn query_task_intruder(
+        &mut self,
+        task: TaskDescriptor,
+        reply: kamino_agent_component_positions_query::query_task::QueryReply,
+    ) -> SafeError {
+        self.inner.query_task_intruder(task, reply)
+    }
+    fn validate_address(
+        &mut self,
+        task: TaskDescriptor,
+        input: AddressCandidate,
+    ) -> ProcessResult<WalletAddress> {
+        self.inner.validate_address(task, input)
+    }
+    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
+        self.inner.read_binding(task, input)
+    }
+    fn confirm_rebind(
+        &mut self,
+        task: TaskDescriptor,
+        input: RebindConfirmation,
+    ) -> ProcessResult<ConfirmationOutcome> {
+        self.inner.confirm_rebind(task, input)
+    }
+    fn store_binding(
+        &mut self,
+        task: TaskDescriptor,
+        input: ConditionalWriteProposal,
+    ) -> StoreWriteResult {
+        self.inner.store_binding(task, input)
+    }
+    fn collect_portfolio(
+        &mut self,
+        task: TaskDescriptor,
+        input: PortfolioReadRequest,
+    ) -> ExternalEvidence {
+        self.inner.collect_portfolio(task, input)
+    }
+    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
+        self.inner.collect_klend(task, input)
+    }
+    fn collect_metrics(
+        &mut self,
+        task: TaskDescriptor,
+        input: MetricsReadRequest,
+    ) -> ExternalEvidence {
+        self.inner.collect_metrics(task, input)
+    }
+    fn project_output(
+        &mut self,
+        task: TaskDescriptor,
+        input: OutputRequest,
+    ) -> ProcessResult<RenderedOutput> {
+        self.inner.project_output(task, input)
+    }
+
+    fn position_execution_authority(&mut self) -> PositionExecutionAuthority {
+        self.wiring.authority()
+    }
+    fn position_load_preview(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        now: Timestamp,
+    ) -> Result<kamino_agent_data::position::PreviewRecord, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::load_preview(&self.store, task, digest, now, &mut self.engine)
+    }
+    fn position_claim_preview(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> Result<kamino_agent_data::position::PreviewRecord, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::claim_preview(
+            &self.store,
+            task,
+            digest,
+            expected_revision,
+            now,
+            &mut self.engine,
+        )
+    }
+    fn position_signer_identity(
+        &mut self,
+        task: TaskDescriptor,
+    ) -> Result<SignerPublicKey, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::signer_identity(task, Some(&self.socket))
+    }
+    fn position_signer_request(
+        &mut self,
+        task: TaskDescriptor,
+        input: (UnsignedMessage, Rid, String),
+    ) -> Result<SignMessageRequest, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::prepare_signer_request(task, input)
+    }
+    fn position_sign_message(
+        &mut self,
+        task: TaskDescriptor,
+        request: SignMessageRequest,
+        expected_signer: &SignerPublicKey,
+    ) -> Result<SignedMessage, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::sign_message(task, Some(&self.socket), request, expected_signer)
+    }
+    fn position_assemble_signed(
+        &mut self,
+        task: TaskDescriptor,
+        message: &UnsignedMessage,
+        signed: &SignedMessage,
+    ) -> Result<SignedTransaction, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::assemble_signed(task, message, signed, &mut self.engine)
+    }
+    fn position_record_signature(
+        &mut self,
+        task: TaskDescriptor,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        signature: SignatureBytes,
+        stage: kamino_agent_plugin_store::PreviewSignatureStage,
+        now: Timestamp,
+    ) -> Result<kamino_agent_data::position::PreviewRecord, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::record_signature(
+            &self.store,
+            task,
+            digest,
+            expected_revision,
+            signature,
+            stage,
+            now,
+            &mut self.engine,
+        )
+    }
+    fn position_broadcast(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::broadcast(
+            &mut self.engine,
+            &self.store,
+            task,
+            signed,
+            &self.transport,
+            Some(&self.endpoint),
+        )
+    }
+    fn position_resend(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::resend(
+            &mut self.engine,
+            task,
+            signed,
+            &self.transport,
+            Some(&self.endpoint),
+        )
+    }
+    fn position_signature_status(
+        &mut self,
+        task: TaskDescriptor,
+        signature: &SignatureBytes,
+    ) -> Result<PositionStatus, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::signature_status(
+            &mut self.engine,
+            &self.store,
+            task,
+            signature,
+            &self.transport,
+            Some(&self.endpoint),
+        )
+    }
+    fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
+        if !self.enabled() {
+            return Err(PositionError::ExecutionDisabled);
+        }
+        execution::block_height(task, &self.transport, Some(&self.endpoint))
+    }
+}
+
+fn run_position(
+    root: &TempRoot,
+    rpc: &ScriptedRpc,
+    request: PositionRequest,
+    clock_millis: i64,
+    planner: &mut ScriptedPlanner,
+    nonce: &mut FixedNonce,
+    authorized: Option<&SignerSocketPath>,
+) -> (Option<PositionHostOutcome>, ScriptedHostIo, bool) {
+    let endpoint = PositionReadEndpoint::parse(rpc.endpoint()).unwrap();
+    let clock = TestClock::fixed(clock_millis);
+    let mut io = ScriptedHostIo::new();
+    let outcome = match authorized {
+        None => {
+            let mut tasks = RealTaskRunner::offline(root.store());
+            let mut session = HostPositionSession::new(
+                &mut tasks,
+                &clock,
+                &mut io,
+                endpoint,
+                Box::new(rpc.read_transport()),
+                Box::new(rpc.tx_transport()),
+                HostRetryPolicy::standard(),
+                Box::new(RecordingSleeper::new()),
+                root.store(),
+                planner,
+                nonce,
+            );
+            Some(session.run(PositionHostRequest {
+                request,
+                request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+                output_mode: OutputMode::Json,
+            }))
+        }
+        Some(socket) => {
+            let mut tasks = AuthorizedTasks::new(root, rpc, socket.clone());
+            let mut session = HostPositionSession::new(
+                &mut tasks,
+                &clock,
+                &mut io,
+                endpoint,
+                Box::new(rpc.read_transport()),
+                Box::new(rpc.tx_transport()),
+                HostRetryPolicy::standard(),
+                Box::new(RecordingSleeper::new()),
+                root.store(),
+                planner,
+                nonce,
+            );
+            Some(session.run(PositionHostRequest {
+                request,
+                request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+                output_mode: OutputMode::Json,
+            }))
+        }
+    };
+    (outcome, io, true)
+}
+
+struct ExecuteHarness {
+    root: TempRoot,
+    key: RuntimeKey,
+    signer: FakeSignerServer,
+    plan: PositionPlan,
+    digest: ConfirmationDigest,
+    preview_simulation_message: Vec<u8>,
+}
+
+fn create_preview(
+    root: &TempRoot,
+    plan: PositionPlan,
+    blockhash: &str,
+    fee: u64,
+    rent: u64,
+) -> (ConfirmationDigest, Vec<u8>) {
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_read(&rpc, &plan);
+    push_compile_and_sim(
+        &rpc,
+        &plan,
+        blockhash,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        fee,
+        rent,
+    );
+    let mut planner = ScriptedPlanner::new(plan.clone());
+    let mut nonce = FixedNonce::new();
+    let request = request_for(&plan, PositionMode::Simulate);
+    let (outcome, io, _) = run_position(
+        root,
+        &rpc,
+        request,
+        FIXED_NOW_MILLIS,
+        &mut planner,
+        &mut nonce,
+        None,
+    );
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("simulated report");
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    let digest = report.confirmation_digest().expect("preview digest");
+    let message = report
+        .simulation()
+        .expect("simulation receipt")
+        .message()
+        .bytes()
+        .to_vec();
+    (digest, message)
+}
+
+fn prepare_execute(
+    prefix: &str,
+    mode: SignerMode,
+    blockhash_for_preview: &str,
+    _blockhash_for_execute: &str,
+) -> ExecuteHarness {
+    let root = TempRoot::new(prefix);
+    let key = RuntimeKey::generate();
+    let plan = plan_for_wallet(&key.wallet());
+    let signer = FakeSignerServer::start(root.path(), key.clone(), mode);
+    let (digest, preview_simulation_message) =
+        create_preview(&root, plan.clone(), blockhash_for_preview, 5_000, 2_000_000);
+    ExecuteHarness {
+        root,
+        key,
+        signer,
+        plan,
+        digest,
+        preview_simulation_message,
+    }
+}
+
+fn execute_script(
+    harness: &ExecuteHarness,
+    rpc: &ScriptedRpc,
+    blockhash: &str,
+    last_valid: u64,
+    fee: u64,
+    rent: u64,
+    block_height: u64,
+) {
+    push_read(rpc, &harness.plan);
+    push_compile_and_sim(rpc, &harness.plan, blockhash, last_valid, fee, rent);
+    rpc.push_http_json("getBlockHeight", 200, json!(block_height));
+}
+
+fn run_execute(
+    harness: &ExecuteHarness,
+    rpc: &ScriptedRpc,
+    clock_millis: i64,
+    socket: Option<&SignerSocketPath>,
+) -> (PositionHostOutcome, ScriptedHostIo) {
+    let mut planner = ScriptedPlanner::new(harness.plan.clone());
+    let mut nonce = FixedNonce::new();
+    let request = request_for(&harness.plan, PositionMode::Execute(harness.digest));
+    let (outcome, io, _) = run_position(
+        &harness.root,
+        rpc,
+        request,
+        clock_millis,
+        &mut planner,
+        &mut nonce,
+        Some(socket.unwrap_or(&harness.signer.socket_path())),
+    );
+    (outcome.unwrap(), io)
+}
+
+fn assert_no_send_or_status(rpc: &ScriptedRpc) {
+    assert!(rpc.sent_transaction_bytes().is_empty());
+    assert!(
+        !rpc.methods()
+            .iter()
+            .any(|method| method == "sendTransaction"),
+        "no broadcast may occur"
+    );
+    assert!(
+        !rpc.methods()
+            .iter()
+            .any(|method| method == "getSignatureStatuses"),
+        "no status query may occur"
+    );
+}
+
+// ------------------------------ negative cases first ----------------------
+
+#[test]
+fn formal_configuration_stays_closed_without_runtime_elevation() {
+    let root = TempRoot::new("exec-formal-closed");
+    let mut runner = RealTaskRunner::offline(root.store());
+    assert_eq!(
+        HostTasks::position_execution_authority(&mut runner),
+        PositionExecutionAuthority::Disabled
+    );
+    let config = kamino_agent_host::HostConfig::standard()
+        .with_rpc_url("https://elevation.invalid/rpc")
+        .with_write_attempts(9, 9);
+    let mut live = RealTaskRunner::live(root.store(), &config);
+    assert_eq!(
+        HostTasks::position_execution_authority(&mut live),
+        PositionExecutionAuthority::Disabled
+    );
+    // Default formal wiring is closed; only the explicit reviewed D1 B value
+    // can open it, and it reads no URL/env/HostConfig input.
+    assert!(authorization::FormalExecutionWiring::default().is_closed());
+    assert_eq!(
+        authorization::FormalExecutionWiring::default().authority(),
+        PositionExecutionAuthority::Disabled
+    );
+    assert_eq!(
+        authorization::FormalExecutionWiring::reviewed_d1_b().authority(),
+        PositionExecutionAuthority::ExplicitlyAuthorized
+    );
+    assert!(authorization::default_formal_execution_wiring().is_closed());
+
+    let auth_source = fs::read_to_string(
+        workspace_root().join("crates/host/cli/src/host/tasks/authorization.rs"),
+    )
+    .unwrap();
+    let auth_code: String = auth_source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "std::env",
+        "env::var",
+        "KAMINO_",
+        "cfg(",
+        "with_rpc_url",
+        "HostConfig",
+    ] {
+        assert!(
+            !auth_code.contains(forbidden),
+            "authorization wiring must not consult {forbidden}"
+        );
+    }
+    let execution_source =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/host/tasks/execution.rs"))
+            .unwrap();
+    let execution_code: String = execution_source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in ["std::env", "env::var", "KAMINO_SIGNER", "cfg("] {
+        assert!(
+            !execution_code.contains(forbidden),
+            "execution wiring must not consult {forbidden}"
+        );
+    }
+    // Every default-closed port refuses before touching store/signer/RPC.
+    let digest = ConfirmationDigest::from_bytes([0x11; 32]);
+    let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
+    let message = UnsignedMessage::new(vec![0x80, 1, 2, 3]).unwrap();
+    assert_eq!(
+        HostTasks::position_load_preview(&mut runner, PreviewStoreTask::descriptor(), digest, now)
+            .unwrap_err(),
+        PositionError::ExecutionDisabled
+    );
+    assert_eq!(
+        HostTasks::position_claim_preview(
+            &mut runner,
+            PreviewStoreTask::descriptor(),
+            digest,
+            Revision::INITIAL,
+            now
+        )
+        .unwrap_err(),
+        PositionError::ExecutionDisabled
+    );
+    assert_eq!(
+        HostTasks::position_signer_identity(
+            &mut runner,
+            kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor()
+        )
+        .unwrap_err(),
+        PositionError::ExecutionDisabled
+    );
+    assert_eq!(
+        HostTasks::position_signer_request(
+            &mut runner,
+            kamino_agent_component_task_contract::contracts::PrepareSignRequestTask::descriptor(),
+            (
+                message,
+                Rid(FIXED_REQUEST_ID.to_string()),
+                "kamino-position-v2".to_string()
+            )
+        )
+        .unwrap_err(),
+        PositionError::ExecutionDisabled
+    );
+    assert_eq!(
+        HostTasks::position_block_height(
+            &mut runner,
+            kamino_agent_component_task_contract::contracts::ReadPositionBlockHeightTask::descriptor()
+        )
+        .unwrap_err(),
+        PositionError::ExecutionDisabled
+    );
+    // V1 bare sign/submit/resend entries are fixed refused.
+    let dummy = SignedTransaction::new(
+        vec![1u8; 100],
+        SignatureBytes::from_bytes([0x22; 64]),
+        MessageDigest::from_bytes([0x44; 32]),
+    )
+    .unwrap();
+    assert_eq!(
+        HostTasks::sign_message(
+            &mut runner,
+            kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor(),
+            Rid(FIXED_REQUEST_ID.to_string()),
+            &UnsignedMessage::new(vec![0x80, 1]).unwrap(),
+            "ctx",
+            &SignerPublicKey::from_bytes([0x33; 32])
+        )
+        .unwrap_err(),
+        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+    );
+    assert_eq!(
+        HostTasks::submit_transaction(&mut runner, SubmitTransactionTask::descriptor(), &dummy)
+            .unwrap_err(),
+        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+    );
+    assert_eq!(
+        HostTasks::resend_transaction(&mut runner, &dummy).unwrap_err(),
+        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+    );
+    assert_eq!(
+        HostTasks::signature_status(
+            &mut runner,
+            kamino_agent_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
+            &SignatureBytes::from_bytes([0x22; 64])
+        )
+        .unwrap_err(),
+        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+    );
+    assert_eq!(
+        HostTasks::assemble_signed_transaction(
+            &mut runner,
+            kamino_agent_plugin_solana_tx::AssembleRequest {
+                unsigned_message: UnsignedMessage::new(vec![0x80, 1]).unwrap(),
+                signature: SignatureBytes::from_bytes([0x22; 64]),
+                signer_public_key: SignerPublicKey::from_bytes([0x33; 32]),
+                expected_fee_payer: AccountId::new(harness_wallet_text()),
+            }
+        )
+        .unwrap_err(),
+        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+    );
+    assert_eq!(
+        HostTasks::signer_identity(
+            &mut runner,
+            &SignerSocketPath::parse("/tmp/t18-never-opened.sock").unwrap()
+        )
+        .unwrap_err(),
+        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+    );
+}
+
+fn harness_wallet_text() -> String {
+    RuntimeKey::generate().wallet().as_str().to_string()
+}
+
+#[test]
+fn unknown_preview_digest_is_refused_with_zero_signer_and_send() {
+    let root = TempRoot::new("exec-missing-preview");
+    let key = RuntimeKey::generate();
+    let plan = plan_for_wallet(&key.wallet());
+    let signer = FakeSignerServer::start(root.path(), key.clone(), SignerMode::Normal);
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    let digest = ConfirmationDigest::from_bytes([0x77; 32]);
+    let mut planner = ScriptedPlanner::new(plan.clone());
+    let mut nonce = FixedNonce::new();
+    let request = request_for(&plan, PositionMode::Execute(digest));
+    let (outcome, io, _) = run_position(
+        &root,
+        &rpc,
+        request,
+        FIXED_NOW_MILLIS,
+        &mut planner,
+        &mut nonce,
+        Some(&signer.socket_path()),
+    );
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert!(
+        outcome
+            .errors
+            .iter()
+            .any(|error| *error == PositionError::PreviewUnavailable),
+        "expected PreviewUnavailable, got {:?}",
+        outcome.errors
+    );
+    signer.assert_zero_contact();
+    rpc.assert_no_calls();
+    io.assert_no_prompts();
+    assert!(io.outputs.is_empty());
+}
+
+#[test]
+fn wrong_identity_key_stops_before_claim_sign_and_send() {
+    let harness = prepare_execute(
+        "exec-wrong-identity",
+        SignerMode::WrongIdentityKey,
+        FIXED_BLOCKHASH,
+        FIXED_BLOCKHASH,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        FIXED_BLOCKHASH,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_000,
+        2_000_000,
+        FIXED_BLOCK_HEIGHT,
+    );
+    let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.as_ref().expect("rejection report");
+    assert_eq!(report.status(), PositionStatus::Rejected);
+    assert_eq!(
+        report.error(),
+        Some(PositionError::Write {
+            code: kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+        })
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert_eq!(harness.signer.identity_calls(), 1);
+    assert_eq!(harness.signer.sign_calls(), 0);
+    assert_no_send_or_status(&rpc);
+    io.assert_no_prompts();
+    assert_eq!(io.outputs.len(), 1);
+    // The preview remains available (never claimed).
+    let record = match StorePreviewTask::new(&harness.root.store())
+        .load(harness.digest, Timestamp::from_millis(FIXED_NOW_MILLIS))
+    {
+        ProcessResult::Completed(record) => record,
+        other => panic!("preview must remain available: {other:?}"),
+    };
+    assert!(matches!(record.state(), PreviewState::Available));
+}
+
+#[test]
+fn unsupported_hardware_provider_stops_with_zero_sign_and_send() {
+    let harness = prepare_execute(
+        "exec-hardware",
+        SignerMode::HardwareProvider,
+        FIXED_BLOCKHASH,
+        FIXED_BLOCKHASH,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        FIXED_BLOCKHASH,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_000,
+        2_000_000,
+        FIXED_BLOCK_HEIGHT,
+    );
+    let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert!(
+        outcome.errors.iter().any(|error| *error
+            == PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::HardwareSignerUnavailable
+            }),
+        "expected hardware provider refusal, got {:?}",
+        outcome.errors
+    );
+    assert_eq!(harness.signer.identity_calls(), 1);
+    assert_eq!(harness.signer.sign_calls(), 0);
+    assert_no_send_or_status(&rpc);
+}
+
+#[test]
+fn wrong_signature_wrong_signed_key_and_denied_signer_never_broadcast() {
+    for mode in [
+        SignerMode::WrongSignature,
+        SignerMode::WrongSignedKey,
+        SignerMode::Denied,
+        SignerMode::Locked,
+    ] {
+        let harness = prepare_execute("exec-sign-fail", mode, FIXED_BLOCKHASH, FIXED_BLOCKHASH);
+        let rpc = ScriptedRpc::empty(ENDPOINT);
+        execute_script(
+            &harness,
+            &rpc,
+            FIXED_BLOCKHASH,
+            FIXED_LAST_VALID_BLOCK_HEIGHT,
+            5_000,
+            2_000_000,
+            FIXED_BLOCK_HEIGHT,
+        );
+        let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+        assert_eq!(outcome.status, HostStatus::Reported, "{mode:?}");
+        let report = outcome.report.as_ref().expect("rejection report");
+        assert_eq!(report.status(), PositionStatus::Rejected, "{mode:?}");
+        assert_eq!(
+            report.error(),
+            Some(PositionError::InvalidSignature),
+            "{mode:?}"
+        );
+        assert_eq!(report.submitted(), Some(false));
+        assert!(report.signature().is_none());
+        assert_eq!(harness.signer.identity_calls(), 1, "{mode:?}");
+        assert_eq!(harness.signer.sign_calls(), 1, "{mode:?}");
+        assert_no_send_or_status(&rpc);
+    }
+}
+
+#[test]
+fn fee_and_rent_failures_before_signing_contact_no_signer_and_send_nothing() {
+    // Fee above the 5000 lamport ceiling.
+    let harness = prepare_execute(
+        "exec-fee",
+        SignerMode::Normal,
+        FIXED_BLOCKHASH,
+        FIXED_BLOCKHASH,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        FIXED_BLOCKHASH,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_001,
+        2_000_000,
+        FIXED_BLOCK_HEIGHT,
+    );
+    let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert!(
+        outcome
+            .errors
+            .iter()
+            .any(|error| *error == PositionError::FeeExceeded),
+        "expected FeeExceeded, got {:?}",
+        outcome.errors
+    );
+    harness.signer.assert_zero_contact();
+    assert_no_send_or_status(&rpc);
+
+    // Measured rent that differs from the quoted plan is refused.
+    let harness = prepare_execute(
+        "exec-rent",
+        SignerMode::Normal,
+        FIXED_BLOCKHASH,
+        FIXED_BLOCKHASH,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        FIXED_BLOCKHASH,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_000,
+        2_000_001,
+        FIXED_BLOCK_HEIGHT,
+    );
+    let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert!(
+        outcome.errors.iter().any(|error| *error
+            == PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::BoundsExceeded
+            }),
+        "expected BoundsExceeded, got {:?}",
+        outcome.errors
+    );
+    harness.signer.assert_zero_contact();
+    assert_no_send_or_status(&rpc);
+}
+
+#[test]
+fn missing_signer_socket_stops_at_identity_with_zero_sign_and_send() {
+    let harness = prepare_execute(
+        "exec-missing-socket",
+        SignerMode::Normal,
+        FIXED_BLOCKHASH,
+        FIXED_BLOCKHASH,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        FIXED_BLOCKHASH,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_000,
+        2_000_000,
+        FIXED_BLOCK_HEIGHT,
+    );
+    let missing = missing_socket_path(harness.root.path());
+    let mut planner = ScriptedPlanner::new(harness.plan.clone());
+    let mut nonce = FixedNonce::new();
+    let request = request_for(&harness.plan, PositionMode::Execute(harness.digest));
+    let (outcome, _io, _) = run_position(
+        &harness.root,
+        &rpc,
+        request,
+        FIXED_NOW_MILLIS,
+        &mut planner,
+        &mut nonce,
+        Some(&missing),
+    );
+    let outcome = outcome.unwrap();
+    assert!(
+        outcome.errors.iter().any(|error| *error
+            == PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::SignerUnavailable
+            }),
+        "expected signer unavailable, got {:?}",
+        outcome.errors
+    );
+    harness.signer.assert_zero_contact();
+    assert_no_send_or_status(&rpc);
+}
+
+// ------------------------------ positive evidence -------------------------
+
+#[test]
+fn execute_reloads_revalidates_replans_resimulates_signs_once_and_confirms() {
+    let new_blockhash = bs58::encode([0x22u8; 32]).into_string();
+    let harness = prepare_execute(
+        "exec-happy",
+        SignerMode::Normal,
+        FIXED_BLOCKHASH,
+        &new_blockhash,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        &new_blockhash,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_000,
+        2_000_000,
+        FIXED_BLOCK_HEIGHT,
+    );
+    rpc.push_response(
+        "sendTransaction",
+        ScriptResponse::EchoSubmittedSignature { status: 200 },
+    );
+    push_confirmed_status(&rpc, "confirmed");
+
+    let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert!(outcome.errors.is_empty());
+    assert!(outcome.contract_errors.is_empty());
+    assert_eq!(io.outputs.len(), 1, "exactly one rendered document");
+    io.assert_no_prompts();
+    assert_eq!(
+        outcome.acquired_resources.len(),
+        outcome.released_resources.len()
+    );
+    let report = outcome.report.as_ref().expect("decision report");
+    assert_eq!(report.status(), PositionStatus::Confirmed);
+    assert_eq!(report.submitted(), Some(true));
+    assert_eq!(report.error(), None);
+    assert_eq!(report.confirmation_digest(), Some(harness.digest));
+    assert_eq!(
+        report.expires_at(),
+        Some(Timestamp::from_millis(
+            FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS
+        ))
+    );
+    let signature = report.signature().expect("confirmed signature");
+    assert_eq!(
+        report.simulation().unwrap().message().bytes().len() > 0,
+        true
+    );
+
+    // The execute path re-fetched a fresh blockhash and re-simulated the new
+    // exact message before signing; the preview digest bound neither hash.
+    rpc.assert_methods(&[
+        "getGenesisHash",
+        "getProgramAccounts",
+        "getMultipleAccounts",
+        "getLatestBlockhash",
+        "getFeeForMessage",
+        "getMinimumBalanceForRentExemption",
+        "simulateTransaction",
+        "getBlockHeight",
+        "sendTransaction",
+        "getSignatureStatuses",
+    ]);
+    rpc.assert_single_endpoint(ENDPOINT);
+    let trace = rpc.trace();
+    assert!(
+        trace
+            .iter()
+            .filter(|entry| entry.method == "simulateTransaction")
+            .count()
+            == 1
+    );
+    let sim_encoded = trace
+        .iter()
+        .find(|entry| entry.method == "simulateTransaction")
+        .unwrap()
+        .params[0]
+        .as_str()
+        .unwrap();
+    let envelope = base64::engine::general_purpose::STANDARD
+        .decode(sim_encoded)
+        .unwrap();
+    assert_eq!(envelope[0], 1);
+    assert!(envelope[1..65].iter().all(|byte| *byte == 0));
+    let simulated_message = envelope[65..].to_vec();
+    assert_eq!(
+        simulated_message,
+        report.simulation().unwrap().message().bytes()
+    );
+    assert_ne!(
+        simulated_message, harness.preview_simulation_message,
+        "fresh blockhash must produce and resimulate a new exact message"
+    );
+
+    // Exactly one send, one status query, same bytes as the signed message.
+    let sent = rpc.sent_transaction_bytes();
+    assert_eq!(sent.len(), 1);
+    let inspected = inspect_transaction(&sent[0], &[]).expect("valid signed transaction");
+    assert_eq!(inspected.signatures.len(), 1);
+    assert_eq!(inspected.signatures[0], signature.bytes());
+    assert_eq!(
+        inspected.recent_blockhash_base58(),
+        new_blockhash,
+        "signed transaction must embed the re-simulated fresh blockhash"
+    );
+    inspected
+        .verify_signature(&harness.key.public_key_bytes())
+        .expect("runtime signer signature verifies independently");
+    assert_eq!(inspected.message_bytes, simulated_message);
+
+    // Signer saw exactly one identity read and one exact-message signature.
+    assert_eq!(harness.signer.identity_calls(), 1);
+    assert_eq!(harness.signer.sign_calls(), 1);
+    let requests = harness.signer.requests();
+    assert_eq!(requests.len(), 1);
+    let signed_bytes = base64::engine::general_purpose::STANDARD
+        .decode(requests[0]["message_bytes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(signed_bytes, simulated_message);
+    assert_eq!(requests[0]["request_id"], FIXED_REQUEST_ID);
+    assert_eq!(requests[0]["context"], "kamino-position-v2");
+    assert!(!requests[0].to_string().contains("passphrase"));
+
+    // Stored preview record is now confirmed with the queryable signature.
+    let stored = match StorePreviewTask::new(&harness.root.store())
+        .load(harness.digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+    {
+        ProcessResult::Completed(record) => record,
+        other => panic!("confirmed preview record must load: {other:?}"),
+    };
+    assert!(matches!(
+        stored.state(),
+        PreviewState::Confirmed { signature: stored_sig, slot, .. }
+            if *stored_sig == signature && *slot == Slot(FIXED_SLOT)
+    ));
+
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["schemaVersion"], "tx-output/v2");
+    assert_eq!(document["mode"], "execute");
+    assert_eq!(document["status"], "confirmed");
+    assert_eq!(document["submitted"], true);
+    assert_eq!(document["signature"], signature.to_base58());
+    assert_eq!(document["confirmationDigest"], harness.digest.to_hex());
+    for forbidden in [
+        "PRIVATE KEY",
+        "passphrase",
+        "secretKey",
+        "seed_phrase",
+        "control_socket",
+    ] {
+        assert!(!io.outputs[0].content.contains(forbidden));
+    }
+}
+
+#[test]
+fn failed_resimulation_after_fresh_blockhash_stops_before_signer_and_send() {
+    let new_blockhash = bs58::encode([0x33u8; 32]).into_string();
+    let harness = prepare_execute(
+        "exec-resim-fail",
+        SignerMode::Normal,
+        FIXED_BLOCKHASH,
+        &new_blockhash,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_read(&rpc, &harness.plan);
+    rpc.push_http_json(
+        "getLatestBlockhash",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {"blockhash": new_blockhash, "lastValidBlockHeight": FIXED_LAST_VALID_BLOCK_HEIGHT},
+        }),
+    );
+    rpc.push_http_json(
+        "getFeeForMessage",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": 5_000}),
+    );
+    for _ in harness.plan.rent() {
+        rpc.push_http_json("getMinimumBalanceForRentExemption", 200, json!(2_000_000));
+    }
+    rpc.push_http_json(
+        "simulateTransaction",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {
+                "err": {"InstructionError": [0, "Custom"]},
+                "logs": [],
+                "unitsConsumed": 123u64,
+                "accounts": accounts_json(&harness.plan, 8_000, "Ag=="),
+            },
+        }),
+    );
+    let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    let report = outcome.report.as_ref().expect("simulation failure report");
+    assert_eq!(report.status(), PositionStatus::SimulationFailed);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    harness.signer.assert_zero_contact();
+    assert_no_send_or_status(&rpc);
+    rpc.assert_methods(&[
+        "getGenesisHash",
+        "getProgramAccounts",
+        "getMultipleAccounts",
+        "getLatestBlockhash",
+        "getFeeForMessage",
+        "getMinimumBalanceForRentExemption",
+        "simulateTransaction",
+    ]);
+}
+
+#[test]
+fn post_signature_expiry_before_broadcast_keeps_signature_and_sends_zero() {
+    let harness = prepare_execute(
+        "exec-post-expiry",
+        SignerMode::Normal,
+        FIXED_BLOCKHASH,
+        FIXED_BLOCKHASH,
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    execute_script(
+        &harness,
+        &rpc,
+        FIXED_BLOCKHASH,
+        FIXED_LAST_VALID_BLOCK_HEIGHT,
+        5_000,
+        2_000_000,
+        FIXED_LAST_VALID_BLOCK_HEIGHT + 1,
+    );
+    let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS, None);
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    let report = outcome.report.as_ref().expect("expiry report");
+    assert_eq!(report.status(), PositionStatus::Unknown);
+    assert_eq!(report.submitted(), None);
+    assert!(report.signature().is_some(), "signature stays queryable");
+    assert_eq!(
+        report.error(),
+        Some(PositionError::Write {
+            code: kamino_agent_data::write::WriteErrorCode::BlockhashExpired
+        })
+    );
+    assert_eq!(harness.signer.sign_calls(), 1);
+    assert_no_send_or_status(&rpc);
+    assert_eq!(io.outputs.len(), 1);
+    let stored = match StorePreviewTask::new(&harness.root.store())
+        .load(harness.digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+    {
+        ProcessResult::Completed(record) => record,
+        other => panic!("frozen preview record must remain: {other:?}"),
+    };
+    assert!(matches!(stored.state(), PreviewState::Frozen { .. }));
+}

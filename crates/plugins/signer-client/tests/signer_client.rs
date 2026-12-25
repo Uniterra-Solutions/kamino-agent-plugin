@@ -13,13 +13,21 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use base64::Engine as _;
-use kamino_agent_data::shapes::{Network, RequestId};
+use kamino_agent_component_task_contract::contracts::{
+    PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
+};
+use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_data::shapes::{Network, RequestId, SafeErrorCode};
 use kamino_agent_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
     SignerConnectionConfig, SignerIdentity, SignerProvider, SignerState,
 };
-use kamino_agent_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode};
-use kamino_agent_plugin_signer_client::{SignerClient, prepare_sign_request};
+use kamino_agent_data::write::{
+    MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage, WriteErrorCode,
+};
+use kamino_agent_plugin_signer_client::{
+    PrepareSignRequestTask, SignerClient, prepare_sign_request,
+};
 use sha2::{Digest, Sha256};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -505,5 +513,58 @@ fn client_crate_has_no_openssl_or_control_dependency() {
                 "{file} must not contain forbidden token {token}"
             );
         }
+    }
+}
+
+#[test]
+fn prepare_sign_request_task_wraps_descriptor_and_validation() {
+    let task = PrepareSignRequestTask::new();
+    let run = PrepareSignRequestTask::prepare_sign_request;
+    let message = UnsignedMessage::new(b"exact task message bytes".to_vec()).unwrap();
+    match run(
+        &task,
+        PrepareSignRequestContract::descriptor(),
+        (
+            message.clone(),
+            RequestId("req-task-1".to_string()),
+            "repay".to_string(),
+        ),
+    ) {
+        ProcessResult::Completed(request) => {
+            assert_eq!(request.request_id().0, "req-task-1");
+            assert_eq!(request.message_bytes(), message.bytes());
+            assert_eq!(request.context(), "repay");
+            assert_eq!(request.network(), Network::MainnetBeta);
+            let digest = Sha256::digest(message.bytes());
+            assert_eq!(request.message_digest().bytes(), digest.as_slice());
+        }
+        other => panic!("valid task request was refused: {other:?}"),
+    }
+
+    let wrong = kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor();
+    match run(
+        &task,
+        wrong,
+        (
+            message.clone(),
+            RequestId("req-task-1".to_string()),
+            "repay".to_string(),
+        ),
+    ) {
+        ProcessResult::Refused(error) => assert_eq!(error.code, SafeErrorCode::ContractViolation),
+        other => panic!("wrong descriptor must be refused: {other:?}"),
+    }
+
+    match run(
+        &task,
+        PrepareSignRequestContract::descriptor(),
+        (
+            message,
+            RequestId("req-task-1".to_string()),
+            "x".repeat(257),
+        ),
+    ) {
+        ProcessResult::Refused(error) => assert_eq!(error.code, SafeErrorCode::ContractViolation),
+        other => panic!("oversized context must be refused: {other:?}"),
     }
 }
