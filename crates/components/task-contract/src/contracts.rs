@@ -351,11 +351,12 @@ impl TaskContract for ProjectWriteOutputTask {
 }
 
 /// Performs the complete v2 position scan and returns one complete,
-/// slot-bounded snapshot from the single selected endpoint.
+/// slot-bounded snapshot from the single selected endpoint. The input carries
+/// the parsed request plus K's explicit account demand and caller floor.
 pub struct ReadPositionSnapshotTask;
 impl TaskContract for ReadPositionSnapshotTask {
-    type Input = PositionRequest;
-    type Output = ProcessResult<PositionSnapshot>;
+    type Input = (PositionRequest, AccountDemand);
+    type Output = PositionTaskResult<PositionSnapshot>;
     const KIND: TaskKind = TaskKind::ReadPositionSnapshot;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
@@ -365,7 +366,7 @@ impl TaskContract for ReadPositionSnapshotTask {
 pub struct PositionPlannerTask;
 impl TaskContract for PositionPlannerTask {
     type Input = (PositionRequest, PositionSnapshot);
-    type Output = ProcessResult<PositionPlan>;
+    type Output = PositionTaskResult<PositionPlan>;
     const KIND: TaskKind = TaskKind::PlanPosition;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
@@ -380,12 +381,13 @@ impl TaskContract for CompilePositionPlanTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Simulates one exact v2 unsigned position message and returns the receipt
-/// bound to its digest, slot, outcome and required account diffs.
+/// Simulates one exact v2 unsigned position message at or above the supplied
+/// minimum context slot and returns the receipt bound to its digest, slot,
+/// outcome and required account diffs.
 pub struct SimulatePositionTransactionTask;
 impl TaskContract for SimulatePositionTransactionTask {
-    type Input = UnsignedMessage;
-    type Output = ProcessResult<SimulationReceipt>;
+    type Input = (UnsignedMessage, Slot);
+    type Output = PositionTaskResult<SimulationReceipt>;
     const KIND: TaskKind = TaskKind::SimulatePositionTransaction;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }

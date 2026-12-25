@@ -486,6 +486,11 @@ fn every_position_shape_is_declared_with_private_invariants() {
     assert_valid_shape::<PositionRequest>();
     assert_valid_shape::<PositionChainContext>();
     assert_valid_shape::<PositionCompletenessEvidence>();
+    assert_valid_shape::<ScanEvidence>();
+    assert_valid_shape::<AccountDemand>();
+    assert_valid_shape::<ObservedAccount>();
+    assert_valid_shape::<ObservedAccountEntry>();
+    assert_valid_shape::<ObservedBatch>();
     assert_valid_shape::<PositionAccountSnapshot>();
     assert_valid_shape::<PositionSnapshot>();
     assert_valid_shape::<RiskRatioReason>();
@@ -506,9 +511,12 @@ fn every_position_shape_is_declared_with_private_invariants() {
     assert_valid_shape::<PreviewRecord>();
     assert_valid_shape::<PositionStage>();
     assert_valid_shape::<PositionError>();
+    assert_valid_shape::<PositionFailure>();
+    assert_valid_shape::<PositionTaskResult<u64>>();
     assert_valid_shape::<PositionFieldReason>();
     assert_valid_shape::<PositionExecution>();
     assert_valid_shape::<PositionStatus>();
+    assert_valid_shape::<PositionReportVariant>();
     assert_valid_shape::<PositionReport>();
 
     for shape in [
@@ -2255,4 +2263,1151 @@ fn command_and_unit_strings_are_stable_for_report_projection() {
         serde_json::to_string(&PositionUnit::AllCollateral).unwrap(),
         "\"all-collateral\""
     );
+}
+
+const T21_SCAN_SLOT: u64 = 485_888_222;
+const T21_FLOOR_SLOT: u64 = 485_888_225;
+const T21_BATCH_SLOT: u64 = 485_888_230;
+
+fn t21_account(address: AccountId, data: Vec<u8>) -> PositionAccountSnapshot {
+    PositionAccountSnapshot::new(address, addr(1), 5_000, data).unwrap()
+}
+
+fn t21_chain(slot: Slot) -> PositionChainContext {
+    PositionChainContext::new(
+        Network::MainnetBeta,
+        addr(8),
+        slot,
+        Some(100),
+        Some(Timestamp::from_millis(1_700_000_000_000)),
+        Timestamp::from_millis(1_700_000_000_100),
+    )
+    .unwrap()
+}
+
+#[test]
+fn t21_scan_evidence_demand_and_batch_preserve_real_s_f_b_and_reject_incomplete_shapes() {
+    assert_valid_shape::<ScanEvidence>();
+    assert_valid_shape::<AccountDemand>();
+    assert_valid_shape::<ObservedAccount>();
+    assert_valid_shape::<ObservedAccountEntry>();
+    assert_valid_shape::<ObservedBatch>();
+    assert_valid_shape::<PositionFailure>();
+    assert_valid_shape::<PositionTaskResult<u64>>();
+    assert_valid_shape::<PositionReportVariant>();
+
+    let s = Slot(T21_SCAN_SLOT);
+    let f = Slot(T21_FLOOR_SLOT);
+    let b = Slot(T21_BATCH_SLOT);
+
+    // Incomplete scan evidence cannot be represented: zero slot, empty pages,
+    // cross-page different slots, incomplete/inconsistent flags, duplicate
+    // members and members proven absent are all rejected before success.
+    assert!(
+        ScanEvidence::new(addr(9), Slot(0), vec![Slot(1)], vec![], vec![], true, true).is_err()
+    );
+    assert!(ScanEvidence::new(addr(9), s, Vec::new(), vec![], vec![], true, true).is_err());
+    assert!(
+        ScanEvidence::new(
+            addr(9),
+            s,
+            vec![s, Slot(T21_SCAN_SLOT + 1)],
+            vec![],
+            vec![],
+            true,
+            true,
+        )
+        .is_err()
+    );
+    assert!(ScanEvidence::new(addr(9), s, vec![s], vec![], vec![], false, true).is_err());
+    assert!(ScanEvidence::new(addr(9), s, vec![s], vec![], vec![], true, false).is_err());
+    assert!(
+        ScanEvidence::new(
+            addr(9),
+            s,
+            vec![s],
+            vec![addr(2), addr(2)],
+            vec![],
+            true,
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        ScanEvidence::new(
+            addr(9),
+            s,
+            vec![s],
+            vec![addr(2)],
+            vec![addr(2)],
+            true,
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        ScanEvidence::new(
+            AccountId::new("bad"),
+            s,
+            vec![s],
+            vec![],
+            vec![],
+            true,
+            true
+        )
+        .is_err()
+    );
+
+    let scan = ScanEvidence::new(
+        addr(9),
+        s,
+        vec![s, s],
+        vec![addr(2)],
+        vec![addr(4)],
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(scan.scan_slot(), s);
+    assert_eq!(scan.scan_pages(), 2);
+    assert_eq!(scan.page_slots(), &[s, s]);
+    assert_eq!(scan.members(), &[addr(2)]);
+    assert_eq!(scan.absent(), &[addr(4)]);
+    assert!(!scan.zero_members_proven());
+    let scan_json = serde_json::to_string(&scan).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ScanEvidence>(&scan_json).unwrap(),
+        scan
+    );
+
+    let mut tampered: serde_json::Value = serde_json::from_str(&scan_json).unwrap();
+    tampered["scanPages"] = serde_json::json!(3);
+    assert!(serde_json::from_value::<ScanEvidence>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&scan_json).unwrap();
+    tampered["pageSlots"][1] = serde_json::json!(T21_SCAN_SLOT + 1);
+    assert!(serde_json::from_value::<ScanEvidence>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&scan_json).unwrap();
+    tampered["complete"] = serde_json::json!(false);
+    assert!(serde_json::from_value::<ScanEvidence>(tampered).is_err());
+
+    // A complete zero-member scan is explicit absence evidence; an unread scan
+    // cannot be constructed because complete=false is rejected.
+    let zero_scan =
+        ScanEvidence::new(addr(9), s, vec![s], Vec::new(), Vec::new(), true, true).unwrap();
+    assert!(zero_scan.zero_members_proven());
+    assert_eq!(
+        serde_json::from_str::<ScanEvidence>(&serde_json::to_string(&zero_scan).unwrap()).unwrap(),
+        zero_scan
+    );
+
+    // Account demand rejects empty, duplicate, invalid and zero caller floor.
+    assert!(AccountDemand::new(None, Vec::new()).is_err());
+    assert!(AccountDemand::new(Some(Slot(0)), vec![addr(2)]).is_err());
+    assert!(AccountDemand::new(None, vec![addr(2), addr(2)]).is_err());
+    assert!(AccountDemand::new(None, vec![AccountId::new("bad")]).is_err());
+
+    let demand = AccountDemand::new(Some(f), vec![addr(2), addr(3), addr(4)]).unwrap();
+    assert_eq!(demand.caller_floor(), Some(f));
+    assert_eq!(demand.addresses().len(), 3);
+    assert_eq!(
+        serde_json::from_str::<AccountDemand>(&serde_json::to_string(&demand).unwrap()).unwrap(),
+        demand
+    );
+
+    // A present entry's account address must match the demanded address.
+    assert!(
+        ObservedAccountEntry::new(
+            addr(2),
+            ObservedAccount::Present(t21_account(addr(3), vec![1])),
+        )
+        .is_err()
+    );
+    let entry_obligation = ObservedAccountEntry::present(t21_account(addr(2), vec![1])).unwrap();
+    let entry_reserve = ObservedAccountEntry::present(t21_account(addr(3), vec![2])).unwrap();
+    let entry_absent = ObservedAccountEntry::absent(addr(4)).unwrap();
+    assert!(!entry_obligation.is_absent());
+    assert!(entry_obligation.account().is_some());
+    assert!(entry_absent.is_absent());
+    assert!(entry_absent.account().is_none());
+    assert_eq!(
+        serde_json::from_str::<ObservedAccountEntry>(
+            &serde_json::to_string(&entry_absent).unwrap()
+        )
+        .unwrap(),
+        entry_absent
+    );
+
+    let entries = vec![
+        entry_obligation.clone(),
+        entry_reserve.clone(),
+        entry_absent.clone(),
+    ];
+    // F = max(callerFloor, S, explorationHighSlot).
+    let batch = ObservedBatch::new(
+        demand.clone(),
+        s,
+        Some(Slot(T21_SCAN_SLOT + 1)),
+        b,
+        f,
+        entries.clone(),
+    )
+    .unwrap();
+    assert_eq!(batch.scan_slot(), s);
+    assert_eq!(batch.exploration_high_slot(), Some(Slot(T21_SCAN_SLOT + 1)));
+    assert_eq!(batch.slot(), b);
+    assert_eq!(batch.min_context_slot(), f);
+    assert_eq!(batch.demand(), &demand);
+    assert_eq!(batch.entry(&addr(4)).unwrap(), &entry_absent);
+    assert_eq!(batch.absent_addresses(), vec![&addr(4)]);
+    assert_eq!(
+        serde_json::from_str::<ObservedBatch>(&serde_json::to_string(&batch).unwrap()).unwrap(),
+        batch
+    );
+
+    // Incomplete batch shapes are rejected: missing entry, order mismatch,
+    // slot below floor, wrong floor, zero slots, zero exploration slot.
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            s,
+            Some(Slot(T21_SCAN_SLOT + 1)),
+            b,
+            f,
+            entries[..2].to_vec(),
+        )
+        .is_err()
+    );
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            s,
+            Some(Slot(T21_SCAN_SLOT + 1)),
+            b,
+            f,
+            vec![entries[1].clone(), entries[0].clone(), entries[2].clone()],
+        )
+        .is_err()
+    );
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            s,
+            Some(Slot(T21_SCAN_SLOT + 1)),
+            Slot(T21_FLOOR_SLOT - 1),
+            f,
+            entries.clone(),
+        )
+        .is_err()
+    );
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            s,
+            Some(Slot(T21_SCAN_SLOT + 1)),
+            b,
+            Slot(T21_FLOOR_SLOT - 1),
+            entries.clone(),
+        )
+        .is_err()
+    );
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            s,
+            Some(Slot(T21_SCAN_SLOT + 1)),
+            Slot(0),
+            f,
+            entries.clone(),
+        )
+        .is_err()
+    );
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            Slot(0),
+            Some(Slot(T21_SCAN_SLOT + 1)),
+            b,
+            f,
+            entries.clone(),
+        )
+        .is_err()
+    );
+    assert!(ObservedBatch::new(demand.clone(), s, Some(Slot(0)), b, f, entries.clone(),).is_err());
+
+    // Exploration floor dominates when higher than S and caller floor.
+    let scan_demand = AccountDemand::new(None, vec![addr(2)]).unwrap();
+    let single_entry = vec![entry_obligation.clone()];
+    let exploration_batch = ObservedBatch::new(
+        scan_demand.clone(),
+        s,
+        Some(Slot(T21_FLOOR_SLOT)),
+        b,
+        f,
+        single_entry.clone(),
+    )
+    .unwrap();
+    assert_eq!(exploration_batch.min_context_slot(), Slot(T21_FLOOR_SLOT));
+    assert!(
+        ObservedBatch::new(
+            scan_demand.clone(),
+            s,
+            Some(Slot(T21_FLOOR_SLOT)),
+            b,
+            Slot(T21_FLOOR_SLOT - 1),
+            single_entry.clone(),
+        )
+        .is_err()
+    );
+    // Caller floor dominates.
+    let caller_demand = AccountDemand::new(Some(b), vec![addr(2)]).unwrap();
+    let caller_batch =
+        ObservedBatch::new(caller_demand, s, None, b, b, single_entry.clone()).unwrap();
+    assert_eq!(caller_batch.min_context_slot(), b);
+    // Scan slot dominates when caller and exploration are absent.
+    let scan_batch = ObservedBatch::new(scan_demand, s, None, s, s, single_entry).unwrap();
+    assert_eq!(scan_batch.min_context_slot(), s);
+    assert_eq!(scan_batch.slot(), s);
+    assert_eq!(scan_batch.scan_slot(), s);
+
+    // Tampered absence cannot become null/unread and batch cannot lose an entry.
+    let mut tampered = serde_json::to_value(&batch).unwrap();
+    tampered["slot"] = serde_json::json!(T21_FLOOR_SLOT - 1);
+    assert!(serde_json::from_value::<ObservedBatch>(tampered).is_err());
+    let mut tampered = serde_json::to_value(&batch).unwrap();
+    tampered["minContextSlot"] = serde_json::json!(T21_FLOOR_SLOT - 1);
+    assert!(serde_json::from_value::<ObservedBatch>(tampered).is_err());
+    let mut tampered = serde_json::to_value(&batch).unwrap();
+    tampered["entries"].as_array_mut().unwrap().pop();
+    assert!(serde_json::from_value::<ObservedBatch>(tampered).is_err());
+    let mut tampered = serde_json::to_value(&batch).unwrap();
+    tampered["entries"][2]["observation"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<ObservedBatch>(tampered).is_err());
+}
+
+fn t21_full_snapshot() -> PositionSnapshot {
+    let s = Slot(T21_SCAN_SLOT);
+    let f = Slot(T21_FLOOR_SLOT);
+    let b = Slot(T21_BATCH_SLOT);
+    let scan =
+        ScanEvidence::new(addr(9), s, vec![s], vec![addr(2)], Vec::new(), true, true).unwrap();
+    let demand = AccountDemand::new(Some(f), vec![addr(1), addr(2), addr(3), addr(4)]).unwrap();
+    let entries = vec![
+        ObservedAccountEntry::present(t21_account(addr(1), vec![0])).unwrap(),
+        ObservedAccountEntry::present(t21_account(addr(2), vec![1])).unwrap(),
+        ObservedAccountEntry::present(t21_account(addr(3), vec![2])).unwrap(),
+        ObservedAccountEntry::absent(addr(4)).unwrap(),
+    ];
+    let batch = ObservedBatch::new(demand, s, None, b, f, entries).unwrap();
+    PositionSnapshot::with_observed(
+        scope(),
+        t21_chain(b),
+        scan,
+        batch,
+        wallet(),
+        addr(1),
+        Some(addr(2)),
+        addr(3),
+    )
+    .unwrap()
+}
+
+#[test]
+fn t21_snapshot_keeps_chain_b_evidence_f_scan_s_and_rejects_incomplete_evidence() {
+    let s = Slot(T21_SCAN_SLOT);
+    let f = Slot(T21_FLOOR_SLOT);
+    let b = Slot(T21_BATCH_SLOT);
+    let snap = t21_full_snapshot();
+
+    // S, F and B remain real distinct values: chain.slot=B,
+    // evidence.min_context_slot=F, evidence.scan_slot=scan.scan_slot=S.
+    assert_eq!(snap.chain().slot(), b);
+    assert_eq!(snap.evidence().min_context_slot(), f);
+    assert_eq!(snap.evidence().scan_slot(), s);
+    assert_eq!(snap.scan().scan_slot(), s);
+    assert_eq!(snap.batch().slot(), b);
+    assert_eq!(snap.batch().min_context_slot(), f);
+    assert_ne!(
+        snap.evidence().min_context_slot(),
+        snap.evidence().scan_slot()
+    );
+    assert_ne!(snap.chain().slot(), snap.evidence().min_context_slot());
+    assert_eq!(snap.accounts().len(), 3);
+    assert_eq!(snap.evidence().accounts_read(), 3);
+    assert_eq!(snap.absent_accounts(), vec![&addr(4)]);
+    assert!(snap.batch().entry(&addr(4)).unwrap().is_absent());
+    assert!(
+        !snap
+            .accounts()
+            .iter()
+            .any(|account| account.address() == &addr(4))
+    );
+
+    let json = serde_json::to_string(&snap).unwrap();
+    assert_eq!(
+        serde_json::from_str::<PositionSnapshot>(&json).unwrap(),
+        snap
+    );
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["chain"]["slot"], serde_json::json!(T21_BATCH_SLOT));
+    assert_eq!(
+        value["evidence"]["minContextSlot"],
+        serde_json::json!(T21_FLOOR_SLOT)
+    );
+    assert_eq!(
+        value["evidence"]["scanSlot"],
+        serde_json::json!(T21_SCAN_SLOT)
+    );
+
+    // Chain slot must equal B; obligation must be a scan member; target reserve
+    // and obligation must be observed present in the batch.
+    assert!(
+        PositionSnapshot::with_observed(
+            scope(),
+            t21_chain(Slot(T21_BATCH_SLOT + 1)),
+            snap.scan().clone(),
+            snap.batch().clone(),
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionChainContext::new(
+            Network::MainnetBeta,
+            addr(8),
+            Slot(0),
+            None,
+            None,
+            Timestamp::from_millis(0),
+        )
+        .is_err()
+    );
+
+    let no_member_scan =
+        ScanEvidence::new(addr(9), s, vec![s], Vec::new(), Vec::new(), true, true).unwrap();
+    assert!(
+        PositionSnapshot::with_observed(
+            scope(),
+            t21_chain(b),
+            no_member_scan,
+            snap.batch().clone(),
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+        )
+        .is_err()
+    );
+
+    let demand = AccountDemand::new(Some(f), vec![addr(1), addr(2), addr(3), addr(4)]).unwrap();
+    let reserve_absent = ObservedBatch::new(
+        demand.clone(),
+        s,
+        None,
+        b,
+        f,
+        vec![
+            ObservedAccountEntry::present(t21_account(addr(1), vec![0])).unwrap(),
+            ObservedAccountEntry::present(t21_account(addr(2), vec![1])).unwrap(),
+            ObservedAccountEntry::absent(addr(3)).unwrap(),
+            ObservedAccountEntry::absent(addr(4)).unwrap(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        PositionSnapshot::with_observed(
+            scope(),
+            t21_chain(b),
+            snap.scan().clone(),
+            reserve_absent,
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+        )
+        .is_err()
+    );
+    let obligation_absent = ObservedBatch::new(
+        demand,
+        s,
+        None,
+        b,
+        f,
+        vec![
+            ObservedAccountEntry::present(t21_account(addr(1), vec![0])).unwrap(),
+            ObservedAccountEntry::absent(addr(2)).unwrap(),
+            ObservedAccountEntry::present(t21_account(addr(3), vec![2])).unwrap(),
+            ObservedAccountEntry::absent(addr(4)).unwrap(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        PositionSnapshot::with_observed(
+            scope(),
+            t21_chain(b),
+            snap.scan().clone(),
+            obligation_absent,
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+        )
+        .is_err()
+    );
+    // Batch scan slot must equal scan evidence slot.
+    let other_scan_slot_batch = ObservedBatch::new(
+        AccountDemand::new(Some(f), vec![addr(1), addr(2), addr(3)]).unwrap(),
+        Slot(T21_SCAN_SLOT + 1),
+        None,
+        b,
+        f,
+        vec![
+            ObservedAccountEntry::present(t21_account(addr(1), vec![0])).unwrap(),
+            ObservedAccountEntry::present(t21_account(addr(2), vec![1])).unwrap(),
+            ObservedAccountEntry::present(t21_account(addr(3), vec![2])).unwrap(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        PositionSnapshot::with_observed(
+            scope(),
+            t21_chain(b),
+            snap.scan().clone(),
+            other_scan_slot_batch,
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+        )
+        .is_err()
+    );
+
+    // Tampered snapshot JSON cannot bypass reconstructed S/F/B, evidence,
+    // accounts or batch entry checks.
+    let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+    tampered["chain"]["slot"] = serde_json::json!(T21_BATCH_SLOT + 1);
+    assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+    tampered["evidence"]["scanSlot"] = serde_json::json!(T21_SCAN_SLOT + 1);
+    assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+    tampered["evidence"]["minContextSlot"] = serde_json::json!(T21_FLOOR_SLOT + 1);
+    assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+    tampered["accounts"].as_array_mut().unwrap().pop();
+    assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+    tampered["batch"]["entries"].as_array_mut().unwrap().pop();
+    assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+    let mut tampered: serde_json::Value = serde_json::from_str(&json).unwrap();
+    tampered["scan"]["pageSlots"][0] = serde_json::json!(T21_SCAN_SLOT + 1);
+    assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+}
+
+#[test]
+fn t21_failure_and_task_result_carry_fixed_codes_and_roundtrip() {
+    let errors = [
+        PositionError::ExecutionDisabled,
+        PositionError::InvalidRpcUrl,
+        PositionError::SnapshotIncomplete,
+        PositionError::UnsupportedConfiguration,
+        PositionError::PriceInvalid,
+        PositionError::NoDebt,
+        PositionError::RepayExceedsDebt,
+        PositionError::RepayCapExceeded,
+        PositionError::BorrowTooSmall,
+        PositionError::BorrowLimitExceeded,
+        PositionError::BorrowDisabled,
+        PositionError::FeeUnavailable,
+        PositionError::FeeExceeded,
+        PositionError::PreviewUnavailable,
+        PositionError::PreviewConsumed,
+        PositionError::InvalidSignature,
+        PositionError::from_write(WriteErrorCode::SubmitUnknown),
+        PositionError::from_write(WriteErrorCode::SimulationFailed),
+    ];
+    for error in errors {
+        let failure = PositionFailure::new(error);
+        assert_eq!(failure.code(), error.code());
+        assert_eq!(failure.stage(), error.stage());
+        assert_eq!(failure.retryable(), error.retryable());
+        assert_eq!(failure.next_action(), error.next_action());
+        let encoded = serde_json::to_string(&failure).unwrap();
+        assert!(encoded.contains(&format!("\"error\":\"{}\"", error.code())));
+        assert_eq!(
+            serde_json::from_str::<PositionFailure>(&encoded).unwrap(),
+            failure
+        );
+
+        let result: PositionTaskResult<u64> = PositionTaskResult::Failed(failure);
+        assert!(!result.is_completed());
+        assert_eq!(result.failure().unwrap().code(), error.code());
+        let encoded = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PositionTaskResult<u64>>(&encoded).unwrap(),
+            result
+        );
+    }
+    let completed: PositionTaskResult<u64> = PositionTaskResult::from_result(Ok(42));
+    assert!(completed.is_completed());
+    assert_eq!(completed.completed(), Some(42));
+    let failed: PositionTaskResult<u64> =
+        PositionTaskResult::from_result(Err(PositionError::BorrowLimitExceeded));
+    assert_eq!(failed.failure().unwrap().code(), "BorrowLimitExceeded");
+
+    let failure = PositionFailure::new(PositionError::SnapshotIncomplete);
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["stage"] = serde_json::json!("submit");
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["retryable"] = serde_json::json!(false);
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["error"] = serde_json::json!("UnknownCode");
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+}
+
+fn t21_early_refusal_report() -> PositionReport {
+    let error = PositionError::SnapshotIncomplete;
+    PositionReport::early_refusal(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        PositionCommand::Repay,
+        PositionMode::Simulate,
+        None,
+        None,
+        Some(addr(1)),
+        None,
+        Some(PositionAction::repay(40).unwrap()),
+        Some(addr(3)),
+        None,
+        vec!["EarlyRefusalBeforePlan".to_string()],
+        error,
+        Some(error.next_action().to_string()),
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ],
+    )
+    .unwrap()
+}
+
+fn t21_schema_type_matches(value: &serde_json::Value, expected: &str) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        _ => false,
+    }
+}
+
+fn t21_validate_schema(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    root: &serde_json::Value,
+) -> Result<(), String> {
+    if let Some(reference) = schema.get("$ref").and_then(serde_json::Value::as_str) {
+        let name = reference
+            .strip_prefix("#/$defs/")
+            .ok_or_else(|| format!("unsupported ref {reference}"))?;
+        let target = root
+            .get("$defs")
+            .and_then(|defs| defs.get(name))
+            .ok_or_else(|| format!("missing def {name}"))?;
+        return t21_validate_schema(value, target, root);
+    }
+    if let Some(options) = schema.get("allOf").and_then(serde_json::Value::as_array) {
+        for option in options {
+            t21_validate_schema(value, option, root)?;
+        }
+    }
+    if let Some(condition) = schema.get("if") {
+        if t21_validate_schema(value, condition, root).is_ok() {
+            if let Some(then_schema) = schema.get("then") {
+                t21_validate_schema(value, then_schema, root)?;
+            }
+        } else if let Some(else_schema) = schema.get("else") {
+            t21_validate_schema(value, else_schema, root)?;
+        }
+    }
+    if let Some(options) = schema.get("oneOf").and_then(serde_json::Value::as_array) {
+        let matches = options
+            .iter()
+            .filter(|option| t21_validate_schema(value, option, root).is_ok())
+            .count();
+        if matches != 1 {
+            return Err(format!("oneOf matched {matches}"));
+        }
+    }
+    if let Some(inner) = schema.get("not") {
+        if t21_validate_schema(value, inner, root).is_ok() {
+            return Err("not matched".to_string());
+        }
+    }
+    if let Some(expected) = schema.get("const") {
+        if value != expected {
+            return Err(format!("const mismatch: {value} != {expected}"));
+        }
+    }
+    if let Some(options) = schema.get("enum").and_then(serde_json::Value::as_array) {
+        if !options.contains(value) {
+            return Err(format!("enum mismatch: {value}"));
+        }
+    }
+    if let Some(types) = schema.get("type") {
+        let matched = match types {
+            serde_json::Value::String(name) => t21_schema_type_matches(value, name),
+            serde_json::Value::Array(names) => names
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|name| t21_schema_type_matches(value, name)),
+            _ => false,
+        };
+        if !matched {
+            return Err(format!("type mismatch: expected {types}, got {value}"));
+        }
+    }
+    if let Some(min) = schema.get("minimum").and_then(serde_json::Value::as_u64) {
+        if value.as_u64().is_some_and(|actual| actual < min) {
+            return Err("minimum".to_string());
+        }
+    }
+    if let Some(min) = schema.get("minLength").and_then(serde_json::Value::as_u64) {
+        if value.as_str().is_some_and(|text| (text.len() as u64) < min) {
+            return Err("minLength".to_string());
+        }
+    }
+    if let Some(required) = schema.get("required").and_then(serde_json::Value::as_array) {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "required on non-object".to_string())?;
+        for key in required.iter().filter_map(serde_json::Value::as_str) {
+            if !object.contains_key(key) {
+                return Err(format!("missing required {key}"));
+            }
+        }
+    }
+    if let Some(properties) = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    {
+        if let Some(object) = value.as_object() {
+            for (key, subschema) in properties {
+                if let Some(inner) = object.get(key) {
+                    t21_validate_schema(inner, subschema, root)
+                        .map_err(|error| format!("{key}: {error}"))?;
+                }
+            }
+            if schema.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+                for key in object.keys() {
+                    if !properties.contains_key(key) {
+                        return Err(format!("unexpected property {key}"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        if let Some(array) = value.as_array() {
+            for (index, item) in array.iter().enumerate() {
+                t21_validate_schema(item, items, root)
+                    .map_err(|error| format!("[{index}]: {error}"))?;
+            }
+        }
+    }
+    if let Some(array) = value.as_array() {
+        if let Some(min) = schema.get("minItems").and_then(serde_json::Value::as_u64) {
+            if (array.len() as u64) < min {
+                return Err("minItems".to_string());
+            }
+        }
+        if let Some(max) = schema.get("maxItems").and_then(serde_json::Value::as_u64) {
+            if (array.len() as u64) > max {
+                return Err("maxItems".to_string());
+            }
+        }
+        if let Some(contains) = schema.get("contains") {
+            let min = schema
+                .get("minContains")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            let matches = array
+                .iter()
+                .filter(|item| t21_validate_schema(item, contains, root).is_ok())
+                .count() as u64;
+            if matches < min {
+                return Err(format!("contains matched {matches} < {min}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn t21_early_refusal_report_requires_reasons_and_success_cannot_drop_plan_fields() {
+    let early = t21_early_refusal_report();
+    assert_eq!(early.variant(), PositionReportVariant::EarlyRefusal);
+    assert!(!early.has_plan());
+    assert_eq!(early.status(), PositionStatus::Refused);
+    assert_eq!(early.submitted(), Some(false));
+    assert!(early.wallet_opt().is_none());
+    assert!(early.expected_signer_opt().is_none());
+    assert!(early.mint_opt().is_none());
+    assert!(early.obligation().is_none());
+    assert_eq!(early.action_opt(), Some(PositionAction::repay(40).unwrap()));
+    assert_eq!(early.market_opt(), Some(&addr(1)));
+    assert_eq!(early.reserve_opt(), Some(&addr(3)));
+    assert_eq!(
+        early.amount_opt(),
+        Some(PositionAmount::from_action(PositionAction::repay(40).unwrap()).unwrap())
+    );
+    assert_eq!(early.error(), Some(PositionError::SnapshotIncomplete));
+
+    let json_value = serde_json::to_value(&early).unwrap();
+    assert_eq!(json_value["wallet"], serde_json::Value::Null);
+    assert_eq!(json_value["expectedSigner"], serde_json::Value::Null);
+    assert_eq!(json_value["mint"], serde_json::Value::Null);
+    assert_eq!(json_value["command"], "repay");
+    assert_eq!(json_value["status"], "refused");
+    assert_eq!(json_value["submitted"], false);
+    assert_eq!(json_value["network"], "mainnet-beta");
+    assert_eq!(
+        serde_json::from_value::<PositionReport>(json_value.clone()).unwrap(),
+        early
+    );
+
+    // Early refusal constructor rejects tampered reasons, identity or action,
+    // and refuses to use the early variant when all plan identity is present.
+    let reasons = || {
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ]
+    };
+    let error = PositionError::SnapshotIncomplete;
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            reasons()[1..].to_vec(),
+        )
+        .is_err()
+    );
+    let mut extra_reason = reasons();
+    extra_reason.push(PositionFieldReason::new("market", "extra").unwrap());
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            extra_reason,
+        )
+        .is_err()
+    );
+    let mut duplicate_reason = reasons();
+    duplicate_reason.push(PositionFieldReason::new("wallet", "duplicate").unwrap());
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            duplicate_reason,
+        )
+        .is_err()
+    );
+    let mut unknown_reason = reasons();
+    unknown_reason.push(PositionFieldReason::new("unknownField", "extra").unwrap());
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            unknown_reason,
+        )
+        .is_err()
+    );
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            Some(wallet()),
+            Some(WalletAddress::from_bytes([2u8; 32])),
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            reasons(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Borrow,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            reasons(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            Some(wallet()),
+            Some(wallet()),
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            Some(mint()),
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            Vec::new(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(1),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            reasons(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(AccountId::new("bad")),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(error.next_action().to_string()),
+            reasons(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionCommand::Repay,
+            PositionMode::Simulate,
+            None,
+            None,
+            Some(addr(1)),
+            None,
+            Some(PositionAction::repay(40).unwrap()),
+            Some(addr(3)),
+            None,
+            Vec::new(),
+            error,
+            Some(String::new()),
+            reasons(),
+        )
+        .is_err()
+    );
+
+    // Deserialization rejects mutating an early refusal into a success or
+    // smuggling plan data; missing/extra reasons are rejected.
+    let mut tampered = json_value.clone();
+    tampered["status"] = serde_json::json!("simulated");
+    assert!(serde_json::from_value::<PositionReport>(tampered).is_err());
+    let mut tampered = json_value.clone();
+    tampered["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["field"] != "wallet");
+    assert!(serde_json::from_value::<PositionReport>(tampered).is_err());
+    let mut tampered = json_value.clone();
+    tampered["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"field":"market","reason":"extra"}));
+    assert!(serde_json::from_value::<PositionReport>(tampered).is_err());
+    let mut tampered = json_value.clone();
+    tampered["quote"] = serde_json::json!({"kind":"repay"});
+    assert!(serde_json::from_value::<PositionReport>(tampered).is_err());
+    let mut tampered = json_value.clone();
+    tampered["signature"] = serde_json::json!("00".repeat(64));
+    assert!(serde_json::from_value::<PositionReport>(tampered).is_err());
+
+    // Successful/planned reports cannot drop required plan fields.
+    assert!(
+        PositionReport::new(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionMode::Simulate,
+            PositionStatus::Simulated,
+            Some(false),
+            None,
+            wallet(),
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            PositionAction::deposit(100).unwrap(),
+            addr(3),
+            mint(),
+            Vec::new(),
+            Some(deposit_quote(2_000_000)),
+            Some(fees_with_rent(2_000_000)),
+            vec![RentEstimate::new(2_000_000, 3_344, Slot(42)).unwrap()],
+            Some(risk()),
+            Some(receipt()),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+        )
+        .is_err()
+    );
+    let mut simulated_without_wallet: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/transactions/position-output.json"
+    ))
+    .unwrap();
+    simulated_without_wallet["wallet"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<PositionReport>(simulated_without_wallet).is_err());
+
+    // Schema positive/negative validation matches the Rust checks.
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../contracts/position/tx-output-v2.schema.json"
+    ))
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/transactions/position-output.json"
+    ))
+    .unwrap();
+    t21_validate_schema(&fixture, &schema, &schema).expect("fixture satisfies schema");
+    t21_validate_schema(&json_value, &schema, &schema).expect("early refusal satisfies schema");
+
+    let mut schema_missing_wallet_reason = json_value.clone();
+    schema_missing_wallet_reason["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["field"] != "wallet");
+    assert!(t21_validate_schema(&schema_missing_wallet_reason, &schema, &schema).is_err());
+
+    let mut schema_null_wallet_planned = fixture.clone();
+    schema_null_wallet_planned["wallet"] = serde_json::Value::Null;
+    assert!(t21_validate_schema(&schema_null_wallet_planned, &schema, &schema).is_err());
+
+    let mut schema_missing_required = fixture.clone();
+    schema_missing_required
+        .as_object_mut()
+        .unwrap()
+        .remove("error");
+    assert!(t21_validate_schema(&schema_missing_required, &schema, &schema).is_err());
+
+    let mut schema_bad_submitted = fixture.clone();
+    schema_bad_submitted["submitted"] = serde_json::json!(true);
+    assert!(t21_validate_schema(&schema_bad_submitted, &schema, &schema).is_err());
+
+    let mut schema_missing_reason = fixture.clone();
+    schema_missing_reason["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["field"] != "signature");
+    assert!(t21_validate_schema(&schema_missing_reason, &schema, &schema).is_err());
 }
