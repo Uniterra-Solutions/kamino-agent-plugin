@@ -22,6 +22,15 @@ use super::layout::{
     USER_METADATA_ACCOUNT_BYTES, decode_obligation, decode_reserve, decode_user_metadata,
 };
 use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+#[allow(unused_imports)]
+use super::{fixed, layout};
+
+#[path = "position_risk.rs"]
+pub(crate) mod position_risk;
+#[path = "collateral/refresh.rs"]
+pub(crate) mod refresh;
+#[path = "collateral/snapshot.rs"]
+pub(crate) mod snapshot;
 
 const COMPUTE_BUDGET_PROGRAM_ID: &str = "ComputeBudget111111111111111111111111111111";
 const TOKEN_PROGRAM_BYTES: [u8; 32] = [
@@ -506,28 +515,11 @@ fn refresh_reserve_instruction(
     reserve: &LoadedReserve,
     market: &Pubkey,
 ) -> Result<InstructionPlan, WriteErrorCode> {
-    let reserve_key = parse_pubkey(&reserve.address)?;
-    let decoded = &reserve.decoded;
-    instruction(
-        InstructionKind::RefreshReserve,
+    refresh::refresh_reserve_instruction(
         program_id,
-        vec![
-            meta(&reserve_key, false, true)?,
-            meta(market, false, false)?,
-            option_meta(program_id, decoded.pyth_oracle.as_deref(), false)?,
-            option_meta(
-                program_id,
-                decoded.switchboard_price_oracle.as_deref(),
-                false,
-            )?,
-            option_meta(
-                program_id,
-                decoded.switchboard_twap_oracle.as_deref(),
-                false,
-            )?,
-            option_meta(program_id, decoded.scope_prices.as_deref(), false)?,
-        ],
-        REFRESH_RESERVE_DISCRIMINATOR.to_vec(),
+        reserve.address.as_str(),
+        &reserve.decoded,
+        market,
     )
 }
 
@@ -538,40 +530,18 @@ fn refresh_obligation_instruction(
     obligation_decoded: Option<&DecodedObligation>,
     reserves: &BTreeMap<String, LoadedReserve>,
 ) -> Result<InstructionPlan, WriteErrorCode> {
-    let mut accounts = vec![meta(market, false, false)?, meta(obligation, false, true)?];
-    if let Some(obligation) = obligation_decoded {
-        let mut fee_states = Vec::new();
-        let mut padding_states = Vec::new();
-        for deposit in &obligation.deposits {
-            let key = parse_pubkey_text(&deposit.reserve)?;
-            accounts.push(meta(&key, false, true)?);
-        }
-        for borrow in &obligation.borrows {
-            let key = parse_pubkey_text(&borrow.reserve)?;
-            accounts.push(meta(&key, false, true)?);
-        }
-        if let Some(referrer) = obligation_referrer(obligation)? {
-            for borrow in &obligation.borrows {
-                let borrow_key = parse_pubkey_text(&borrow.reserve)?;
-                let state = derive_referrer_token_state(program_id, &referrer, &borrow_key)?;
-                let takes_fees = reserves
-                    .get(&borrow.reserve)
-                    .is_none_or(|reserve| reserve.decoded.protocol_take_rate_pct > 0);
-                if takes_fees {
-                    fee_states.push(meta(&state, false, true)?);
-                } else {
-                    padding_states.push(meta(&state, false, true)?);
-                }
-            }
-        }
-        accounts.extend(fee_states);
-        accounts.extend(padding_states);
-    }
-    instruction(
-        InstructionKind::RefreshObligation,
+    let protocol_take_rate = |address: &str| {
+        reserves
+            .get(address)
+            .map(|reserve| reserve.decoded.protocol_take_rate_pct)
+    };
+    refresh::refresh_obligation_instruction(
         program_id,
-        accounts,
-        REFRESH_OBLIGATION_DISCRIMINATOR.to_vec(),
+        market,
+        obligation,
+        obligation_decoded,
+        &protocol_take_rate,
+        None,
     )
 }
 
