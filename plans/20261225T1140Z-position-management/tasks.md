@@ -179,3 +179,59 @@
 - Files: 主任專用 `plans/20261225T1140Z-position-management/acceptance.md` 或等值 Orca 驗收記錄，無程式變更。工程 worker 不寫 plans。
 - Done when: 主任在禁外網、無真實 key/keychain、乾淨 HOME/XDG、可用離線 Cargo cache 的隔離環境重跑。逐 R 記版本、命令、fixture、輸入、預期、實際、退出碼、trace、判定與缺口。核對四項皆實際模擬，該拒絕的分支並未簽送，外連／真簽／真送數均為 0。檢查 C0–C4 紀錄，未證不得算通過，不因 smoke 未跑阻擋。D1 A 明寫主網僅模擬。
 - Verify: [architecture.md](architecture.md) 第 8 節全部離線命令。另 `git diff --check`，`git status --short --branch`。
+
+---
+
+## 實機回歸修復追加任務（架構設計司修訂，主任核對需求對齊通過；見 amendments）
+
+以下 Files 沿用 §1 縮寫；測試名為各 crate tests/<名>.rs。P(crate) = `cargo test --locked --offline -p <crate>`。新增公開面同步 lib.rs 與 public_surface，不得開測試旁門。T21 先凍結共同契約，T22–T26 可並行（以 scripted 答案獨驗），T27 接線，T28 主任重驗。tx-output/v2 未對外發布，沿用 v2 並更新 schema/負例/遷移文件。
+
+### T21 共同型別與任務（R1、R9、R10、R14、R15）
+- Contract: yes
+- Contract outputs/inputs: D 的受檢 ScanEvidence、AccountDemand、ObservedBatch、PositionSnapshot、PositionFailure；A 對齊 ReadPositionSnapshotTask/PositionPlannerTask/SimulatePositionTransactionTask 型別化輸入輸出；PositionTaskResult<T>（或 ProcessResult<Result<T,PositionError>>）。
+- Files: D/src/position.rs、A/src/contracts.rs、contracts/position/tx-output-v2.schema.json、D/tests/position_data.rs、A/tests/position_contracts.rs。
+- Depends on: none
+- Done when: 不完整批次不能建構、缺席不能冒充未讀；早拒可在無 wallet/mint 封報、成功不可；錯誤碼可往返；schema 正負例與反序列化更新；分段遷移保持可編譯。
+- Verify: P(kamino-agent-data)、P(kamino-agent-component-task-contract)
+
+### T22 RPC 觀察（R1、R9、R14）
+- Files: Q/src/{position_read,task}.rs、Q/tests/position_read.rs、fixtures/rpc/position-script.json
+- Depends on: T21
+- Done when: 保留跨頁異槽拒絕；500→500、500→501、485888222→485888225 成功並保留真實 S/F/B；499、缺 context、低於探索下限、長度不符、截斷、重複、錯 genesis 各有定位；全 null 與無回應可區分；逐包核 endpoint/confirmed/minContextSlot；Q 區分暫時不可用/完整性不足/不支援配置。
+- Verify: P(kamino-agent-plugin-rpc)
+
+### T23 選倉與資產閉包（R1–R5、R14）
+- Files: K/src/{position,position_deposit,position_withdraw,position_repay,position_borrow,position_risk}.rs、K/src/collateral/{snapshot,refresh}.rs、K/src/layout.rs、K/tests/position_*.rs
+- Depends on: T21
+- Done when: K 從 B 重推導完整引用（存借 reserves、oracle/TWAP、mint、token programs、vault、本人 ATA、referrer、Clock、PDA/metadata）；明示非成員、唯一變多、零倉轉有、PDA 佔用、倉消失、換 reserve/oracle、漏非目標債務、錯 ATA、過期價格與未支援配置逐一拒絕；地址穩定金額改變用 B 重算；價格以鏈上時間/真實 oracle 驗證不得用本機時間；自動選倉/新建以 T≥B 重掃覆核（≤32 slots、一次重取）；缺失/超界回 SnapshotIncomplete；四操作完整同批正例。
+- Verify: P(kamino-agent-plugin-klend)
+
+### T24 模擬證據（R7、R9–R12、R14）
+- Files: X/src/{position,rpc}.rs、K/src/{position_core 模擬核驗任務}、X/tests/position_rpc.rs、K/tests/position_core.rs
+- Depends on: T21
+- Done when: 模擬封包獨立解碼；K 提供必要模擬後帳戶與預期變化（含預期新建/關閉）；X 對支援下限的 blockhash/費用/模擬帶最新下限並驗回應（模擬不早於 B/選擇覆核/blockhash context）；K 驗同次回讀，較新有效、倒退、漏帳、錯差額、建立與關閉各有判定；err=null 但必要證據不足仍拒絕。
+- Verify: P(kamino-agent-plugin-tx-submit)、P(kamino-agent-plugin-klend) --test position_core
+
+### T25 單一決策終態（R7、R8、R10–R15）
+- Files: C/src/{position_task,position_policy,position_execution}.rs、C/tests/position_machine.rs
+- Depends on: T21
+- Done when: 已解析請求先進 PositionTask；每效果回具階段/固定碼失敗；逐要求注入失敗（含無 mint 損壞預覽）每路徑唯一終態，無拒絕後效果，政策拒絕零讀鏈；狀態映射 refused/needs_preview/simulation_failed/rejected/failed/unknown 正確；未確定送達永不降為未送；模擬重用 K 核驗答案；移除補欄位強行規劃的測試預期。
+- Verify: P(kamino-agent-component-write-transaction) --test position_machine
+
+### T26 投影與交付（R15）
+- Files: U/src/position_output.rs、U/tests/{position_cli,write_projection}.rs、H/src/host/mod.rs 的 HostIo、fixtures/transactions/position-output.json、輸出遷移文件
+- Depends on: T21
+- Done when: 早拒可在無 wallet/mint 時投影完整報告（未知欄位 null + 逐欄唯一 missingReasons）；text/JSON 同源、schema/敏感字串對照；敏感投影拒絕、寫入前失敗、部分寫入、stderr 故障可注入且無第二份文件/洩漏；已封報後投影/寫入失敗保留 report 與送達證據。
+- Verify: P(kamino-agent-plugin-terminal)
+
+### T27 正式接線（R1、R7–R15）
+- Files: H/src/position_cli.rs、H/src/host/{position,position_io,machine,rpc,tasks}.rs、H/tests/{position_flow,position_endpoint,position_modes,position_cli,position_execute,position_replay,position_tracking}.rs、H/tests/position_support/rpc.rs
+- Depends on: T22–T26
+- Done when: Host 正常交付只走 Terminal→ProjectReport→WritingOutput→Reported；業務失敗亦恰一份 stdout、stderr 空、exit 1；移除 TaskStopped→Failed 旁路；解析 help/語法先於 store，顯式 wallet 不依賴 binding；移除 FixturePlanner 覆蓋輸入（正式 adapter 只注入 transport/時鐘/store/I/O/隔離 signer）；翻轉以空輸出作成功的舊斷言；四命令×顯式/binding×text/JSON×預設/明示模擬逐案核 stdout/stderr/exit/效果數/資源釋放（含 429、逾時、planner 原碼、費租、投影失敗）；保留 query/binding cli-output/v1 回歸。
+- Verify: P(kamino-agent-host) --test position_flow --test position_endpoint --test position_modes --test position_cli --test position_execute --test position_replay --test position_tracking --test boundaries --test public_surface --test write_boundaries --test signer_boundary_audit --test acceptance --test wiring
+
+### T28 真實向量與主任重驗（R1–R16）
+- Files: 新增 fixtures/rpc/position-mainnet/ 錄製資料及 manifest、H/tests/{position_cli,mainnet_smoke}.rs、H/tests/position_cases/*、主任另記 acceptance.md
+- Depends on: T27
+- Done when: 以公開向量（wallet Cv4Yf…、market 7u3He…、obligation FWNcAv…、reserve D6q6…；deposit 1000 及另外三命令合法單位）離線重播錄製真實序列（保留實際 slot、地址順序、公開帳戶 bytes、來源時間、預期，去認證/私密），經正式接線逐案記最後 RPC、決策碼與輸出；另由人員明選 KAMINO_RUN_MAINNET_SMOKE=1 ignored 測試錄製/觀察真實唯讀序列（可選無簽模擬，絕不 execute）；四條成功另以完整可行向量證明有 simulateTransaction、零 signer/send/status；真倉不適用須具名拒絕並標未完成模擬；手動 live 不作發布門檻，離線錄製回歸與局部反例必須通過；主任以隔離禁外網環境跑 fmt/check/workspace all-targets/doc 與 R1–R16 補驗並更新 acceptance.md。
+- Verify: 隔離環境 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`

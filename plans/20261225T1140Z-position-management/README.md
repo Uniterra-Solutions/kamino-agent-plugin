@@ -6,7 +6,7 @@ requirements_owner: 產品規劃司司長
 architecture_owner: 架構設計司司長
 implementation_owner: 軟件開發司司長
 created_at: 2026-12-25T11:40:00Z
-updated_at: 2026-12-25T11:55:24Z
+updated_at: 2026-12-25T18:01:27Z
 supersedes: null
 ---
 
