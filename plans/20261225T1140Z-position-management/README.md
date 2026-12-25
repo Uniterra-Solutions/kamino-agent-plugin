@@ -1,0 +1,20 @@
+---
+plan_id: 20261225T1140Z-position-management
+title: KLend 持倉管理操作（collateral deposit/withdraw、repay/borrow）與預設模擬
+stage: approved
+requirements_owner: 產品規劃司司長
+architecture_owner: 架構設計司司長
+implementation_owner: 軟件開發司司長
+created_at: 2026-12-25T11:40:00Z
+updated_at: 2026-12-25T11:55:24Z
+supersedes: null
+---
+
+# KLend 持倉管理操作（collateral deposit/withdraw、repay/borrow）與預設模擬
+
+董事長要求為 `kamino-agent-plugin` 新增基本持倉管理操作（抵押品存入／取出、債務償還／額外借貸），含 simulate-only 模式、交易預設模擬、預設公開 RPC，任務拆小並逐步實作 CLI，由主任完成測試。
+
+- [產品需求與驗收 R1–R16](requirements.md)：沿用 `deposit-collateral`、`withdraw-collateral`；新增 `repay`、`borrow`；模式與 RPC 契約；待決 D1–D4（主任按建議暫定，董事長批准時定案）。
+- [架構設計](architecture.md)：現況矛盾（P0 禁送與實際可送路徑）、五層契約、KLend repay/borrow 指令與精算證據、預設模擬與 --execute --confirm-digest 跨程序重驗、簽送追蹤、tx-output/v2 遷移、fail-closed 清單與 R↔T↔檔案對照。
+- [工程任務 T01–T20 與逐步 CLI 驗收 C0–C4](tasks.md)：契約先行 T01–T05，T06–T16 並行，T17 五個 commit 逐步開放 deposit/withdraw/repay/borrow 模擬，T18 確認簽送，T19 文件，T20 主任獨立驗收。
+- [修訂紀錄](amendments.md)：append-only。

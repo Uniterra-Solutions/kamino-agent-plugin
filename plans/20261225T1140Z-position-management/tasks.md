@@ -1,0 +1,181 @@
+# 工程任務與逐步 CLI 驗收
+
+路徑簡寫及契約見 [architecture.md](architecture.md)。以下為規劃，未派工。每個 T 各一名 worker、一個 PR，開 PR 者負責到可合併。主任獨立完成最後驗收。Files 是唯一可寫範圍，花括號逐項展開，未存在者為擬新增。可讀共用 fixture，不改別人的檔案。各項先交反例，再交通過證據，Verify 的新 target 由各該 PR 提供，必須實際執行非零測試。所有命令在 repo 根目錄，離線 cache 須預先備妥。
+
+**合併與驗收順序**。先 T01 鎖舊路，再 T02–T05 凍結宣告和離線替身。T06–T12 可按依賴並行，T13–T16 各自完成一個操作。T17 為唯一負責 Rust 模組登記的短接線 PR，按 C0、C1、C2、C3、C4 五個可建置 commit 提交，逐步驗收 CLI，不得 squash 成一次開放。各操作 PR 先在 K 的專屬測試 target 編譯同一份私有模組，T17 只接入經測試的來源。T18 確認簽送，T19 文件與手動觀察，T20 主任驗收。前一 CLI 步失敗便停止開放後一步。未接通操作明確拒絕，不得回模擬成功。測試授權只能在隔離測試組裝，正式未批准版無 runtime 放行開關。
+
+### T01 封住舊 CLI 及 Host 送出路徑（R7、R8、R12、R13）
+- Contract: yes
+- Contract outputs/inputs: 舊 WriteHostRequest → 不可取得簽送效果的拒絕結果。保留既有 request/outcome 形狀，提供重用的失敗與次序案例。
+- Depends on: 無
+- Files: H/src/host/write.rs、H/tests/{write_acceptance,write_wiring,legacy_write_lock}.rs
+- Done when: 在讀 signer、詢問或 RPC 前封閉舊 run_write，移除可達舊 run_execution。不讓 TTY、單 digest、直接呼叫或 URL 覆寫放行。舊命令二進位成功案例不可繼續用真實入口測無 signer 拒絕，以免 T17 開通模擬後外連。舊「必簽」和「無 signer 必拒預覽」案例轉成舊路拒絕與可重用的離線向量，保留 query 零 write 的斷言，後續正向與錯誤軌跡逐一移到 T13–T18。測試不得因拒絕提前返回就聲稱模擬成功。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test legacy_write_lock --test write_acceptance --test write_wiring`
+
+### T02 凍結 v2 資料、列舉與編譯輸入（R2–R6、R10–R15）
+- Contract: yes
+- Contract outputs/inputs: PositionRequest、Action、Mode、Snapshot、Plan、Quote、Risk、Receipt、Record、Error、Report。新增兩種 InstructionKind 與 S 私有共用編譯輸入。
+- Depends on: T01
+- Files: D/src/{lib,write,position}.rs、D/tests/position_data.rs、S/src/compile.rs、Cargo.toml、Cargo.lock、H/Cargo.toml、F/Cargo.toml、U/Cargo.toml
+- Done when: 把跨界值域、欄位、optional 及版本一次凍結，私有建構防止零、MAX、錯單位及非法狀態。保留舊 WriteOperation::ALL 與 tx-output/v1。S exhaustive match 與 enum 同步，只接受固定 KLend program。只在確有需要時於此集中登記 URL 解析、nonce 與安全檔案依賴，更新鎖檔並查 CLI 無 OpenSSL。
+- Verify: `cargo test --locked --offline -p kamino-agent-data -p kamino-agent-plugin-solana-tx`，`cargo check --locked --offline --workspace --all-targets`
+
+### T03 宣告任務與寫入權，補齊邊界檢查（R1、R7、R8、R11–R13、R16）
+- Contract: yes
+- Contract outputs/inputs: T02 的資料 → planner、模擬、預覽存取、確認、簽送、追蹤、投影的 I/O 與 authority。
+- Depends on: T02
+- Files: A/src/contracts.rs、A/tests/{contracts,public_surface,position_contracts}.rs、H/tests/boundaries.rs
+- Done when: task-contract 仍只有 contracts 宣告。驗 StoreBindingTask 唯一 HostExclusiveSharedWrite，PreviewStoreTask 唯一 HostExclusivePreviewWrite。只允許指定 Sign/Submit。檢查 C/K/S/X/F/U/J/Q 正常依賴，新增路徑無跨 plugin、下層時鐘、Host 純業務 helper 或 machine! 排程詞。T18 遷移前既有 prepare_sign_request 呼叫不得增加。保留舊負例。
+- Verify: `cargo test --locked --offline -p kamino-agent-component-task-contract`，`cargo test --locked --offline -p kamino-agent-host --test boundaries`
+
+### T04 解析、模式、單端點及輸出契約（R6–R9、R15）
+- Contract: yes
+- Contract outputs/inputs: argv、環境候選 → 受檢請求與單一 endpoint 或語法錯誤。PositionReport → 文字或 tx-output/v2。
+- Depends on: T02
+- Files: U/src/{lib,task,position_input,position_output}.rs、U/tests/{public_surface,write_projection,position_cli}.rs、contracts/position/tx-output-v2.schema.json、fixtures/transactions/position-output.json
+- Done when: 舊 `U/src/render/write.rs` 僅供 v1。四指令、help、輸入互斥、完整 64 hex 配對、數字上下界與 >2^53、明示地址、URL 首個非空無效不降級均有矩陣。v2 單一輸出、空值原因、錯誤下一步、敏感值以及 0/1/2 對應可檢查。讀命令不套用寫入解析規則。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-terminal --test position_cli --test write_projection --test public_surface`
+
+### T05 建立離線替身與獨立檢查器（R1、R6–R16）
+- Contract: yes
+- Contract outputs/inputs: 既有 H/tests/write_acceptance.rs、write_wiring.rs 與 fixtures → 共用腳本、trace、CLI harness 輸入和斷言，預設未宣告呼叫立即失敗。
+- Depends on: T02
+- Files: H/tests/position_support/{mod,rpc,clock,signer,wire,store}.rs、H/tests/position_harness.rs、fixtures/rpc/position-script.json、fixtures/transactions/position-wire.json
+- Done when: 同時替換讀取與交易 transport，禁用 Portfolio/Metrics、外部連線、真實設定及真 signer。固定 clock/slot/hash/nonce、假 sleeper、temp store、臨時 Unix socket 和執行期測試 key。獨立解 shortvec、signature、v0、keys、indices、data、lookup、尾隨 bytes，故意傳裸 message、錯 signer、額外呼叫均被抓。提供跨程序共享 temp root，不能只有同一記憶體。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_harness`
+
+### T06 完整讀取與端點隔離（R1、R9、R14）
+- Contract: no
+- Contract outputs/inputs: 已選 endpoint 與 K 帳戶要求 → confirmed 帶 slot 的完整掃描與一致帳戶批次。
+- Depends on: T03、T04
+- Files: Q/src/{lib,task,exchange,position_read}.rs、Q/tests/{public_surface,position_read}.rs、H/src/host/rpc.rs、H/tests/position_endpoint.rs
+- Done when: 新讀取 task 支援完整掃描、批次與 context 下限，確認主網，拒絕中斷、混網、錯 slot、無效 URL、重導及靜默 failover。交易專用 transport 可完整注入，429／逾時有上限。既有 query 端點、回應形狀和重試測試不變。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-rpc`，`cargo test --locked --offline -p kamino-agent-host --test position_endpoint --test acceptance --test wiring`
+
+### T07 v0 編譯、反解與本機驗簽（R10、R12、R14）
+- Contract: no
+- Contract outputs/inputs: PositionPlan、blockhash → 經核對的 message 與 message digest。message、signature → SignedTransaction。
+- Depends on: T03
+- Files: S/src/{lib,task,codec,decode,sign,position}.rs、S/tests/{public_surface,position_codec}.rs
+- Done when: 重用 T02 編譯核心，驗唯一 payer/signer、允許的 program/kind/主指令數、長度與解碼同一性。1232 通過、1233 拒絕，錯公鑰、錯 bytes、錯簽或額外 signer 均不能產生可廣播交易。舊向量不變。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-solana-tx`
+
+### T08 修正模擬封包、費用及送出 RPC（R7、R9、R10、R12、R13）
+- Contract: no
+- Contract outputs/inputs: 單一端點、message 或 frozen signed bytes → simulation receipt、fee、height、send/status 分類。
+- Depends on: T03、T05
+- Files: X/src/{lib,rpc,task,tests,position}.rs、X/tests/{public_surface,position_rpc}.rs
+- Done when: simulate 傳完整含零占位交易，getFeeForMessage 只傳 message。getBalance 移入具名任務，核租金、必要 post accounts、context、err 與錯誤分類。提交 maxRetries=0，核對回傳簽章與狀態數目，逾時與未查到不等於失敗。以獨立向量驗請求與所有負例。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-tx-submit`
+
+### T09 原預覽與單次 claim（R7、R11–R13）
+- Contract: no
+- Contract outputs/inputs: PreviewRecord、expected revision、Host 注入時間 → create/load/claim/recordSignature/outcome。
+- Depends on: T03
+- Files: F/src/{lib,task,preview}.rs、F/tests/{public_surface,preview_store}.rs
+- Done when: 私有目錄、檔案權限、鎖、CAS、原子落盤與重開可讀。兩程序競逐只有一方成功，損毀、版本不合、symlink、中途失敗、已 claim 重啟都不放行。未知保留可查 signature，binding bytes 不變。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-store`
+
+### T10 確認與執行決策機器（R1、R6–R8、R10–R15）
+- Contract: no
+- Contract outputs/inputs: 凍結的 request、原紀錄、plan、receipt、離散時鐘與效果答案 → 下一個 task 要求或唯一 terminal report。
+- Depends on: T03、T04
+- Files: C/src/{lib,position_task,position_policy,position_digest,position_execution}.rs、C/tests/{public_surface,position_machine}.rs、fixtures/transactions/position-digest.json
+- Done when: v2 canonical 規格有獨立定值向量，逐欄突變、299999/300000 ms、倒時、限額相等與超一單位均驗。每個機器全格與可達路徑驗證，失敗不得忽略 advance 結果。模擬無簽送邊，簽前換 hash 強制重模擬，簽後無回簽邊。未明授權回拒絕，無插件實作依賴。
+- Verify: `cargo test --locked --offline -p kamino-agent-component-write-transaction`
+
+### T11a 版本化解碼與整數運算（R2–R5、R14）
+- Contract: no
+- Contract outputs/inputs: vendor 的 market、reserve、obligation bytes → 受檢私有欄位與定點工具。
+- Depends on: T02、T03
+- Files: K/src/{layout,fixed}.rs、K/src/tests/vendor_vectors.rs、fixtures/klend/position/layout.json
+- Done when: 表列 vendor 欄位偏移、寬度及單位，覆蓋費率、期限、group、cap、oracle、累計因子。錯版、截短、溢位和捨入各有獨立向量，不改舊查詢輸出。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --lib`
+
+### T11b 全倉利息與風險（R2–R5、R14）
+- Contract: no
+- Contract outputs/inputs: T11a 私有欄位、slot 與鏈上時間 → 全倉刷新數值、前後健康與各項限額。
+- Depends on: T11a
+- Files: K/src/position_risk.rs、K/tests/position_risk.rs、fixtures/klend/position/risk.json
+- Done when: 驗利息、價格、borrow factor、group、有效 max LTV、liquidation、限額、零分母及相等處不同比較規則。測試 target 直接編譯該私有來源，T11 再登記模組。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_risk`
+
+### T11 KLend 完整選倉與 refresh（含 T11a、T11b 證據，R1–R5、R14）
+- Contract: no
+- Contract outputs/inputs: confirmed 觀察與原始帳戶 → K 私有 VerifiedPosition、共用 refresh 前綴、健康與費率計算原語。
+- Depends on: T11b
+- Files: K/src/collateral.rs、K/src/collateral/{snapshot,refresh}.rs、K/tests/position_core.rs、K/tests/position_support/mod.rs、fixtures/klend/position/common.json
+- Done when: 在 collateral.rs 以 path 登記 T11b 的 position_risk.rs，沿用既有 layout/fixed/選倉、ATA、PDA 和指令工具，按 vendor 補足 market、reserve、borrow 配置與時間，核多 reserve、同筆重複、referrer padding、利息、價格、group、閾值、缺欄、過期與緊急模式。禁止複製四份 refresh。為後續獨立 target 提供僅測試用私有模組入口，可用 Rust path 指向同一來源，不導出 helper。原唯讀向量逐項不變。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --lib --test position_core --test collateral --test contract`
+
+### T12 Host 模擬流程與效果隔離（R1、R7–R12、R15）
+- Contract: no
+- Contract outputs/inputs: T03 ports 與 T10 task 答案 → 可注入 planner 的 Host session。執行能力預設缺席，RealTaskRunner 尚不提供。
+- Depends on: T04–T10
+- Files: H/src/host/{mod,machine,position,position_io}.rs、H/tests/{public_surface,position_flow}.rs
+- Done when: 注入唯一端點、clock、nonce、store、兩種 transport 及 planner，先以 scripted planner 跑通讀取、驗費、模擬、保存與一次輸出。只有 task 結果推進，無簽送能力仍可完整模擬。執行入口由 HostTasks 預設拒絕，只有 T18 可接上正式能力。確認 store 故障不給可用 digest，讀路徑不啟用持倉任務。預先凍結 T17 呼叫的單一 Host task 及 T18 實作的 port。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_flow --test public_surface --test boundaries --test wiring`
+
+### T13 存入（R1、R2、R6、R7、R10、R14）
+- Contract: no
+- Contract outputs/inputs: Deposit(N)、VerifiedPosition → existing 或原子建立的完整計劃。
+- Depends on: T05、T11
+- Files: K/src/position_deposit.rs、K/tests/position_deposit.rs、fixtures/klend/position/deposit.json、H/tests/position_cases/deposit.rs
+- Done when: 從既有 collateral 規劃重用驗證及 builder。既有倉、零倉 metadata 有／無、PDA 已佔、掃描失敗、來源額度、0 產出、取整、建戶大小與租金都有獨立向量。提交 C1 使用的 CLI 案例，檢查完整交易與零 signer。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test collateral`，CLI 於 T17 C1 重跑。
+
+### T14 提取（R1、R3、R6、R7、R10、R14）
+- Contract: no
+- Contract outputs/inputs: Withdraw(N/All)、VerifiedPosition → 固定 cToken 的提取計劃。
+- Depends on: T05、T11
+- Files: K/src/position_withdraw.rs、K/tests/position_withdraw.rs、fixtures/klend/position/withdraw.json、H/tests/position_cases/withdraw.rs
+- Done when: 部分、全取、拒絕超額、缺 ATA、排隊、cap、最大可提界限與關倉警告。特別驗有債時全取不安全即拒絕，無 MAX 或自動縮量。封包與投影一致。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_withdraw --test collateral`，CLI 於 T17 C2 重跑。
+
+### T15 定額償還（R1、R4、R6、R7、R10、R14）
+- Contract: no
+- Contract outputs/inputs: Repay(N)、指定 reserve 正債 → settle、實扣、penalty、餘債與 RepayV2。
+- Depends on: T05、T11
+- Files: K/src/position_repay.rs、K/tests/position_repay.rs、fixtures/klend/position/repay.json、H/tests/position_cases/repay.rs
+- Done when: 欠 100 還 40/100/101 與小數尾差、累計因子、罰金、最低殘值、無債、代還、錯 mint、餘額不足都核對。解碼每格 meta、discriminator、LE N、完整 refresh，無借款、建倉或額外轉帳。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_repay`，CLI 於 T17 C3 重跑。
+
+### T16 淨額借款（R1、R5、R6、R7、R10、R14）
+- Contract: no
+- Contract outputs/inputs: Borrow(N)、有抵押的已驗證倉 → 淨入、費用拆分、增債、前後風險與 BorrowV2。
+- Depends on: T05、T11
+- Files: K/src/position_borrow.rs、K/tests/position_borrow.rs、fixtures/klend/position/borrow.json、H/tests/position_cases/borrow.rs
+- Done when: 首借與加借、空位、referrer、ATA 建戶、費用半整／最小／零、非零費向量、gross 流動性、利用率等號、借款上限、期限、禁借、超 LTV、無抵押、錯目的地均有證據。逐格比對指令並驗淨增恰 N。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_borrow`，CLI 於 T17 C4 重跑。
+
+### T17 逐步登記與 CLI 驗收（R1–R11、R14、R15）
+- Contract: no
+- Contract outputs/inputs: T12 session、T13–T16 的私有 planner 與案例 → 正式 kamino-agent 模擬入口。
+- Depends on: T12–T16
+- Files: K/src/{lib,position}.rs、K/tests/public_surface.rs、H/src/{main,position_cli}.rs、H/tests/{position_cli,position_modes}.rs
+- Done when: 此 PR 只做入口、靜態登記與測試接線。K 僅輸出一個 PositionPlannerTask，私有 registry 用 exhaustive match，未登記回 UnsupportedOperation。C0 接文法及端點，合法執行仍鎖住。C1 登記 deposit，C2 加 withdraw，C3 加 repay，C4 加 borrow，每個 commit 加入該操作的 H/tests/position_cases 案例並重跑前面全部。使用同一 argv→Host 入口和隔離 transport，驗預設及 --simulate-only × TTY/管線 × text/JSON × 無 socket，獨立解完整交易，查 signer、prompt、send、status 計數都 0。二進位另測 --help、無效模式與未授權執行，不能用真 RPC 測成功。C0–C4 各記 SHA、用例數及結果。
+- Verify: C0 起 `cargo test --locked --offline -p kamino-agent-host --test position_modes --test write_wiring --test acceptance`，C1 起每步 `cargo test --locked --offline -p kamino-agent-host --test position_cli`、`cargo test --locked --offline -p kamino-agent-plugin-klend --test public_surface`。C4 再跑 `cargo test --locked --offline --workspace --all-targets`。
+
+### T18 共用確認、簽送及追蹤接線（R7、R8、R11–R15）
+- Contract: no
+- Contract outputs/inputs: T10 要求、T12 執行 port、T17 四命令 → 獨立 signer 與簽送收據，發行政策受 D1 控制。
+- Depends on: T17
+- Files: H/src/host/tasks.rs、H/src/host/tasks/{authorization,execution}.rs、H/tests/{position_execute,position_replay,position_tracking}.rs、J/src/{lib,client}.rs、J/tests/{public_surface,signer_client}.rs、crates/host/signer/tests/e2e.rs
+- Done when: 正式配置預設關閉。只有 D1 B 有明文批准才可用受版本審查的正式接線開啟，禁止 URL、環境、測試編譯旗標或任意 HostConfig 提升權限。未批准版仍跑同一執行機器的完全隔離組裝。兩個分開的程序對同一 temp root 成功重驗及競爭，含原時限相等、逐欄變造、重複 claim。查身份、費租、重模擬、簽前換 hash、簽後過期、錯簽、錯回傳簽章、timeout、duplicate、重送 0–2 次、processed、finalized、鏈錯及 unknown 全有次序與精確 bytes 計數。保留無 key/control 依賴，J 以任務封裝 prepare_sign_request，舊 Host 直接呼叫與 signer e2e 測試同步遷移。v1 的 RealTaskRunner 裸 sign/submit/resend 入口不得給新版執行權，將其固定拒絕，v2 只經受檢 port。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-signer-client`，`cargo test --locked --offline -p kamino-agent-host --test position_execute --test position_replay --test position_tracking --test write_boundaries --test signer_boundary_audit --test position_cli`
+
+### T19 文件、輸出遷移與手動 smoke（R7–R10、R15、R16）
+- Contract: no
+- Contract outputs/inputs: 實際發行政策、v2 schema 和 CLI → 一致的說明、範例及分階段 smoke 記錄。
+- Depends on: T18
+- Files: README.md、docs/signing/{README,limits,signer-host}.md、H/tests/mainnet_smoke.rs、H/tests/position_docs.rs
+- Done when: 文件清楚說明目前批准狀態、公開 RPC 隱私、socket、四個命令、v1 遷移、TTL、過期與查簽章。保留唯讀 smoke，寫入 smoke 必須 ignored 加環境 opt-in，只接模擬能力且不呼叫 signer/send/status。提前拒絕標未完成模擬，程式 err 標模擬失敗，只有真正通過才報成功。不得把手動 smoke 納入 CI 或發布門檻。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_docs --test mainnet_smoke`，`cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --list`。此處不執行 ignored 測試。
+
+### T20 主任獨立驗收（R1–R16）
+- Contract: no
+- Contract outputs/inputs: 各 PR SHA、D1–D4 定案與離線指令 → 逐條證據、未證缺口及是否可發布。
+- Depends on: T19
+- Files: 主任專用 `plans/20261225T1140Z-position-management/acceptance.md` 或等值 Orca 驗收記錄，無程式變更。工程 worker 不寫 plans。
+- Done when: 主任在禁外網、無真實 key/keychain、乾淨 HOME/XDG、可用離線 Cargo cache 的隔離環境重跑。逐 R 記版本、命令、fixture、輸入、預期、實際、退出碼、trace、判定與缺口。核對四項皆實際模擬，該拒絕的分支並未簽送，外連／真簽／真送數均為 0。檢查 C0–C4 紀錄，未證不得算通過，不因 smoke 未跑阻擋。D1 A 明寫主網僅模擬。
+- Verify: [architecture.md](architecture.md) 第 8 節全部離線命令。另 `git diff --check`，`git status --short --branch`。
