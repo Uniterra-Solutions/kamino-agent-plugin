@@ -59,6 +59,23 @@ fn invalid(message: &'static str) -> SafeError {
     SafeError::new(SafeErrorCode::InvalidInput, message)
 }
 
+/// Distinguishes a present JSON `null` from a missing required field.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NullableField<T> {
+    Null,
+    Value(T),
+}
+
+impl<T> NullableField<T> {
+    fn into_option(self) -> Option<T> {
+        match self {
+            NullableField::Null => None,
+            NullableField::Value(value) => Some(value),
+        }
+    }
+}
+
 fn require_canonical_address(address: &AccountId) -> Result<(), SafeError> {
     if WalletAddress::parse(address.as_str()).is_err() {
         return Err(invalid("invalid account address"));
@@ -561,6 +578,9 @@ impl PositionChainContext {
             ));
         }
         require_canonical_address(&genesis_hash)?;
+        if slot.get() == 0 {
+            return Err(invalid("chain context slot is required"));
+        }
         if observed_at.as_millis() < 0 {
             return Err(invalid("observation time must not be negative"));
         }
@@ -638,6 +658,7 @@ data! {
     pub struct PositionCompletenessEvidence {
         scanned_program: AccountId,
         min_context_slot: Slot,
+        scan_slot: Slot,
         scan_pages: u32,
         accounts_read: u32,
         scan_complete: bool,
@@ -646,6 +667,8 @@ data! {
 }
 
 impl PositionCompletenessEvidence {
+    /// Compatibility constructor: without a distinct scan slot the scan slot
+    /// and the evidence floor are both the supplied context slot.
     pub fn new(
         scanned_program: AccountId,
         min_context_slot: Slot,
@@ -654,7 +677,36 @@ impl PositionCompletenessEvidence {
         scan_complete: bool,
         accounts_consistent: bool,
     ) -> Result<Self, SafeError> {
+        Self::with_scan_slot(
+            scanned_program,
+            min_context_slot,
+            min_context_slot,
+            scan_pages,
+            accounts_read,
+            scan_complete,
+            accounts_consistent,
+        )
+    }
+
+    /// Full constructor retaining the real S (scan slot) and F (context floor)
+    /// without merging them into one synthetic slot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_scan_slot(
+        scanned_program: AccountId,
+        min_context_slot: Slot,
+        scan_slot: Slot,
+        scan_pages: u32,
+        accounts_read: u32,
+        scan_complete: bool,
+        accounts_consistent: bool,
+    ) -> Result<Self, SafeError> {
         require_canonical_address(&scanned_program)?;
+        if min_context_slot.get() == 0 || scan_slot.get() == 0 {
+            return Err(invalid("snapshot context slots are required"));
+        }
+        if min_context_slot.get() < scan_slot.get() {
+            return Err(invalid("evidence floor is below the scan slot"));
+        }
         if !scan_complete {
             return Err(invalid("snapshot scan must be complete"));
         }
@@ -670,6 +722,7 @@ impl PositionCompletenessEvidence {
         Ok(Self {
             scanned_program,
             min_context_slot,
+            scan_slot,
             scan_pages,
             accounts_read,
             scan_complete,
@@ -683,6 +736,10 @@ impl PositionCompletenessEvidence {
 
     pub fn min_context_slot(&self) -> Slot {
         self.min_context_slot
+    }
+
+    pub fn scan_slot(&self) -> Slot {
+        self.scan_slot
     }
 
     pub fn scan_pages(&self) -> u32 {
@@ -707,6 +764,8 @@ impl PositionCompletenessEvidence {
 struct RawPositionCompletenessEvidence {
     scanned_program: AccountId,
     min_context_slot: Slot,
+    #[serde(default)]
+    scan_slot: Option<Slot>,
     scan_pages: u32,
     accounts_read: u32,
     scan_complete: bool,
@@ -717,13 +776,437 @@ impl TryFrom<RawPositionCompletenessEvidence> for PositionCompletenessEvidence {
     type Error = SafeError;
 
     fn try_from(raw: RawPositionCompletenessEvidence) -> Result<Self, Self::Error> {
-        Self::new(
+        Self::with_scan_slot(
             raw.scanned_program,
             raw.min_context_slot,
+            raw.scan_slot.unwrap_or(raw.min_context_slot),
             raw.scan_pages,
             raw.accounts_read,
             raw.scan_complete,
             raw.accounts_consistent,
+        )
+    }
+}
+
+data! {
+    /// Complete paginated scan evidence at the real scan slot S. Page slots are
+    /// retained individually so cross-page slot changes cannot be represented;
+    /// complete=false, zero pages or a zero slot cannot be constructed.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawScanEvidence")]
+    pub struct ScanEvidence {
+        scanned_program: AccountId,
+        scan_slot: Slot,
+        scan_pages: u32,
+        page_slots: Vec<Slot>,
+        members: Vec<AccountId>,
+        absent: Vec<AccountId>,
+        complete: bool,
+        consistent: bool,
+    }
+}
+
+impl ScanEvidence {
+    pub fn new(
+        scanned_program: AccountId,
+        scan_slot: Slot,
+        page_slots: Vec<Slot>,
+        members: Vec<AccountId>,
+        absent: Vec<AccountId>,
+        complete: bool,
+        consistent: bool,
+    ) -> Result<Self, SafeError> {
+        require_canonical_address(&scanned_program)?;
+        if scan_slot.get() == 0 {
+            return Err(invalid("scan context slot is required"));
+        }
+        if !complete {
+            return Err(invalid("scan evidence must be complete"));
+        }
+        if !consistent {
+            return Err(invalid("scan evidence must be consistent"));
+        }
+        if page_slots.is_empty() {
+            return Err(invalid("scan must include at least one page"));
+        }
+        for slot in &page_slots {
+            if slot.get() == 0 {
+                return Err(invalid("scan page context slot is required"));
+            }
+            if *slot != scan_slot {
+                return Err(invalid("scan pages must all observe the scan slot"));
+            }
+        }
+        let scan_pages =
+            u32::try_from(page_slots.len()).map_err(|_| invalid("scan page count overflows"))?;
+        let mut member_set = std::collections::BTreeSet::new();
+        for member in &members {
+            require_canonical_address(member)?;
+            if !member_set.insert(member.clone()) {
+                return Err(invalid("scan members must be unique"));
+            }
+        }
+        let mut absent_set = std::collections::BTreeSet::new();
+        for address in &absent {
+            require_canonical_address(address)?;
+            if !absent_set.insert(address.clone()) {
+                return Err(invalid("scan absence evidence must be unique"));
+            }
+            if member_set.contains(address) {
+                return Err(invalid("scan member cannot also be proven absent"));
+            }
+        }
+        Ok(Self {
+            scanned_program,
+            scan_slot,
+            scan_pages,
+            page_slots,
+            members,
+            absent,
+            complete,
+            consistent,
+        })
+    }
+
+    pub fn scanned_program(&self) -> &AccountId {
+        &self.scanned_program
+    }
+
+    pub fn scan_slot(&self) -> Slot {
+        self.scan_slot
+    }
+
+    pub fn scan_pages(&self) -> u32 {
+        self.scan_pages
+    }
+
+    pub fn page_slots(&self) -> &[Slot] {
+        &self.page_slots
+    }
+
+    pub fn members(&self) -> &[AccountId] {
+        &self.members
+    }
+
+    pub fn absent(&self) -> &[AccountId] {
+        &self.absent
+    }
+
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
+
+    pub fn consistent(&self) -> bool {
+        self.consistent
+    }
+
+    /// A complete scan with no members is explicit absence evidence, never an
+    /// unread page.
+    pub fn zero_members_proven(&self) -> bool {
+        self.complete && self.consistent && self.members.is_empty()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawScanEvidence {
+    scanned_program: AccountId,
+    scan_slot: Slot,
+    scan_pages: u32,
+    page_slots: Vec<Slot>,
+    members: Vec<AccountId>,
+    absent: Vec<AccountId>,
+    complete: bool,
+    consistent: bool,
+}
+
+impl TryFrom<RawScanEvidence> for ScanEvidence {
+    type Error = SafeError;
+
+    fn try_from(raw: RawScanEvidence) -> Result<Self, Self::Error> {
+        let expected_pages = u32::try_from(raw.page_slots.len())
+            .map_err(|_| invalid("scan page count overflows"))?;
+        if raw.scan_pages != expected_pages {
+            return Err(invalid("scan page count disagrees with page slots"));
+        }
+        Self::new(
+            raw.scanned_program,
+            raw.scan_slot,
+            raw.page_slots,
+            raw.members,
+            raw.absent,
+            raw.complete,
+            raw.consistent,
+        )
+    }
+}
+
+data! {
+    /// Account set demanded for the single final batch, with the caller's own
+    /// minimum floor. Addresses are unique, canonical and non-empty.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawAccountDemand")]
+    pub struct AccountDemand {
+        caller_floor: Option<Slot>,
+        addresses: Vec<AccountId>,
+    }
+}
+
+impl AccountDemand {
+    pub fn new(caller_floor: Option<Slot>, addresses: Vec<AccountId>) -> Result<Self, SafeError> {
+        if addresses.is_empty() {
+            return Err(invalid("account demand must include accounts"));
+        }
+        if let Some(floor) = caller_floor {
+            if floor.get() == 0 {
+                return Err(invalid("caller floor slot must be non-zero when present"));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for address in &addresses {
+            require_canonical_address(address)?;
+            if !seen.insert(address.clone()) {
+                return Err(invalid("account demand contains duplicate addresses"));
+            }
+        }
+        Ok(Self {
+            caller_floor,
+            addresses,
+        })
+    }
+
+    pub fn caller_floor(&self) -> Option<Slot> {
+        self.caller_floor
+    }
+
+    pub fn addresses(&self) -> &[AccountId] {
+        &self.addresses
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAccountDemand {
+    caller_floor: Option<Slot>,
+    addresses: Vec<AccountId>,
+}
+
+impl TryFrom<RawAccountDemand> for AccountDemand {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAccountDemand) -> Result<Self, Self::Error> {
+        Self::new(raw.caller_floor, raw.addresses)
+    }
+}
+
+data! {
+    /// Observation of one demanded address: an explicit present account or an
+    /// explicit absence. Unread has no representation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ObservedAccount {
+        Present(PositionAccountSnapshot),
+        Absent,
+    }
+}
+
+data! {
+    /// One requested address paired with its observed state.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawObservedAccountEntry")]
+    pub struct ObservedAccountEntry {
+        address: AccountId,
+        observation: ObservedAccount,
+    }
+}
+
+impl ObservedAccountEntry {
+    pub fn new(address: AccountId, observation: ObservedAccount) -> Result<Self, SafeError> {
+        require_canonical_address(&address)?;
+        if let ObservedAccount::Present(account) = &observation {
+            if account.address() != &address {
+                return Err(invalid("observed account address disagrees with demand"));
+            }
+        }
+        Ok(Self {
+            address,
+            observation,
+        })
+    }
+
+    pub fn present(account: PositionAccountSnapshot) -> Result<Self, SafeError> {
+        let address = account.address().clone();
+        Self::new(address, ObservedAccount::Present(account))
+    }
+
+    pub fn absent(address: AccountId) -> Result<Self, SafeError> {
+        Self::new(address, ObservedAccount::Absent)
+    }
+
+    pub fn address(&self) -> &AccountId {
+        &self.address
+    }
+
+    pub fn observation(&self) -> &ObservedAccount {
+        &self.observation
+    }
+
+    pub fn account(&self) -> Option<&PositionAccountSnapshot> {
+        match &self.observation {
+            ObservedAccount::Present(account) => Some(account),
+            ObservedAccount::Absent => None,
+        }
+    }
+
+    pub fn is_absent(&self) -> bool {
+        matches!(self.observation, ObservedAccount::Absent)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawObservedAccountEntry {
+    address: AccountId,
+    observation: ObservedAccount,
+}
+
+impl TryFrom<RawObservedAccountEntry> for ObservedAccountEntry {
+    type Error = SafeError;
+
+    fn try_from(raw: RawObservedAccountEntry) -> Result<Self, Self::Error> {
+        Self::new(raw.address, raw.observation)
+    }
+}
+
+data! {
+    /// Complete single getMultipleAccounts batch observation. The batch slot B
+    /// must be at least the recorded floor F, and F must equal
+    /// max(callerFloor, scanSlot S, explorationHighSlot). Every demanded address
+    /// has exactly one present or explicitly absent entry in request order.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawObservedBatch")]
+    pub struct ObservedBatch {
+        demand: AccountDemand,
+        scan_slot: Slot,
+        exploration_high_slot: Option<Slot>,
+        slot: Slot,
+        min_context_slot: Slot,
+        entries: Vec<ObservedAccountEntry>,
+    }
+}
+
+impl ObservedBatch {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        demand: AccountDemand,
+        scan_slot: Slot,
+        exploration_high_slot: Option<Slot>,
+        slot: Slot,
+        min_context_slot: Slot,
+        entries: Vec<ObservedAccountEntry>,
+    ) -> Result<Self, SafeError> {
+        if scan_slot.get() == 0 || slot.get() == 0 || min_context_slot.get() == 0 {
+            return Err(invalid("batch context slots are required"));
+        }
+        if let Some(exploration) = exploration_high_slot {
+            if exploration.get() == 0 {
+                return Err(invalid("exploration slot must be non-zero when present"));
+            }
+        }
+        let caller_floor = demand.caller_floor().map_or(0, |floor| floor.get());
+        let exploration = exploration_high_slot.map_or(0, |floor| floor.get());
+        let expected_floor = caller_floor.max(scan_slot.get()).max(exploration);
+        if min_context_slot.get() != expected_floor {
+            return Err(invalid(
+                "batch min context slot must equal max(callerFloor, scanSlot, explorationHighSlot)",
+            ));
+        }
+        if slot.get() < min_context_slot.get() {
+            return Err(invalid("batch slot is below the min context floor"));
+        }
+        if entries.len() != demand.addresses().len() {
+            return Err(invalid(
+                "batch entries must cover every demanded address exactly once",
+            ));
+        }
+        for (entry, demanded) in entries.iter().zip(demand.addresses()) {
+            if entry.address() != demanded {
+                return Err(invalid(
+                    "batch entries must match the demanded addresses in order",
+                ));
+            }
+        }
+        Ok(Self {
+            demand,
+            scan_slot,
+            exploration_high_slot,
+            slot,
+            min_context_slot,
+            entries,
+        })
+    }
+
+    pub fn demand(&self) -> &AccountDemand {
+        &self.demand
+    }
+
+    pub fn scan_slot(&self) -> Slot {
+        self.scan_slot
+    }
+
+    pub fn exploration_high_slot(&self) -> Option<Slot> {
+        self.exploration_high_slot
+    }
+
+    /// Real batch slot B.
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    /// Recorded floor F.
+    pub fn min_context_slot(&self) -> Slot {
+        self.min_context_slot
+    }
+
+    pub fn entries(&self) -> &[ObservedAccountEntry] {
+        &self.entries
+    }
+
+    pub fn entry(&self, address: &AccountId) -> Option<&ObservedAccountEntry> {
+        self.entries.iter().find(|entry| entry.address() == address)
+    }
+
+    pub fn absent_addresses(&self) -> Vec<&AccountId> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_absent())
+            .map(ObservedAccountEntry::address)
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawObservedBatch {
+    demand: AccountDemand,
+    scan_slot: Slot,
+    exploration_high_slot: Option<Slot>,
+    slot: Slot,
+    min_context_slot: Slot,
+    entries: Vec<ObservedAccountEntry>,
+}
+
+impl TryFrom<RawObservedBatch> for ObservedBatch {
+    type Error = SafeError;
+
+    fn try_from(raw: RawObservedBatch) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.demand,
+            raw.scan_slot,
+            raw.exploration_high_slot,
+            raw.slot,
+            raw.min_context_slot,
+            raw.entries,
         )
     }
 }
@@ -795,8 +1278,10 @@ impl TryFrom<RawPositionAccountSnapshot> for PositionAccountSnapshot {
 }
 
 data! {
-    /// Complete position snapshot: chain context, completeness evidence,
-    /// wallet/market/obligation/target reserve and all verified accounts.
+    /// Complete position snapshot: chain context (slot = real batch slot B),
+    /// evidence (min_context_slot = real floor F, scan_slot = real scan slot
+    /// S), complete scan and batch observations, wallet/market/obligation/target
+    /// reserve and all present verified accounts.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawPositionSnapshot")]
     pub struct PositionSnapshot {
@@ -804,6 +1289,8 @@ data! {
         scope: Scope,
         chain: PositionChainContext,
         evidence: PositionCompletenessEvidence,
+        scan: ScanEvidence,
+        batch: ObservedBatch,
         wallet: WalletAddress,
         market: AccountId,
         obligation: Option<AccountId>,
@@ -813,6 +1300,10 @@ data! {
 }
 
 impl PositionSnapshot {
+    /// Compatibility constructor using the pre-T21 shape. It constructs real
+    /// scan and batch evidence consistent with the supplied evidence; the
+    /// scan slot defaults to the evidence floor because the old shape merged
+    /// them. New callers use [`PositionSnapshot::with_observed`].
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         scope: Scope,
@@ -824,6 +1315,71 @@ impl PositionSnapshot {
         target_reserve: AccountId,
         accounts: Vec<PositionAccountSnapshot>,
     ) -> Result<Self, SafeError> {
+        if accounts.is_empty() {
+            return Err(invalid("snapshot accounts are required"));
+        }
+        if accounts.len() != evidence.accounts_read() as usize {
+            return Err(invalid("snapshot account count disagrees with evidence"));
+        }
+        let scan_slot = evidence.scan_slot();
+        let page_slots = vec![scan_slot; evidence.scan_pages() as usize];
+        let members: Vec<AccountId> = obligation.iter().cloned().collect();
+        let scan = ScanEvidence::new(
+            evidence.scanned_program().clone(),
+            scan_slot,
+            page_slots,
+            members,
+            Vec::new(),
+            evidence.scan_complete(),
+            evidence.accounts_consistent(),
+        )?;
+        let addresses: Vec<AccountId> = accounts
+            .iter()
+            .map(|account| account.address().clone())
+            .collect();
+        let demand = AccountDemand::new(Some(evidence.min_context_slot()), addresses)?;
+        let entries = accounts
+            .iter()
+            .cloned()
+            .map(ObservedAccountEntry::present)
+            .collect::<Result<Vec<_>, _>>()?;
+        let batch = ObservedBatch::new(
+            demand,
+            scan_slot,
+            None,
+            chain.slot(),
+            evidence.min_context_slot(),
+            entries,
+        )?;
+        let snapshot = Self::with_observed(
+            scope,
+            chain,
+            scan,
+            batch,
+            wallet,
+            market,
+            obligation,
+            target_reserve,
+        )?;
+        if snapshot.evidence != evidence {
+            return Err(invalid("snapshot evidence disagrees with observed batch"));
+        }
+        Ok(snapshot)
+    }
+
+    /// Full constructor retaining scan slot S, floor F and batch slot B as
+    /// separate real values.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_observed(
+        scope: Scope,
+        chain: PositionChainContext,
+        scan: ScanEvidence,
+        batch: ObservedBatch,
+        wallet: WalletAddress,
+        market: AccountId,
+        obligation: Option<AccountId>,
+        target_reserve: AccountId,
+    ) -> Result<Self, SafeError> {
         if scope.config_id.0.is_empty() {
             return Err(invalid("scope config id is required"));
         }
@@ -833,25 +1389,38 @@ impl PositionSnapshot {
                 "only mainnet-beta is supported",
             ));
         }
+        if WalletAddress::parse(wallet.as_str()).is_err() {
+            return Err(invalid("invalid snapshot wallet address"));
+        }
         require_canonical_address(&market)?;
         require_canonical_address(&target_reserve)?;
         if let Some(obligation) = &obligation {
             require_canonical_address(obligation)?;
         }
-        if chain.slot().get() < evidence.min_context_slot().get() {
-            return Err(invalid("snapshot slot is below evidence context slot"));
+        if batch.scan_slot() != scan.scan_slot() {
+            return Err(invalid("observed batch disagrees with scan slot"));
+        }
+        if batch.slot() != chain.slot() {
+            return Err(invalid("chain slot must equal the observed batch slot"));
+        }
+        if batch.min_context_slot().get() < scan.scan_slot().get() {
+            return Err(invalid("batch floor is below the scan slot"));
+        }
+        let mut accounts = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in batch.entries() {
+            if let Some(account) = entry.account() {
+                if account.address() != entry.address() {
+                    return Err(invalid("observed account address disagrees with entry"));
+                }
+                if !seen.insert(account.address().clone()) {
+                    return Err(invalid("snapshot contains duplicate accounts"));
+                }
+                accounts.push(account.clone());
+            }
         }
         if accounts.is_empty() {
             return Err(invalid("snapshot accounts are required"));
-        }
-        if accounts.len() != evidence.accounts_read() as usize {
-            return Err(invalid("snapshot account count disagrees with evidence"));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for account in &accounts {
-            if !seen.insert(account.address().clone()) {
-                return Err(invalid("snapshot contains duplicate accounts"));
-            }
         }
         if !seen.contains(&target_reserve) {
             return Err(invalid("snapshot is missing the target reserve account"));
@@ -860,12 +1429,28 @@ impl PositionSnapshot {
             if !seen.contains(obligation) {
                 return Err(invalid("snapshot is missing the obligation account"));
             }
+            if !scan.members().iter().any(|member| member == obligation) {
+                return Err(invalid("obligation is not a member of the complete scan"));
+            }
         }
+        let accounts_read = u32::try_from(accounts.len())
+            .map_err(|_| invalid("snapshot account count overflows"))?;
+        let evidence = PositionCompletenessEvidence::with_scan_slot(
+            scan.scanned_program().clone(),
+            batch.min_context_slot(),
+            scan.scan_slot(),
+            scan.scan_pages(),
+            accounts_read,
+            scan.complete(),
+            scan.consistent(),
+        )?;
         Ok(Self {
             schema_version: FormatVersion::new(POSITION_SNAPSHOT_VERSION),
             scope,
             chain,
             evidence,
+            scan,
+            batch,
             wallet,
             market,
             obligation,
@@ -888,6 +1473,18 @@ impl PositionSnapshot {
 
     pub fn evidence(&self) -> &PositionCompletenessEvidence {
         &self.evidence
+    }
+
+    pub fn scan(&self) -> &ScanEvidence {
+        &self.scan
+    }
+
+    pub fn batch(&self) -> &ObservedBatch {
+        &self.batch
+    }
+
+    pub fn absent_accounts(&self) -> Vec<&AccountId> {
+        self.batch.absent_addresses()
     }
 
     pub fn wallet(&self) -> &WalletAddress {
@@ -918,6 +1515,10 @@ struct RawPositionSnapshot {
     scope: Scope,
     chain: PositionChainContext,
     evidence: PositionCompletenessEvidence,
+    #[serde(default)]
+    scan: Option<ScanEvidence>,
+    #[serde(default)]
+    batch: Option<ObservedBatch>,
     wallet: WalletAddress,
     market: AccountId,
     obligation: Option<AccountId>,
@@ -932,16 +1533,40 @@ impl TryFrom<RawPositionSnapshot> for PositionSnapshot {
         if raw.schema_version != FormatVersion::new(POSITION_SNAPSHOT_VERSION) {
             return Err(invalid("unsupported position snapshot version"));
         }
-        Self::new(
-            raw.scope,
-            raw.chain,
-            raw.evidence,
-            raw.wallet,
-            raw.market,
-            raw.obligation,
-            raw.target_reserve,
-            raw.accounts,
-        )
+        match (raw.scan, raw.batch) {
+            (Some(scan), Some(batch)) => {
+                let snapshot = Self::with_observed(
+                    raw.scope,
+                    raw.chain,
+                    scan,
+                    batch,
+                    raw.wallet,
+                    raw.market,
+                    raw.obligation,
+                    raw.target_reserve,
+                )?;
+                if snapshot.evidence != raw.evidence {
+                    return Err(invalid("snapshot evidence disagrees with scan and batch"));
+                }
+                if snapshot.accounts != raw.accounts {
+                    return Err(invalid("snapshot accounts disagree with observed batch"));
+                }
+                Ok(snapshot)
+            }
+            (None, None) => Self::new(
+                raw.scope,
+                raw.chain,
+                raw.evidence,
+                raw.wallet,
+                raw.market,
+                raw.obligation,
+                raw.target_reserve,
+                raw.accounts,
+            ),
+            _ => Err(invalid(
+                "snapshot scan and batch evidence must both be present or both absent",
+            )),
+        }
     }
 }
 
@@ -2866,6 +3491,112 @@ impl<'de> Deserialize<'de> for PositionError {
 }
 
 data! {
+    /// Typed task result: completed value or one fixed-code position failure
+    /// carrying its stage and retryability. No field-text parsing is needed to
+    /// recover the code.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum PositionTaskResult<T> {
+        Completed(T),
+        Failed(PositionFailure),
+    }
+}
+
+impl<T> PositionTaskResult<T> {
+    pub const fn is_completed(&self) -> bool {
+        matches!(self, PositionTaskResult::Completed(_))
+    }
+
+    pub fn completed(self) -> Option<T> {
+        match self {
+            PositionTaskResult::Completed(value) => Some(value),
+            PositionTaskResult::Failed(_) => None,
+        }
+    }
+
+    pub const fn failure(&self) -> Option<PositionFailure> {
+        match self {
+            PositionTaskResult::Completed(_) => None,
+            PositionTaskResult::Failed(failure) => Some(*failure),
+        }
+    }
+
+    pub fn from_result(result: Result<T, PositionError>) -> Self {
+        match result {
+            Ok(value) => PositionTaskResult::Completed(value),
+            Err(error) => PositionTaskResult::Failed(PositionFailure::new(error)),
+        }
+    }
+}
+
+data! {
+    /// Fixed typed position failure carrying the stage and retry flag derived
+    /// from the code. Deserialization rejects any stage/retry disagreement.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawPositionFailure")]
+    pub struct PositionFailure {
+        error: PositionError,
+        stage: PositionStage,
+        retryable: bool,
+    }
+}
+
+impl PositionFailure {
+    pub const fn new(error: PositionError) -> Self {
+        Self {
+            error,
+            stage: error.stage(),
+            retryable: error.retryable(),
+        }
+    }
+
+    pub const fn from_write(code: WriteErrorCode) -> Self {
+        Self::new(PositionError::from_write(code))
+    }
+
+    pub const fn error(&self) -> PositionError {
+        self.error
+    }
+
+    pub const fn code(&self) -> &'static str {
+        self.error.code()
+    }
+
+    pub const fn stage(&self) -> PositionStage {
+        self.stage
+    }
+
+    pub const fn retryable(&self) -> bool {
+        self.retryable
+    }
+
+    pub const fn next_action(&self) -> &'static str {
+        self.error.next_action()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPositionFailure {
+    error: PositionError,
+    stage: PositionStage,
+    retryable: bool,
+}
+
+impl TryFrom<RawPositionFailure> for PositionFailure {
+    type Error = SafeError;
+
+    fn try_from(raw: RawPositionFailure) -> Result<Self, Self::Error> {
+        let failure = Self::new(raw.error);
+        if raw.stage != failure.stage || raw.retryable != failure.retryable {
+            return Err(invalid(
+                "position failure stage or retry flag disagrees with its code",
+            ));
+        }
+        Ok(failure)
+    }
+}
+
+data! {
     /// Fixed reason for an optional report field left null.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawPositionFieldReason")]
@@ -3015,6 +3746,81 @@ impl PositionStatus {
 }
 
 data! {
+    /// Checked report variant: a planned report carries the full plan identity,
+    /// while an early refusal may be sealed before wallet/mint/plan exist.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PositionReportVariant {
+        Planned,
+        EarlyRefusal,
+    }
+}
+
+impl Default for PositionReportVariant {
+    fn default() -> Self {
+        PositionReportVariant::Planned
+    }
+}
+
+fn serialize_report_u64<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&value.to_string())
+}
+
+fn deserialize_report_u64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumberOrString {
+        Number(u64),
+        String(String),
+    }
+    match NumberOrString::deserialize(deserializer)? {
+        NumberOrString::Number(value) => Ok(value),
+        NumberOrString::String(text) => text.parse::<u64>().map_err(serde::de::Error::custom),
+    }
+}
+
+fn serialize_report_network<S: Serializer>(
+    network: &Network,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(network.as_str())
+}
+
+fn deserialize_report_network<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Network, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    match raw.as_str() {
+        "mainnet-beta" | "mainnet_beta" => Ok(Network::MainnetBeta),
+        "devnet" => Ok(Network::Devnet),
+        "testnet" => Ok(Network::Testnet),
+        _ => Err(serde::de::Error::custom("unsupported network name")),
+    }
+}
+
+/// Every optional report field that may be null with a field reason.
+const EARLY_REFUSAL_REASON_FIELDS: &[&str] = &[
+    "wallet",
+    "expectedSigner",
+    "market",
+    "obligation",
+    "action",
+    "reserve",
+    "mint",
+    "amount",
+    "accounts",
+    "quote",
+    "fees",
+    "rent",
+    "risk",
+    "simulation",
+    "signature",
+    "confirmationDigest",
+    "expiresAt",
+    "nextAction",
+];
+
+data! {
     /// Single source for both text and JSON v2 reports.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawPositionReport")]
@@ -3026,19 +3832,21 @@ data! {
         status: PositionStatus,
         submitted: Option<bool>,
         signature: Option<SignatureBytes>,
+        #[serde(serialize_with = "serialize_report_network")]
         network: Network,
-        wallet: WalletAddress,
-        expected_signer: WalletAddress,
-        market: AccountId,
+        wallet: Option<WalletAddress>,
+        expected_signer: Option<WalletAddress>,
+        market: Option<AccountId>,
         obligation: Option<AccountId>,
-        action: PositionAction,
-        reserve: AccountId,
-        mint: MintId,
-        amount: PositionAmount,
+        action: Option<PositionAction>,
+        reserve: Option<AccountId>,
+        mint: Option<MintId>,
+        amount: Option<PositionAmount>,
         accounts: Vec<AccountMetaPlan>,
         quote: Option<PositionQuote>,
         fees: Option<PositionFeeBreakdown>,
         rent: Vec<RentEstimate>,
+        #[serde(serialize_with = "serialize_report_u64")]
         total_rent_lamports: u64,
         risk: Option<PositionRisk>,
         simulation: Option<SimulationReceipt>,
@@ -3048,6 +3856,8 @@ data! {
         error: Option<PositionError>,
         next_action: Option<String>,
         missing_reasons: Vec<PositionFieldReason>,
+        #[serde(skip)]
+        variant: PositionReportVariant,
     }
 }
 
@@ -3178,6 +3988,9 @@ impl PositionReport {
                 if mode.is_execute() {
                     return Err(invalid("simulated status requires simulate mode"));
                 }
+                if rebuilt_accounts.is_empty() {
+                    return Err(invalid("successful report requires accounts"));
+                }
             }
             PositionStatus::Confirmed => {
                 if submitted != Some(true)
@@ -3191,6 +4004,9 @@ impl PositionReport {
                 }
                 if !mode.is_execute() {
                     return Err(invalid("confirmed status requires execute mode"));
+                }
+                if rebuilt_accounts.is_empty() {
+                    return Err(invalid("successful report requires accounts"));
                 }
             }
             PositionStatus::Refused
@@ -3235,6 +4051,7 @@ impl PositionReport {
                 return Err(invalid("report next action must not be empty"));
             }
         }
+        let amount = PositionAmount::from_action(action)?;
 
         Ok(Self {
             schema_version: FormatVersion::new(POSITION_OUTPUT_SCHEMA_VERSION),
@@ -3245,14 +4062,14 @@ impl PositionReport {
             submitted,
             signature,
             network: Network::MainnetBeta,
-            wallet,
-            expected_signer,
-            market,
+            wallet: Some(wallet),
+            expected_signer: Some(expected_signer),
+            market: Some(market),
             obligation,
-            action,
-            reserve,
-            mint,
-            amount: PositionAmount::from_action(action)?,
+            action: Some(action),
+            reserve: Some(reserve),
+            mint: Some(mint),
+            amount: Some(amount),
             accounts: rebuilt_accounts,
             quote,
             fees,
@@ -3266,6 +4083,159 @@ impl PositionReport {
             error,
             next_action,
             missing_reasons,
+            variant: PositionReportVariant::Planned,
+        })
+    }
+
+    /// Seals an early refusal before any plan exists. Wallet, expected signer,
+    /// market, action, reserve and mint may all be unknown (null) and every
+    /// unknown nullable field must have a unique missingReasons entry. No plan,
+    /// quote, fee, risk, simulation, signature or digest may be attached.
+    #[allow(clippy::too_many_arguments)]
+    pub fn early_refusal(
+        policy_version: PolicyVersion,
+        command: PositionCommand,
+        mode: PositionMode,
+        wallet: Option<WalletAddress>,
+        expected_signer: Option<WalletAddress>,
+        market: Option<AccountId>,
+        obligation: Option<AccountId>,
+        action: Option<PositionAction>,
+        reserve: Option<AccountId>,
+        mint: Option<MintId>,
+        warnings: Vec<String>,
+        error: PositionError,
+        next_action: Option<String>,
+        missing_reasons: Vec<PositionFieldReason>,
+    ) -> Result<Self, SafeError> {
+        if policy_version != PolicyVersion(POSITION_POLICY_VERSION) {
+            return Err(invalid("unsupported position policy version"));
+        }
+        if let (Some(wallet), Some(expected_signer)) = (&wallet, &expected_signer) {
+            if wallet != expected_signer {
+                return Err(invalid("expected signer must equal the wallet"));
+            }
+        }
+        if let Some(market) = &market {
+            require_canonical_address(market)?;
+        }
+        if let Some(reserve) = &reserve {
+            require_canonical_address(reserve)?;
+        }
+        if let Some(mint) = &mint {
+            require_canonical_mint(mint)?;
+        }
+        if let Some(obligation) = &obligation {
+            require_canonical_address(obligation)?;
+        }
+        if let Some(action) = action {
+            if action.command() != command {
+                return Err(invalid("refusal action does not match the command"));
+            }
+        }
+        if let Some(next_action) = &next_action {
+            if next_action.is_empty() {
+                return Err(invalid("report next action must not be empty"));
+            }
+        }
+        let essential_missing = wallet.is_none()
+            || expected_signer.is_none()
+            || market.is_none()
+            || action.is_none()
+            || reserve.is_none()
+            || mint.is_none();
+        if !essential_missing {
+            return Err(invalid(
+                "early refusal variant requires at least one unknown plan identity field",
+            ));
+        }
+        let mut expected_reasons = std::collections::BTreeSet::new();
+        if wallet.is_none() {
+            expected_reasons.insert("wallet");
+        }
+        if expected_signer.is_none() {
+            expected_reasons.insert("expectedSigner");
+        }
+        if market.is_none() {
+            expected_reasons.insert("market");
+        }
+        if obligation.is_none() {
+            expected_reasons.insert("obligation");
+        }
+        if action.is_none() {
+            expected_reasons.insert("action");
+            expected_reasons.insert("amount");
+        }
+        if reserve.is_none() {
+            expected_reasons.insert("reserve");
+        }
+        if mint.is_none() {
+            expected_reasons.insert("mint");
+        }
+        expected_reasons.insert("accounts");
+        expected_reasons.insert("quote");
+        expected_reasons.insert("fees");
+        expected_reasons.insert("rent");
+        expected_reasons.insert("risk");
+        expected_reasons.insert("simulation");
+        expected_reasons.insert("signature");
+        expected_reasons.insert("confirmationDigest");
+        expected_reasons.insert("expiresAt");
+        if next_action.is_none() {
+            expected_reasons.insert("nextAction");
+        }
+        let mut provided_reasons = std::collections::BTreeSet::new();
+        for entry in &missing_reasons {
+            if entry.field().is_empty() || entry.reason().is_empty() {
+                return Err(invalid("field reason must name a field and reason"));
+            }
+            if !EARLY_REFUSAL_REASON_FIELDS.contains(&entry.field()) {
+                return Err(invalid("early refusal reason names an unknown field"));
+            }
+            if !provided_reasons.insert(entry.field()) {
+                return Err(invalid("duplicate report field reason"));
+            }
+        }
+        if provided_reasons != expected_reasons {
+            return Err(invalid(
+                "early refusal missing reasons must cover exactly the null fields",
+            ));
+        }
+        let amount = match action {
+            Some(action) => Some(PositionAmount::from_action(action)?),
+            None => None,
+        };
+        Ok(Self {
+            schema_version: FormatVersion::new(POSITION_OUTPUT_SCHEMA_VERSION),
+            policy_version,
+            command,
+            mode,
+            status: PositionStatus::Refused,
+            submitted: Some(false),
+            signature: None,
+            network: Network::MainnetBeta,
+            wallet,
+            expected_signer,
+            market,
+            obligation,
+            action,
+            reserve,
+            mint,
+            amount,
+            accounts: Vec::new(),
+            quote: None,
+            fees: None,
+            rent: Vec::new(),
+            total_rent_lamports: 0,
+            risk: None,
+            simulation: None,
+            warnings,
+            confirmation_digest: None,
+            expires_at: None,
+            error: Some(error),
+            next_action,
+            missing_reasons,
+            variant: PositionReportVariant::EarlyRefusal,
         })
     }
 
@@ -3275,6 +4245,14 @@ impl PositionReport {
 
     pub fn policy_version(&self) -> PolicyVersion {
         self.policy_version
+    }
+
+    pub fn variant(&self) -> PositionReportVariant {
+        self.variant
+    }
+
+    pub fn has_plan(&self) -> bool {
+        self.variant == PositionReportVariant::Planned
     }
 
     pub fn command(&self) -> PositionCommand {
@@ -3302,15 +4280,33 @@ impl PositionReport {
     }
 
     pub fn wallet(&self) -> &WalletAddress {
-        &self.wallet
+        self.wallet
+            .as_ref()
+            .expect("planned position report carries a wallet")
+    }
+
+    pub fn wallet_opt(&self) -> Option<&WalletAddress> {
+        self.wallet.as_ref()
     }
 
     pub fn expected_signer(&self) -> &WalletAddress {
-        &self.expected_signer
+        self.expected_signer
+            .as_ref()
+            .expect("planned position report carries an expected signer")
+    }
+
+    pub fn expected_signer_opt(&self) -> Option<&WalletAddress> {
+        self.expected_signer.as_ref()
     }
 
     pub fn market(&self) -> &AccountId {
-        &self.market
+        self.market
+            .as_ref()
+            .expect("planned position report carries a market")
+    }
+
+    pub fn market_opt(&self) -> Option<&AccountId> {
+        self.market.as_ref()
     }
 
     pub fn obligation(&self) -> Option<&AccountId> {
@@ -3319,17 +4315,39 @@ impl PositionReport {
 
     pub fn action(&self) -> PositionAction {
         self.action
+            .expect("planned position report carries an action")
+    }
+
+    pub fn action_opt(&self) -> Option<PositionAction> {
+        self.action
     }
 
     pub fn reserve(&self) -> &AccountId {
-        &self.reserve
+        self.reserve
+            .as_ref()
+            .expect("planned position report carries a reserve")
+    }
+
+    pub fn reserve_opt(&self) -> Option<&AccountId> {
+        self.reserve.as_ref()
     }
 
     pub fn mint(&self) -> &MintId {
-        &self.mint
+        self.mint
+            .as_ref()
+            .expect("planned position report carries a mint")
+    }
+
+    pub fn mint_opt(&self) -> Option<&MintId> {
+        self.mint.as_ref()
     }
 
     pub fn amount(&self) -> PositionAmount {
+        self.amount
+            .expect("planned position report carries an amount")
+    }
+
+    pub fn amount_opt(&self) -> Option<PositionAmount> {
         self.amount
     }
 
@@ -3396,19 +4414,21 @@ struct RawPositionReport {
     status: PositionStatus,
     submitted: Option<bool>,
     signature: Option<SignatureBytes>,
+    #[serde(deserialize_with = "deserialize_report_network")]
     network: Network,
-    wallet: WalletAddress,
-    expected_signer: WalletAddress,
-    market: AccountId,
+    wallet: NullableField<WalletAddress>,
+    expected_signer: NullableField<WalletAddress>,
+    market: NullableField<AccountId>,
     obligation: Option<AccountId>,
-    action: PositionAction,
-    reserve: AccountId,
-    mint: MintId,
-    amount: PositionAmount,
+    action: NullableField<PositionAction>,
+    reserve: NullableField<AccountId>,
+    mint: NullableField<MintId>,
+    amount: NullableField<PositionAmount>,
     accounts: Vec<AccountMetaPlan>,
     quote: Option<PositionQuote>,
     fees: Option<PositionFeeBreakdown>,
     rent: Vec<RentEstimate>,
+    #[serde(deserialize_with = "deserialize_report_u64")]
     total_rent_lamports: u64,
     risk: Option<PositionRisk>,
     simulation: Option<SimulationReceipt>,
@@ -3433,35 +4453,92 @@ impl TryFrom<RawPositionReport> for PositionReport {
                 "only mainnet-beta is supported",
             ));
         }
-        let report = Self::new(
-            raw.policy_version,
-            raw.mode,
-            raw.status,
-            raw.submitted,
-            raw.signature,
-            raw.wallet,
-            raw.expected_signer,
-            raw.market,
-            raw.obligation,
-            raw.action,
-            raw.reserve,
-            raw.mint,
-            raw.accounts,
-            raw.quote,
-            raw.fees,
-            raw.rent,
-            raw.risk,
-            raw.simulation,
-            raw.warnings,
-            raw.confirmation_digest,
-            raw.expires_at,
-            raw.error,
-            raw.next_action,
-            raw.missing_reasons,
-        )?;
+        let wallet = raw.wallet.into_option();
+        let expected_signer = raw.expected_signer.into_option();
+        let market = raw.market.into_option();
+        let action = raw.action.into_option();
+        let reserve = raw.reserve.into_option();
+        let mint = raw.mint.into_option();
+        let amount = raw.amount.into_option();
+        let essential_missing = wallet.is_none()
+            || expected_signer.is_none()
+            || market.is_none()
+            || action.is_none()
+            || reserve.is_none()
+            || mint.is_none();
+        let report = if raw.status == PositionStatus::Refused && essential_missing {
+            if !raw.accounts.is_empty()
+                || raw.quote.is_some()
+                || raw.fees.is_some()
+                || !raw.rent.is_empty()
+                || raw.total_rent_lamports != 0
+                || raw.risk.is_some()
+                || raw.simulation.is_some()
+                || raw.signature.is_some()
+                || raw.confirmation_digest.is_some()
+                || raw.expires_at.is_some()
+                || raw.submitted != Some(false)
+                || raw.error.is_none()
+            {
+                return Err(invalid(
+                    "early refusal must not carry plan, preview, signature or simulation fields",
+                ));
+            }
+            Self::early_refusal(
+                raw.policy_version,
+                raw.command,
+                raw.mode,
+                wallet,
+                expected_signer,
+                market,
+                raw.obligation,
+                action,
+                reserve,
+                mint,
+                raw.warnings,
+                raw.error
+                    .ok_or_else(|| invalid("early refusal requires an error"))?,
+                raw.next_action,
+                raw.missing_reasons,
+            )?
+        } else {
+            let wallet = wallet.ok_or_else(|| invalid("planned report requires a wallet"))?;
+            let expected_signer = expected_signer
+                .ok_or_else(|| invalid("planned report requires an expected signer"))?;
+            let market = market.ok_or_else(|| invalid("planned report requires a market"))?;
+            let action = action.ok_or_else(|| invalid("planned report requires an action"))?;
+            let reserve = reserve.ok_or_else(|| invalid("planned report requires a reserve"))?;
+            let mint = mint.ok_or_else(|| invalid("planned report requires a mint"))?;
+            Self::new(
+                raw.policy_version,
+                raw.mode,
+                raw.status,
+                raw.submitted,
+                raw.signature,
+                wallet,
+                expected_signer,
+                market,
+                raw.obligation,
+                action,
+                reserve,
+                mint,
+                raw.accounts,
+                raw.quote,
+                raw.fees,
+                raw.rent,
+                raw.risk,
+                raw.simulation,
+                raw.warnings,
+                raw.confirmation_digest,
+                raw.expires_at,
+                raw.error,
+                raw.next_action,
+                raw.missing_reasons,
+            )?
+        };
         if raw.command != report.command()
-            || raw.amount != report.amount()
-            || raw.total_rent_lamports != report.total_rent_lamports
+            || amount != report.amount_opt()
+            || raw.total_rent_lamports != report.total_rent_lamports()
         {
             return Err(invalid("report derived fields disagree with the request"));
         }

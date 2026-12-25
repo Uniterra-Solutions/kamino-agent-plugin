@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kamino-agent.local/contracts/position/tx-output-v2.schema.json",
   "title": "Kamino agent position management tx-output/v2",
-  "description": "Single text/JSON output contract for the four v2 position-management commands. Amounts, bounds, fees, rent, slots, timestamps, rates and big integers are exact decimal strings; unknown optional fields are null with a reason in missingReasons; error carries a fixed code and nextAction carries an actionable fixed next step.",
+  "description": "Single text/JSON output contract for the four v2 position-management commands. All documented keys are required. Amounts, bounds, fees, rent, slots, timestamps, rates and big integers are exact decimal strings. Unknown nullable fields are null and each null/empty field has a unique missingReasons entry. A non-refused report requires the full plan identity (wallet, expectedSigner, market, action, reserve, mint, amount); status=refused may omit plan identity before any plan exists. error carries a fixed code and nextAction carries an actionable fixed next step.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -86,13 +86,22 @@
       "const": "mainnet-beta"
     },
     "wallet": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "expectedSigner": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "market": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "obligation": {
       "type": [
@@ -101,16 +110,36 @@
       ]
     },
     "action": {
-      "$ref": "#/$defs/action"
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/action"
+        }
+      ]
     },
     "reserve": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "mint": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "amount": {
-      "$ref": "#/$defs/amount"
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/amount"
+        }
+      ]
     },
     "accounts": {
       "type": "array",
@@ -861,5 +890,918 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "simulated",
+              "confirmed",
+              "simulation_failed",
+              "needs_preview",
+              "failed",
+              "rejected",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "wallet": {
+            "type": "string"
+          },
+          "expectedSigner": {
+            "type": "string"
+          },
+          "market": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/$defs/action"
+          },
+          "reserve": {
+            "type": "string"
+          },
+          "mint": {
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/$defs/amount"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "simulated"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "submitted": {
+            "const": false
+          },
+          "signature": {
+            "type": "null"
+          },
+          "error": {
+            "type": "null"
+          },
+          "simulation": {
+            "$ref": "#/$defs/simulation"
+          },
+          "accounts": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "confirmed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "submitted": {
+            "const": true
+          },
+          "signature": {
+            "type": "string"
+          },
+          "error": {
+            "type": "null"
+          },
+          "simulation": {
+            "$ref": "#/$defs/simulation"
+          },
+          "accounts": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "refused",
+              "simulation_failed",
+              "needs_preview",
+              "rejected"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "submitted": {
+            "const": false
+          },
+          "signature": {
+            "type": "null"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          },
+          "submitted": {
+            "const": true
+          }
+        },
+        "required": [
+          "status",
+          "submitted"
+        ]
+      },
+      "then": {
+        "properties": {
+          "signature": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          },
+          "submitted": {
+            "const": false
+          }
+        },
+        "required": [
+          "status",
+          "submitted"
+        ]
+      },
+      "then": {
+        "properties": {
+          "signature": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "unknown"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "submitted": {
+            "type": "null"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "wallet": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "wallet"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "wallet"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "expectedSigner": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "expectedSigner"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "expectedSigner"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "market": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "market"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "market"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "obligation": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "obligation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "obligation"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "action"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "reserve": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "reserve"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "reserve"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "mint": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "mint"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "mint"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "amount": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "amount"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "amount"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "quote": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "quote"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "quote"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "fees": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "fees"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "fees"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "risk": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "risk"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "risk"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "simulation": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "simulation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "simulation"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "signature": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "signature"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "signature"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "confirmationDigest": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "confirmationDigest"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "confirmationDigest"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "expiresAt": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "expiresAt"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "expiresAt"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "nextAction": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "nextAction"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "nextAction"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "error": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "error"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "accounts": {
+            "maxItems": 0
+          }
+        },
+        "required": [
+          "accounts"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "accounts"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "rent": {
+            "maxItems": 0
+          }
+        },
+        "required": [
+          "rent"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "rent"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    }
+  ]
 }

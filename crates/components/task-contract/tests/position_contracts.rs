@@ -16,8 +16,8 @@ use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
 use kamino_agent_data::write::{
     AccountMetaPlan, ConfirmationDigest, FeeBound, InstructionKind, InstructionPlan, MessageDigest,
     PolicyVersion, QuoteBounds, RentBound, RentEstimate, SignatureBytes, SignedTransaction,
-    SignerPublicKey, SimulationOutcome, TransactionPlan, UnsignedMessage, WriteIntent, WriteReport,
-    WriteStatus,
+    SignerPublicKey, SimulationOutcome, TransactionPlan, UnsignedMessage, WriteErrorCode,
+    WriteIntent, WriteReport, WriteStatus,
 };
 
 const KLEND_PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -630,16 +630,23 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
 #[test]
 fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     // Compile-time proofs for each declared I/O pair.
-    assert_io::<ReadPositionSnapshotTask, PositionRequest, ProcessResult<PositionSnapshot>>();
+    assert_io::<
+        ReadPositionSnapshotTask,
+        (PositionRequest, AccountDemand),
+        PositionTaskResult<PositionSnapshot>,
+    >();
     assert_io::<
         PositionPlannerTask,
         (PositionRequest, PositionSnapshot),
-        ProcessResult<PositionPlan>,
+        PositionTaskResult<PositionPlan>,
     >();
     assert_io::<CompilePositionPlanTask, (PositionPlan, String), ProcessResult<PositionExecution>>(
     );
-    assert_io::<SimulatePositionTransactionTask, UnsignedMessage, ProcessResult<SimulationReceipt>>(
-    );
+    assert_io::<
+        SimulatePositionTransactionTask,
+        (UnsignedMessage, Slot),
+        PositionTaskResult<SimulationReceipt>,
+    >();
     assert_io::<QuotePositionFeeTask, UnsignedMessage, ProcessResult<u64>>();
     assert_io::<QuotePositionRentTask, u64, ProcessResult<u64>>();
     assert_io::<ReadPositionBlockHeightTask, Scope, ProcessResult<u64>>();
@@ -659,11 +666,19 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     assert_io::<SubmitTransactionTask, SignedTransaction, ProcessResult<SignatureBytes>>();
     assert_io::<CheckSignatureStatusTask, SignatureBytes, ProcessResult<WriteStatus>>();
 
+    let read = ReadPositionSnapshotTask::descriptor();
+    assert_eq!(read.kind, TaskKind::ReadPositionSnapshot);
+    assert!(read.input_type.contains("PositionRequest"));
+    assert!(read.input_type.contains("AccountDemand"));
+    assert!(read.output_type.contains("PositionTaskResult"));
+    assert!(read.output_type.contains("PositionSnapshot"));
+
     let planner = PositionPlannerTask::descriptor();
     assert_eq!(planner.kind, TaskKind::PlanPosition);
     assert_eq!(planner.authority, WriteAuthority::ReadOnly);
     assert!(planner.input_type.contains("PositionRequest"));
     assert!(planner.input_type.contains("PositionSnapshot"));
+    assert!(planner.output_type.contains("PositionTaskResult"));
     assert!(planner.output_type.contains("PositionPlan"));
 
     let preview = PreviewStoreTask::descriptor();
@@ -678,6 +693,8 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     assert_eq!(simulate.kind, TaskKind::SimulatePositionTransaction);
     assert_eq!(simulate.authority, WriteAuthority::ReadOnly);
     assert!(simulate.input_type.contains("UnsignedMessage"));
+    assert!(simulate.input_type.contains("Slot"));
+    assert!(simulate.output_type.contains("PositionTaskResult"));
     assert!(simulate.output_type.contains("SimulationReceipt"));
 
     let confirm = ConfirmPositionIntentTask::descriptor();
@@ -809,4 +826,421 @@ fn positive_task_kind_names_and_roundtrip_are_stable() {
     let _: Option<WriteReport> = None;
     let _: Option<SignerPublicKey> = None;
     let _: Result<(), SafeError> = Ok(());
+}
+
+fn early_refusal_report() -> PositionReport {
+    let error = PositionError::UnsupportedConfiguration;
+    PositionReport::early_refusal(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        PositionCommand::Repay,
+        PositionMode::Simulate,
+        None,
+        None,
+        Some(addr(1)),
+        None,
+        Some(PositionAction::repay(40).unwrap()),
+        Some(addr(3)),
+        None,
+        vec!["EarlyRefusalBeforePlan".to_string()],
+        error,
+        Some(error.next_action().to_string()),
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ],
+    )
+    .unwrap()
+}
+
+fn schema_value() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../contracts/position/tx-output-v2.schema.json"
+    ))
+    .unwrap()
+}
+
+fn fixture_value() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../fixtures/transactions/position-output.json"
+    ))
+    .unwrap()
+}
+
+fn schema_type_matches(value: &serde_json::Value, expected: &str) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        _ => false,
+    }
+}
+
+fn validate_schema(
+    value: &serde_json::Value,
+    schema: &serde_json::Value,
+    root: &serde_json::Value,
+) -> Result<(), String> {
+    if let Some(reference) = schema.get("$ref").and_then(serde_json::Value::as_str) {
+        let name = reference
+            .strip_prefix("#/$defs/")
+            .ok_or_else(|| format!("unsupported ref {reference}"))?;
+        let target = root
+            .get("$defs")
+            .and_then(|defs| defs.get(name))
+            .ok_or_else(|| format!("missing def {name}"))?;
+        return validate_schema(value, target, root);
+    }
+    if let Some(options) = schema.get("allOf").and_then(serde_json::Value::as_array) {
+        for option in options {
+            validate_schema(value, option, root)?;
+        }
+    }
+    if let Some(condition) = schema.get("if") {
+        let matched = validate_schema(value, condition, root).is_ok();
+        if matched {
+            if let Some(then_schema) = schema.get("then") {
+                validate_schema(value, then_schema, root)?;
+            }
+        } else if let Some(else_schema) = schema.get("else") {
+            validate_schema(value, else_schema, root)?;
+        }
+    }
+    if let Some(options) = schema.get("oneOf").and_then(serde_json::Value::as_array) {
+        let matches = options
+            .iter()
+            .filter(|option| validate_schema(value, option, root).is_ok())
+            .count();
+        if matches != 1 {
+            return Err(format!("oneOf matched {matches}"));
+        }
+    }
+    if let Some(inner) = schema.get("not") {
+        if validate_schema(value, inner, root).is_ok() {
+            return Err("not matched".to_string());
+        }
+    }
+    if let Some(expected) = schema.get("const") {
+        if value != expected {
+            return Err(format!("const mismatch: {value} != {expected}"));
+        }
+    }
+    if let Some(options) = schema.get("enum").and_then(serde_json::Value::as_array) {
+        if !options.contains(value) {
+            return Err(format!("enum mismatch: {value}"));
+        }
+    }
+    if let Some(types) = schema.get("type") {
+        let matched = match types {
+            serde_json::Value::String(name) => schema_type_matches(value, name),
+            serde_json::Value::Array(names) => names
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|name| schema_type_matches(value, name)),
+            _ => false,
+        };
+        if !matched {
+            return Err(format!("type mismatch: expected {types}, got {value}"));
+        }
+    }
+    if let Some(min) = schema.get("minimum").and_then(serde_json::Value::as_u64) {
+        if value.as_u64().is_some_and(|actual| actual < min) {
+            return Err("minimum".to_string());
+        }
+    }
+    if let Some(min) = schema.get("minLength").and_then(serde_json::Value::as_u64) {
+        if value.as_str().is_some_and(|text| (text.len() as u64) < min) {
+            return Err("minLength".to_string());
+        }
+    }
+    if let Some(required) = schema.get("required").and_then(serde_json::Value::as_array) {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "required on non-object".to_string())?;
+        for key in required.iter().filter_map(serde_json::Value::as_str) {
+            if !object.contains_key(key) {
+                return Err(format!("missing required {key}"));
+            }
+        }
+    }
+    if let Some(properties) = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    {
+        if let Some(object) = value.as_object() {
+            for (key, subschema) in properties {
+                if let Some(inner) = object.get(key) {
+                    validate_schema(inner, subschema, root)
+                        .map_err(|error| format!("{key}: {error}"))?;
+                }
+            }
+            if schema.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+                for key in object.keys() {
+                    if !properties.contains_key(key) {
+                        return Err(format!("unexpected property {key}"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        if let Some(array) = value.as_array() {
+            for (index, item) in array.iter().enumerate() {
+                validate_schema(item, items, root)
+                    .map_err(|error| format!("[{index}]: {error}"))?;
+            }
+        }
+    }
+    if let Some(array) = value.as_array() {
+        if let Some(min) = schema.get("minItems").and_then(serde_json::Value::as_u64) {
+            if (array.len() as u64) < min {
+                return Err("minItems".to_string());
+            }
+        }
+        if let Some(max) = schema.get("maxItems").and_then(serde_json::Value::as_u64) {
+            if (array.len() as u64) > max {
+                return Err("maxItems".to_string());
+            }
+        }
+        if let Some(contains) = schema.get("contains") {
+            let min = schema
+                .get("minContains")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            let matches = array
+                .iter()
+                .filter(|item| validate_schema(item, contains, root).is_ok())
+                .count() as u64;
+            if matches < min {
+                return Err(format!("contains matched {matches} < {min}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn t21_typed_task_result_and_failure_codes_roundtrip_without_text_parsing() {
+    for error in [
+        PositionError::ExecutionDisabled,
+        PositionError::InvalidRpcUrl,
+        PositionError::SnapshotIncomplete,
+        PositionError::UnsupportedConfiguration,
+        PositionError::PriceInvalid,
+        PositionError::NoDebt,
+        PositionError::RepayExceedsDebt,
+        PositionError::RepayCapExceeded,
+        PositionError::BorrowTooSmall,
+        PositionError::BorrowLimitExceeded,
+        PositionError::BorrowDisabled,
+        PositionError::FeeUnavailable,
+        PositionError::FeeExceeded,
+        PositionError::PreviewUnavailable,
+        PositionError::PreviewConsumed,
+        PositionError::InvalidSignature,
+        PositionError::from_write(WriteErrorCode::SubmitUnknown),
+        PositionError::from_write(WriteErrorCode::SimulationFailed),
+    ] {
+        let failure = PositionFailure::new(error);
+        assert_eq!(failure.error(), error);
+        assert_eq!(failure.code(), error.code());
+        assert_eq!(failure.stage(), error.stage());
+        assert_eq!(failure.retryable(), error.retryable());
+        assert_eq!(failure.next_action(), error.next_action());
+        let json = serde_json::to_string(&failure).unwrap();
+        assert!(json.contains(&format!("\"error\":\"{}\"", error.code())));
+        let decoded: PositionFailure = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, failure);
+
+        let result: PositionTaskResult<PositionPlan> = PositionTaskResult::Failed(failure);
+        assert!(!result.is_completed());
+        assert_eq!(result.failure().unwrap().code(), error.code());
+        let result_json = serde_json::to_string(&result).unwrap();
+        let decoded: PositionTaskResult<PositionPlan> = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(decoded, result);
+    }
+
+    let completed: PositionTaskResult<PositionPlan> =
+        PositionTaskResult::Completed(deposit_plan(2_000_000));
+    assert!(completed.is_completed());
+    assert!(completed.failure().is_none());
+    let decoded: PositionTaskResult<PositionPlan> =
+        serde_json::from_str(&serde_json::to_string(&completed).unwrap()).unwrap();
+    assert_eq!(decoded, completed);
+
+    let from_ok: PositionTaskResult<u64> = PositionTaskResult::from_result(Ok(7));
+    assert_eq!(from_ok.completed(), Some(7));
+    let from_err: PositionTaskResult<u64> =
+        PositionTaskResult::from_result(Err(PositionError::FeeExceeded));
+    assert_eq!(from_err.failure().unwrap().code(), "FeeExceeded");
+    assert_eq!(from_err.failure().unwrap().stage(), PositionStage::Simulate);
+
+    // Stage/retry tampering and unknown codes are rejected.
+    let failure = PositionFailure::new(PositionError::ExecutionDisabled);
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["stage"] = serde_json::json!("submit");
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["retryable"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["error"] = serde_json::json!("NotACode");
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+}
+
+#[test]
+fn t21_schema_allows_early_refusal_nulls_with_reasons_only_and_requires_planned_identity() {
+    let schema = schema_value();
+    let fixture = fixture_value();
+    validate_schema(&fixture, &schema, &schema).expect("fixture must satisfy tx-output/v2");
+
+    let required = schema["required"].as_array().unwrap();
+    for field in [
+        "schemaVersion",
+        "policyVersion",
+        "command",
+        "mode",
+        "status",
+        "submitted",
+        "signature",
+        "network",
+        "wallet",
+        "expectedSigner",
+        "market",
+        "obligation",
+        "action",
+        "reserve",
+        "mint",
+        "amount",
+        "accounts",
+        "quote",
+        "fees",
+        "rent",
+        "risk",
+        "simulation",
+        "warnings",
+        "confirmationDigest",
+        "expiresAt",
+        "error",
+        "nextAction",
+        "missingReasons",
+    ] {
+        assert!(
+            required.iter().any(|entry| entry == field),
+            "schema must require {field}"
+        );
+    }
+    for field in ["wallet", "expectedSigner", "market", "reserve", "mint"] {
+        let types = schema["properties"][field]["type"].as_array().unwrap();
+        assert!(
+            types.iter().any(|entry| entry == "null"),
+            "{field} nullable"
+        );
+        assert!(
+            types.iter().any(|entry| entry == "string"),
+            "{field} string"
+        );
+    }
+    assert!(
+        schema["properties"]["action"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["type"] == "null")
+    );
+    assert!(
+        schema["properties"]["amount"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["type"] == "null")
+    );
+    let all_of = schema["allOf"].as_array().unwrap();
+    assert!(
+        all_of
+            .iter()
+            .any(|entry| entry["then"]["properties"]["wallet"]["type"] == "string")
+    );
+    assert!(
+        all_of
+            .iter()
+            .any(|entry| entry["then"]["properties"]["mint"]["type"] == "string")
+    );
+
+    let early = early_refusal_report();
+    assert_eq!(early.variant(), PositionReportVariant::EarlyRefusal);
+    assert!(!early.has_plan());
+    assert!(early.wallet_opt().is_none());
+    assert!(early.mint_opt().is_none());
+    assert_eq!(early.status(), PositionStatus::Refused);
+    assert_eq!(early.submitted(), Some(false));
+    let early_json = serde_json::to_value(&early).unwrap();
+    assert_eq!(early_json["wallet"], serde_json::Value::Null);
+    assert_eq!(early_json["mint"], serde_json::Value::Null);
+    assert_eq!(early_json["command"], "repay");
+    validate_schema(&early_json, &schema, &schema).expect("early refusal must satisfy schema");
+    assert_eq!(
+        serde_json::from_value::<PositionReport>(early_json.clone()).unwrap(),
+        early
+    );
+
+    // Positive schema negative: missing reason for a null field fails both schema and Rust.
+    let missing_reason = {
+        let mut value = early_json.clone();
+        let reasons = value["missingReasons"].as_array_mut().unwrap();
+        reasons.retain(|entry| entry["field"] != "wallet");
+        value
+    };
+    assert!(validate_schema(&missing_reason, &schema, &schema).is_err());
+    assert!(serde_json::from_value::<PositionReport>(missing_reason).is_err());
+
+    // A simulated report with null wallet is rejected by schema and Rust.
+    let mut simulated_null_wallet = fixture.clone();
+    simulated_null_wallet["wallet"] = serde_json::Value::Null;
+    assert!(validate_schema(&simulated_null_wallet, &schema, &schema).is_err());
+    assert!(serde_json::from_value::<PositionReport>(simulated_null_wallet).is_err());
+
+    // A simulated report with signature or wrong submission is rejected.
+    let mut simulated_signature = fixture.clone();
+    simulated_signature["signature"] = serde_json::json!("00".repeat(64));
+    assert!(validate_schema(&simulated_signature, &schema, &schema).is_err());
+    let mut simulated_submitted = fixture.clone();
+    simulated_submitted["submitted"] = serde_json::json!(true);
+    assert!(validate_schema(&simulated_submitted, &schema, &schema).is_err());
+
+    // Missing required key and extra key are rejected by schema.
+    let mut missing_error = fixture.clone();
+    missing_error.as_object_mut().unwrap().remove("error");
+    assert!(validate_schema(&missing_error, &schema, &schema).is_err());
+    let mut extra = fixture.clone();
+    extra["unexpected"] = serde_json::json!(1);
+    assert!(validate_schema(&extra, &schema, &schema).is_err());
+    let mut missing_reason_entry = fixture.clone();
+    missing_reason_entry["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["field"] != "signature");
+    assert!(validate_schema(&missing_reason_entry, &schema, &schema).is_err());
+
+    // Early refusal cannot smuggle plan fields through Rust deserialization.
+    let mut with_plan = early_json.clone();
+    with_plan["quote"] = fixture["quote"].clone();
+    assert!(serde_json::from_value::<PositionReport>(with_plan).is_err());
+    let mut with_success = early_json.clone();
+    with_success["status"] = serde_json::json!("simulated");
+    assert!(serde_json::from_value::<PositionReport>(with_success).is_err());
 }
