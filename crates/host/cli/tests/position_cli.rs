@@ -1,8 +1,10 @@
-//! T17 staged operation CLI acceptance (C1 deposit; later C2–C4 add withdraw,
-//! repay and borrow). Every case calls the same shared argv -> Host entry used
-//! by the binary with T05 isolated transports, inspects the complete v0
-//! simulate payload independently and proves zero signer, prompt, send and
-//! status effects.
+//! T27 formal CLI wiring acceptance for the four position commands.
+//!
+//! Every case drives the same argv -> Host entry through the real K public
+//! observed reader/planner and T24 simulation evidence validation, with T05
+//! scripted transports, fixed clock, temp store and isolated signer. Business
+//! failures always seal exactly one stdout report and exit 1 with empty stderr;
+//! syntax errors exit 2 on stderr only; simulations are zero-effect.
 
 mod position_support;
 
@@ -22,209 +24,39 @@ mod repay;
 #[path = "position_cases/borrow.rs"]
 mod borrow;
 
-use std::collections::BTreeMap;
-use std::str::FromStr;
+use std::time::Duration;
 
-use base64::Engine as _;
-use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_component_task_contract::contracts::TaskContract;
+use kamino_agent_data::contracts::{AddressCandidate, ProcessResult, RenderedOutput};
 use kamino_agent_data::position::{
-    PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence, PositionPlan,
-    PositionRequest, PositionSnapshot,
+    PositionError, PositionStatus, PositionTaskResult, WithdrawAmount,
 };
 use kamino_agent_data::shapes::{
-    AccountId, Network, RequestId, SafeError, SafeErrorCode, Slot, Timestamp,
+    Network, RequestId, Revision, SafeError, SafeErrorCode, Scope, Timestamp, WalletAddress,
 };
 use kamino_agent_host::{
-    HostRetryPolicy, HostStatus, PositionHostOutcome, PositionNonceSource, PositionPlannerPort,
-    RealTaskRunner,
+    HostIo, HostRetryPolicy, HostStatus, PositionHostOutcome, PositionNonceSource, RealTaskRunner,
 };
-use kamino_agent_plugin_klend::PositionPlannerTask as KlendPlannerTask;
 use kamino_agent_plugin_terminal::parse_position_argv;
 use serde_json::{Value, json};
-use solana_pubkey::Pubkey;
 
-use deposit::{DepositCliCapture, assert_deposit_cli_simulated};
-use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with};
+use position_cli::{
+    CliTerminal, HostDependencies, KlendPlannerAdapter, hosted_exit_code, run_with,
+};
+use position_support::rpc::{
+    fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
+    push_observed_read_preamble,
+};
 use position_support::*;
 
 const ENDPOINT: &str = "https://rpc.position-cli.invalid/rpc";
-const FIXTURE_NONCE: &str = "nonce_01-AbC";
-const TOKEN_LEGACY_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
-];
-const ATA_PROGRAM_BYTES: [u8; 32] = [
-    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
-    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
-];
-
-fn token_legacy_program() -> Pubkey {
-    Pubkey::new_from_array(TOKEN_LEGACY_BYTES)
-}
-
-fn ata_program() -> Pubkey {
-    Pubkey::new_from_array(ATA_PROGRAM_BYTES)
-}
-
-#[derive(Clone)]
-struct FixtureAccount {
-    owner: String,
-    data: Vec<u8>,
-    lamports: u64,
-}
-
-fn load_fixture_accounts(relative: &str) -> BTreeMap<String, FixtureAccount> {
-    let path = fixture_path(relative);
-    let root: Value = serde_json::from_str(
-        &std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
-    )
-    .expect("fixture JSON");
-    let mut accounts = BTreeMap::new();
-    if let Some(list) = root.get("accounts").and_then(Value::as_array) {
-        for entry in list {
-            let address = entry["address"]
-                .as_str()
-                .expect("account address")
-                .to_string();
-            let owner = entry["owner"].as_str().expect("account owner").to_string();
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(entry["data_base64"].as_str().expect("data_base64"))
-                .expect("fixture base64");
-            let lamports = entry
-                .get("lamports")
-                .and_then(Value::as_u64)
-                .unwrap_or(1_000_000);
-            accounts.insert(
-                address,
-                FixtureAccount {
-                    owner,
-                    data,
-                    lamports,
-                },
-            );
-        }
-    }
-    accounts
-}
-
-fn fixture_json(relative: &str) -> Value {
-    let path = fixture_path(relative);
-    serde_json::from_str(
-        &std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
-    )
-    .expect("fixture JSON")
-}
-
-fn common_roles() -> serde_json::Map<String, Value> {
-    fixture_json("klend/position/common.json")["roles"]
-        .as_object()
-        .expect("common roles")
-        .clone()
-}
-
-fn common_accounts() -> BTreeMap<String, FixtureAccount> {
-    load_fixture_accounts("klend/position/common.json")
-}
-
-fn add_token_account(
-    accounts: &mut BTreeMap<String, FixtureAccount>,
-    owner: &str,
-    mint: &str,
-    amount: u64,
-) -> String {
-    let token_program = token_legacy_program();
-    let ata_program = ata_program();
-    let ata = Pubkey::find_program_address(
-        &[
-            Pubkey::from_str(owner).unwrap().as_ref(),
-            token_program.as_ref(),
-            Pubkey::from_str(mint).unwrap().as_ref(),
-        ],
-        &ata_program,
-    )
-    .0
-    .to_string();
-    let mut data = vec![0u8; 165];
-    data[..32].copy_from_slice(Pubkey::from_str(mint).unwrap().as_ref());
-    data[32..64].copy_from_slice(Pubkey::from_str(owner).unwrap().as_ref());
-    data[64..72].copy_from_slice(&amount.to_le_bytes());
-    data[108] = 1;
-    accounts.insert(
-        ata.clone(),
-        FixtureAccount {
-            owner: token_legacy_program().to_string(),
-            data,
-            lamports: 2_039_280,
-        },
-    );
-    ata
-}
-
-fn snapshot_from_accounts(
-    request: &PositionRequest,
-    chain: &PositionChainContext,
-    accounts: &BTreeMap<String, FixtureAccount>,
-) -> PositionSnapshot {
-    let wallet = request.wallet().cloned().expect("resolved wallet");
-    let mut entries: Vec<PositionAccountSnapshot> = accounts
-        .iter()
-        .map(|(address, account)| {
-            PositionAccountSnapshot::new(
-                AccountId::new(address.clone()),
-                AccountId::new(account.owner.clone()),
-                account.lamports,
-                account.data.clone(),
-            )
-            .expect("valid fixture account")
-        })
-        .collect();
-    entries.sort_by(|a, b| a.address().as_str().cmp(b.address().as_str()));
-    let evidence = PositionCompletenessEvidence::new(
-        AccountId::new(KLEND_PROGRAM_ID),
-        chain.slot(),
-        1,
-        u32::try_from(entries.len()).unwrap(),
-        true,
-        true,
-    )
-    .unwrap();
-    PositionSnapshot::new(
-        request.scope().clone(),
-        chain.clone(),
-        evidence,
-        wallet,
-        request.market().clone(),
-        request.obligation().cloned(),
-        request.reserve().clone(),
-        entries,
-    )
-    .unwrap()
-}
-
-/// Offline planner port: builds the complete raw fixture snapshot from the
-/// fixture account set and delegates to the single K `PositionPlannerTask`.
-struct FixturePlanner {
-    accounts: BTreeMap<String, FixtureAccount>,
-}
-
-impl PositionPlannerPort for FixturePlanner {
-    fn plan_position(
-        &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        input: (PositionRequest, PositionSnapshot),
-    ) -> ProcessResult<PositionPlan> {
-        let (request, host_snapshot) = input;
-        let full_snapshot = snapshot_from_accounts(&request, host_snapshot.chain(), &self.accounts);
-        match KlendPlannerTask.plan(&request, &full_snapshot) {
-            Ok(plan) => ProcessResult::Completed(plan),
-            Err(error) => {
-                ProcessResult::Refused(SafeError::new(SafeErrorCode::InvalidInput, error.code()))
-            }
-        }
-    }
-}
+const COMMON_FIXTURE: &str = "klend/position/common.json";
+const COMMON_WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
+const OBLIGATION: &str = "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh";
+const TARGET_RESERVE: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
+const DEPOSIT_RESERVE: &str = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
+const BORROW_FEE_RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
 
 struct FixedNonce {
     calls: usize,
@@ -240,51 +72,175 @@ impl PositionNonceSource for FixedNonce {
     fn next_nonce(&mut self, now: Timestamp) -> String {
         assert_eq!(now.as_millis(), FIXED_NOW_MILLIS);
         self.calls += 1;
-        FIXTURE_NONCE.to_string()
+        FIXED_NONCE.to_string()
     }
 }
 
-fn read_account_json(account: &FixtureAccount) -> Value {
-    json!({
-        "lamports": account.lamports,
-        "owner": account.owner,
-        "data": [base64::engine::general_purpose::STANDARD.encode(&account.data), "base64"],
-        "executable": false,
-        "rentEpoch": 0u64,
-    })
+struct CapturingFailIo {
+    outputs: Vec<RenderedOutput>,
+    diagnostics: Vec<String>,
+    fail_write: bool,
 }
 
-struct CliRun {
+impl CapturingFailIo {
+    fn new(fail_write: bool) -> Self {
+        Self {
+            outputs: Vec::new(),
+            diagnostics: Vec::new(),
+            fail_write,
+        }
+    }
+}
+
+impl HostIo for CapturingFailIo {
+    fn read_address(&mut self) -> ProcessResult<AddressCandidate> {
+        ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "not used in position CLI test",
+        ))
+    }
+
+    fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
+        if self.fail_write {
+            return ProcessResult::Failed(SafeError::new(
+                SafeErrorCode::OutputFailed,
+                "injected output write failure",
+            ));
+        }
+        self.outputs.push(rendered.clone());
+        ProcessResult::Completed(())
+    }
+
+    fn write_diagnostic(&mut self, message: &str) -> ProcessResult<()> {
+        self.diagnostics.push(message.to_string());
+        ProcessResult::Completed(())
+    }
+}
+
+struct CliCapture {
     outcome: PositionHostOutcome,
     io: ScriptedHostIo,
-    nonce: FixedNonce,
     rpc: ScriptedRpc,
-    signer: FakeSignerServer,
+    nonce: FixedNonce,
 }
 
-fn push_read_script(
-    rpc: &ScriptedRpc,
-    accounts: &BTreeMap<String, FixtureAccount>,
-    batch: &[String],
-) {
-    rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json(
-        "getProgramAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
-    );
-    let values: Vec<Value> = batch
-        .iter()
-        .map(|address| read_account_json(accounts.get(address).expect("batch fixture account")))
-        .collect();
-    rpc.push_http_json(
-        "getMultipleAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": values}),
-    );
+fn action_command(action: ActionFixture) -> (&'static str, &'static str, &'static str) {
+    match action {
+        ActionFixture::Deposit => (COMMON_FIXTURE, TARGET_RESERVE, "deposit-collateral"),
+        ActionFixture::Withdraw => (COMMON_FIXTURE, DEPOSIT_RESERVE, "withdraw-collateral"),
+        ActionFixture::Repay => (COMMON_FIXTURE, BORROW_FEE_RESERVE, "repay"),
+        ActionFixture::Borrow => (COMMON_FIXTURE, TARGET_RESERVE, "borrow"),
+    }
 }
 
-fn push_tx_script(rpc: &ScriptedRpc, fee: u64, rent_responses: &[u64]) {
+#[derive(Clone, Copy)]
+enum ActionFixture {
+    Deposit,
+    Withdraw,
+    Repay,
+    Borrow,
+}
+
+fn base_argv(action: ActionFixture, wallet: Option<&str>, json: bool) -> Vec<String> {
+    let (_, reserve, command) = action_command(action);
+    let mut argv: Vec<String> = vec![
+        command.to_string(),
+        "--market".to_string(),
+        MARKET.to_string(),
+        "--reserve".to_string(),
+        reserve.to_string(),
+        "--obligation".to_string(),
+        OBLIGATION.to_string(),
+    ];
+    if let Some(wallet) = wallet {
+        argv.push("--wallet".to_string());
+        argv.push(wallet.to_string());
+    }
+    match action {
+        ActionFixture::Deposit => {
+            argv.push("--liquidity-base-units".to_string());
+            argv.push("1000".to_string());
+        }
+        ActionFixture::Withdraw => {
+            argv.push("--collateral-base-units".to_string());
+            argv.push("1000000".to_string());
+        }
+        ActionFixture::Repay => {
+            argv.push("--liquidity-base-units".to_string());
+            argv.push("40".to_string());
+        }
+        ActionFixture::Borrow => {
+            argv.push("--liquidity-base-units".to_string());
+            argv.push("100".to_string());
+        }
+    }
+    if json {
+        argv.push("--json".to_string());
+    }
+    argv
+}
+
+fn target_ata_amount(action: ActionFixture) -> Option<u64> {
+    match action {
+        ActionFixture::Deposit | ActionFixture::Repay => Some(10_000_000_000),
+        ActionFixture::Withdraw | ActionFixture::Borrow => None,
+    }
+}
+
+fn parse_request(argv: &[String], wallet: &str) -> kamino_agent_data::position::PositionRequest {
+    match parse_position_argv(argv, None) {
+        kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => {
+            let request = parsed.request().clone();
+            if request.wallet().is_some() {
+                request
+            } else {
+                kamino_agent_data::position::PositionRequest::new(
+                    request.scope().clone(),
+                    Some(WalletAddress::parse(wallet).unwrap()),
+                    request.market().clone(),
+                    request.obligation().cloned(),
+                    request.reserve().clone(),
+                    request.action(),
+                    request.mode(),
+                )
+                .unwrap()
+            }
+        }
+        other => panic!("expected parsed request, got {other:?}"),
+    }
+}
+
+fn prepare_rpc_for_action(
+    action: ActionFixture,
+    argv: &[String],
+    wallet: &str,
+    fee: u64,
+    rent_override: Option<u64>,
+) -> (ScriptedRpc, kamino_agent_data::position::PositionPlan) {
+    prepare_rpc_for_action_inner(action, argv, wallet, fee, rent_override, false)
+}
+
+fn prepare_rpc_for_action_inner(
+    action: ActionFixture,
+    argv: &[String],
+    wallet: &str,
+    fee: u64,
+    rent_override: Option<u64>,
+    corrupt_simulation: bool,
+) -> (ScriptedRpc, kamino_agent_data::position::PositionPlan) {
+    let (fixture, target_reserve, _) = action_command(action);
+    let request = parse_request(argv, wallet);
+    let (lookup, program_accounts, _present) = observed_position_fixture(
+        fixture,
+        target_reserve,
+        Some(wallet),
+        target_ata_amount(action),
+    );
+    let (_snapshot, plan, _evidence, required) =
+        fixture_plan_evidence(&request, &lookup, &program_accounts);
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    rpc.set_account_lookup(lookup, program_accounts);
+    push_observed_read_preamble(&rpc, FIXED_SLOT, 1_700_000_000);
     rpc.push_http_json(
         "getLatestBlockhash",
         200,
@@ -301,8 +257,22 @@ fn push_tx_script(rpc: &ScriptedRpc, fee: u64, rent_responses: &[u64]) {
         200,
         json!({"context": {"slot": FIXED_SLOT}, "value": fee}),
     );
-    for rent in rent_responses {
-        rpc.push_http_json("getMinimumBalanceForRentExemption", 200, json!(rent));
+    let rent_value = rent_override.unwrap_or(0);
+    for estimate in plan.rent() {
+        let lamports = if rent_override.is_some() {
+            rent_value
+        } else {
+            estimate.lamports()
+        };
+        rpc.push_http_json("getMinimumBalanceForRentExemption", 200, json!(lamports));
+    }
+    let mut post_accounts = fixture_post_accounts(&plan, &required, FIXED_SLOT);
+    if corrupt_simulation {
+        if let Some(first) = post_accounts.first_mut() {
+            if let Some(object) = first.as_object_mut() {
+                object.insert("data".to_string(), json!(["AQ==", "base64"]));
+            }
+        }
     }
     rpc.push_http_json(
         "simulateTransaction",
@@ -313,32 +283,35 @@ fn push_tx_script(rpc: &ScriptedRpc, fee: u64, rent_responses: &[u64]) {
                 "err": null,
                 "logs": [],
                 "unitsConsumed": 12345u64,
-                "accounts": [
-                    {"lamports": 8_000u64, "owner": KLEND_PROGRAM_ID, "data": ["Ag==", "base64"], "executable": false, "rentEpoch": 0u64},
-                    {"lamports": 8_001u64, "owner": KLEND_PROGRAM_ID, "data": ["Ag==", "base64"], "executable": false, "rentEpoch": 0u64},
-                    {"lamports": 8_002u64, "owner": KLEND_PROGRAM_ID, "data": ["Ag==", "base64"], "executable": false, "rentEpoch": 0u64},
-                ],
+                "accounts": post_accounts,
             },
         }),
     );
+    (rpc, plan)
 }
 
-fn run_injected(
+fn run_real(
+    root: &TempRoot,
+    action: ActionFixture,
+    argv: &[String],
+    wallet: &str,
+    fee: u64,
+    rent_override: Option<u64>,
+) -> CliCapture {
+    let (rpc, _plan) = prepare_rpc_for_action(action, argv, wallet, fee, rent_override);
+    run_real_with_rpc(root, argv, rpc, HostRetryPolicy::standard())
+}
+
+fn run_real_with_rpc(
     root: &TempRoot,
     argv: &[String],
-    accounts: BTreeMap<String, FixtureAccount>,
-    batch: &[String],
-    fee: u64,
-    rent_responses: &[u64],
-) -> CliRun {
-    let rpc = ScriptedRpc::empty(ENDPOINT);
-    push_read_script(&rpc, &accounts, batch);
-    push_tx_script(&rpc, fee, rent_responses);
-    let signer = FakeSignerServer::start(root.path(), RuntimeKey::generate(), SignerMode::Normal);
+    rpc: ScriptedRpc,
+    retry_policy: HostRetryPolicy,
+) -> CliCapture {
     let mut tasks = RealTaskRunner::offline(root.store());
     let clock = TestClock::standard();
     let mut io = ScriptedHostIo::new();
-    let mut planner = FixturePlanner { accounts };
+    let mut planner = KlendPlannerAdapter;
     let mut nonce = FixedNonce::new();
     let terminal = run_with(
         argv,
@@ -349,7 +322,7 @@ fn run_injected(
             io: &mut io,
             read_transport: Box::new(rpc.read_transport()),
             tx_transport: Box::new(rpc.tx_transport()),
-            retry_policy: HostRetryPolicy::standard(),
+            retry_policy,
             sleeper: Box::new(RecordingSleeper::new()),
             store: root.store(),
             planner: &mut planner,
@@ -363,904 +336,611 @@ fn run_injected(
             code,
             stdout,
             stderr,
-        } => {
-            panic!("expected hosted CLI run, got exit {code} stdout={stdout} stderr={stderr}")
-        }
+        } => panic!("expected hosted run, got exit {code} stdout={stdout} stderr={stderr}"),
     };
-    CliRun {
+    CliCapture {
         outcome,
         io,
-        nonce,
         rpc,
-        signer,
+        nonce,
     }
 }
 
-fn capture_json(run: &CliRun) -> String {
+fn output_content(run: &CliCapture) -> &str {
     run.io
         .outputs
         .first()
-        .map(|output| output.content.clone())
-        .unwrap_or_default()
+        .map(|output| output.content.as_str())
+        .unwrap_or("")
 }
 
-fn simulate_payloads(rpc: &ScriptedRpc) -> Vec<String> {
-    rpc.trace()
-        .into_iter()
-        .filter(|entry| entry.method == "simulateTransaction")
-        .map(|entry| {
-            entry.params[0]
-                .as_str()
-                .expect("simulate payload")
-                .to_string()
-        })
-        .collect()
-}
-
-fn signature_status_calls(rpc: &ScriptedRpc) -> usize {
-    rpc.methods()
-        .iter()
-        .filter(|method| method.as_str() == "getSignatureStatuses")
-        .count()
-}
-
-// ------------------------------ C1 deposit ------------------------------
-
-fn deposit_cli_run(simulate_only: bool, json_output: bool) -> (DepositCliCapture, CliRun) {
-    let root = TempRoot::new("position-cli-deposit");
-    let roles = common_roles();
-    let market = roles["market"].as_str().unwrap().to_string();
-    let obligation = roles["obligation"].as_str().unwrap().to_string();
-    let wallet = roles["wallet"].as_str().unwrap().to_string();
-    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
-    let mint = roles["mints"]["reserve_target"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let mut accounts = common_accounts();
-    let source_ata = add_token_account(&mut accounts, &wallet, &mint, 10_000_000);
-    let mut argv: Vec<String> = vec![
-        "deposit-collateral".to_string(),
-        "--market".to_string(),
-        market.clone(),
-        "--reserve".to_string(),
-        reserve.clone(),
-        "--obligation".to_string(),
-        obligation.clone(),
-        "--wallet".to_string(),
-        wallet.clone(),
-        "--liquidity-base-units".to_string(),
-        "1000001".to_string(),
-        "--rpc-url".to_string(),
-        ENDPOINT.to_string(),
-    ];
-    if simulate_only {
-        argv.push("--simulate-only".to_string());
-    }
-    if json_output {
-        argv.push("--json".to_string());
-    }
-    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
-    let run = run_injected(&root, &argv, accounts, &batch, 5_000, &[]);
-    run.signer.assert_zero_contact();
-    assert_eq!(run.nonce.calls, 1);
+fn assert_single_delivery(run: &CliCapture, expected_exit: u8) {
     assert_eq!(run.outcome.status, HostStatus::Reported);
     assert!(run.outcome.output_written);
-    assert_eq!(run.io.outputs.len(), 1);
+    assert_eq!(run.io.outputs.len(), 1, "exactly one stdout document");
     run.io.assert_no_prompts();
-    run.rpc.assert_single_endpoint(ENDPOINT);
     assert_eq!(
-        run.rpc.methods(),
-        vec![
-            "getGenesisHash",
-            "getProgramAccounts",
-            "getMultipleAccounts",
-            "getLatestBlockhash",
-            "getFeeForMessage",
-            "simulateTransaction",
-        ]
+        hosted_exit_code(&run.outcome),
+        expected_exit,
+        "outcome status={:?} report status={:?} error={:?} errors={:?} task_order={:?}",
+        run.outcome.status,
+        run.outcome.report.as_ref().map(|r| r.status()),
+        run.outcome.report.as_ref().and_then(|r| r.error()),
+        run.outcome.errors,
+        run.outcome.task_order
     );
-    let source_ata = if source_ata.is_empty() {
-        String::new()
-    } else {
-        source_ata
-    };
-    let mut refresh = Vec::new();
-    for key in ["deposit_reserves", "borrow_reserves"] {
-        for value in roles[key].as_array().unwrap() {
-            refresh.push(value.as_str().unwrap().to_string());
-        }
+    assert_eq!(
+        run.outcome.acquired_resources.len(),
+        run.outcome.released_resources.len()
+    );
+    for resource in &run.outcome.acquired_resources {
+        assert!(run.outcome.released_resources.contains(resource));
     }
-    refresh.push(reserve.clone());
-    let capture = DepositCliCapture {
-        exit_code: i32::from(hosted_exit_code(&run.outcome)),
-        stdout: capture_json(&run),
-        stderr: String::new(),
-        simulate_payloads_base64: simulate_payloads(&run.rpc),
-        send_calls: run.rpc.sent_transaction_bytes().len(),
-        signature_status_calls: signature_status_calls(&run.rpc),
-        signer_contacts: run.signer.connection_count(),
-        prompts: run.io.prompts.len(),
-        wallet: wallet.clone(),
-        market,
-        obligation,
-        reserve,
-        mint,
-        token_program: token_legacy_program().to_string(),
-        source_ata,
-        requested_liquidity: 1_000_001,
-        expected_actual_liquidity: 1_000_001,
-        expected_minted_collateral: 1_000_001,
-        expected_refresh_reserves: refresh,
-    };
-    (capture, run)
-}
-
-#[test]
-fn c1_deposit_cli_simulates_default_and_simulate_only_with_zero_effects() {
-    for simulate_only in [false, true] {
-        let (capture, _run) = deposit_cli_run(simulate_only, true);
-        assert_deposit_cli_simulated(&capture);
-    }
-}
-
-// ------------------------------ C2 withdraw ------------------------------
-
-fn json_u64(value: &Value) -> u64 {
-    value
-        .as_u64()
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .unwrap_or_else(|| panic!("not u64: {value}"))
-}
-
-fn json_i64(value: &Value) -> i64 {
-    value
-        .as_i64()
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .unwrap_or_else(|| panic!("not i64: {value}"))
-}
-
-fn json_u128(value: &Value) -> u128 {
-    value
-        .as_u64()
-        .map(u128::from)
-        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .unwrap_or_else(|| panic!("not u128: {value}"))
-}
-
-fn json_u8(value: &Value) -> u8 {
-    u8::try_from(json_u64(value)).unwrap()
-}
-
-fn write_u64_at(data: &mut [u8], offset: usize, value: u64) {
-    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
-fn write_i64_at(data: &mut [u8], offset: usize, value: i64) {
-    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-}
-
-fn write_u128_at(data: &mut [u8], offset: usize, value: u128) {
-    data[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
-}
-
-fn withdraw_role_address(roles: &serde_json::Map<String, Value>, role: &str) -> String {
-    match role {
-        "reserve_dep1" | "reserve_dep2" | "reserve_borrow_pad" | "reserve_borrow_fee"
-        | "reserve_target" => {
-            let list_key = if role.starts_with("reserve_dep") {
-                "deposit_reserves"
-            } else {
-                "borrow_reserves"
-            };
-            if role == "reserve_dep1" {
-                roles[list_key][0].as_str().unwrap().to_string()
-            } else if role == "reserve_dep2" {
-                roles[list_key][1].as_str().unwrap().to_string()
-            } else if role == "reserve_borrow_pad" {
-                roles[list_key][0].as_str().unwrap().to_string()
-            } else if role == "reserve_borrow_fee" {
-                roles[list_key][1].as_str().unwrap().to_string()
-            } else {
-                roles["target_reserve"].as_str().unwrap().to_string()
-            }
-        }
-        "obligation" => roles["obligation"].as_str().unwrap().to_string(),
-        "market" => roles["market"].as_str().unwrap().to_string(),
-        other => panic!("unknown withdraw role {other}"),
-    }
-}
-
-fn apply_withdraw_vector_mutations(
-    accounts: &mut BTreeMap<String, FixtureAccount>,
-    roles: &serde_json::Map<String, Value>,
-    vector: &Value,
-) {
-    let Some(mutations) = vector.get("mutations").and_then(Value::as_array) else {
-        return;
-    };
-    for mutation in mutations {
-        let kind = mutation["kind"].as_str().unwrap();
-        match kind {
-            "remove_target_deposit" => {
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "obligation"))
-                    .unwrap()
-                    .data;
-                data[96..96 + 136].fill(0);
-            }
-            "zero_target_deposit_amount" => {
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "obligation"))
-                    .unwrap()
-                    .data;
-                write_u64_at(data, 96 + 32, 0);
-            }
-            "zero_second_deposit" => {
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "obligation"))
-                    .unwrap()
-                    .data;
-                data[96 + 136..96 + 272].fill(0);
-            }
-            "clear_borrows" => {
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "obligation"))
-                    .unwrap()
-                    .data;
-                data[1208..1408].fill(0);
-                data[1408..1608].fill(0);
-                data[2287] = 0;
-            }
-            "set_borrow_amount_sf" => {
-                let slot = json_u64(&mutation["slot"]) as usize;
-                let value = json_u128(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "obligation"))
-                    .unwrap()
-                    .data;
-                write_u128_at(data, 1208 + slot * 200 + 88, value);
-            }
-            "set_reserve_available" => {
-                let role = mutation["role"].as_str().unwrap();
-                let value = json_u64(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, role))
-                    .unwrap()
-                    .data;
-                write_u64_at(data, 224, value);
-            }
-            "set_reserve_borrowed_sf" => {
-                let role = mutation["role"].as_str().unwrap();
-                let value = json_u128(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, role))
-                    .unwrap()
-                    .data;
-                write_u128_at(data, 232, value);
-            }
-            "set_reserve_queued" => {
-                let role = mutation["role"].as_str().unwrap();
-                let value = json_u64(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, role))
-                    .unwrap()
-                    .data;
-                write_u64_at(data, 6968, value);
-            }
-            "set_deposit_withdrawal_cap" => {
-                let role = mutation["role"].as_str().unwrap();
-                let capacity = json_i64(&mutation["capacity"]);
-                let current_total = json_i64(&mutation["current_total"]);
-                let last_start = json_u64(&mutation["last_interval_start"]);
-                let interval = json_u64(&mutation["interval_seconds"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, role))
-                    .unwrap()
-                    .data;
-                write_i64_at(data, 5416, capacity);
-                write_i64_at(data, 5424, current_total);
-                write_u64_at(data, 5432, last_start);
-                write_u64_at(data, 5440, interval);
-            }
-            "set_market_min_net" => {
-                let value = json_u128(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "market"))
-                    .unwrap()
-                    .data;
-                write_u128_at(data, 3224, value);
-            }
-            "set_reserve_liquidation_threshold" => {
-                let role = mutation["role"].as_str().unwrap();
-                let value = json_u8(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, role))
-                    .unwrap()
-                    .data;
-                data[4873] = value;
-            }
-            "set_obligation_obsolete_deposit" => {
-                let value = json_u8(&mutation["value"]);
-                let data = &mut accounts
-                    .get_mut(&withdraw_role_address(roles, "obligation"))
-                    .unwrap()
-                    .data;
-                data[2286] = value;
-            }
-            other => panic!("unknown withdraw mutation {other}"),
-        }
-    }
-}
-
-fn withdraw_vector<'a>(fixture: &'a Value, id: &str) -> &'a Value {
-    fixture["accept"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(fixture["reject"].as_array().unwrap().iter())
-        .find(|vector| vector["id"].as_str() == Some(id))
-        .unwrap_or_else(|| panic!("missing withdraw fixture vector {id}"))
-}
-
-fn withdraw_accounts_for(vector: &Value) -> BTreeMap<String, FixtureAccount> {
-    let common = fixture_json("klend/position/common.json");
-    let roles = common["roles"].as_object().unwrap();
-    let mut accounts = common_accounts();
-    apply_withdraw_vector_mutations(&mut accounts, roles, vector);
-    if let Some(destination) = vector.get("destination") {
-        if destination["kind"].as_str() == Some("existing") {
-            let wallet = roles["wallet"].as_str().unwrap();
-            let mint = roles["mints"]["reserve_dep1"].as_str().unwrap();
-            let amount = json_u64(&destination["amount"]);
-            add_token_account(&mut accounts, wallet, mint, amount);
-        }
-    }
-    accounts
-}
-
-#[test]
-fn c2_withdraw_cli_accept_cases_simulate_and_reject_cases_refuse_with_zero_effects() {
-    let fixture = fixture_json("klend/position/withdraw.json");
-    let market = withdraw::MARKET.to_string();
-    let reserve = withdraw::RESERVE_DEP1.to_string();
-    let obligation = withdraw::OBLIGATION.to_string();
-    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
-
-    for case in withdraw::withdraw_cases() {
-        if case.id == "stale_oracle_refused" {
-            // Observation-offset staleness is covered by the T14
-            // position_withdraw accept/reject vectors with injected oracle
-            // observations; the frozen T12 CLI snapshot read batch carries no
-            // oracle account payload to derive an aged quote from.
-            continue;
-        }
-        let vector = withdraw_vector(&fixture, case.fixture_vector);
-        let accounts = withdraw_accounts_for(vector);
-        let mut argv: Vec<String> = case.args.iter().map(|arg| arg.to_string()).collect();
-        if case.json {
-            argv.push("--json".to_string());
-        }
-        argv.push("--rpc-url".to_string());
-        argv.push(ENDPOINT.to_string());
-        if case.expected_exit == 0 {
-            let requires_rent = vector["expected"]["requires_ata_creation"]
-                .as_bool()
-                .unwrap();
-            let rent = if requires_rent {
-                vec![2_039_280u64]
-            } else {
-                Vec::new()
-            };
-            let root = TempRoot::new("position-cli-withdraw-ok");
-            let run = run_injected(&root, &argv, accounts, &batch, 5_000, &rent);
-            run.signer.assert_zero_contact();
-            assert_eq!(
-                hosted_exit_code(&run.outcome),
-                0,
-                "case {} status={:?} errors={:?} contract={:?} methods={:?}",
-                case.id,
-                run.outcome.status,
-                run.outcome.errors,
-                run.outcome.contract_errors,
-                run.rpc.methods()
-            );
-            assert_eq!(run.outcome.status, HostStatus::Reported, "case {}", case.id);
-            assert_eq!(run.io.outputs.len(), 1, "case {}", case.id);
-            run.io.assert_no_prompts();
-            assert_eq!(run.signer.connection_count(), 0);
-            assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
-            assert_eq!(signature_status_calls(&run.rpc), 0);
-            assert_eq!(simulate_payloads(&run.rpc).len(), 1);
-            if case.json {
-                let value: Value = serde_json::from_str(&capture_json(&run))
-                    .unwrap_or_else(|error| panic!("{} JSON: {error}", case.id));
-                assert_eq!(value["schemaVersion"], "tx-output/v2");
-                assert_eq!(value["command"], "withdraw-collateral");
-                assert_eq!(value["status"], case.expected_status, "case {}", case.id);
-                assert_eq!(value["submitted"], false);
-                assert!(value["signature"].is_null());
-                if let Some(expected_liquidity) = case.expected_liquidity {
-                    assert_eq!(
-                        value["quote"]["expectedLiquidity"], expected_liquidity,
-                        "case {}",
-                        case.id
-                    );
-                }
-                if let Some(expected_collateral) = case.expected_collateral_after {
-                    assert_eq!(
-                        value["quote"]["after"]["collateral"], expected_collateral,
-                        "case {}",
-                        case.id
-                    );
-                }
-                if let Some(closes) = case.expected_closes_obligation {
-                    assert_eq!(
-                        value["quote"]["closesObligation"], closes,
-                        "case {}",
-                        case.id
-                    );
-                }
-            }
-        } else {
-            // Plan-time refusals are verified directly against the same K
-            // planner registry that the Host port calls.
-            let request_argv: Vec<String> = case.args.iter().map(|arg| arg.to_string()).collect();
-            let parsed = match parse_position_argv(&request_argv, None) {
-                kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => parsed,
-                other => panic!("{} parse failed: {other:?}", case.id),
-            };
-            let request = parsed.request().clone();
-            let chain = PositionChainContext::new(
-                Network::MainnetBeta,
-                AccountId::new(FIXED_GENESIS_HASH),
-                Slot(FIXED_SLOT),
-                None,
-                None,
-                Timestamp::from_millis(FIXED_NOW_MILLIS),
-            )
-            .unwrap();
-            let snapshot = snapshot_from_accounts(&request, &chain, &accounts);
-            match KlendPlannerTask.plan(&request, &snapshot) {
-                Ok(_) => panic!("{} expected refusal", case.id),
-                Err(error) => assert_eq!(
-                    error.code(),
-                    case.expected_error.unwrap(),
-                    "case {}",
-                    case.id
-                ),
-            }
-        }
-    }
-}
-
-// ------------------------------ C3 repay ------------------------------
-
-#[test]
-fn c3_repay_cli_accept_and_reject_cases_run_through_the_shared_entry() {
-    let fixture = fixture_json("klend/position/repay.json");
-    let roles = fixture["roles"].as_object().unwrap();
-    let market = roles["market"].as_str().unwrap().to_string();
-    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
-    let obligation = roles["obligation"].as_str().unwrap().to_string();
-    let wallet = roles["wallet"].as_str().unwrap().to_string();
-    let accounts = load_fixture_accounts("klend/position/repay.json");
-    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
-
-    for case in repay::REPAY_CLI_CASES {
-        let argv: Vec<String> = vec![
-            "repay".to_string(),
-            "--market".to_string(),
-            market.clone(),
-            "--reserve".to_string(),
-            reserve.clone(),
-            "--obligation".to_string(),
-            obligation.clone(),
-            "--wallet".to_string(),
-            wallet.clone(),
-            "--liquidity-base-units".to_string(),
-            case.amount.to_string(),
-            "--rpc-url".to_string(),
-            ENDPOINT.to_string(),
-            "--json".to_string(),
-        ];
-        if case.expected_exit == 0 {
-            for simulate_only in [false, true] {
-                let root = TempRoot::new("position-cli-repay");
-                let mut args = argv.clone();
-                if simulate_only {
-                    args.push("--simulate-only".to_string());
-                }
-                let run = run_injected(&root, &args, accounts.clone(), &batch, 5_000, &[]);
-                run.signer.assert_zero_contact();
-                assert_eq!(hosted_exit_code(&run.outcome), 0, "case {}", case.name);
-                assert_eq!(run.outcome.status, HostStatus::Reported);
-                assert_eq!(run.io.outputs.len(), 1);
-                run.io.assert_no_prompts();
-                assert_eq!(run.signer.connection_count(), 0);
-                assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
-                assert_eq!(signature_status_calls(&run.rpc), 0);
-                let payloads = simulate_payloads(&run.rpc);
-                assert_eq!(payloads.len(), 1);
-                let payload = base64::engine::general_purpose::STANDARD
-                    .decode(&payloads[0])
-                    .unwrap();
-                let inspected = inspect_transaction(&payload, &[]).expect("complete v0 repay tx");
-                assert_eq!(
-                    inspected.message.version,
-                    position_support::wire::WireVersion::V0
-                );
-                assert_eq!(inspected.signatures.len(), 1);
-                assert!(inspected.signatures[0].iter().all(|byte| *byte == 0));
-                let main = inspected.message.instructions.last().unwrap();
-                assert_eq!(&main.data[..8], &[116, 174, 213, 76, 180, 53, 210, 144]);
-                assert_eq!(
-                    u64::from_le_bytes(main.data[8..16].try_into().unwrap()),
-                    case.amount.parse::<u64>().unwrap()
-                );
-                let value: Value = serde_json::from_str(&capture_json(&run)).unwrap();
-                assert_eq!(value["schemaVersion"], "tx-output/v2");
-                assert_eq!(value["command"], "repay");
-                assert_eq!(value["mode"], "simulate");
-                assert_eq!(value["status"], case.expected_status);
-                assert_eq!(value["submitted"], false);
-                assert!(value["signature"].is_null());
-                assert_eq!(value["quote"]["kind"], "repay");
-                assert_eq!(value["quote"]["requestedCap"], case.amount);
-                assert_eq!(value["quote"]["actualDebit"], case.expected_debit.unwrap());
-                assert_eq!(value["quote"]["penaltyLiquidity"], "0");
-            }
-        } else {
-            let root = TempRoot::new("position-cli-repay-reject");
-            let run = run_injected(&root, &argv, accounts.clone(), &batch, 5_000, &[]);
-            run.signer.assert_zero_contact();
-            assert_eq!(hosted_exit_code(&run.outcome), 1, "case {}", case.name);
-            assert_eq!(run.signer.connection_count(), 0);
-            assert_eq!(run.io.prompts.len(), 0);
-            assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
-            assert_eq!(signature_status_calls(&run.rpc), 0);
-            assert_eq!(simulate_payloads(&run.rpc).len(), 0);
-            let parsed = match parse_position_argv(&argv, None) {
-                kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => parsed,
-                other => panic!("repay parse failed: {other:?}"),
-            };
-            let request = parsed.request().clone();
-            let chain = PositionChainContext::new(
-                Network::MainnetBeta,
-                AccountId::new(FIXED_GENESIS_HASH),
-                Slot(FIXED_SLOT),
-                None,
-                None,
-                Timestamp::from_millis(FIXED_NOW_MILLIS),
-            )
-            .unwrap();
-            let snapshot = snapshot_from_accounts(&request, &chain, &accounts);
-            let error = KlendPlannerTask
-                .plan(&request, &snapshot)
-                .expect_err("repay 101 must refuse");
-            assert_eq!(
-                error.code(),
-                case.expected_error.unwrap(),
-                "case {}",
-                case.name
-            );
-        }
-    }
-}
-
-// ------------------------------ C4 borrow ------------------------------
-
-fn decode_hex_bytes(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0);
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
-        .collect()
-}
-
-fn borrow_role_address(roles: &serde_json::Map<String, Value>, role: &str) -> String {
-    if let Some(name) = role.strip_prefix("derived:") {
-        return roles["derived"][name].as_str().unwrap().to_string();
-    }
-    if let Some(name) = role.strip_prefix("mint:") {
-        return roles["mints"][name].as_str().unwrap().to_string();
-    }
-    match role {
-        "wallet" => roles["wallet"].as_str().unwrap().to_string(),
-        "market" => roles["market"].as_str().unwrap().to_string(),
-        "obligation" => roles["obligation"].as_str().unwrap().to_string(),
-        "target_reserve" => roles["target_reserve"].as_str().unwrap().to_string(),
-        "oracle" => roles["oracle"].as_str().unwrap().to_string(),
-        "klend" => roles["klend"].as_str().unwrap().to_string(),
-        "rts_target" => roles["referrer_states"]["reserve_target"]
-            .as_str()
-            .unwrap()
-            .to_string(),
-        "rts_borrow_pad" => roles["referrer_states"]["reserve_borrow_pad"]
-            .as_str()
-            .unwrap()
-            .to_string(),
-        "rts_borrow_fee" => roles["referrer_states"]["reserve_borrow_fee"]
-            .as_str()
-            .unwrap()
-            .to_string(),
-        other => roles
-            .get(other)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| panic!("unknown borrow role {other}")),
-    }
-}
-
-fn borrow_fixture_roles(fixture: &Value) -> serde_json::Map<String, Value> {
-    let mut roles = fixture["roles"].as_object().unwrap().clone();
-    if let Some(accounts) = fixture["accounts"].as_array() {
-        for account in accounts {
-            roles.insert(
-                account["role"].as_str().unwrap().to_string(),
-                Value::String(account["address"].as_str().unwrap().to_string()),
-            );
-        }
-    }
-    roles
-}
-
-fn borrow_accounts_for_case(
-    fixture: &Value,
-    patches: &[Value],
-    patch_referrer_zero: bool,
-    remove_destination_ata: bool,
-) -> BTreeMap<String, FixtureAccount> {
-    let roles = borrow_fixture_roles(fixture);
-    let mut accounts = load_fixture_accounts("klend/position/borrow.json");
-    for patch in patches {
-        let role = patch["role"].as_str().unwrap();
-        let address = borrow_role_address(&roles, role);
-        let offset = json_u64(&patch["offset"]) as usize;
-        let bytes = decode_hex_bytes(patch["hex"].as_str().unwrap());
-        let data = &mut accounts.get_mut(&address).expect("patch account").data;
-        data[offset..offset + bytes.len()].copy_from_slice(&bytes);
-    }
-    if patch_referrer_zero {
-        let address = borrow_role_address(&roles, "obligation");
-        accounts.get_mut(&address).unwrap().data[2288..2320].fill(0);
-    }
-    if remove_destination_ata {
-        let address = borrow_role_address(&roles, "derived:destination_ata");
-        accounts.remove(&address);
-    }
-    accounts
-}
-
-#[test]
-fn c4_borrow_cli_cases_simulate_with_fee_vectors_and_zero_effects() {
-    let fixture = fixture_json("klend/position/borrow.json");
-    let roles = borrow_fixture_roles(&fixture);
-    let market = roles["market"].as_str().unwrap().to_string();
-    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
-    let obligation = roles["obligation"].as_str().unwrap().to_string();
-    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
-
-    for case in borrow::BORROW_ACCEPT_CASES {
-        let vector = &fixture["accept"][case.id];
-        let patches = vector
-            .get("patches")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let accounts = borrow_accounts_for_case(
-            &fixture,
-            &patches,
-            vector.get("patch_referrer_zero").is_some(),
-            vector.get("remove_destination_ata").is_some(),
-        );
-        for simulate_only in [false, true] {
-            let mut argv = borrow::borrow_argv(case, true, simulate_only);
-            let rpc_index = argv
-                .iter()
-                .position(|arg| arg == "--rpc-url")
-                .expect("borrow argv rpc-url");
-            argv[rpc_index + 1] = ENDPOINT.to_string();
-            let rent = if case.requires_ata_creation {
-                vec![2_039_280u64]
-            } else {
-                Vec::new()
-            };
-            let root = TempRoot::new("position-cli-borrow");
-            let run = run_injected(&root, &argv, accounts.clone(), &batch, 5_000, &rent);
-            run.signer.assert_zero_contact();
-            assert_eq!(
-                hosted_exit_code(&run.outcome),
-                0,
-                "case {} simulate_only={} errors={:?} contract={:?} methods={:?}",
-                case.id,
-                simulate_only,
-                run.outcome.errors,
-                run.outcome.contract_errors,
-                run.rpc.methods()
-            );
-            assert_eq!(run.outcome.status, HostStatus::Reported);
-            assert_eq!(run.io.outputs.len(), 1);
-            run.io.assert_no_prompts();
-            assert_eq!(run.signer.connection_count(), 0);
-            assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
-            assert_eq!(signature_status_calls(&run.rpc), 0);
-            let payloads = simulate_payloads(&run.rpc);
-            assert_eq!(payloads.len(), 1);
-            let payload = base64::engine::general_purpose::STANDARD
-                .decode(&payloads[0])
-                .unwrap();
-            let inspected = inspect_transaction(&payload, &[]).expect("complete v0 borrow tx");
-            assert_eq!(
-                inspected.message.version,
-                position_support::wire::WireVersion::V0
-            );
-            assert_eq!(inspected.signatures.len(), 1);
-            assert!(inspected.signatures[0].iter().all(|byte| *byte == 0));
-            let borrow_instructions: Vec<_> = inspected
-                .message
-                .instructions
-                .iter()
-                .filter(|instruction| {
-                    instruction.data.len() >= 8
-                        && instruction.data[..8] == [0xa1, 0x80, 0x8f, 0xf5, 0xab, 0xc7, 0xc2, 0x06]
-                })
-                .collect();
-            assert_eq!(borrow_instructions.len(), 1, "case {}", case.id);
-            assert_eq!(
-                u64::from_le_bytes(borrow_instructions[0].data[8..16].try_into().unwrap()),
-                case.net_liquidity.parse::<u64>().unwrap()
-            );
-            let value: Value = serde_json::from_str(&capture_json(&run)).unwrap();
-            assert_eq!(value["schemaVersion"], "tx-output/v2");
-            assert_eq!(value["command"], "borrow");
-            assert_eq!(value["mode"], "simulate");
-            assert_eq!(value["status"], "simulated");
-            assert_eq!(value["submitted"], false);
-            assert!(value["signature"].is_null());
-            assert_eq!(value["quote"]["kind"], "borrow");
-            assert_eq!(value["quote"]["requestedNetLiquidity"], case.net_liquidity);
-            assert_eq!(value["quote"]["grossLiquidity"], case.gross_liquidity);
-            assert_eq!(
-                value["quote"]["fees"]["originationFeeLiquidity"],
-                case.origination_fee
-            );
-            assert_eq!(
-                value["quote"]["fees"]["protocolFeeLiquidity"],
-                case.protocol_fee
-            );
-            assert_eq!(
-                value["quote"]["fees"]["referralFeeLiquidity"],
-                case.referral_fee
-            );
-        }
-    }
-}
-
-#[test]
-fn c4_borrow_cli_reject_vectors_refuse_with_expected_errors_and_zero_effects() {
-    let fixture = fixture_json("klend/position/borrow.json");
-    let roles = borrow_fixture_roles(&fixture);
-    let market = roles["market"].as_str().unwrap().to_string();
-    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
-    let obligation = roles["obligation"].as_str().unwrap().to_string();
-    let wallet = roles["wallet"].as_str().unwrap().to_string();
-    let skip = [
-        "missing_target_referrer_without_require",
-        "destination_failed_read",
-        "missing_ata_no_rent",
-        "missing_ata_wrong_rent_bytes",
-        "missing_ata_insufficient_sol",
-        "quote_bounds_below",
-        "quote_bounds_above",
-        "missing_oracle_observation",
-        "stale_oracle_price",
-    ];
-    for id in borrow::BORROW_REJECT_IDS {
-        if skip.contains(id) {
-            continue;
-        }
-        let vector = fixture["reject"]
-            .as_array()
-            .unwrap()
+    run.rpc.assert_single_endpoint(ENDPOINT);
+    assert!(run.rpc.sent_transaction_bytes().is_empty());
+    assert!(
+        !run.rpc
+            .methods()
             .iter()
-            .find(|vector| vector["id"].as_str() == Some(*id))
-            .unwrap_or_else(|| panic!("missing borrow reject {id}"));
-        let mut accounts = load_fixture_accounts("klend/position/borrow.json");
-        let kind = vector["kind"].as_str().unwrap();
-        let mut patches: Vec<Value> = Vec::new();
-        if kind == "patch" {
-            patches.push(vector.clone());
-        } else if kind == "patch2" {
-            patches.extend(vector["patches"].as_array().unwrap().iter().cloned());
-        }
-        for patch in &patches {
-            let role = patch["role"].as_str().unwrap();
-            let address = borrow_role_address(&roles, role);
-            let offset = json_u64(&patch["offset"]) as usize;
-            let bytes = decode_hex_bytes(patch["hex"].as_str().unwrap());
-            let data = &mut accounts
-                .get_mut(&address)
-                .expect("borrow patch account")
-                .data;
-            data[offset..offset + bytes.len()].copy_from_slice(&bytes);
-        }
-        match kind {
-            "remove_account" => {
-                let address = borrow_role_address(&roles, vector["role"].as_str().unwrap());
-                accounts.remove(&address);
-            }
-            "fill_borrow_slots" => {
-                let obligation_address = borrow_role_address(&roles, "obligation");
-                let data = &mut accounts.get_mut(&obligation_address).unwrap().data;
-                for (slot_index, extra_role) in [
-                    (2usize, "reserve_extra1"),
-                    (3, "reserve_extra2"),
-                    (4, "reserve_extra3"),
-                ] {
-                    let base = 1208 + slot_index * 200;
-                    let key =
-                        Pubkey::from_str(&roles["extra_reserves"][extra_role].as_str().unwrap())
-                            .unwrap();
-                    data[base..base + 32].copy_from_slice(key.as_ref());
-                    for limb in 0..4usize {
-                        let value = if limb == 0 { 1u64 << 60 } else { 0 };
-                        write_u64_at(data, base + 32 + limb * 8, value);
-                    }
-                    write_u64_at(data, base + 88, 0);
-                    write_u64_at(data, base + 96, 0);
+            .any(|method| method == "getSignatureStatuses")
+    );
+}
+
+fn assert_simulated_report(run: &CliCapture, json_output: bool, _simulate_only: bool) {
+    assert_single_delivery(run, 0);
+    let report = run.outcome.report.as_ref().expect("simulated report");
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.error().is_none());
+    assert!(report.simulation().is_some());
+    assert!(report.confirmation_digest().is_some());
+    assert_eq!(run.nonce.calls, 1);
+    let content = output_content(run);
+    assert!(!content.is_empty());
+    assert!(content.contains("tx-output/v2"));
+    assert!(content.contains("simulated"));
+    if json_output {
+        let document: Value = serde_json::from_str(content).expect("JSON output");
+        assert_eq!(document["schemaVersion"], "tx-output/v2");
+        assert_eq!(document["status"], "simulated");
+        assert_eq!(document["submitted"], false);
+        assert_eq!(document["mode"], "simulate");
+        assert!(document["confirmationDigest"].as_str().is_some());
+        assert!(document["simulation"].is_object());
+    } else {
+        assert!(content.contains("Status: simulated"));
+    }
+    let methods = run.rpc.methods();
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "simulateTransaction")
+            .count(),
+        1
+    );
+    assert!(methods.iter().any(|method| method == "getProgramAccounts"));
+    assert!(methods.iter().any(|method| method == "getAccountInfo"));
+    assert!(methods.iter().any(|method| method == "getLatestBlockhash"));
+    assert!(methods.iter().any(|method| method == "getFeeForMessage"));
+    assert!(methods.iter().any(|method| method == "simulateTransaction"));
+    assert!(
+        run.outcome.task_order.contains(
+            &kamino_agent_component_task_contract::contracts::ReadPositionSnapshotTask::descriptor(
+            )
+            .kind
+        )
+    );
+    assert!(run.outcome.task_order.contains(
+        &kamino_agent_component_task_contract::contracts::PositionPlannerTask::descriptor().kind
+    ));
+    assert!(run.outcome.task_order.contains(
+        &kamino_agent_component_task_contract::contracts::ProjectPositionOutputTask::descriptor().kind
+    ));
+}
+
+#[test]
+fn four_commands_default_and_simulate_only_text_and_json_simulate_with_zero_effects() {
+    for action in [
+        ActionFixture::Deposit,
+        ActionFixture::Withdraw,
+        ActionFixture::Repay,
+        ActionFixture::Borrow,
+    ] {
+        for simulate_only in [false, true] {
+            for json_output in [false, true] {
+                let mut argv = base_argv(action, Some(COMMON_WALLET), json_output);
+                argv.push("--rpc-url".to_string());
+                argv.push(ENDPOINT.to_string());
+                if simulate_only {
+                    argv.push("--simulate-only".to_string());
                 }
+                let root = TempRoot::new("t27-cli-matrix");
+                let run = run_real(&root, action, &argv, COMMON_WALLET, 5_000, None);
+                assert_simulated_report(&run, json_output, simulate_only);
             }
-            "zero_deposits" => {
-                let obligation_address = borrow_role_address(&roles, "obligation");
-                let data = &mut accounts.get_mut(&obligation_address).unwrap().data;
-                data[96..96 + 8 * 136].fill(0);
-                data[1192..1208].fill(0);
-            }
-            "net" | "patch" | "patch2" => {}
-            other => panic!("unhandled borrow reject kind {other}"),
         }
-        let net = if kind == "net" {
-            json_u64(&vector["value"]).to_string()
-        } else {
-            "100000000".to_string()
-        };
-        let argv: Vec<String> = vec![
+    }
+}
+
+#[test]
+fn binding_wallet_matches_explicit_wallet_and_explicit_wallet_never_touches_binding() {
+    let root = TempRoot::new("t27-cli-wallet");
+    let bound = WalletAddress::parse(COMMON_WALLET).unwrap();
+    let scope = Scope::new("default", Network::MainnetBeta);
+    assert!(matches!(
+        bind_wallet(&root, &scope, Revision::INITIAL, &bound),
+        kamino_agent_data::contracts::StoreWriteResult::Applied(_)
+    ));
+    let before = read_binding(&root, &scope);
+    let files_before = root.snapshot_files();
+
+    for action in [
+        ActionFixture::Deposit,
+        ActionFixture::Withdraw,
+        ActionFixture::Repay,
+        ActionFixture::Borrow,
+    ] {
+        for simulate_only in [false, true] {
+            for json_output in [false, true] {
+                let mut argv = base_argv(action, None, json_output);
+                argv.push("--rpc-url".to_string());
+                argv.push(ENDPOINT.to_string());
+                if simulate_only {
+                    argv.push("--simulate-only".to_string());
+                }
+                let root = TempRoot::new("t27-cli-bind");
+                let _ = bind_wallet(&root, &scope, Revision::INITIAL, &bound);
+                let run = run_real(&root, action, &argv, COMMON_WALLET, 5_000, None);
+                assert_simulated_report(&run, json_output, simulate_only);
+                assert_eq!(
+                    run.outcome.report.as_ref().unwrap().wallet_opt(),
+                    Some(&bound)
+                );
+            }
+        }
+    }
+    assert_eq!(read_binding(&root, &scope), before);
+
+    // An explicit wallet in a different scope with a corrupt binding never
+    // reads or modifies that binding.
+    let corrupt_root = TempRoot::new("t27-cli-explicit");
+    corrupt_root.write_file("default/mainnet-beta.json", b"{not-json");
+    let snapshot_before = corrupt_root.snapshot_files();
+    let mut argv = base_argv(ActionFixture::Deposit, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let run = run_real(
+        &corrupt_root,
+        ActionFixture::Deposit,
+        &argv,
+        COMMON_WALLET,
+        5_000,
+        None,
+    );
+    assert_simulated_report(&run, true, false);
+    let snapshot_after = corrupt_root.snapshot_files();
+    let binding_before = snapshot_before
+        .iter()
+        .find(|file| file.relative_path == "default/mainnet-beta.json")
+        .unwrap();
+    let binding_after = snapshot_after
+        .iter()
+        .find(|file| file.relative_path == "default/mainnet-beta.json")
+        .unwrap();
+    assert_eq!(binding_before, binding_after);
+    let _ = files_before;
+}
+
+#[test]
+fn early_refusal_no_wallet_planner_error_and_unauthorized_execute_are_sealed_exit_1() {
+    // With no wallet and no binding the Host still seals one report and exit 1.
+    let root = TempRoot::new("t27-cli-early");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    let argv = vec![
+        "deposit-collateral".to_string(),
+        "--market".to_string(),
+        MARKET.to_string(),
+        "--reserve".to_string(),
+        TARGET_RESERVE.to_string(),
+        "--liquidity-base-units".to_string(),
+        "1000".to_string(),
+        "--rpc-url".to_string(),
+        ENDPOINT.to_string(),
+        "--json".to_string(),
+    ];
+    let run = run_real_with_rpc(&root, &argv, rpc, HostRetryPolicy::standard());
+    assert_single_delivery(&run, 1);
+    let report = run.outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(PositionError::UnsupportedConfiguration)
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.mint_opt().is_none());
+    assert!(!report.missing_reasons().is_empty());
+    run.rpc.assert_no_calls();
+
+    // Planner original error code is preserved in a sealed refusal report.
+    let mut argv = base_argv(ActionFixture::Repay, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let deposit_or_repay = "1000000000000".to_string();
+    let amount_index = argv
+        .iter()
+        .position(|arg| arg == "--liquidity-base-units")
+        .unwrap()
+        + 1;
+    argv[amount_index] = deposit_or_repay;
+    let request = parse_request(&argv, COMMON_WALLET);
+    let (lookup, program_accounts, _) = observed_position_fixture(
+        COMMON_FIXTURE,
+        BORROW_FEE_RESERVE,
+        Some(COMMON_WALLET),
+        Some(10_000_000_000),
+    );
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    rpc.set_account_lookup(lookup, program_accounts);
+    push_observed_read_preamble(&rpc, FIXED_SLOT, 1_700_000_000);
+    let _ = request;
+    let run = run_real_with_rpc(&root, &argv, rpc, HostRetryPolicy::standard());
+    assert_single_delivery(&run, 1);
+    let report = run.outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error().map(|error| error.code()),
+        Some("RepayExceedsDebt")
+    );
+    assert!(
+        !run.rpc
+            .methods()
+            .iter()
+            .any(|method| method == "simulateTransaction")
+    );
+    assert!(
+        root.snapshot_files()
+            .iter()
+            .all(|file| !file.relative_path.contains("position-previews"))
+    );
+
+    // Unauthorized execute is refused at policy time with zero RPC or preview.
+    let exec_root = TempRoot::new("t27-cli-exec");
+    let mut argv = base_argv(ActionFixture::Deposit, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    argv.push("--execute".to_string());
+    argv.push("--confirm-digest".to_string());
+    argv.push("ab".repeat(32));
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    let run = run_real_with_rpc(&exec_root, &argv, rpc, HostRetryPolicy::standard());
+    assert_single_delivery(&run, 1);
+    let report = run.outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::ExecutionDisabled));
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert_eq!(run.nonce.calls, 0);
+    run.rpc.assert_no_calls();
+    assert!(
+        exec_root
+            .snapshot_files()
+            .iter()
+            .all(|file| !file.relative_path.contains("position-previews"))
+    );
+}
+
+#[test]
+fn read_rate_limit_and_timeout_are_bounded_and_sealed_on_one_endpoint() {
+    let root = TempRoot::new("t27-cli-retry");
+    // One timeout then success on the same endpoint simulates normally.
+    let mut argv = base_argv(ActionFixture::Deposit, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let (rpc, _plan) =
+        prepare_rpc_for_action(ActionFixture::Deposit, &argv, COMMON_WALLET, 5_000, None);
+    // Replace the lookup fallback for getProgramAccounts with one explicit
+    // timeout; the next call falls back to the fixture program accounts.
+    rpc.push_transport_error("getProgramAccounts", ScriptResponse::TransportTimeout);
+    let run = run_real_with_rpc(&root, &argv, rpc, HostRetryPolicy::standard());
+    assert_simulated_report(&run, true, false);
+    assert_eq!(
+        run.rpc
+            .methods()
+            .iter()
+            .filter(|method| method.as_str() == "getProgramAccounts")
+            .count(),
+        2
+    );
+
+    // Exhausted timeouts and 429s seal a refusal report with zero tx effects.
+    for timeout in [true, false] {
+        let rpc = ScriptedRpc::empty(ENDPOINT);
+        let (lookup, program_accounts, _) = observed_position_fixture(
+            COMMON_FIXTURE,
+            TARGET_RESERVE,
+            Some(COMMON_WALLET),
+            Some(10_000_000_000),
+        );
+        rpc.set_account_lookup(lookup, program_accounts);
+        push_observed_read_preamble(&rpc, FIXED_SLOT, 1_700_000_000);
+        for _ in 0..2 {
+            if timeout {
+                rpc.push_transport_error("getProgramAccounts", ScriptResponse::TransportTimeout);
+            } else {
+                rpc.push_http_body("getProgramAccounts", 429, "{}");
+            }
+        }
+        let run = run_real_with_rpc(
+            &root,
+            &argv,
+            rpc,
+            HostRetryPolicy::new(1, Duration::from_millis(10), Duration::from_millis(50)),
+        );
+        assert_single_delivery(&run, 1);
+        let report = run.outcome.report.as_ref().unwrap();
+        assert_eq!(report.status(), PositionStatus::Refused);
+        assert_eq!(report.error(), Some(PositionError::SnapshotIncomplete));
+        assert_eq!(
+            run.rpc
+                .methods()
+                .iter()
+                .filter(|method| method.as_str() == "getProgramAccounts")
+                .count(),
+            2
+        );
+        assert!(
+            !run.rpc
+                .methods()
+                .iter()
+                .any(|method| method == "simulateTransaction")
+        );
+    }
+}
+
+#[test]
+fn fee_rent_quote_failures_refuse_before_simulation_and_store() {
+    let root = TempRoot::new("t27-cli-fee-rent");
+    let mut argv = base_argv(ActionFixture::Deposit, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let run = run_real(
+        &root,
+        ActionFixture::Deposit,
+        &argv,
+        COMMON_WALLET,
+        5_001,
+        None,
+    );
+    assert_single_delivery(&run, 1);
+    let report = run.outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::FeeExceeded));
+    assert_eq!(run.nonce.calls, 0);
+    assert!(
+        !run.rpc
+            .methods()
+            .iter()
+            .any(|method| method == "simulateTransaction")
+    );
+    assert!(
+        root.snapshot_files()
+            .iter()
+            .all(|file| !file.relative_path.contains("position-previews"))
+    );
+
+    // Rent bound failure is refused before simulateTransaction.
+    let rent_root = TempRoot::new("t27-cli-rent");
+    let mut argv = base_argv(ActionFixture::Borrow, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let run = run_real(
+        &rent_root,
+        ActionFixture::Borrow,
+        &argv,
+        COMMON_WALLET,
+        5_000,
+        Some(10_000_001),
+    );
+    assert_single_delivery(&run, 1);
+    let report = run.outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error().map(|error| error.code()),
+        Some("BoundsExceeded")
+    );
+    assert!(
+        !run.rpc
+            .methods()
+            .iter()
+            .any(|method| method == "simulateTransaction")
+    );
+}
+
+#[test]
+fn store_and_output_write_failures_preserve_sealed_evidence_and_safe_diagnostic() {
+    // Preview store failure still reports simulated with no usable digest.
+    let store_root = TempRoot::new("t27-cli-store");
+    store_root.write_file("position-previews", b"blocked");
+    let mut argv = base_argv(ActionFixture::Deposit, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let run = run_real(
+        &store_root,
+        ActionFixture::Deposit,
+        &argv,
+        COMMON_WALLET,
+        5_000,
+        None,
+    );
+    assert_single_delivery(&run, 0);
+    let report = run.outcome.report.as_ref().unwrap();
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert!(report.confirmation_digest().is_none());
+    assert!(
+        report
+            .warnings()
+            .iter()
+            .any(|warning| warning == "PreviewUnavailable")
+    );
+
+    // Output write failure after a sealed report keeps report/rendered and
+    // emits one safe diagnostic line without a second stdout document.
+    let fail_root = TempRoot::new("t27-cli-write-fail");
+    let (rpc, _plan) =
+        prepare_rpc_for_action(ActionFixture::Deposit, &argv, COMMON_WALLET, 5_000, None);
+    let mut tasks = RealTaskRunner::offline(fail_root.store());
+    let clock = TestClock::standard();
+    let mut io = CapturingFailIo::new(true);
+    let mut planner = KlendPlannerAdapter;
+    let mut nonce = FixedNonce::new();
+    let terminal = run_with(
+        &argv,
+        None,
+        HostDependencies {
+            tasks: &mut tasks,
+            clock: &clock,
+            io: &mut io,
+            read_transport: Box::new(rpc.read_transport()),
+            tx_transport: Box::new(rpc.tx_transport()),
+            retry_policy: HostRetryPolicy::standard(),
+            sleeper: Box::new(RecordingSleeper::new()),
+            store: fail_root.store(),
+            planner: &mut planner,
+            nonce: &mut nonce,
+            request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+        },
+    );
+    let outcome = match terminal {
+        CliTerminal::Hosted(outcome) => outcome,
+        _ => panic!("expected hosted outcome"),
+    };
+    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert!(outcome.report.is_some(), "sealed report is preserved");
+    assert!(
+        outcome.rendered.is_some(),
+        "projected document is preserved"
+    );
+    assert!(!outcome.output_written);
+    assert!(io.outputs.is_empty(), "no partial stdout document");
+    assert_eq!(io.diagnostics.len(), 1);
+    assert!(io.diagnostics[0].contains("could not be written"));
+    assert_eq!(hosted_exit_code(&outcome), 1);
+}
+
+#[test]
+fn simulation_evidence_mismatch_is_simulation_failed_with_sealed_report() {
+    let root = TempRoot::new("t27-cli-sim-mismatch");
+    let mut argv = base_argv(ActionFixture::Deposit, Some(COMMON_WALLET), true);
+    argv.push("--rpc-url".to_string());
+    argv.push(ENDPOINT.to_string());
+    let (rpc, _plan) = prepare_rpc_for_action_inner(
+        ActionFixture::Deposit,
+        &argv,
+        COMMON_WALLET,
+        5_000,
+        None,
+        true,
+    );
+    let run = run_real_with_rpc(&root, &argv, rpc, HostRetryPolicy::standard());
+    assert_single_delivery(&run, 1);
+    let report = run
+        .outcome
+        .report
+        .as_ref()
+        .expect("simulation failure report");
+    assert_eq!(report.status(), PositionStatus::SimulationFailed);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert_eq!(run.nonce.calls, 0);
+    assert!(
+        report
+            .error()
+            .is_some_and(|error| error.code() == "SimulationFailed"),
+        "unexpected error {:?}",
+        report.error()
+    );
+    assert!(
+        root.snapshot_files()
+            .iter()
+            .all(|file| !file.relative_path.contains("position-previews"))
+    );
+}
+
+#[test]
+fn syntax_errors_exit_2_on_stderr_before_store_or_rpc() {
+    let root = TempRoot::new("t27-cli-syntax");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    let mut tasks = RealTaskRunner::offline(root.store());
+    let clock = TestClock::standard();
+    let mut io = ScriptedHostIo::new();
+    let mut planner = KlendPlannerAdapter;
+    let mut nonce = FixedNonce::new();
+    for argv in [
+        vec![
+            "repay".to_string(),
+            "--liquidity-base-units".to_string(),
+            "0".to_string(),
+        ],
+        vec![
+            "deposit-collateral".to_string(),
+            "--market".to_string(),
+            MARKET.to_string(),
+            "--reserve".to_string(),
+            TARGET_RESERVE.to_string(),
+            "--liquidity-base-units".to_string(),
+            "1".to_string(),
+            "--execute".to_string(),
+        ],
+        vec![
             "borrow".to_string(),
             "--market".to_string(),
-            market.clone(),
+            MARKET.to_string(),
             "--reserve".to_string(),
-            reserve.clone(),
-            "--obligation".to_string(),
-            obligation.clone(),
-            "--wallet".to_string(),
-            wallet.clone(),
+            TARGET_RESERVE.to_string(),
             "--liquidity-base-units".to_string(),
-            net,
-            "--json".to_string(),
-        ];
-        let parsed = match parse_position_argv(&argv, None) {
-            kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => parsed,
-            other => panic!("{id} parse failed: {other:?}"),
-        };
-        let request = parsed.request().clone();
-        let chain = PositionChainContext::new(
-            Network::MainnetBeta,
-            AccountId::new(FIXED_GENESIS_HASH),
-            Slot(FIXED_SLOT),
+            "1".to_string(),
+            "--yes".to_string(),
+        ],
+    ] {
+        let terminal = run_with(
+            &argv,
             None,
-            None,
-            Timestamp::from_millis(FIXED_NOW_MILLIS),
-        )
-        .unwrap();
-        let snapshot = snapshot_from_accounts(&request, &chain, &accounts);
-        let error = KlendPlannerTask
-            .plan(&request, &snapshot)
-            .expect_err(&format!("{id} must refuse"));
-        assert_eq!(
-            error.code(),
-            vector["expected"].as_str().unwrap(),
-            "reject {id}"
+            HostDependencies {
+                tasks: &mut tasks,
+                clock: &clock,
+                io: &mut io,
+                read_transport: Box::new(rpc.read_transport()),
+                tx_transport: Box::new(rpc.tx_transport()),
+                retry_policy: HostRetryPolicy::standard(),
+                sleeper: Box::new(RecordingSleeper::new()),
+                store: root.store(),
+                planner: &mut planner,
+                nonce: &mut nonce,
+                request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+            },
         );
+        match terminal {
+            CliTerminal::Exit {
+                code,
+                stdout,
+                stderr,
+            } => {
+                assert_eq!(code, 2);
+                assert!(stdout.is_empty());
+                assert!(!stderr.is_empty());
+            }
+            _ => panic!("expected syntax exit for {argv:?}"),
+        }
     }
+    rpc.assert_no_calls();
+    io.assert_no_prompts();
+}
+
+#[allow(dead_code)]
+fn _type_anchors(
+    _: Option<PositionTaskResult<()>>,
+    _: Option<WithdrawAmount>,
+    _: Option<WithdrawAmount>,
+) {
 }

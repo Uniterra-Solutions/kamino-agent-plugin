@@ -114,6 +114,8 @@ struct RpcState {
     script: BTreeMap<String, VecDeque<ScriptResponse>>,
     trace: Vec<RpcTraceEntry>,
     sent_transactions: Vec<Vec<u8>>,
+    account_lookup: Option<BTreeMap<String, Option<ChainAccount>>>,
+    program_accounts: Option<Vec<ChainAccount>>,
 }
 
 /// Shared scripted RPC endpoint. Clone handles share script, trace and state.
@@ -172,6 +174,8 @@ impl ScriptedRpc {
                 script,
                 trace: Vec::new(),
                 sent_transactions: Vec::new(),
+                account_lookup: None,
+                program_accounts: None,
             })),
             metadata: Rc::new(metadata),
         }
@@ -194,6 +198,8 @@ impl ScriptedRpc {
                 script: BTreeMap::new(),
                 trace: Vec::new(),
                 sent_transactions: Vec::new(),
+                account_lookup: None,
+                program_accounts: None,
             })),
             metadata: Rc::new(metadata),
         }
@@ -244,6 +250,19 @@ impl ScriptedRpc {
 
     pub fn push_transport_error(&self, method: &str, kind: ScriptResponse) {
         self.push_response(method, kind);
+    }
+
+    /// Install a strict observed-account responder for real K reader tests.
+    /// Unknown addresses still panic; explicit scripted responses (e.g. error
+    /// injection) take precedence over the responder when present.
+    pub fn set_account_lookup(
+        &self,
+        accounts: BTreeMap<String, Option<ChainAccount>>,
+        program_accounts: Vec<ChainAccount>,
+    ) {
+        let mut state = self.inner.borrow_mut();
+        state.account_lookup = Some(accounts);
+        state.program_accounts = Some(program_accounts);
     }
 
     pub fn trace(&self) -> Vec<RpcTraceEntry> {
@@ -321,11 +340,59 @@ impl ScriptedRpc {
                 "unexpected RPC endpoint {url:?} on {kind:?} transport; only {expected:?} is declared"
             );
         }
-        let response = match state.script.get_mut(&method) {
-            Some(queue) => queue.pop_front().unwrap_or_else(|| {
-                panic!("unexpected extra RPC call {method:?} on {kind:?} transport")
-            }),
-            None => panic!("unscripted RPC call {method:?} on {kind:?} transport"),
+        let queued = state
+            .script
+            .get_mut(&method)
+            .and_then(|queue| queue.pop_front());
+        let response = match queued {
+            Some(response) => response,
+            None => {
+                if method == "getAccountInfo" {
+                    let address = params
+                        .get(0)
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| panic!("getAccountInfo lacks address"));
+                    let Some(lookup) = state.account_lookup.as_ref() else {
+                        panic!("unscripted RPC call {method:?} on {kind:?} transport");
+                    };
+                    let Some(entry) = lookup.get(address) else {
+                        panic!("undeclared getAccountInfo address {address}");
+                    };
+                    let value = entry
+                        .as_ref()
+                        .map(account_value_json)
+                        .unwrap_or(Value::Null);
+                    let body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"context": {"slot": self.metadata.slot}, "value": value},
+                    })
+                    .to_string();
+                    ScriptResponse::Http { status: 200, body }
+                } else if method == "getProgramAccounts" {
+                    let Some(accounts) = state.program_accounts.as_ref() else {
+                        panic!("unscripted RPC call {method:?} on {kind:?} transport");
+                    };
+                    let value: Vec<Value> = accounts
+                        .iter()
+                        .map(|account| {
+                            json!({
+                                "pubkey": account.address.as_str(),
+                                "account": account_value_json(account),
+                            })
+                        })
+                        .collect();
+                    let body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"context": {"slot": self.metadata.slot}, "value": value},
+                    })
+                    .to_string();
+                    ScriptResponse::Http { status: 200, body }
+                } else {
+                    panic!("unexpected extra RPC call {method:?} on {kind:?} transport");
+                }
+            }
         };
         if method == "sendTransaction" {
             let encoded = params
@@ -365,6 +432,19 @@ impl ScriptedRpc {
             }
         }
     }
+}
+
+fn account_value_json(account: &ChainAccount) -> Value {
+    json!({
+        "lamports": 1_000_000u64,
+        "owner": account.owner.as_str(),
+        "data": [
+            base64::engine::general_purpose::STANDARD.encode(&account.data),
+            "base64",
+        ],
+        "executable": false,
+        "rentEpoch": 0u64,
+    })
 }
 
 fn first_signature_base58(bytes: &[u8]) -> String {
@@ -594,4 +674,849 @@ impl MetricsSource for ForbiddenMetricsSource {
         self.calls.set(self.calls.get() + 1);
         panic!("metrics source is disabled in position harness");
     }
+}
+
+// ---------------------------------------------------------------------------
+// T23/T24 observed fixture builder for real K reader/planner/evidence tests.
+// ---------------------------------------------------------------------------
+
+const OBSERVED_RESERVE_DISCRIMINATOR: [u8; 8] = [43, 242, 204, 202, 26, 247, 59, 127];
+const OBSERVED_RES_MINT: usize = 128;
+const OBSERVED_RES_SUPPLY_VAULT: usize = 160;
+const OBSERVED_RES_FEE_VAULT: usize = 192;
+const OBSERVED_RES_MINT_DECIMALS: usize = 272;
+const OBSERVED_RES_TOKEN_PROGRAM: usize = 408;
+const OBSERVED_RES_COLLATERAL_MINT: usize = 2560;
+const OBSERVED_RES_COLLATERAL_SUPPLY: usize = 2592;
+const OBSERVED_RES_COLLATERAL_SUPPLY_VAULT: usize = 2600;
+const OBSERVED_RES_PYTH_ORACLE: usize = 5224;
+
+fn observed_pubkey_option(data: &[u8], offset: usize) -> Option<String> {
+    let bytes = data.get(offset..offset + 32)?;
+    if bytes.iter().all(|byte| *byte == 0) {
+        return None;
+    }
+    Some(bs58::encode(bytes).into_string())
+}
+
+fn observed_chain_account(address: &str, owner: &str, data: Vec<u8>, slot: u64) -> ChainAccount {
+    ChainAccount {
+        address: AccountId::new(address.to_string()),
+        owner: AccountId::new(owner.to_string()),
+        data,
+        slot: Some(kamino_agent_data::shapes::Slot(slot)),
+    }
+}
+
+fn observed_mint_data(mint: &str, decimals: u8, supply: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 82];
+    let mint_bytes = bs58::decode(mint).into_vec().expect("mint pubkey");
+    data[..32].copy_from_slice(&mint_bytes);
+    data[36..44].copy_from_slice(&supply.to_le_bytes());
+    data[44] = decimals;
+    data[45] = 1;
+    data
+}
+
+fn observed_token_data(mint: &str, owner: &str, amount: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 165];
+    let mint_bytes = bs58::decode(mint).into_vec().expect("mint pubkey");
+    let owner_bytes = bs58::decode(owner).into_vec().expect("owner pubkey");
+    data[..32].copy_from_slice(&mint_bytes);
+    data[32..64].copy_from_slice(&owner_bytes);
+    data[64..72].copy_from_slice(&amount.to_le_bytes());
+    data[108] = 1;
+    data
+}
+
+fn observed_pyth_data(price: i64, exponent: i32, publish_time: i64) -> Vec<u8> {
+    let mut data = vec![0u8; 133];
+    data[..8].copy_from_slice(&[34, 241, 35, 99, 157, 126, 244, 205]);
+    data[40] = 1;
+    for byte in &mut data[41..73] {
+        *byte = 7;
+    }
+    data[73..81].copy_from_slice(&price.to_le_bytes());
+    data[89..93].copy_from_slice(&exponent.to_le_bytes());
+    data[93..101].copy_from_slice(&publish_time.to_le_bytes());
+    data[101..109].copy_from_slice(&publish_time.to_le_bytes());
+    data[109..117].copy_from_slice(&price.to_le_bytes());
+    data
+}
+
+fn observed_derive_market_authority(market: &str) -> String {
+    let program = bs58::decode("KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD")
+        .into_vec()
+        .expect("program");
+    let market_bytes = bs58::decode(market).into_vec().expect("market");
+    let program_key = solana_pubkey::Pubkey::try_from(program.as_slice()).unwrap();
+    let market_key = solana_pubkey::Pubkey::try_from(market_bytes.as_slice()).unwrap();
+    solana_pubkey::Pubkey::find_program_address(&[b"lma", market_key.as_ref()], &program_key)
+        .0
+        .to_string()
+}
+
+fn observed_derive_ata(wallet: &str, token_program: &str, mint: &str) -> String {
+    let ata_program = solana_pubkey::Pubkey::try_from(
+        bs58::decode(super::ATA_PROGRAM)
+            .into_vec()
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let owner =
+        solana_pubkey::Pubkey::try_from(bs58::decode(wallet).into_vec().unwrap().as_slice())
+            .unwrap();
+    let token =
+        solana_pubkey::Pubkey::try_from(bs58::decode(token_program).into_vec().unwrap().as_slice())
+            .unwrap();
+    let mint =
+        solana_pubkey::Pubkey::try_from(bs58::decode(mint).into_vec().unwrap().as_slice()).unwrap();
+    solana_pubkey::Pubkey::find_program_address(
+        &[owner.as_ref(), token.as_ref(), mint.as_ref()],
+        &ata_program,
+    )
+    .0
+    .to_string()
+}
+
+/// Build the complete T23 observed account set from the shared common fixture:
+/// base role accounts plus every referenced mint, vault, oracle and target
+/// wallet ATA. `target_ata_amount = None` explicitly proves the target ATA
+/// absent so withdraw/borrow can exercise atomic creation.
+pub fn observed_position_fixture(
+    fixture_relative: &str,
+    target_reserve: &str,
+    wallet: Option<&str>,
+    target_ata_amount: Option<u64>,
+) -> (
+    BTreeMap<String, Option<ChainAccount>>,
+    Vec<ChainAccount>,
+    BTreeMap<String, ChainAccount>,
+) {
+    let path = super::fixture_path(fixture_relative);
+    let root: Value = serde_json::from_str(
+        &fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
+    )
+    .expect("observed fixture JSON");
+    let slot = root["slot"].as_u64().expect("fixture slot");
+    let timestamp = root["unix_timestamp"].as_u64().expect("fixture timestamp") as i64;
+    let market = root["roles"]["market"]
+        .as_str()
+        .expect("market")
+        .to_string();
+    let fixture_wallet = wallet.map(str::to_string).unwrap_or_else(|| {
+        root["roles"]["wallet"]
+            .as_str()
+            .expect("wallet")
+            .to_string()
+    });
+    let token_legacy = super::token_program();
+    let pyth_owner = solana_pubkey::Pubkey::new_from_array([
+        5, 227, 26, 217, 201, 29, 79, 50, 130, 214, 208, 77, 244, 31, 116, 206, 89, 67, 100, 150,
+        64, 193, 133, 208, 121, 92, 255, 0, 0, 0, 0, 0,
+    ])
+    .to_string();
+    let ata_program = super::ATA_PROGRAM.to_string();
+    let mut present: BTreeMap<String, ChainAccount> = BTreeMap::new();
+    let mut obligations = Vec::new();
+    for entry in root["accounts"].as_array().expect("fixture accounts") {
+        let address = entry["address"].as_str().expect("address").to_string();
+        let owner = entry["owner"].as_str().expect("owner").to_string();
+        let mut data = base64::engine::general_purpose::STANDARD
+            .decode(entry["data_base64"].as_str().expect("data_base64"))
+            .expect("fixture account base64");
+        if owner == super::KLEND_PROGRAM_ID
+            && data.len() >= 3344
+            && data[..8] == [168, 206, 141, 106, 88, 76, 172, 167]
+        {
+            if let Some(wallet_text) = wallet {
+                let wallet_bytes = bs58::decode(wallet_text).into_vec().expect("wallet bytes");
+                data[64..96].copy_from_slice(&wallet_bytes);
+            }
+            let account = observed_chain_account(&address, &owner, data, slot);
+            obligations.push(account.clone());
+            present.insert(address, account);
+            continue;
+        }
+        let account = observed_chain_account(&address, &owner, data, slot);
+        present.insert(address, account);
+    }
+    let reserves: Vec<(String, Vec<u8>)> = present
+        .values()
+        .filter(|account| {
+            account.owner.as_str() == super::KLEND_PROGRAM_ID
+                && account.data.len() > OBSERVED_RES_PYTH_ORACLE + 32
+                && account.data[..8] == OBSERVED_RESERVE_DISCRIMINATOR
+        })
+        .map(|account| {
+            let mut data = account.data.clone();
+            if account.address.as_str() == target_reserve && data.len() >= 5512 {
+                data[5504..5512].copy_from_slice(&1_000_000_000_000u64.to_le_bytes());
+            }
+            (account.address.as_str().to_string(), data)
+        })
+        .collect();
+    for (reserve_address, data) in &reserves {
+        if let Some(entry) = present.get_mut(reserve_address) {
+            entry.data = data.clone();
+        }
+    }
+    let market_authority = observed_derive_market_authority(&market);
+    let mut target_meta: Option<(String, String, String, Option<String>)> = None;
+    for (reserve_address, data) in reserves {
+        let mint = observed_pubkey_option(&data, OBSERVED_RES_MINT).expect("reserve mint");
+        let supply_vault =
+            observed_pubkey_option(&data, OBSERVED_RES_SUPPLY_VAULT).expect("supply vault");
+        let fee_vault = observed_pubkey_option(&data, OBSERVED_RES_FEE_VAULT).expect("fee vault");
+        let decimals = data[OBSERVED_RES_MINT_DECIMALS];
+        let token_program = observed_pubkey_option(&data, OBSERVED_RES_TOKEN_PROGRAM)
+            .unwrap_or_else(|| token_legacy.clone());
+        let collateral_mint =
+            observed_pubkey_option(&data, OBSERVED_RES_COLLATERAL_MINT).expect("collateral mint");
+        let collateral_supply = observed_pubkey_option(&data, OBSERVED_RES_COLLATERAL_SUPPLY_VAULT)
+            .expect("collateral vault");
+        let collateral_total = u64::from_le_bytes(
+            data[OBSERVED_RES_COLLATERAL_SUPPLY..OBSERVED_RES_COLLATERAL_SUPPLY + 8]
+                .try_into()
+                .unwrap(),
+        );
+        let oracle = observed_pubkey_option(&data, OBSERVED_RES_PYTH_ORACLE).expect("pyth oracle");
+        present.entry(mint.clone()).or_insert_with(|| {
+            observed_chain_account(
+                &mint,
+                &token_program,
+                observed_mint_data(&mint, decimals, 1_000_000_000_000),
+                slot,
+            )
+        });
+        present.entry(supply_vault.clone()).or_insert_with(|| {
+            observed_chain_account(
+                &supply_vault,
+                &token_program,
+                observed_token_data(&mint, &market_authority, 1_000_000_000_000),
+                slot,
+            )
+        });
+        present.entry(fee_vault.clone()).or_insert_with(|| {
+            observed_chain_account(
+                &fee_vault,
+                &token_program,
+                observed_token_data(&mint, &market_authority, 0),
+                slot,
+            )
+        });
+        present.entry(collateral_mint.clone()).or_insert_with(|| {
+            observed_chain_account(
+                &collateral_mint,
+                &token_program,
+                observed_mint_data(&collateral_mint, 6, collateral_total.max(1)),
+                slot,
+            )
+        });
+        present.entry(collateral_supply.clone()).or_insert_with(|| {
+            observed_chain_account(
+                &collateral_supply,
+                &token_program,
+                observed_token_data(&collateral_mint, &market_authority, 0),
+                slot,
+            )
+        });
+        present.entry(oracle.clone()).or_insert_with(|| {
+            observed_chain_account(
+                &oracle,
+                &pyth_owner,
+                observed_pyth_data(1, 0, timestamp),
+                slot,
+            )
+        });
+        if reserve_address == target_reserve {
+            target_meta = Some((
+                mint.clone(),
+                token_program.clone(),
+                collateral_mint.clone(),
+                Some(collateral_supply.clone()),
+            ));
+        }
+        let _ = (ata_program.as_str(), fee_vault, supply_vault);
+    }
+    let (mint, token_program, _collateral_mint, _) =
+        target_meta.unwrap_or_else(|| panic!("missing target reserve {target_reserve}"));
+    let target_ata = observed_derive_ata(&fixture_wallet, &token_program, &mint);
+    // Ensure the obligation owner matches the requested wallet even when the
+    // fixture's default wallet differs.
+    let mut lookup: BTreeMap<String, Option<ChainAccount>> = BTreeMap::new();
+    for (address, account) in &present {
+        lookup.insert(address.clone(), Some(account.clone()));
+    }
+    if let Some(amount) = target_ata_amount {
+        let ata = observed_chain_account(
+            &target_ata,
+            &token_program,
+            observed_token_data(&mint, &fixture_wallet, amount),
+            slot,
+        );
+        present.insert(target_ata.clone(), ata.clone());
+        lookup.insert(target_ata, Some(ata));
+    } else {
+        lookup.insert(target_ata, None);
+    }
+    let program_accounts = obligations;
+    (lookup, program_accounts, present)
+}
+
+/// Script the mainnet genesis/slot/block-time preamble used by the real K
+/// observed reader's Host adapter.
+pub fn push_observed_read_preamble(rpc: &ScriptedRpc, slot: u64, unix_seconds: i64) {
+    rpc.push_http_json("getGenesisHash", 200, json!(super::FIXED_GENESIS_HASH));
+    rpc.push_http_json("getSlot", 200, json!(slot));
+    rpc.push_http_json("getBlockTime", 200, json!(unix_seconds));
+}
+
+/// Minimal in-memory KLend source for computing the expected real K plan and
+/// T24 evidence in tests before scripting the Host RPC trace.
+pub struct FixtureKlendSource {
+    pub lookup: BTreeMap<String, Option<ChainAccount>>,
+    pub program_accounts: Vec<ChainAccount>,
+    pub slot: u64,
+}
+
+impl FixtureKlendSource {
+    pub fn new(
+        lookup: BTreeMap<String, Option<ChainAccount>>,
+        program_accounts: Vec<ChainAccount>,
+        slot: u64,
+    ) -> Self {
+        Self {
+            lookup,
+            program_accounts,
+            slot,
+        }
+    }
+}
+
+impl KlendAccountSource for FixtureKlendSource {
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
+        ScanPage::Page {
+            accounts: self.program_accounts.clone(),
+            next_cursor: None,
+            context_slot: Some(kamino_agent_data::shapes::Slot(self.slot)),
+        }
+    }
+
+    fn get_account(&mut self, address: &AccountId) -> AccountResponse {
+        match self.lookup.get(address.as_str()) {
+            Some(Some(account)) => AccountResponse::Found(account.clone()),
+            Some(None) => AccountResponse::NotFound {
+                context_slot: Some(kamino_agent_data::shapes::Slot(self.slot)),
+            },
+            None => panic!("undeclared fixture source address {}", address.as_str()),
+        }
+    }
+}
+
+/// Compute the real K observed snapshot, plan and T24 simulation evidence for
+/// one fixture request, preserving non-zero lamports like the Host adapter.
+pub fn fixture_plan_evidence(
+    request: &kamino_agent_data::position::PositionRequest,
+    lookup: &BTreeMap<String, Option<ChainAccount>>,
+    program_accounts: &[ChainAccount],
+) -> (
+    kamino_agent_data::position::PositionSnapshot,
+    kamino_agent_data::position::PositionPlan,
+    kamino_agent_plugin_klend::SimulationEvidence,
+    Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+) {
+    use kamino_agent_data::position::PositionTaskResult;
+    let mut source =
+        FixtureKlendSource::new(lookup.clone(), program_accounts.to_vec(), super::FIXED_SLOT);
+    let snapshot = match kamino_agent_plugin_klend::PositionPlannerTask.read_observed(
+        &mut source,
+        request,
+        AccountId::new(super::FIXED_GENESIS_HASH),
+        Some(kamino_agent_data::shapes::Timestamp::from_millis(
+            1_700_000_000_000,
+        )),
+        kamino_agent_data::shapes::Timestamp::from_millis(super::FIXED_NOW_MILLIS),
+        None,
+    ) {
+        PositionTaskResult::Completed(snapshot) => snapshot,
+        PositionTaskResult::Failed(failure) => panic!("fixture read failed: {failure:?}"),
+    };
+    let mut entries = Vec::new();
+    for entry in snapshot.batch().entries() {
+        match entry.account() {
+            Some(account) => {
+                let lamports = match lookup.get(entry.address().as_str()) {
+                    Some(Some(_)) => 1_000_000,
+                    _ => panic!("missing fixture lamports for {}", entry.address().as_str()),
+                };
+                let rebuilt = kamino_agent_data::position::PositionAccountSnapshot::new(
+                    account.address().clone(),
+                    account.owner().clone(),
+                    lamports,
+                    account.data().to_vec(),
+                )
+                .unwrap();
+                entries.push(
+                    kamino_agent_data::position::ObservedAccountEntry::present(rebuilt).unwrap(),
+                );
+            }
+            None => entries.push(
+                kamino_agent_data::position::ObservedAccountEntry::absent(entry.address().clone())
+                    .unwrap(),
+            ),
+        }
+    }
+    let batch = kamino_agent_data::position::ObservedBatch::new(
+        snapshot.batch().demand().clone(),
+        snapshot.batch().scan_slot(),
+        snapshot.batch().exploration_high_slot(),
+        snapshot.batch().slot(),
+        snapshot.batch().min_context_slot(),
+        entries,
+    )
+    .unwrap();
+    let snapshot = kamino_agent_data::position::PositionSnapshot::with_observed(
+        snapshot.scope().clone(),
+        snapshot.chain().clone(),
+        snapshot.scan().clone(),
+        batch,
+        snapshot.wallet().clone(),
+        snapshot.market().clone(),
+        snapshot.obligation().cloned(),
+        snapshot.target_reserve().clone(),
+    )
+    .unwrap();
+    let plan =
+        match kamino_agent_plugin_klend::PositionPlannerTask.plan_position(request, &snapshot) {
+            PositionTaskResult::Completed(plan) => plan,
+            PositionTaskResult::Failed(failure) => panic!("fixture plan failed: {failure:?}"),
+        };
+    let evidence = match kamino_agent_plugin_klend::PositionPlannerTask.build_simulation_evidence(
+        &plan,
+        &snapshot,
+        None,
+        kamino_agent_data::shapes::Slot(super::FIXED_SLOT),
+    ) {
+        PositionTaskResult::Completed(evidence) => evidence,
+        PositionTaskResult::Failed(failure) => panic!("fixture evidence failed: {failure:?}"),
+    };
+    let required = match evidence.required_post_accounts() {
+        PositionTaskResult::Completed(accounts) => accounts,
+        PositionTaskResult::Failed(failure) => panic!("fixture post accounts failed: {failure:?}"),
+    };
+    (snapshot, plan, evidence, required)
+}
+
+fn observed_pubkey_bytes(text: &str) -> [u8; 32] {
+    let bytes = bs58::decode(text).into_vec().expect("pubkey decode");
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    out
+}
+
+fn observed_decimal_to_atoms(text: &str, decimals: u8) -> Option<u128> {
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.len() > 2 {
+        return None;
+    }
+    let whole = parts[0].parse::<u128>().ok()?;
+    let mut fraction = parts.get(1).copied().unwrap_or("").to_string();
+    let width = usize::from(decimals);
+    if fraction.len() > width {
+        fraction.truncate(width);
+    }
+    while fraction.len() < width {
+        fraction.push('0');
+    }
+    let frac = if width == 0 {
+        0
+    } else {
+        fraction.parse::<u128>().unwrap_or(0)
+    };
+    let mut scale = 1u128;
+    for _ in 0..width {
+        scale = scale.checked_mul(10)?;
+    }
+    whole.checked_mul(scale)?.checked_add(frac)
+}
+
+fn observed_token_account_value(
+    _address: &str,
+    required_snapshot: &kamino_agent_data::position::PositionAccountSnapshot,
+    mint: &str,
+    token_owner: &str,
+    amount: u64,
+    lamports: u64,
+) -> Value {
+    let mut data = match required_snapshot.data().len() {
+        165 => required_snapshot.data().to_vec(),
+        _ => {
+            let mut data = vec![0u8; 165];
+            data[..32].copy_from_slice(&observed_pubkey_bytes(mint));
+            data[32..64].copy_from_slice(&observed_pubkey_bytes(token_owner));
+            data[108] = 1;
+            data
+        }
+    };
+    data[64..72].copy_from_slice(&amount.to_le_bytes());
+    json!({
+        "lamports": lamports,
+        "owner": required_snapshot.owner().as_str(),
+        "data": [
+            base64::engine::general_purpose::STANDARD.encode(&data),
+            "base64",
+        ],
+        "executable": false,
+        "rentEpoch": 0u64,
+    })
+}
+
+/// Build the exact post-simulation account response for the real T24
+/// validation from a plan, its required before snapshots and receipt slot.
+pub fn fixture_post_accounts(
+    plan: &kamino_agent_data::position::PositionPlan,
+    required: &[kamino_agent_data::position::PositionAccountSnapshot],
+    receipt_slot: u64,
+) -> Vec<Value> {
+    use kamino_agent_data::position::PositionAction;
+    use kamino_agent_data::position::PositionQuote;
+    let wallet = plan.wallet();
+    let wallet_bytes = wallet.bytes();
+    let obligation_address = plan
+        .obligation()
+        .cloned()
+        .or_else(|| match plan.obligation_resolution() {
+            kamino_agent_data::write::ObligationResolution::CreateNew { pda, .. } => {
+                Some(pda.clone())
+            }
+            kamino_agent_data::write::ObligationResolution::UseExisting { address } => {
+                Some(address.clone())
+            }
+        })
+        .expect("plan obligation identity");
+    let reserve_snapshot = required
+        .iter()
+        .find(|account| account.address() == plan.reserve())
+        .expect("target reserve before snapshot");
+    let reserve_data = reserve_snapshot.data();
+    let reserve_mint = reserve_data[128..160].to_vec();
+    let supply_vault_bytes = reserve_data[160..192].to_vec();
+    let fee_vault_bytes = reserve_data[192..224].to_vec();
+    let decimals = reserve_data[272];
+    let (wallet_after, collateral_after, debt_after, supply_delta) = match plan.quote() {
+        PositionQuote::Deposit(quote) => (
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            Some(quote.after().debt().as_str().to_string()),
+            i128::from(quote.actual_liquidity()),
+        ),
+        PositionQuote::Withdraw(quote) => (
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            Some(quote.after().debt().as_str().to_string()),
+            -i128::from(quote.expected_liquidity()),
+        ),
+        PositionQuote::Repay(quote) => (
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            Some(quote.after().debt().as_str().to_string()),
+            i128::from(quote.actual_debit()),
+        ),
+        PositionQuote::Borrow(quote) => (
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            Some(quote.after().debt().as_str().to_string()),
+            -i128::from(quote.gross_liquidity()),
+        ),
+    };
+    let _ = PositionAction::Deposit;
+    let mut out = Vec::with_capacity(required.len());
+    for snapshot in required {
+        let address = snapshot.address();
+        let exists = !snapshot.data().is_empty() && snapshot.lamports() > 0;
+        let lamports_before = snapshot.lamports();
+        if address == &obligation_address {
+            let mut data = snapshot.data().to_vec();
+            if data.len() < 3344 {
+                data = vec![0u8; 3344];
+                data[..8].copy_from_slice(&[168, 206, 141, 106, 88, 76, 172, 167]);
+                data[32..64].copy_from_slice(&observed_pubkey_bytes(plan.market().as_str()));
+                data[64..96].copy_from_slice(&wallet_bytes);
+            }
+            data[24] = 0;
+            data[16..24].copy_from_slice(&receipt_slot.to_le_bytes());
+            data[28..32].copy_from_slice(&2_000_000_000u32.to_le_bytes());
+            data[2760..2792].fill(0);
+            let target = observed_pubkey_bytes(plan.reserve().as_str());
+            let mut chosen_deposit = None;
+            for index in 0..8usize {
+                let base = 96 + index * 136;
+                if data[base..base + 32] == target {
+                    chosen_deposit = Some(base);
+                    break;
+                }
+                if data[base..base + 32].iter().all(|byte| *byte == 0) && chosen_deposit.is_none() {
+                    chosen_deposit = Some(base);
+                }
+            }
+            let base = chosen_deposit.expect("obligation deposit slot");
+            data[base..base + 32].copy_from_slice(&target);
+            data[base + 32..base + 40].copy_from_slice(&collateral_after.to_le_bytes());
+            if let Some(debt) = &debt_after {
+                let atoms = observed_decimal_to_atoms(debt, decimals).unwrap_or(0);
+                let amount_sf = atoms << 60;
+                let mut chosen_borrow = None;
+                for index in 0..8usize {
+                    let base = 1208 + index * 200;
+                    if data[base..base + 32] == target {
+                        chosen_borrow = Some(base);
+                        break;
+                    }
+                    if data[base..base + 32].iter().all(|byte| *byte == 0)
+                        && chosen_borrow.is_none()
+                    {
+                        chosen_borrow = Some(base);
+                    }
+                }
+                if atoms > 0 {
+                    let base = chosen_borrow.expect("obligation borrow slot");
+                    data[base..base + 32].copy_from_slice(&target);
+                    data[base + 88..base + 104].copy_from_slice(&amount_sf.to_le_bytes());
+                } else if let Some(base) = chosen_borrow {
+                    if data[base..base + 32] == target {
+                        data[base + 88..base + 104].copy_from_slice(&amount_sf.to_le_bytes());
+                    }
+                }
+            }
+            out.push(json!({
+                "lamports": if lamports_before == 0 { 10_000_000u64 } else { lamports_before },
+                "owner": snapshot.owner().as_str(),
+                "data": [
+                    base64::engine::general_purpose::STANDARD.encode(&data),
+                    "base64",
+                ],
+                "executable": false,
+                "rentEpoch": 0u64,
+            }));
+            continue;
+        }
+        if address.as_str() == plan.reserve().as_str()
+            || (snapshot.data().len() > OBSERVED_RES_PYTH_ORACLE + 32
+                && snapshot.data().len() >= 8
+                && snapshot.data()[..8] == OBSERVED_RESERVE_DISCRIMINATOR)
+        {
+            let mut data = snapshot.data().to_vec();
+            data[24] = 0;
+            data[16..24].copy_from_slice(&receipt_slot.to_le_bytes());
+            let old_ts = u32::from_le_bytes(data[28..32].try_into().unwrap());
+            data[28..32].copy_from_slice(&old_ts.wrapping_add(1).to_le_bytes());
+            out.push(json!({
+                "lamports": lamports_before,
+                "owner": snapshot.owner().as_str(),
+                "data": [
+                    base64::engine::general_purpose::STANDARD.encode(&data),
+                    "base64",
+                ],
+                "executable": false,
+                "rentEpoch": 0u64,
+            }));
+            continue;
+        }
+        let address_bytes = observed_pubkey_bytes(address.as_str());
+        let is_supply_vault = address_bytes == supply_vault_bytes.as_slice();
+        let is_fee_vault = address_bytes == fee_vault_bytes.as_slice();
+        let is_token_like = snapshot.owner().as_str() == super::token_program()
+            || (exists && snapshot.data().len() == 165);
+        if is_supply_vault {
+            let before_amount = if exists {
+                u64::from_le_bytes(snapshot.data()[64..72].try_into().unwrap())
+            } else {
+                0
+            };
+            let after = if supply_delta >= 0 {
+                before_amount.saturating_add(supply_delta as u64)
+            } else {
+                before_amount.saturating_sub((-supply_delta) as u64)
+            };
+            let owner_bytes = snapshot.data()[32..64].to_vec();
+            let mut token_owner = bs58::encode(owner_bytes).into_string();
+            if exists && snapshot.data().len() != 165 {
+                token_owner = bs58::encode([0u8; 32]).into_string();
+            }
+            let _ = token_owner;
+            out.push(observed_token_account_value(
+                address.as_str(),
+                snapshot,
+                &bs58::encode(reserve_mint.clone()).into_string(),
+                &bs58::encode(if exists && snapshot.data().len() == 165 {
+                    snapshot.data()[32..64].to_vec()
+                } else {
+                    vec![0u8; 32]
+                })
+                .into_string(),
+                after,
+                if lamports_before == 0 {
+                    1_000_000
+                } else {
+                    lamports_before
+                },
+            ));
+            continue;
+        }
+        if is_fee_vault {
+            let before_amount = if exists {
+                u64::from_le_bytes(snapshot.data()[64..72].try_into().unwrap())
+            } else {
+                0
+            };
+            out.push(observed_token_account_value(
+                address.as_str(),
+                snapshot,
+                &bs58::encode(reserve_mint.clone()).into_string(),
+                &bs58::encode(snapshot.data()[32..64].to_vec()).into_string(),
+                before_amount,
+                if lamports_before == 0 {
+                    1_000_000
+                } else {
+                    lamports_before
+                },
+            ));
+            continue;
+        }
+        let wallet_owned =
+            exists && snapshot.data().len() == 165 && snapshot.data()[32..64] == wallet_bytes;
+        if is_token_like && (wallet_owned || !exists) {
+            let amount = wallet_after.unwrap_or_else(|| {
+                if exists {
+                    u64::from_le_bytes(snapshot.data()[64..72].try_into().unwrap())
+                } else {
+                    0
+                }
+            });
+            let mint_text = if exists && snapshot.data().len() == 165 {
+                bs58::encode(snapshot.data()[..32].to_vec()).into_string()
+            } else {
+                plan.liquidity_mint().0.clone()
+            };
+            out.push(observed_token_account_value(
+                address.as_str(),
+                snapshot,
+                &mint_text,
+                wallet.as_str(),
+                amount,
+                if exists { lamports_before } else { 10_000_000 },
+            ));
+            continue;
+        }
+        if !exists {
+            // Created metadata or another created program account.
+            out.push(json!({
+                "lamports": 10_000_000u64,
+                "owner": snapshot.owner().as_str(),
+                "data": [
+                    base64::engine::general_purpose::STANDARD.encode(vec![7u8; 1_032]),
+                    "base64",
+                ],
+                "executable": false,
+                "rentEpoch": 0u64,
+            }));
+            continue;
+        }
+        out.push(json!({
+            "lamports": lamports_before,
+            "owner": snapshot.owner().as_str(),
+            "data": [
+                base64::engine::general_purpose::STANDARD.encode(snapshot.data()),
+                "base64",
+            ],
+            "executable": false,
+            "rentEpoch": 0u64,
+        }));
+    }
+    out
+}
+
+/// Build a synthetic observed snapshot for isolated Host machine tests that
+/// inject a scripted planner port (no real K reader/plan/evidence involved).
+pub fn scripted_observed_snapshot(
+    plan: &kamino_agent_data::position::PositionPlan,
+    genesis_hash: AccountId,
+    block_time: Option<kamino_agent_data::shapes::Timestamp>,
+    observed_at: kamino_agent_data::shapes::Timestamp,
+) -> kamino_agent_data::position::PositionSnapshot {
+    use kamino_agent_data::position::{
+        PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence,
+        PositionSnapshot,
+    };
+    let slot = kamino_agent_data::shapes::Slot(super::FIXED_SLOT);
+    let mut addresses = Vec::new();
+    for address in [
+        plan.market().clone(),
+        plan.reserve().clone(),
+        plan.obligation()
+            .cloned()
+            .unwrap_or_else(|| plan.market().clone()),
+    ] {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    let accounts: Vec<PositionAccountSnapshot> = addresses
+        .iter()
+        .enumerate()
+        .map(|(index, address)| {
+            PositionAccountSnapshot::new(
+                address.clone(),
+                AccountId::new(super::KLEND_PROGRAM_ID),
+                7_000 + index as u64,
+                vec![1u8],
+            )
+            .unwrap()
+        })
+        .collect();
+    let chain = PositionChainContext::new(
+        kamino_agent_data::shapes::Network::MainnetBeta,
+        genesis_hash,
+        slot,
+        None,
+        block_time,
+        observed_at,
+    )
+    .unwrap();
+    let evidence = PositionCompletenessEvidence::new(
+        AccountId::new(super::KLEND_PROGRAM_ID),
+        slot,
+        1,
+        accounts.len() as u32,
+        true,
+        true,
+    )
+    .unwrap();
+    PositionSnapshot::new(
+        plan.scope().clone(),
+        chain,
+        evidence,
+        plan.wallet().clone(),
+        plan.market().clone(),
+        plan.obligation().cloned(),
+        plan.reserve().clone(),
+        accounts,
+    )
+    .unwrap()
+}
+
+/// Scripted post-account request matching the synthetic observed snapshot.
+pub fn scripted_post_accounts(
+    snapshot: &kamino_agent_data::position::PositionSnapshot,
+) -> (
+    kamino_agent_data::shapes::Slot,
+    Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+) {
+    (
+        kamino_agent_data::shapes::Slot(super::FIXED_SLOT),
+        snapshot.accounts().to_vec(),
+    )
 }

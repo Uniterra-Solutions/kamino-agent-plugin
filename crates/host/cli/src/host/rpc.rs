@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use kamino_agent_data::contracts::StopReason;
 use kamino_agent_data::position::PositionError;
-use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
+use kamino_agent_data::shapes::{AccountId, ChainAccount, Network, Slot, Timestamp, WalletAddress};
 use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_plugin_rpc::{
     PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
@@ -25,6 +25,7 @@ use kamino_agent_plugin_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
     RpcTransportError as SolRpcTransportError, SolanaRpcTransport, TxSubmitConfig,
 };
+use serde_json::{Value, json};
 
 use super::{HostRetryPolicy, HostSleeper};
 
@@ -259,20 +260,34 @@ impl HostKlendSource {
     /// re-dispatches the same request. The final result class and last stop
     /// reason are returned unchanged.
     fn schedule(&self, request: &RpcCallRequest) -> ScheduledRpcOutcome {
-        let max_attempts = self.retry_policy.max_attempts();
-        let mut attempt = 1usize;
-        loop {
-            let outcome = RpcTask::new(self.transport.as_ref()).run(request).outcome;
-            if !is_retryable(&outcome) || attempt >= max_attempts {
-                return ScheduledRpcOutcome {
-                    outcome,
-                    attempts: attempt,
-                };
-            }
-            let delay = self.retry_policy.retry_delay(attempt - 1);
-            self.sleeper.sleep(delay);
-            attempt += 1;
+        schedule_rpc(
+            self.transport.as_ref(),
+            self.retry_policy,
+            self.sleeper.as_ref(),
+            request,
+        )
+    }
+}
+
+fn schedule_rpc(
+    transport: &dyn RpcTransport,
+    retry_policy: HostRetryPolicy,
+    sleeper: &dyn HostSleeper,
+    request: &RpcCallRequest,
+) -> ScheduledRpcOutcome {
+    let max_attempts = retry_policy.max_attempts();
+    let mut attempt = 1usize;
+    loop {
+        let outcome = RpcTask::new(transport).run(request).outcome;
+        if !is_retryable(&outcome) || attempt >= max_attempts {
+            return ScheduledRpcOutcome {
+                outcome,
+                attempts: attempt,
+            };
         }
+        let delay = retry_policy.retry_delay(attempt - 1);
+        sleeper.sleep(delay);
+        attempt += 1;
     }
 }
 
@@ -397,6 +412,8 @@ fn map_account_response(outcome: RpcCallOutcome) -> AccountResponse {
     }
 }
 
+const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+
 /// Host-owned position read adapter bound to one immutable endpoint.
 ///
 /// Every retry re-dispatches the same request to the same endpoint with the
@@ -450,6 +467,111 @@ impl HostPositionReader {
         .map_err(|_| PositionError::UnsupportedConfiguration)
     }
 
+    fn raw_rpc_result(&self, method: &str, params: Value) -> Result<Value, PositionError> {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        })
+        .to_string();
+        let max_attempts = self.retry_policy.max_attempts();
+        let mut attempt = 1usize;
+        loop {
+            let mut retryable = false;
+            let result = match self.transport.post(&RpcHttpRequest {
+                url: self.endpoint.as_str().to_string(),
+                body: body.clone(),
+            }) {
+                Ok(response) if (200..300).contains(&response.status) => {
+                    let value: Value = serde_json::from_str(&response.body)
+                        .map_err(|_| PositionError::SnapshotIncomplete)?;
+                    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+                        || value.get("id").and_then(Value::as_u64) != Some(1)
+                    {
+                        return Err(PositionError::SnapshotIncomplete);
+                    }
+                    match value.get("error") {
+                        Some(error) => {
+                            let code = error.get("code").and_then(Value::as_i64);
+                            if code == Some(-32005) {
+                                retryable = true;
+                                None
+                            } else {
+                                return Err(PositionError::SnapshotIncomplete);
+                            }
+                        }
+                        None => match value.get("result") {
+                            Some(result) => Some(result.clone()),
+                            None => return Err(PositionError::SnapshotIncomplete),
+                        },
+                    }
+                }
+                Ok(response) => {
+                    if response.status == 429
+                        || response.status == 408
+                        || response.status == 504
+                        || (500..600).contains(&response.status)
+                    {
+                        retryable = true;
+                    } else {
+                        return Err(PositionError::SnapshotIncomplete);
+                    }
+                    None
+                }
+                Err(RpcTransportError::Timeout) | Err(RpcTransportError::ConnectionFailed) => {
+                    retryable = true;
+                    None
+                }
+            };
+            if let Some(result) = result {
+                return Ok(result);
+            }
+            if !retryable || attempt >= max_attempts {
+                return Err(PositionError::SnapshotIncomplete);
+            }
+            let delay = self.retry_policy.retry_delay(attempt - 1);
+            self.sleeper.sleep(delay);
+            attempt += 1;
+        }
+    }
+
+    pub(super) fn genesis_hash(&self) -> Result<AccountId, PositionError> {
+        let result = self.raw_rpc_result("getGenesisHash", json!([]))?;
+        let text = result.as_str().ok_or(PositionError::SnapshotIncomplete)?;
+        let address = AccountId::new(text.to_string());
+        if address.as_str() != MAINNET_GENESIS_HASH {
+            return Err(PositionError::UnsupportedConfiguration);
+        }
+        Ok(address)
+    }
+
+    pub(super) fn block_time(&self) -> Result<Timestamp, PositionError> {
+        let slot = self
+            .raw_rpc_result("getSlot", json!([{"commitment": "confirmed"}]))?
+            .as_u64()
+            .ok_or(PositionError::SnapshotIncomplete)?;
+        let seconds = self
+            .raw_rpc_result("getBlockTime", json!([slot]))?
+            .as_i64()
+            .ok_or(PositionError::SnapshotIncomplete)?;
+        if seconds < 0 {
+            return Err(PositionError::SnapshotIncomplete);
+        }
+        let millis = seconds
+            .checked_mul(1000)
+            .ok_or(PositionError::SnapshotIncomplete)?;
+        Ok(Timestamp::from_millis(millis))
+    }
+
+    pub(super) fn account_source(&self) -> HostPositionAccountSource<'_> {
+        HostPositionAccountSource {
+            reader: self,
+            cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            lamports: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+        }
+    }
+
     pub(super) fn read(&self, request: &PositionReadRequest) -> PositionReadOutcome {
         if request.endpoint().as_str() != self.endpoint.as_str() {
             return PositionReadOutcome {
@@ -477,6 +599,169 @@ impl HostPositionReader {
             attempt += 1;
         }
     }
+}
+
+/// Borrowing KLend account source backed by the same single read transport
+/// and bounded retry policy used by the position reader. It caches one raw
+/// account answer per scan round so K's exploration and final readback share
+/// the same observation, while retaining lamports for the observed snapshot.
+pub(super) struct HostPositionAccountSource<'a> {
+    reader: &'a HostPositionReader,
+    cache: std::cell::RefCell<std::collections::BTreeMap<String, AccountResponse>>,
+    lamports: std::cell::RefCell<std::collections::BTreeMap<String, u64>>,
+}
+
+impl HostPositionAccountSource<'_> {
+    pub(super) fn lamports(&self, address: &AccountId) -> Option<u64> {
+        self.lamports.borrow().get(address.as_str()).copied()
+    }
+}
+
+impl KlendAccountSource for HostPositionAccountSource<'_> {
+    fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
+        self.cache.borrow_mut().clear();
+        let request = RpcCallRequest {
+            url: self.reader.endpoint.as_str().to_string(),
+            query: RpcQuery::ProgramAccounts {
+                program_id: query.program_id.clone(),
+                filters: query.filters.clone(),
+                data_slice: None,
+                cursor: query.cursor.clone(),
+            },
+        };
+        map_scan_page(
+            schedule_rpc(
+                self.reader.transport.as_ref(),
+                self.reader.retry_policy,
+                self.reader.sleeper.as_ref(),
+                &request,
+            )
+            .outcome,
+        )
+    }
+
+    fn get_account(&mut self, address: &AccountId) -> AccountResponse {
+        if let Some(cached) = self.cache.borrow().get(address.as_str()) {
+            return cached.clone();
+        }
+        let response = self.raw_account(address);
+        self.cache
+            .borrow_mut()
+            .insert(address.as_str().to_string(), response.clone());
+        response
+    }
+}
+
+impl HostPositionAccountSource<'_> {
+    fn raw_account(&self, address: &AccountId) -> AccountResponse {
+        let result = match self.reader.raw_rpc_result(
+            "getAccountInfo",
+            json!([
+                address.as_str(),
+                {"encoding": "base64", "commitment": "confirmed"}
+            ]),
+        ) {
+            Ok(result) => result,
+            Err(_) => {
+                return AccountResponse::Failed {
+                    reason: StopReason::SourceFailed,
+                    context_slot: None,
+                };
+            }
+        };
+        let Some(object) = result.as_object() else {
+            return AccountResponse::Failed {
+                reason: StopReason::SourceFailed,
+                context_slot: None,
+            };
+        };
+        let context_slot = object
+            .get("context")
+            .and_then(|context| context.get("slot"))
+            .and_then(Value::as_u64)
+            .map(Slot);
+        let value = object.get("value").cloned().unwrap_or(Value::Null);
+        if value.is_null() {
+            return AccountResponse::NotFound { context_slot };
+        }
+        let Some(lamports) = value.get("lamports").and_then(Value::as_u64) else {
+            return AccountResponse::Failed {
+                reason: StopReason::SourceFailed,
+                context_slot,
+            };
+        };
+        let Some(owner) = value.get("owner").and_then(Value::as_str) else {
+            return AccountResponse::Failed {
+                reason: StopReason::SourceFailed,
+                context_slot,
+            };
+        };
+        let Some(encoded) = value
+            .get("data")
+            .and_then(Value::as_array)
+            .and_then(|data| data.first())
+            .and_then(Value::as_str)
+        else {
+            return AccountResponse::Failed {
+                reason: StopReason::SourceFailed,
+                context_slot,
+            };
+        };
+        let Some(data) = decode_base64(encoded) else {
+            return AccountResponse::Failed {
+                reason: StopReason::SourceFailed,
+                context_slot,
+            };
+        };
+        self.lamports
+            .borrow_mut()
+            .insert(address.as_str().to_string(), lamports);
+        AccountResponse::Found(ChainAccount {
+            address: address.clone(),
+            owner: AccountId::new(owner.to_string()),
+            data,
+            slot: context_slot,
+        })
+    }
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = text
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let mut values = [0u8; 4];
+        let mut padding = 0usize;
+        for slot in 0..4 {
+            let byte = bytes[index + slot];
+            if byte == b'=' {
+                padding += 1;
+                values[slot] = 0;
+                continue;
+            }
+            if padding > 0 {
+                return None;
+            }
+            let value = TABLE.iter().position(|candidate| *candidate == byte)? as u8;
+            values[slot] = value;
+        }
+        out.push((values[0] << 2) | (values[1] >> 4));
+        if padding < 2 {
+            out.push((values[1] << 4) | (values[2] >> 2));
+        }
+        if padding < 1 {
+            out.push((values[2] << 6) | values[3]);
+        }
+        index += 4;
+    }
+    Some(out)
 }
 
 /// Transaction transport paired with the same immutable endpoint used by the
@@ -517,6 +802,10 @@ impl HostPositionTransports {
 
     pub(super) fn read(&self, request: &PositionReadRequest) -> PositionReadOutcome {
         self.reader.read(request)
+    }
+
+    pub(super) fn account_source(&self) -> HostPositionAccountSource<'_> {
+        self.reader.account_source()
     }
 
     pub(super) fn tx_config(&self) -> Result<TxSubmitConfig, PositionError> {

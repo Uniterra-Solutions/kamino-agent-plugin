@@ -198,7 +198,7 @@ kamino_agent_kernel::machine! {
     pub(super) host_position_flow {
         initial: NextTask;
         states { NextTask, ProjectReport, WritingOutput }
-        terminal { Completed, Failed }
+        terminal { Reported, OutputFailed }
         events {
             TaskAdvanced, TaskStopped, Terminal, Projected, ProjectionFailed,
             Written, WriteFailed
@@ -207,30 +207,30 @@ kamino_agent_kernel::machine! {
         transitions {
             NextTask {
                 TaskAdvanced => NextTask,
-                TaskStopped => Failed,
+                TaskStopped => ProjectReport,
                 Terminal => ProjectReport,
-                Projected => Failed,
-                ProjectionFailed => Failed,
-                Written => Failed,
-                WriteFailed => Failed,
+                Projected => OutputFailed,
+                ProjectionFailed => OutputFailed,
+                Written => OutputFailed,
+                WriteFailed => OutputFailed,
             }
             ProjectReport {
                 TaskAdvanced => ProjectReport,
                 TaskStopped => ProjectReport,
                 Terminal => ProjectReport,
                 Projected => WritingOutput,
-                ProjectionFailed => Failed,
-                Written => Failed,
-                WriteFailed => Failed,
+                ProjectionFailed => OutputFailed,
+                Written => OutputFailed,
+                WriteFailed => OutputFailed,
             }
             WritingOutput {
                 TaskAdvanced => WritingOutput,
                 TaskStopped => WritingOutput,
                 Terminal => WritingOutput,
-                Projected => Failed,
-                ProjectionFailed => Failed,
-                Written => Completed,
-                WriteFailed => Failed,
+                Projected => OutputFailed,
+                ProjectionFailed => OutputFailed,
+                Written => Reported,
+                WriteFailed => OutputFailed,
             }
         }
     }

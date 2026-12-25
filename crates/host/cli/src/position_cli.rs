@@ -15,16 +15,19 @@ use std::time::Duration;
 use kamino_agent_component_task_contract::contracts::{
     PositionPlannerTask as PlannerDescriptor, TaskContract,
 };
-use kamino_agent_data::contracts::{OutputMode, ProcessResult};
-use kamino_agent_data::position::{PositionError, PositionPlan, PositionRequest, PositionSnapshot};
-use kamino_agent_data::shapes::{RequestId, SafeError, SafeErrorCode};
+use kamino_agent_data::contracts::OutputMode;
+use kamino_agent_data::position::{
+    PositionError, PositionFailure, PositionPlan, PositionRequest, PositionSnapshot,
+    PositionTaskResult,
+};
+use kamino_agent_data::shapes::{AccountId, RequestId, Slot, Timestamp};
 use kamino_agent_data::write::SignerSocketPath;
 use kamino_agent_host::{
     HostClock, HostIo, HostPositionSession, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
     PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
     RealTaskRunner, SystemClock, TerminalHostIo,
 };
-use kamino_agent_plugin_klend::PositionPlannerTask as KlendPlannerTask;
+use kamino_agent_plugin_klend::{KlendAccountSource, PositionPlannerTask as KlendPlannerTask};
 use kamino_agent_plugin_rpc::{
     PositionReadEndpoint, RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError,
 };
@@ -97,9 +100,6 @@ pub(super) struct ProductionHostDependencies<'a> {
     pub(super) retry_policy: HostRetryPolicy,
     pub(super) sleeper: Box<dyn HostSleeper>,
     pub(super) store: LocalStore,
-    pub(super) planner: &'a mut dyn PositionPlannerPort,
-    pub(super) nonce: &'a mut dyn PositionNonceSource,
-    pub(super) request_id: RequestId,
 }
 
 enum ParsedCli {
@@ -309,9 +309,6 @@ pub(super) fn run_production_with(
                 retry_policy,
                 sleeper,
                 store,
-                planner,
-                nonce,
-                request_id,
             } = deps;
             let mut tasks = RealTaskRunner::production_d1_b(
                 store.clone(),
@@ -319,6 +316,9 @@ pub(super) fn run_production_with(
                 execution_write_transport,
                 signer_socket,
             );
+            let mut planner = KlendPlannerAdapter;
+            let mut nonce = ProductionNonce::new();
+            let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
             run_ready(
                 parsed,
                 endpoint,
@@ -331,8 +331,8 @@ pub(super) fn run_production_with(
                     retry_policy,
                     sleeper,
                     store,
-                    planner,
-                    nonce,
+                    planner: &mut planner,
+                    nonce: &mut nonce,
                     request_id,
                 },
             )
@@ -351,30 +351,116 @@ pub(super) fn hosted_exit_code(outcome: &PositionHostOutcome) -> u8 {
     }
 }
 
-/// Host planner port backed by the single K `PositionPlannerTask`. The K
-/// planner owns all registry and protocol decisions; this adapter only maps
-/// its typed result onto the frozen `ProcessResult` boundary.
-struct KlendPlannerAdapter;
+/// Host planner port backed by the single public K `PositionPlannerTask`
+/// handle. The K plugin owns the T23 observed reader/planner registry and the
+/// T24 simulation evidence build/validate; this adapter only forwards typed
+/// answers across the crate boundary.
+pub(super) struct KlendPlannerAdapter;
 
 impl PositionPlannerPort for KlendPlannerAdapter {
     fn plan_position(
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
         input: (PositionRequest, PositionSnapshot),
-    ) -> ProcessResult<PositionPlan> {
+    ) -> PositionTaskResult<PositionPlan> {
         let expected = PlannerDescriptor::descriptor().kind;
         if task.kind != expected {
-            return ProcessResult::Refused(SafeError::new(
-                SafeErrorCode::ContractViolation,
-                "unexpected planner task descriptor",
-            ));
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
         }
-        match KlendPlannerTask.plan(&input.0, &input.1) {
-            Ok(plan) => ProcessResult::Completed(plan),
-            Err(error) => {
-                ProcessResult::Refused(SafeError::new(SafeErrorCode::InvalidInput, error.code()))
+        KlendPlannerTask.plan_position(&input.0, &input.1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_observed(
+        &mut self,
+        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        source: &mut dyn KlendAccountSource,
+        request: PositionRequest,
+        genesis_hash: AccountId,
+        block_time: Option<Timestamp>,
+        observed_at: Timestamp,
+        caller_floor: Option<Slot>,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        let expected =
+            kamino_agent_component_task_contract::contracts::ReadPositionSnapshotTask::descriptor()
+                .kind;
+        if task.kind != expected {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
+        }
+        KlendPlannerTask.read_observed(
+            source,
+            &request,
+            genesis_hash,
+            block_time,
+            observed_at,
+            caller_floor,
+        )
+    }
+
+    fn simulation_post_accounts(
+        &mut self,
+        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+    ) -> PositionTaskResult<(
+        Slot,
+        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    )> {
+        let expected = kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor().kind;
+        if task.kind != expected {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
+        }
+        let evidence = match KlendPlannerTask.build_simulation_evidence(
+            plan,
+            snapshot,
+            selection_review_slot,
+            blockhash_context_slot,
+        ) {
+            PositionTaskResult::Completed(evidence) => evidence,
+            PositionTaskResult::Failed(failure) => return PositionTaskResult::Failed(failure),
+        };
+        match evidence.required_post_accounts() {
+            PositionTaskResult::Completed(accounts) => {
+                PositionTaskResult::Completed((evidence.minimum_slot(), accounts))
             }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_simulation(
+        &mut self,
+        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+        receipt: &kamino_agent_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        let expected = kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor().kind;
+        if task.kind != expected {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
+        }
+        let evidence = match KlendPlannerTask.build_simulation_evidence(
+            plan,
+            snapshot,
+            selection_review_slot,
+            blockhash_context_slot,
+        ) {
+            PositionTaskResult::Completed(evidence) => evidence,
+            PositionTaskResult::Failed(failure) => return PositionTaskResult::Failed(failure),
+        };
+        KlendPlannerTask.validate_simulation_evidence(&evidence, receipt)
     }
 }
 
@@ -494,6 +580,22 @@ pub(super) fn run_from_env() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let env_rpc = std::env::var("KAMINO_RPC_URL").ok();
     let env_signer_socket = std::env::var("KAMINO_SIGNER_SOCKET").ok();
+    let parsed = match parse_invocation(&argv, env_rpc.as_deref(), env_signer_socket.as_deref()) {
+        ParsedCli::Help => {
+            print!("{}", position_help_output());
+            return ExitCode::SUCCESS;
+        }
+        ParsedCli::Syntax(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+        ParsedCli::Ready {
+            parsed,
+            endpoint,
+            signer_socket,
+        } => (parsed, endpoint, signer_socket),
+    };
+    let (parsed, endpoint, signer_socket) = parsed;
     let clock = SystemClock;
     let store = match LocalStore::at_default_location() {
         Ok(store) => store,
@@ -503,20 +605,25 @@ pub(super) fn run_from_env() -> ExitCode {
         }
     };
     let mut io = TerminalHostIo::new(StdioTerminal);
+    let timeout = Duration::from_secs(10);
+    let mut tasks = RealTaskRunner::production_d1_b(
+        store.clone(),
+        endpoint.clone(),
+        Box::new(UreqTxTransport::new(timeout)),
+        signer_socket,
+    );
     let mut planner = KlendPlannerAdapter;
     let mut nonce = ProductionNonce::new();
-    let timeout = Duration::from_secs(10);
     let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
-    let terminal = run_production_with(
-        &argv,
-        env_rpc.as_deref(),
-        env_signer_socket.as_deref(),
-        ProductionHostDependencies {
+    let terminal = run_ready(
+        parsed,
+        endpoint,
+        HostDependencies {
+            tasks: &mut tasks,
             clock: &clock,
             io: &mut io,
             read_transport: Box::new(UreqReadTransport::new(timeout)),
             tx_transport: Box::new(UreqTxTransport::new(timeout)),
-            execution_write_transport: Box::new(UreqTxTransport::new(timeout)),
             retry_policy: HostRetryPolicy::standard(),
             sleeper: Box::new(ProductionSleeper),
             store,

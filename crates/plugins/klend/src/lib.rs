@@ -90,6 +90,7 @@ mod layout;
 mod position;
 #[path = "position_borrow.rs"]
 mod position_borrow;
+mod position_core;
 #[path = "position_deposit.rs"]
 mod position_deposit;
 #[path = "position_repay.rs"]
@@ -114,3 +115,111 @@ pub use position::PositionPlannerTask;
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};
+
+use kamino_agent_data::position::{
+    PositionAccountSnapshot, PositionAction, PositionError, PositionFailure, PositionPlan,
+    PositionRequest, PositionSnapshot, PositionTaskResult, SimulationReceipt,
+};
+use kamino_agent_data::shapes::{AccountId, Slot, Timestamp};
+
+/// Opaque T24 simulation evidence derived from one frozen plan and observed
+/// snapshot. The Host can read the newest context floor and request the exact
+/// post-simulation accounts before calling validation.
+#[derive(Clone)]
+pub struct SimulationEvidence {
+    inner: position_core::SimulationEvidence,
+}
+
+impl SimulationEvidence {
+    /// Newest context floor the simulation response must not predate.
+    pub fn minimum_slot(&self) -> Slot {
+        self.inner.minimum_slot()
+    }
+
+    /// Before-state accounts to pass to `simulateTransaction` in request order;
+    /// created accounts use explicit zero-lamport/empty-data placeholders.
+    pub fn required_post_accounts(&self) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {
+        self.inner.required_post_accounts()
+    }
+}
+
+impl PositionPlannerTask {
+    /// Run one complete T23 observed read through the injected single-endpoint
+    /// account source and return the frozen typed snapshot answer.
+    pub fn read_observed(
+        &self,
+        source: &mut dyn rpc::KlendAccountSource,
+        request: &PositionRequest,
+        genesis_hash: AccountId,
+        block_time: Option<Timestamp>,
+        observed_at: Timestamp,
+        caller_floor: Option<Slot>,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        let wallet = match request.wallet() {
+            Some(wallet) => wallet.clone(),
+            None => {
+                return PositionTaskResult::Failed(PositionFailure::new(
+                    PositionError::UnsupportedConfiguration,
+                ));
+            }
+        };
+        let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
+        let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
+        let read_request = crate::collateral::snapshot::ObservedSnapshotReadRequest {
+            scope: request.scope().clone(),
+            genesis_hash,
+            wallet,
+            market: request.market().clone(),
+            requested_obligation: request.obligation().cloned(),
+            target_reserve: request.reserve().clone(),
+            allow_create_new,
+            target_requires_referrer_state,
+            caller_floor,
+            block_time,
+            observed_at,
+        };
+        PositionTaskResult::from_result(crate::collateral::snapshot::read_observed_snapshot(
+            source,
+            &read_request,
+        ))
+    }
+
+    /// Plan one observed position request preserving the typed failure answer.
+    pub fn plan_position(
+        &self,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<PositionPlan> {
+        PositionTaskResult::from_result(self.plan(request, snapshot))
+    }
+
+    /// Derive T24 simulation evidence and required post-simulation accounts.
+    pub fn build_simulation_evidence(
+        &self,
+        plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+    ) -> PositionTaskResult<SimulationEvidence> {
+        match position_core::build_simulation_evidence(
+            plan,
+            snapshot,
+            selection_review_slot,
+            blockhash_context_slot,
+        ) {
+            PositionTaskResult::Completed(inner) => {
+                PositionTaskResult::Completed(SimulationEvidence { inner })
+            }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
+        }
+    }
+
+    /// Validate the same-call simulation readback against T24 evidence.
+    pub fn validate_simulation_evidence(
+        &self,
+        evidence: &SimulationEvidence,
+        receipt: &SimulationReceipt,
+    ) -> PositionTaskResult<SimulationReceipt> {
+        position_core::validate_simulation_evidence(&evidence.inner, receipt)
+    }
+}
