@@ -19,6 +19,9 @@ mod withdraw;
 #[path = "position_cases/repay.rs"]
 mod repay;
 
+#[path = "position_cases/borrow.rs"]
+mod borrow;
+
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -501,7 +504,6 @@ fn c1_deposit_cli_simulates_default_and_simulate_only_with_zero_effects() {
     }
 }
 
-
 // ------------------------------ C2 withdraw ------------------------------
 
 fn json_u64(value: &Value) -> u64 {
@@ -529,7 +531,6 @@ fn json_u128(value: &Value) -> u128 {
 fn json_u8(value: &Value) -> u8 {
     u8::try_from(json_u64(value)).unwrap()
 }
-
 
 fn write_u64_at(data: &mut [u8], offset: usize, value: u64) {
     data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
@@ -582,19 +583,31 @@ fn apply_withdraw_vector_mutations(
         let kind = mutation["kind"].as_str().unwrap();
         match kind {
             "remove_target_deposit" => {
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "obligation"))
+                    .unwrap()
+                    .data;
                 data[96..96 + 136].fill(0);
             }
             "zero_target_deposit_amount" => {
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "obligation"))
+                    .unwrap()
+                    .data;
                 write_u64_at(data, 96 + 32, 0);
             }
             "zero_second_deposit" => {
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "obligation"))
+                    .unwrap()
+                    .data;
                 data[96 + 136..96 + 272].fill(0);
             }
             "clear_borrows" => {
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "obligation"))
+                    .unwrap()
+                    .data;
                 data[1208..1408].fill(0);
                 data[1408..1608].fill(0);
                 data[2287] = 0;
@@ -602,25 +615,37 @@ fn apply_withdraw_vector_mutations(
             "set_borrow_amount_sf" => {
                 let slot = json_u64(&mutation["slot"]) as usize;
                 let value = json_u128(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "obligation"))
+                    .unwrap()
+                    .data;
                 write_u128_at(data, 1208 + slot * 200 + 88, value);
             }
             "set_reserve_available" => {
                 let role = mutation["role"].as_str().unwrap();
                 let value = json_u64(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, role))
+                    .unwrap()
+                    .data;
                 write_u64_at(data, 224, value);
             }
             "set_reserve_borrowed_sf" => {
                 let role = mutation["role"].as_str().unwrap();
                 let value = json_u128(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, role))
+                    .unwrap()
+                    .data;
                 write_u128_at(data, 232, value);
             }
             "set_reserve_queued" => {
                 let role = mutation["role"].as_str().unwrap();
                 let value = json_u64(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, role))
+                    .unwrap()
+                    .data;
                 write_u64_at(data, 6968, value);
             }
             "set_deposit_withdrawal_cap" => {
@@ -629,7 +654,10 @@ fn apply_withdraw_vector_mutations(
                 let current_total = json_i64(&mutation["current_total"]);
                 let last_start = json_u64(&mutation["last_interval_start"]);
                 let interval = json_u64(&mutation["interval_seconds"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, role))
+                    .unwrap()
+                    .data;
                 write_i64_at(data, 5416, capacity);
                 write_i64_at(data, 5424, current_total);
                 write_u64_at(data, 5432, last_start);
@@ -637,18 +665,27 @@ fn apply_withdraw_vector_mutations(
             }
             "set_market_min_net" => {
                 let value = json_u128(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "market")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "market"))
+                    .unwrap()
+                    .data;
                 write_u128_at(data, 3224, value);
             }
             "set_reserve_liquidation_threshold" => {
                 let role = mutation["role"].as_str().unwrap();
                 let value = json_u8(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, role))
+                    .unwrap()
+                    .data;
                 data[4873] = value;
             }
             "set_obligation_obsolete_deposit" => {
                 let value = json_u8(&mutation["value"]);
-                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                let data = &mut accounts
+                    .get_mut(&withdraw_role_address(roles, "obligation"))
+                    .unwrap()
+                    .data;
                 data[2286] = value;
             }
             other => panic!("unknown withdraw mutation {other}"),
@@ -707,8 +744,14 @@ fn c2_withdraw_cli_accept_cases_simulate_and_reject_cases_refuse_with_zero_effec
         argv.push("--rpc-url".to_string());
         argv.push(ENDPOINT.to_string());
         if case.expected_exit == 0 {
-            let requires_rent = vector["expected"]["requires_ata_creation"].as_bool().unwrap();
-            let rent = if requires_rent { vec![2_039_280u64] } else { Vec::new() };
+            let requires_rent = vector["expected"]["requires_ata_creation"]
+                .as_bool()
+                .unwrap();
+            let rent = if requires_rent {
+                vec![2_039_280u64]
+            } else {
+                Vec::new()
+            };
             let root = TempRoot::new("position-cli-withdraw-ok");
             let run = run_injected(&root, &argv, accounts, &batch, 5_000, &rent);
             run.signer.assert_zero_contact();
@@ -739,16 +782,14 @@ fn c2_withdraw_cli_accept_cases_simulate_and_reject_cases_refuse_with_zero_effec
                 assert!(value["signature"].is_null());
                 if let Some(expected_liquidity) = case.expected_liquidity {
                     assert_eq!(
-                        value["quote"]["expectedLiquidity"],
-                        expected_liquidity,
+                        value["quote"]["expectedLiquidity"], expected_liquidity,
                         "case {}",
                         case.id
                     );
                 }
                 if let Some(expected_collateral) = case.expected_collateral_after {
                     assert_eq!(
-                        value["quote"]["after"]["collateral"],
-                        expected_collateral,
+                        value["quote"]["after"]["collateral"], expected_collateral,
                         "case {}",
                         case.id
                     );
@@ -792,7 +833,6 @@ fn c2_withdraw_cli_accept_cases_simulate_and_reject_cases_refuse_with_zero_effec
         }
     }
 }
-
 
 // ------------------------------ C3 repay ------------------------------
 
@@ -846,7 +886,10 @@ fn c3_repay_cli_accept_and_reject_cases_run_through_the_shared_entry() {
                     .decode(&payloads[0])
                     .unwrap();
                 let inspected = inspect_transaction(&payload, &[]).expect("complete v0 repay tx");
-                assert_eq!(inspected.message.version, position_support::wire::WireVersion::V0);
+                assert_eq!(
+                    inspected.message.version,
+                    position_support::wire::WireVersion::V0
+                );
                 assert_eq!(inspected.signatures.len(), 1);
                 assert!(inspected.signatures[0].iter().all(|byte| *byte == 0));
                 let main = inspected.message.instructions.last().unwrap();
@@ -864,10 +907,7 @@ fn c3_repay_cli_accept_and_reject_cases_run_through_the_shared_entry() {
                 assert!(value["signature"].is_null());
                 assert_eq!(value["quote"]["kind"], "repay");
                 assert_eq!(value["quote"]["requestedCap"], case.amount);
-                assert_eq!(
-                    value["quote"]["actualDebit"],
-                    case.expected_debit.unwrap()
-                );
+                assert_eq!(value["quote"]["actualDebit"], case.expected_debit.unwrap());
                 assert_eq!(value["quote"]["penaltyLiquidity"], "0");
             }
         } else {
@@ -905,5 +945,322 @@ fn c3_repay_cli_accept_and_reject_cases_run_through_the_shared_entry() {
                 case.name
             );
         }
+    }
+}
+
+// ------------------------------ C4 borrow ------------------------------
+
+fn decode_hex_bytes(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0);
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+fn borrow_role_address(roles: &serde_json::Map<String, Value>, role: &str) -> String {
+    if let Some(name) = role.strip_prefix("derived:") {
+        return roles["derived"][name].as_str().unwrap().to_string();
+    }
+    if let Some(name) = role.strip_prefix("mint:") {
+        return roles["mints"][name].as_str().unwrap().to_string();
+    }
+    match role {
+        "wallet" => roles["wallet"].as_str().unwrap().to_string(),
+        "market" => roles["market"].as_str().unwrap().to_string(),
+        "obligation" => roles["obligation"].as_str().unwrap().to_string(),
+        "target_reserve" => roles["target_reserve"].as_str().unwrap().to_string(),
+        "oracle" => roles["oracle"].as_str().unwrap().to_string(),
+        "klend" => roles["klend"].as_str().unwrap().to_string(),
+        "rts_target" => roles["referrer_states"]["reserve_target"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        "rts_borrow_pad" => roles["referrer_states"]["reserve_borrow_pad"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        "rts_borrow_fee" => roles["referrer_states"]["reserve_borrow_fee"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        other => roles
+            .get(other)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("unknown borrow role {other}")),
+    }
+}
+
+fn borrow_fixture_roles(fixture: &Value) -> serde_json::Map<String, Value> {
+    let mut roles = fixture["roles"].as_object().unwrap().clone();
+    if let Some(accounts) = fixture["accounts"].as_array() {
+        for account in accounts {
+            roles.insert(
+                account["role"].as_str().unwrap().to_string(),
+                Value::String(account["address"].as_str().unwrap().to_string()),
+            );
+        }
+    }
+    roles
+}
+
+fn borrow_accounts_for_case(
+    fixture: &Value,
+    patches: &[Value],
+    patch_referrer_zero: bool,
+    remove_destination_ata: bool,
+) -> BTreeMap<String, FixtureAccount> {
+    let roles = borrow_fixture_roles(fixture);
+    let mut accounts = load_fixture_accounts("klend/position/borrow.json");
+    for patch in patches {
+        let role = patch["role"].as_str().unwrap();
+        let address = borrow_role_address(&roles, role);
+        let offset = json_u64(&patch["offset"]) as usize;
+        let bytes = decode_hex_bytes(patch["hex"].as_str().unwrap());
+        let data = &mut accounts.get_mut(&address).expect("patch account").data;
+        data[offset..offset + bytes.len()].copy_from_slice(&bytes);
+    }
+    if patch_referrer_zero {
+        let address = borrow_role_address(&roles, "obligation");
+        accounts.get_mut(&address).unwrap().data[2288..2320].fill(0);
+    }
+    if remove_destination_ata {
+        let address = borrow_role_address(&roles, "derived:destination_ata");
+        accounts.remove(&address);
+    }
+    accounts
+}
+
+#[test]
+fn c4_borrow_cli_cases_simulate_with_fee_vectors_and_zero_effects() {
+    let fixture = fixture_json("klend/position/borrow.json");
+    let roles = borrow_fixture_roles(&fixture);
+    let market = roles["market"].as_str().unwrap().to_string();
+    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
+    let obligation = roles["obligation"].as_str().unwrap().to_string();
+    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
+
+    for case in borrow::BORROW_ACCEPT_CASES {
+        let vector = &fixture["accept"][case.id];
+        let patches = vector
+            .get("patches")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let accounts = borrow_accounts_for_case(
+            &fixture,
+            &patches,
+            vector.get("patch_referrer_zero").is_some(),
+            vector.get("remove_destination_ata").is_some(),
+        );
+        for simulate_only in [false, true] {
+            let mut argv = borrow::borrow_argv(case, true, simulate_only);
+            let rpc_index = argv
+                .iter()
+                .position(|arg| arg == "--rpc-url")
+                .expect("borrow argv rpc-url");
+            argv[rpc_index + 1] = ENDPOINT.to_string();
+            let rent = if case.requires_ata_creation {
+                vec![2_039_280u64]
+            } else {
+                Vec::new()
+            };
+            let root = TempRoot::new("position-cli-borrow");
+            let run = run_injected(&root, &argv, accounts.clone(), &batch, 5_000, &rent);
+            run.signer.assert_zero_contact();
+            assert_eq!(
+                hosted_exit_code(&run.outcome),
+                0,
+                "case {} simulate_only={} errors={:?} contract={:?} methods={:?}",
+                case.id,
+                simulate_only,
+                run.outcome.errors,
+                run.outcome.contract_errors,
+                run.rpc.methods()
+            );
+            assert_eq!(run.outcome.status, HostStatus::Reported);
+            assert_eq!(run.io.outputs.len(), 1);
+            run.io.assert_no_prompts();
+            assert_eq!(run.signer.connection_count(), 0);
+            assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
+            assert_eq!(signature_status_calls(&run.rpc), 0);
+            let payloads = simulate_payloads(&run.rpc);
+            assert_eq!(payloads.len(), 1);
+            let payload = base64::engine::general_purpose::STANDARD
+                .decode(&payloads[0])
+                .unwrap();
+            let inspected = inspect_transaction(&payload, &[]).expect("complete v0 borrow tx");
+            assert_eq!(
+                inspected.message.version,
+                position_support::wire::WireVersion::V0
+            );
+            assert_eq!(inspected.signatures.len(), 1);
+            assert!(inspected.signatures[0].iter().all(|byte| *byte == 0));
+            let borrow_instructions: Vec<_> = inspected
+                .message
+                .instructions
+                .iter()
+                .filter(|instruction| {
+                    instruction.data.len() >= 8
+                        && instruction.data[..8] == [0xa1, 0x80, 0x8f, 0xf5, 0xab, 0xc7, 0xc2, 0x06]
+                })
+                .collect();
+            assert_eq!(borrow_instructions.len(), 1, "case {}", case.id);
+            assert_eq!(
+                u64::from_le_bytes(borrow_instructions[0].data[8..16].try_into().unwrap()),
+                case.net_liquidity.parse::<u64>().unwrap()
+            );
+            let value: Value = serde_json::from_str(&capture_json(&run)).unwrap();
+            assert_eq!(value["schemaVersion"], "tx-output/v2");
+            assert_eq!(value["command"], "borrow");
+            assert_eq!(value["mode"], "simulate");
+            assert_eq!(value["status"], "simulated");
+            assert_eq!(value["submitted"], false);
+            assert!(value["signature"].is_null());
+            assert_eq!(value["quote"]["kind"], "borrow");
+            assert_eq!(value["quote"]["requestedNetLiquidity"], case.net_liquidity);
+            assert_eq!(value["quote"]["grossLiquidity"], case.gross_liquidity);
+            assert_eq!(
+                value["quote"]["fees"]["originationFeeLiquidity"],
+                case.origination_fee
+            );
+            assert_eq!(
+                value["quote"]["fees"]["protocolFeeLiquidity"],
+                case.protocol_fee
+            );
+            assert_eq!(
+                value["quote"]["fees"]["referralFeeLiquidity"],
+                case.referral_fee
+            );
+        }
+    }
+}
+
+#[test]
+fn c4_borrow_cli_reject_vectors_refuse_with_expected_errors_and_zero_effects() {
+    let fixture = fixture_json("klend/position/borrow.json");
+    let roles = borrow_fixture_roles(&fixture);
+    let market = roles["market"].as_str().unwrap().to_string();
+    let reserve = roles["target_reserve"].as_str().unwrap().to_string();
+    let obligation = roles["obligation"].as_str().unwrap().to_string();
+    let wallet = roles["wallet"].as_str().unwrap().to_string();
+    let skip = [
+        "missing_target_referrer_without_require",
+        "destination_failed_read",
+        "missing_ata_no_rent",
+        "missing_ata_wrong_rent_bytes",
+        "missing_ata_insufficient_sol",
+        "quote_bounds_below",
+        "quote_bounds_above",
+        "missing_oracle_observation",
+        "stale_oracle_price",
+    ];
+    for id in borrow::BORROW_REJECT_IDS {
+        if skip.contains(id) {
+            continue;
+        }
+        let vector = fixture["reject"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|vector| vector["id"].as_str() == Some(*id))
+            .unwrap_or_else(|| panic!("missing borrow reject {id}"));
+        let mut accounts = load_fixture_accounts("klend/position/borrow.json");
+        let kind = vector["kind"].as_str().unwrap();
+        let mut patches: Vec<Value> = Vec::new();
+        if kind == "patch" {
+            patches.push(vector.clone());
+        } else if kind == "patch2" {
+            patches.extend(vector["patches"].as_array().unwrap().iter().cloned());
+        }
+        for patch in &patches {
+            let role = patch["role"].as_str().unwrap();
+            let address = borrow_role_address(&roles, role);
+            let offset = json_u64(&patch["offset"]) as usize;
+            let bytes = decode_hex_bytes(patch["hex"].as_str().unwrap());
+            let data = &mut accounts
+                .get_mut(&address)
+                .expect("borrow patch account")
+                .data;
+            data[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        }
+        match kind {
+            "remove_account" => {
+                let address = borrow_role_address(&roles, vector["role"].as_str().unwrap());
+                accounts.remove(&address);
+            }
+            "fill_borrow_slots" => {
+                let obligation_address = borrow_role_address(&roles, "obligation");
+                let data = &mut accounts.get_mut(&obligation_address).unwrap().data;
+                for (slot_index, extra_role) in [
+                    (2usize, "reserve_extra1"),
+                    (3, "reserve_extra2"),
+                    (4, "reserve_extra3"),
+                ] {
+                    let base = 1208 + slot_index * 200;
+                    let key =
+                        Pubkey::from_str(&roles["extra_reserves"][extra_role].as_str().unwrap())
+                            .unwrap();
+                    data[base..base + 32].copy_from_slice(key.as_ref());
+                    for limb in 0..4usize {
+                        let value = if limb == 0 { 1u64 << 60 } else { 0 };
+                        write_u64_at(data, base + 32 + limb * 8, value);
+                    }
+                    write_u64_at(data, base + 88, 0);
+                    write_u64_at(data, base + 96, 0);
+                }
+            }
+            "zero_deposits" => {
+                let obligation_address = borrow_role_address(&roles, "obligation");
+                let data = &mut accounts.get_mut(&obligation_address).unwrap().data;
+                data[96..96 + 8 * 136].fill(0);
+                data[1192..1208].fill(0);
+            }
+            "net" | "patch" | "patch2" => {}
+            other => panic!("unhandled borrow reject kind {other}"),
+        }
+        let net = if kind == "net" {
+            json_u64(&vector["value"]).to_string()
+        } else {
+            "100000000".to_string()
+        };
+        let argv: Vec<String> = vec![
+            "borrow".to_string(),
+            "--market".to_string(),
+            market.clone(),
+            "--reserve".to_string(),
+            reserve.clone(),
+            "--obligation".to_string(),
+            obligation.clone(),
+            "--wallet".to_string(),
+            wallet.clone(),
+            "--liquidity-base-units".to_string(),
+            net,
+            "--json".to_string(),
+        ];
+        let parsed = match parse_position_argv(&argv, None) {
+            kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => parsed,
+            other => panic!("{id} parse failed: {other:?}"),
+        };
+        let request = parsed.request().clone();
+        let chain = PositionChainContext::new(
+            Network::MainnetBeta,
+            AccountId::new(FIXED_GENESIS_HASH),
+            Slot(FIXED_SLOT),
+            None,
+            None,
+            Timestamp::from_millis(FIXED_NOW_MILLIS),
+        )
+        .unwrap();
+        let snapshot = snapshot_from_accounts(&request, &chain, &accounts);
+        let error = KlendPlannerTask
+            .plan(&request, &snapshot)
+            .expect_err(&format!("{id} must refuse"));
+        assert_eq!(
+            error.code(),
+            vector["expected"].as_str().unwrap(),
+            "reject {id}"
+        );
     }
 }

@@ -88,7 +88,7 @@ fn registered(action: PositionAction) -> Option<RegisteredOperation> {
         PositionAction::Deposit(_) => Some(RegisteredOperation::Deposit),
         PositionAction::Withdraw(_) => Some(RegisteredOperation::Withdraw),
         PositionAction::Repay(_) => Some(RegisteredOperation::Repay),
-        PositionAction::Borrow(_) => None,
+        PositionAction::Borrow(_) => Some(RegisteredOperation::Borrow),
     }
 }
 
@@ -117,9 +117,7 @@ fn execute(
 /// header has one global signer bit for a key. Normalize duplicate occurrences
 /// within each instruction to the union of their signer flags so the canonical
 /// plan compiles without changing instruction accounts or semantics.
-fn normalize_instruction_signers(
-    plan: PositionPlan,
-) -> Result<PositionPlan, PositionError> {
+fn normalize_instruction_signers(plan: PositionPlan) -> Result<PositionPlan, PositionError> {
     let mut rebuilt = Vec::with_capacity(plan.instructions().len());
     for instruction in plan.instructions() {
         let mut signers: BTreeMap<AccountId, bool> = BTreeMap::new();

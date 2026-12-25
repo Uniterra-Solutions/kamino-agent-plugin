@@ -374,20 +374,24 @@ fn minimal_registry_inputs(
 }
 
 #[test]
-fn unregistered_position_action_returns_unsupported_operation() {
-    use kamino_agent_data::position::{PositionAction, PositionError};
-    use kamino_agent_data::write::WriteErrorCode;
+fn all_four_position_actions_are_registered_and_never_return_unsupported_operation() {
+    use kamino_agent_data::position::PositionAction;
     use kamino_agent_plugin_klend::PositionPlannerTask;
 
-    // C0–C3: borrow is not yet registered in the private exhaustive table.
-    let (request, snapshot) = minimal_registry_inputs(PositionAction::borrow(40).unwrap());
-    let error = PositionPlannerTask
-        .plan(&request, &snapshot)
-        .expect_err("unregistered action must refuse");
-    assert_eq!(
-        error,
-        PositionError::Write {
-            code: WriteErrorCode::UnsupportedOperation
+    for action in [
+        PositionAction::deposit(40).unwrap(),
+        PositionAction::withdraw_collateral(40).unwrap(),
+        PositionAction::repay(40).unwrap(),
+        PositionAction::borrow(40).unwrap(),
+    ] {
+        let (request, snapshot) = minimal_registry_inputs(action);
+        match PositionPlannerTask.plan(&request, &snapshot) {
+            Ok(_) => {}
+            Err(error) => assert_ne!(
+                error.code(),
+                "UnsupportedOperation",
+                "registered action {action:?} must not be refused as unsupported"
+            ),
         }
-    );
+    }
 }

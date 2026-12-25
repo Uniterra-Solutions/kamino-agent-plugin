@@ -166,10 +166,9 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         }
         match KlendPlannerTask.plan(&input.0, &input.1) {
             Ok(plan) => ProcessResult::Completed(plan),
-            Err(error) => ProcessResult::Refused(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                error.code(),
-            )),
+            Err(error) => {
+                ProcessResult::Refused(SafeError::new(SafeErrorCode::InvalidInput, error.code()))
+            }
         }
     }
 }
