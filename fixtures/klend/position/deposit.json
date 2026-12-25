@@ -1,0 +1,316 @@
+{
+  "plan_id": "20261225T1140Z-position-management",
+  "task": "T13 KLend deposit planning",
+  "vendor": "vendor/klend release/v1.28.1 (program version 1)",
+  "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+  "source": "synthetic",
+  "note": "Offline synthetic T13 deposit-planning fixture reusing the T11 confirmed position accounts. Rounding, rent, account-size and reject vectors are explicit and independent; no secrets and no network.",
+  "slot": 483058428,
+  "unix_timestamp": 1700000000,
+  "roles": {
+    "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+    "new_wallet": "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a",
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "deposit_reserves": [
+      "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+      "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"
+    ],
+    "borrow_reserves": [
+      "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR"
+    ],
+    "target_reserve": "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "referrer_states": {
+      "reserve_borrow_pad": "Cp7QQeGyxA8uiPS9PTyp8HPnChCNwt2P3HUrpMsqeGZr",
+      "reserve_borrow_fee": "AEj2Zj9eXNUdb4rJGMnn9Lg6HsafmCy64DC4QPGgu4V4",
+      "reserve_target": "9HaxZirSW1DCwEvY3NmRJmExkXHhMmSxKdvUWSNRShKw"
+    }
+  },
+  "account_sizes": {
+    "user_metadata": 1032,
+    "obligation": 3344,
+    "source_token_account": 165
+  },
+  "rent": {
+    "user_metadata": {
+      "lamports": "1000000",
+      "bytes": 1032
+    },
+    "obligation": {
+      "lamports": "2500000",
+      "bytes": 3344
+    },
+    "total": {
+      "lamports": "3500000",
+      "bytes": 4376
+    }
+  },
+  "accept": {
+    "existing": {
+      "requested_liquidity": "1000001",
+      "expected_actual": "1000001",
+      "expected_minted": "1000001",
+      "instruction_kinds": [
+        "ComputeBudget",
+        "RefreshReserve",
+        "RefreshReserve",
+        "RefreshReserve",
+        "RefreshReserve",
+        "RefreshReserve",
+        "RefreshObligation",
+        "DepositCollateralV2"
+      ],
+      "refresh_reserves_roles": [
+        "reserve_dep1",
+        "reserve_dep2",
+        "reserve_borrow_pad",
+        "reserve_borrow_fee",
+        "reserve_target"
+      ],
+      "main_account_count": 17
+    },
+    "create_missing_metadata": {
+      "requested_liquidity": "1000001",
+      "expected_actual": "1000001",
+      "expected_minted": "1000001",
+      "instruction_kinds": [
+        "ComputeBudget",
+        "InitUserMetadata",
+        "InitObligation",
+        "RefreshReserve",
+        "RefreshObligation",
+        "DepositCollateralV2"
+      ],
+      "rent_lamports": [
+        "1000000",
+        "2500000"
+      ],
+      "rent_bytes": [
+        1032,
+        3344
+      ],
+      "total_rent_lamports": "3500000"
+    },
+    "create_existing_metadata": {
+      "requested_liquidity": "1000001",
+      "expected_actual": "1000001",
+      "expected_minted": "1000001",
+      "instruction_kinds": [
+        "ComputeBudget",
+        "InitObligation",
+        "RefreshReserve",
+        "RefreshObligation",
+        "DepositCollateralV2"
+      ],
+      "rent_lamports": [
+        "2500000"
+      ],
+      "rent_bytes": [
+        3344
+      ],
+      "total_rent_lamports": "2500000"
+    }
+  },
+  "rounding": [
+    {
+      "id": "exact_one_to_one",
+      "available": "1000000000000",
+      "borrowed_sf": "0",
+      "protocol_fees_sf": "0",
+      "referrer_fees_sf": "0",
+      "pending_referrer_fees_sf": "0",
+      "collateral_supply": "1000000000000",
+      "requested": "1000001",
+      "expected_minted": "1000001",
+      "expected_actual": "1000001"
+    },
+    {
+      "id": "floor_collateral_and_ceil_debit",
+      "available": "3000000000",
+      "borrowed_sf": "0",
+      "protocol_fees_sf": "0",
+      "referrer_fees_sf": "0",
+      "pending_referrer_fees_sf": "0",
+      "collateral_supply": "1000000000",
+      "requested": "1000000001",
+      "expected_minted": "333333333",
+      "expected_actual": "999999999"
+    },
+    {
+      "id": "ceil_debit_equals_requested",
+      "available": "3000000000",
+      "borrowed_sf": "0",
+      "protocol_fees_sf": "0",
+      "referrer_fees_sf": "0",
+      "pending_referrer_fees_sf": "0",
+      "collateral_supply": "2000000000",
+      "requested": "1000001",
+      "expected_minted": "666667",
+      "expected_actual": "1000001"
+    },
+    {
+      "id": "fees_reduce_liquidity",
+      "available": "5000000000",
+      "borrowed_sf": "0",
+      "protocol_fees_sf": "1152921504606846976000000000",
+      "referrer_fees_sf": "0",
+      "pending_referrer_fees_sf": "0",
+      "collateral_supply": "2000000000",
+      "requested": "1000001",
+      "expected_minted": "500000",
+      "expected_actual": "1000000"
+    },
+    {
+      "id": "borrowed_adds_liquidity",
+      "available": "1000000000",
+      "borrowed_sf": "2305843009213693952000000000",
+      "protocol_fees_sf": "0",
+      "referrer_fees_sf": "0",
+      "pending_referrer_fees_sf": "0",
+      "collateral_supply": "1000000000",
+      "requested": "1000001",
+      "expected_minted": "333333",
+      "expected_actual": "999999"
+    }
+  ],
+  "reject": [
+    {
+      "id": "zero_amount",
+      "kind": "request_amount",
+      "value": "0",
+      "expected": "InvalidAmount"
+    },
+    {
+      "id": "max_amount",
+      "kind": "request_amount",
+      "value": "18446744073709551615",
+      "expected": "InvalidAmount"
+    },
+    {
+      "id": "source_wrong_address",
+      "kind": "source_wrong_address",
+      "expected": "SourceTokenAccountMissing"
+    },
+    {
+      "id": "source_wrong_owner",
+      "kind": "source_wrong_owner",
+      "expected": "SourceTokenAccountMissing"
+    },
+    {
+      "id": "source_wrong_mint",
+      "kind": "source_wrong_mint",
+      "expected": "SourceTokenAccountMissing"
+    },
+    {
+      "id": "source_wrong_authority",
+      "kind": "source_wrong_authority",
+      "expected": "SourceTokenAccountMissing"
+    },
+    {
+      "id": "source_short_balance",
+      "kind": "source_short_balance",
+      "expected": "InsufficientAmount"
+    },
+    {
+      "id": "source_wrong_slot",
+      "kind": "source_wrong_slot",
+      "expected": "ContractViolation"
+    },
+    {
+      "id": "zero_output",
+      "kind": "zero_output",
+      "expected": "InsufficientAmount"
+    },
+    {
+      "id": "deposit_limit",
+      "kind": "reserve_patch",
+      "offset": 5016,
+      "value": "1000",
+      "width": 8,
+      "expected": "DepositLimitExceeded"
+    },
+    {
+      "id": "collateral_disabled_outside_elevation",
+      "kind": "reserve_patch",
+      "offset": 5500,
+      "value": "1",
+      "width": 1,
+      "expected": "DepositDisabledOutsideElevationGroup"
+    },
+    {
+      "id": "elevation_group_mismatch",
+      "kind": "obligation_patch",
+      "offset": 2285,
+      "value": "2",
+      "width": 1,
+      "expected": "SameElevationGroupMismatch"
+    },
+    {
+      "id": "elevation_group_max_collateral",
+      "kind": "elevation_group_max_collateral",
+      "expected": "InconsistentElevationGroup"
+    },
+    {
+      "id": "max_reserves_as_collateral",
+      "kind": "max_reserves",
+      "expected": "MaxReservesAsCollateral"
+    },
+    {
+      "id": "quote_bounds_exceeded",
+      "kind": "quote_bounds_mismatch",
+      "expected": "BoundsExceeded"
+    },
+    {
+      "id": "scan_failed",
+      "kind": "discovery_scan_failed",
+      "expected": "ObligationDiscoveryIncomplete"
+    },
+    {
+      "id": "pda_occupied",
+      "kind": "discovery_pda_occupied",
+      "expected": "ObligationPdaOccupied"
+    },
+    {
+      "id": "metadata_corrupt",
+      "kind": "discovery_metadata_corrupt",
+      "expected": "UserMetadataInvalid"
+    },
+    {
+      "id": "metadata_wrong_owner",
+      "kind": "discovery_metadata_wrong_owner",
+      "expected": "UserMetadataInvalid"
+    },
+    {
+      "id": "create_missing_metadata_rent",
+      "kind": "create_missing_metadata_rent",
+      "expected": "RentEstimateUnavailable"
+    },
+    {
+      "id": "create_missing_obligation_rent",
+      "kind": "create_missing_obligation_rent",
+      "expected": "RentEstimateUnavailable"
+    },
+    {
+      "id": "create_rent_wrong_bytes",
+      "kind": "create_rent_wrong_bytes",
+      "expected": "RentEstimateUnavailable"
+    },
+    {
+      "id": "create_insufficient_sol",
+      "kind": "create_insufficient_sol",
+      "expected": "InsufficientRentBalance"
+    },
+    {
+      "id": "create_rent_over_bound",
+      "kind": "create_rent_over_bound",
+      "expected": "BoundsExceeded"
+    },
+    {
+      "id": "create_source_short",
+      "kind": "create_source_short",
+      "expected": "InsufficientAmount"
+    }
+  ]
+}
