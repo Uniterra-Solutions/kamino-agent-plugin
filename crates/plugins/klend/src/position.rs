@@ -32,7 +32,10 @@ use crate::collateral::position_risk::{
     PositionRefresh, RatioUndefined, RatioUndefined as ReasonUndefined, health_metrics,
 };
 use crate::collateral::refresh::refresh_position;
-use crate::collateral::snapshot::{PositionVerifyRequest, VerifiedPosition, verify_position};
+use crate::collateral::snapshot::{
+    ObservedCreatePosition, ObservedSelection, ObservedSelectionRequest, ObservedVerifiedPosition,
+    PositionVerifyRequest, VerifiedPosition, verify_observed_selection, verify_position,
+};
 use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use crate::{position_borrow, position_deposit, position_repay, position_withdraw};
 
@@ -97,16 +100,74 @@ fn execute(
     request: &PositionRequest,
     snapshot: &PositionSnapshot,
 ) -> Result<PositionPlan, PositionError> {
-    let mut source = SnapshotSource::from_snapshot(snapshot)?;
-    let clock = chain_clock(snapshot)?;
+    if legacy_compat_snapshot(snapshot) {
+        let mut source = SnapshotSource::from_snapshot(snapshot)?;
+        let clock = chain_clock(snapshot)?;
+        let policy = default_policy()?;
+        let plan = match operation {
+            RegisteredOperation::Deposit => {
+                plan_deposit(&mut source, request, snapshot, clock, policy)
+            }
+            RegisteredOperation::Withdraw => {
+                plan_withdraw(&mut source, request, snapshot, clock, policy)
+            }
+            RegisteredOperation::Repay => plan_repay(&mut source, request, snapshot, clock, policy),
+            RegisteredOperation::Borrow => {
+                plan_borrow(&mut source, request, snapshot, clock, policy)
+            }
+        }?;
+        return normalize_instruction_signers(plan);
+    }
+    execute_observed(operation, request, snapshot)
+}
+
+/// The T21 compatibility constructor (`PositionSnapshot::new`) produces a
+/// synthetic scan/batch envelope with S=F=B, both only the obligation member,
+/// and every demanded account present. Keep that staged compatibility path so
+/// older callers/tests are not silently reinterpreted; all observed snapshots
+/// (with real S/F/B or explicit absence) take the strict closure path below.
+fn legacy_compat_snapshot(snapshot: &PositionSnapshot) -> bool {
+    let scan = snapshot.scan();
+    let batch = snapshot.batch();
+    if snapshot.chain().block_time().is_some()
+        || scan.scan_slot() != batch.scan_slot()
+        || batch.min_context_slot() != batch.scan_slot()
+        || batch.slot() != batch.scan_slot()
+        || batch.exploration_high_slot().is_some()
+        || batch.demand().caller_floor() != Some(batch.min_context_slot())
+        || !scan.absent().is_empty()
+    {
+        return false;
+    }
+    let present = snapshot
+        .batch()
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.account().map(|_| entry.address()))
+        .count();
+    if present != snapshot.accounts().len()
+        || present != snapshot.batch().entries().len()
+        || snapshot.accounts().len() != batch.demand().addresses().len()
+    {
+        return false;
+    }
+    match snapshot.obligation() {
+        Some(obligation) => scan.members().len() == 1 && scan.members()[0] == *obligation,
+        None => scan.members().is_empty(),
+    }
+}
+
+fn execute_observed(
+    operation: RegisteredOperation,
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+) -> Result<PositionPlan, PositionError> {
     let policy = default_policy()?;
     let plan = match operation {
-        RegisteredOperation::Deposit => plan_deposit(&mut source, request, snapshot, clock, policy),
-        RegisteredOperation::Withdraw => {
-            plan_withdraw(&mut source, request, snapshot, clock, policy)
-        }
-        RegisteredOperation::Repay => plan_repay(&mut source, request, snapshot, clock, policy),
-        RegisteredOperation::Borrow => plan_borrow(&mut source, request, snapshot, clock, policy),
+        RegisteredOperation::Deposit => plan_deposit_observed(request, snapshot, policy),
+        RegisteredOperation::Withdraw => plan_withdraw_observed(request, snapshot, policy),
+        RegisteredOperation::Repay => plan_repay_observed(request, snapshot, policy),
+        RegisteredOperation::Borrow => plan_borrow_observed(request, snapshot, policy),
     }?;
     normalize_instruction_signers(plan)
 }
@@ -664,19 +725,44 @@ fn plan_deposit(
     };
     let deposit_plan =
         position_deposit::plan_deposit(&verified, &plan_request).map_err(write_error)?;
-
     let observations = match &verified_existing {
         Some(position) => Some(observations_for(position, clock)?),
         None => None,
     };
-    let (collateral_before, debt_before, risk) = match &verified_existing {
+    finish_deposit_plan(
+        request,
+        policy,
+        wallet,
+        requested,
+        deposit_plan,
+        verified_existing.as_ref(),
+        &market,
+        &reserve,
+        observations.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_deposit_plan(
+    request: &PositionRequest,
+    policy: PositionPolicy,
+    wallet: WalletAddress,
+    requested: u64,
+    deposit_plan: position_deposit::DepositPlan,
+    verified_existing: Option<&VerifiedPosition>,
+    market: &crate::layout::DecodedMarket,
+    reserve: &crate::layout::DecodedReserve,
+    observations: Option<&BTreeMap<String, Vec<OracleObservation>>>,
+) -> Result<PositionPlan, PositionError> {
+    let reserve_address = deposit_plan.reserve.clone();
+    let (collateral_before, debt_before, risk) = match verified_existing {
         Some(position) => {
-            let refresh = refresh_position(position, observations.as_ref().expect("observations"))
+            let refresh = refresh_position(position, observations.expect("observations"))
                 .map_err(map_risk)?;
             let target_debt = target_debt_decimal(
                 &refresh.obligation,
                 reserve_address.as_str(),
-                liquidity_decimals(&reserve),
+                liquidity_decimals(reserve),
             )?;
             let collateral_before = refresh
                 .obligation
@@ -686,8 +772,8 @@ fn plan_deposit(
                 .map_or(0, |deposit| deposit.deposited_certificate_atoms);
             let risk = apply_deposit_risk(
                 refresh.health_after,
-                &market,
-                &reserve,
+                market,
+                reserve,
                 refresh.elevation_group.as_ref(),
                 deposit_plan.quote.actual_liquidity,
             )?;
@@ -697,8 +783,8 @@ fn plan_deposit(
             let empty = health_metrics(0, 0, 0, 0, 0).map_err(map_risk)?;
             let risk = apply_deposit_risk(
                 empty,
-                &market,
-                &reserve,
+                market,
+                reserve,
                 None,
                 deposit_plan.quote.actual_liquidity,
             )?;
@@ -942,6 +1028,362 @@ fn plan_borrow(
         context,
     };
     position_borrow::plan_borrow(source, &verified, net, &borrow_request)
+}
+
+fn map_observed_risk(error: crate::collateral::position_risk::RiskError) -> PositionError {
+    use crate::collateral::position_risk::RiskError as R;
+    match error {
+        R::PriceNotValid | R::InvalidOracleConfig | R::InvalidTwapConfig => {
+            PositionError::PriceInvalid
+        }
+        R::InvalidPriceExponent(_) => PositionError::PriceInvalid,
+        other => map_risk(other),
+    }
+}
+
+fn plan_deposit_observed(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+    policy: PositionPolicy,
+) -> Result<PositionPlan, PositionError> {
+    let wallet = wallet_of(request)?;
+    let requested = match request.action() {
+        PositionAction::Deposit(amount) => amount.get(),
+        _ => return Err(contract()),
+    };
+    let selection = verify_observed_selection(&ObservedSelectionRequest {
+        snapshot,
+        wallet: &wallet,
+        market: request.market(),
+        requested_obligation: request.obligation(),
+        target_reserve: request.reserve(),
+        target_requires_referrer_state: false,
+        allow_create_new: true,
+    })?;
+    let mut source = SnapshotSource::from_snapshot(snapshot)?;
+    let (verified, reserve, market, verified_existing, observations) = match selection {
+        ObservedSelection::Existing(ObservedVerifiedPosition {
+            position,
+            observations,
+            ..
+        }) => {
+            let target = position
+                .reserve(request.reserve().as_str())
+                .ok_or_else(|| write_error(WriteErrorCode::ReserveNotFound))?;
+            let reserve = target.reserve.clone();
+            let market = position.market.clone();
+            refresh_position(&position, &observations).map_err(map_observed_risk)?;
+            (
+                position_deposit::VerifiedDepositPosition::Existing(position.clone()),
+                reserve,
+                market,
+                Some(position),
+                Some(observations),
+            )
+        }
+        ObservedSelection::CreateNew(ObservedCreatePosition {
+            market_address,
+            market,
+            wallet: selected_wallet,
+            target_reserve_address,
+            target_reserve,
+            obligation_address,
+            user_metadata_address,
+            create_user_metadata,
+            clock,
+            observed_slot,
+            observations,
+            ..
+        }) => {
+            let program_id = parse_pubkey_text(klend_program_text().as_str())?;
+            let verified_create = position_deposit::VerifiedCreateDeposit {
+                program_id,
+                market_address,
+                market: market.clone(),
+                wallet: selected_wallet,
+                target_reserve_address,
+                target_reserve: target_reserve.clone(),
+                obligation_address,
+                user_metadata_address,
+                create_user_metadata,
+                clock,
+                observed_slot,
+            };
+            (
+                position_deposit::VerifiedDepositPosition::CreateNew(verified_create),
+                target_reserve,
+                market,
+                None,
+                Some(observations),
+            )
+        }
+    };
+    if verified_market(&verified) != *request.market()
+        || request.reserve() != &verified_reserve_address(&verified)
+    {
+        return Err(write_error(WriteErrorCode::ReserveMarketMismatch));
+    }
+    let token_program = validated_token_program(&reserve)?;
+    let liquidity_mint = parse_pubkey_text(&reserve.mint)?;
+    let source_ata = derive_ata(&wallet, &token_program, &liquidity_mint)?;
+    let source_address = AccountId::new(source_ata.to_string());
+    let source_liquidity = match source.get_account(&source_address) {
+        AccountResponse::Found(account) => account,
+        AccountResponse::NotFound { .. } | AccountResponse::Failed { .. } => {
+            return Err(write_error(WriteErrorCode::SourceTokenAccountMissing));
+        }
+    };
+    let rent = position_deposit::DepositRentContext {
+        wallet_sol_balance: None,
+        user_metadata_rent: None,
+        obligation_rent: None,
+        rent_bound: policy.rent_bound(),
+    };
+    let plan_request = position_deposit::DepositPlanRequest {
+        requested_liquidity: requested,
+        source_liquidity,
+        rent,
+        quote_bounds: None,
+    };
+    let deposit_plan =
+        position_deposit::plan_deposit(&verified, &plan_request).map_err(write_error)?;
+    finish_deposit_plan(
+        request,
+        policy,
+        wallet,
+        requested,
+        deposit_plan,
+        verified_existing.as_ref(),
+        &market,
+        &reserve,
+        observations.as_ref(),
+    )
+}
+
+fn verified_market(verified: &position_deposit::VerifiedDepositPosition) -> AccountId {
+    match verified {
+        position_deposit::VerifiedDepositPosition::Existing(position) => {
+            position.market_address.clone()
+        }
+        position_deposit::VerifiedDepositPosition::CreateNew(target) => {
+            target.market_address.clone()
+        }
+    }
+}
+
+fn verified_reserve_address(verified: &position_deposit::VerifiedDepositPosition) -> AccountId {
+    match verified {
+        position_deposit::VerifiedDepositPosition::Existing(position) => {
+            position.target_reserve.clone()
+        }
+        position_deposit::VerifiedDepositPosition::CreateNew(target) => {
+            target.target_reserve_address.clone()
+        }
+    }
+}
+
+fn observed_existing(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+    target_requires_referrer_state: bool,
+) -> Result<ObservedVerifiedPosition, PositionError> {
+    let wallet = wallet_of(request)?;
+    let selection = verify_observed_selection(&ObservedSelectionRequest {
+        snapshot,
+        wallet: &wallet,
+        market: request.market(),
+        requested_obligation: request.obligation(),
+        target_reserve: request.reserve(),
+        target_requires_referrer_state,
+        allow_create_new: false,
+    })?;
+    match selection {
+        ObservedSelection::Existing(observed) => Ok(observed),
+        ObservedSelection::CreateNew(_) => Err(write_error(WriteErrorCode::ObligationNotFound)),
+    }
+}
+
+fn plan_withdraw_observed(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+    policy: PositionPolicy,
+) -> Result<PositionPlan, PositionError> {
+    let wallet = wallet_of(request)?;
+    let action = match request.action() {
+        PositionAction::Withdraw(action) => action,
+        _ => return Err(contract()),
+    };
+    let observed = observed_existing(request, snapshot, false)?;
+    let position = observed.position;
+    let observations = observed.observations;
+    refresh_position(&position, &observations).map_err(map_observed_risk)?;
+    let mut source = SnapshotSource::from_snapshot(snapshot)?;
+    let target = position
+        .reserve(request.reserve().as_str())
+        .ok_or_else(|| write_error(WriteErrorCode::ReserveNotFound))?;
+    let token_program = validated_token_program(&target.reserve)?;
+    let mint = parse_pubkey_text(&target.reserve.mint)?;
+    let destination_ata = derive_ata(&wallet, &token_program, &mint)?;
+    let destination_address = AccountId::new(destination_ata.to_string());
+    let destination_account = match source.get_account(&destination_address) {
+        AccountResponse::Found(account) => Some(account),
+        AccountResponse::NotFound { .. } => None,
+        AccountResponse::Failed { .. } => {
+            return Err(write_error(
+                WriteErrorCode::DestinationTokenAccountUnavailable,
+            ));
+        }
+    };
+    let rent = position_withdraw::WithdrawRentContext {
+        ata_rent: Some(
+            RentEstimate::new(
+                ATA_RENT_LAMPORTS,
+                ATA_ACCOUNT_BYTES,
+                snapshot.chain().slot(),
+            )
+            .map_err(|_| contract())?,
+        ),
+        wallet_sol_balance: None,
+    };
+    let withdraw_request = position_withdraw::WithdrawPlanRequest {
+        scope: request.scope().clone(),
+        wallet,
+        market: request.market().clone(),
+        reserve: request.reserve().clone(),
+        action,
+        policy,
+        observations,
+        destination_account,
+        rent,
+    };
+    position_withdraw::plan_withdraw(&position, &withdraw_request).map_err(write_error)
+}
+
+fn plan_repay_observed(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+    policy: PositionPolicy,
+) -> Result<PositionPlan, PositionError> {
+    let wallet = wallet_of(request)?;
+    let cap = match request.action() {
+        PositionAction::Repay(cap) => cap.get(),
+        _ => return Err(contract()),
+    };
+    let observed = observed_existing(request, snapshot, false)?;
+    let position = observed.position;
+    let observations = observed.observations;
+    refresh_position(&position, &observations).map_err(map_observed_risk)?;
+    let mut source = SnapshotSource::from_snapshot(snapshot)?;
+    let plan = position_repay::plan_repay(&mut source, &position, cap, &observations)?;
+    let target = position
+        .reserve(request.reserve().as_str())
+        .ok_or_else(|| write_error(WriteErrorCode::ReserveNotFound))?;
+    let decimals = target.reserve.mint_decimals;
+    let collateral = position
+        .obligation
+        .deposits
+        .iter()
+        .find(|deposit| deposit.reserve == request.reserve().as_str())
+        .map_or(0, |deposit| deposit.deposited_certificate_atoms);
+    let debt_before =
+        crate::fixed::scaled_fraction_to_token_amount(plan.quote.debt_before_sf, decimals)
+            .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
+    let remaining_debt =
+        crate::fixed::scaled_fraction_to_token_amount(plan.quote.remaining_debt_sf, decimals)
+            .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
+    let settled_debt =
+        crate::fixed::scaled_fraction_to_token_amount(plan.quote.settled_debt_sf, decimals)
+            .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
+    let before_view = PositionTargetView::new(
+        collateral,
+        debt_before,
+        Some(plan.quote.wallet_liquidity_before),
+    )
+    .map_err(|_| contract())?;
+    let after_view = PositionTargetView::new(
+        collateral,
+        remaining_debt,
+        Some(plan.quote.wallet_liquidity_after),
+    )
+    .map_err(|_| contract())?;
+    let fees =
+        PositionFeeBreakdown::new(None, 0, 0, 0, 0, plan.quote.penalty).map_err(|_| contract())?;
+    let bounds = QuoteBounds::new(plan.quote.actual_debit, plan.quote.actual_debit)
+        .map_err(|_| contract())?;
+    let quote = PositionRepayQuote::new(
+        plan.quote.requested_cap,
+        settled_debt,
+        plan.quote.actual_debit,
+        plan.quote.penalty,
+        bounds,
+        before_view,
+        after_view,
+        fees,
+    )
+    .map_err(|_| contract())?;
+    let risk = PositionRisk::new(
+        risk_values(&plan.health_before)?,
+        risk_values(&plan.health_after)?,
+    );
+    let resolution = ObligationResolution::use_existing(position.obligation_address.clone())
+        .map_err(|_| contract())?;
+    PositionPlan::new(
+        request.scope().clone(),
+        wallet.clone(),
+        wallet.clone(),
+        wallet,
+        position.market_address.clone(),
+        Some(position.obligation_address.clone()),
+        position.target_reserve.clone(),
+        MintId(target.reserve.mint.clone()),
+        request.action(),
+        resolution,
+        plan.instructions,
+        1_000_000,
+        Vec::new(),
+        false,
+        PositionQuote::Repay(quote),
+        risk,
+        policy,
+    )
+    .map_err(|_| contract())
+}
+
+fn plan_borrow_observed(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+    policy: PositionPolicy,
+) -> Result<PositionPlan, PositionError> {
+    let net = match request.action() {
+        PositionAction::Borrow(net) => net,
+        _ => return Err(contract()),
+    };
+    let observed = observed_existing(request, snapshot, true)?;
+    let position = observed.position;
+    let observations = observed.observations;
+    refresh_position(&position, &observations).map_err(map_observed_risk)?;
+    let mut source = SnapshotSource::from_snapshot(snapshot)?;
+    let bounds = QuoteBounds::new(0, MAX_POSITION_AMOUNT).map_err(|_| contract())?;
+    let context = position_borrow::BorrowPlanContext {
+        wallet_sol_balance: None,
+        ata_rent: Some(
+            RentEstimate::new(
+                ATA_RENT_LAMPORTS,
+                ATA_ACCOUNT_BYTES,
+                snapshot.chain().slot(),
+            )
+            .map_err(|_| contract())?,
+        ),
+    };
+    let borrow_request = position_borrow::BorrowPlanRequest {
+        scope: request.scope().clone(),
+        reserve: request.reserve().clone(),
+        policy,
+        quote_bounds: bounds,
+        observations,
+        context,
+    };
+    position_borrow::plan_borrow(&mut source, &position, net, &borrow_request)
 }
 
 // Keep the unused aliases and refresh type intentionally referenced so the
