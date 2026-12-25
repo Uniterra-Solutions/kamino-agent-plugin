@@ -12,19 +12,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Slot, WalletAddress};
+use kamino_agent_data::position::{
+    AccountDemand, ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot,
+    PositionChainContext, PositionError, PositionSnapshot, ScanEvidence,
+};
+use kamino_agent_data::shapes::{
+    AccountId, ChainAccount, Network, Scope, Slot, Timestamp, WalletAddress,
+};
 use kamino_agent_data::write::{AccountMetaPlan, WriteErrorCode};
 use solana_pubkey::Pubkey;
 
 use super::super::layout::{
-    DecodeError, MARKET_DISCRIMINATOR, RESERVE_DISCRIMINATOR, decode_market, decode_obligation,
-    decode_reserve,
+    DecodeError, DecodedMarket, DecodedReserve, MARKET_DISCRIMINATOR, RESERVE_DISCRIMINATOR,
+    decode_market, decode_obligation, decode_pyth_price_update, decode_reserve,
+    decode_user_metadata,
 };
-use super::super::rpc::KlendAccountSource;
-use super::position_risk::{ChainClock, PositionReserve};
+use super::super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use super::position_risk::{
+    ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, PositionReserve,
+};
 use super::{
-    Lookup, account_of, derive_referrer_token_state, lookup_account, meta, parse_pubkey,
-    parse_pubkey_text, validate_reserve_pdas, validated_token_program, wallet_pubkey,
+    KLEND_PROGRAM_ID, Lookup, account_of, derive_referrer_token_state, derive_user_metadata_pda,
+    derive_vanilla_obligation_pda, lookup_account, meta, parse_pubkey, parse_pubkey_text,
+    validate_reserve_pdas, validated_token_program, wallet_pubkey,
 };
 
 /// Anchor discriminator for `account:ReferrerTokenState` (`sha256("account:ReferrerTokenState")[..8]`).
@@ -501,4 +511,1384 @@ pub(crate) fn verify_confirmed_position(
             None => LoadedAccount::Missing,
         }
     })
+}
+
+// ---------------------- observed-batch closure (T23) ----------------------
+
+/// Maximum slot span allowed between the complete scan slot S, the exploration
+/// floor F and the final single getMultipleAccounts batch slot B. A larger gap
+/// is treated as an incomplete observation and rejected.
+pub(crate) const MAX_OBSERVATION_SPAN_SLOTS: u64 = 32;
+const TOKEN_ACCOUNT_BASE_LEN: usize = 165;
+const MINT_BASE_LEN: usize = 82;
+
+/// Verified existing position together with chain-time oracle observations
+/// derived from the same final batch B.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObservedVerifiedPosition {
+    pub(crate) position: VerifiedPosition,
+    pub(crate) observations: BTreeMap<String, Vec<OracleObservation>>,
+    pub(crate) scan_slot: Slot,
+    pub(crate) floor_slot: Slot,
+    pub(crate) batch_slot: Slot,
+}
+
+/// Verified zero-obligation create target from the final batch B.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObservedCreatePosition {
+    pub(crate) market_address: AccountId,
+    pub(crate) market: DecodedMarket,
+    pub(crate) wallet: WalletAddress,
+    pub(crate) target_reserve_address: AccountId,
+    pub(crate) target_reserve: DecodedReserve,
+    pub(crate) obligation_address: AccountId,
+    pub(crate) user_metadata_address: AccountId,
+    pub(crate) create_user_metadata: bool,
+    pub(crate) clock: ChainClock,
+    pub(crate) observed_slot: Slot,
+    pub(crate) scan_slot: Slot,
+    pub(crate) floor_slot: Slot,
+    pub(crate) observations: BTreeMap<String, Vec<OracleObservation>>,
+}
+
+/// Selection result produced only from the complete scan evidence and the
+/// final single observed batch at slot B.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ObservedSelection {
+    Existing(ObservedVerifiedPosition),
+    CreateNew(ObservedCreatePosition),
+}
+
+/// Inputs for verifying one observed snapshot selection.
+pub(crate) struct ObservedSelectionRequest<'a> {
+    pub(crate) snapshot: &'a PositionSnapshot,
+    pub(crate) wallet: &'a WalletAddress,
+    pub(crate) market: &'a AccountId,
+    pub(crate) requested_obligation: Option<&'a AccountId>,
+    pub(crate) target_reserve: &'a AccountId,
+    pub(crate) target_requires_referrer_state: bool,
+    pub(crate) allow_create_new: bool,
+}
+
+fn snapshot_incomplete() -> PositionError {
+    PositionError::SnapshotIncomplete
+}
+
+fn observed_verify_error(code: WriteErrorCode) -> PositionError {
+    match code {
+        WriteErrorCode::UnsupportedOperation => PositionError::UnsupportedConfiguration,
+        other => PositionError::Write { code: other },
+    }
+}
+
+fn observed_port_error(error: PositionError) -> PositionError {
+    error
+}
+
+/// Rebuild one batch account as a `ChainAccount` pinned to batch slot B.
+fn batch_account(
+    snapshot: &PositionSnapshot,
+    address: &AccountId,
+    batch_slot: Slot,
+) -> Result<Option<ChainAccount>, PositionError> {
+    let Some(entry) = snapshot.batch().entry(address) else {
+        return Err(snapshot_incomplete());
+    };
+    let Some(account) = entry.account() else {
+        return Ok(None);
+    };
+    if account.address() != address {
+        return Err(snapshot_incomplete());
+    }
+    Ok(Some(ChainAccount {
+        address: account.address().clone(),
+        owner: account.owner().clone(),
+        data: account.data().to_vec(),
+        slot: Some(batch_slot),
+    }))
+}
+
+fn require_batch_account(
+    snapshot: &PositionSnapshot,
+    address: &AccountId,
+    batch_slot: Slot,
+) -> Result<ChainAccount, PositionError> {
+    batch_account(snapshot, address, batch_slot)?.ok_or_else(snapshot_incomplete)
+}
+
+fn require_batch_entry(
+    snapshot: &PositionSnapshot,
+    address: &AccountId,
+) -> Result<(), PositionError> {
+    if snapshot.batch().entry(address).is_none() {
+        return Err(snapshot_incomplete());
+    }
+    Ok(())
+}
+
+/// Validate the T21 scan/batch envelope, preserving real S, F and B and
+/// rejecting missing chain time or an out-of-bounds observation span.
+pub(crate) fn validate_observed_snapshot(
+    snapshot: &PositionSnapshot,
+) -> Result<ChainClock, PositionError> {
+    if snapshot.chain().network() != Network::MainnetBeta {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+    if snapshot.scan().scanned_program().as_str() != KLEND_PROGRAM_ID {
+        return Err(snapshot_incomplete());
+    }
+    let scan = snapshot.scan();
+    let batch = snapshot.batch();
+    let chain = snapshot.chain();
+    let evidence = snapshot.evidence();
+    if !scan.complete() || !scan.consistent() {
+        return Err(snapshot_incomplete());
+    }
+    let scan_slot = scan.scan_slot();
+    let floor_slot = batch.min_context_slot();
+    let batch_slot = batch.slot();
+    if batch_slot != chain.slot() {
+        return Err(snapshot_incomplete());
+    }
+    if batch.scan_slot() != scan_slot {
+        return Err(snapshot_incomplete());
+    }
+    if evidence.scan_slot() != scan_slot
+        || evidence.min_context_slot() != floor_slot
+        || evidence.scanned_program().as_str() != KLEND_PROGRAM_ID
+        || evidence.scan_pages() != scan.scan_pages()
+    {
+        return Err(snapshot_incomplete());
+    }
+    if floor_slot.0 < scan_slot.0 || batch_slot.0 < floor_slot.0 {
+        return Err(snapshot_incomplete());
+    }
+    if batch_slot.0.saturating_sub(scan_slot.0) > MAX_OBSERVATION_SPAN_SLOTS {
+        return Err(snapshot_incomplete());
+    }
+    let present_entries: Vec<&AccountId> = batch
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.account().map(|_| entry.address()))
+        .collect();
+    if present_entries.len() != snapshot.accounts().len()
+        || evidence.accounts_read() as usize != snapshot.accounts().len()
+    {
+        return Err(snapshot_incomplete());
+    }
+    for account in snapshot.accounts() {
+        let Some(entry) = batch.entry(account.address()) else {
+            return Err(snapshot_incomplete());
+        };
+        let Some(observed) = entry.account() else {
+            return Err(snapshot_incomplete());
+        };
+        if observed != account {
+            return Err(snapshot_incomplete());
+        }
+    }
+    let block_time = chain.block_time().ok_or_else(snapshot_incomplete)?;
+    if block_time.as_millis() < 0 {
+        return Err(snapshot_incomplete());
+    }
+    let unix_timestamp =
+        u64::try_from(block_time.as_millis() / 1000).map_err(|_| snapshot_incomplete())?;
+    Ok(ChainClock {
+        slot: batch_slot.0,
+        unix_timestamp,
+    })
+}
+
+fn validate_mint_account(
+    account: &ChainAccount,
+    token_program: &Pubkey,
+    expected_decimals: u8,
+    expected_address: &Pubkey,
+) -> Result<(), PositionError> {
+    if account.owner.as_str() != token_program.to_string() {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+    if account.data.len() != MINT_BASE_LEN {
+        // Extensions (transfer fee, permanent delegate, hooks, ...) are not
+        // supported and must not be guessed at.
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+    let mint = Pubkey::try_from(&account.data[..32]).map_err(|_| snapshot_incomplete())?;
+    if mint != *expected_address {
+        return Err(snapshot_incomplete());
+    }
+    if account.data[44] != expected_decimals || account.data[45] != 1 {
+        return Err(snapshot_incomplete());
+    }
+    Ok(())
+}
+
+fn validate_token_account(
+    account: &ChainAccount,
+    token_program: &Pubkey,
+    expected_mint: &Pubkey,
+    expected_owner: Option<&Pubkey>,
+) -> Result<(), PositionError> {
+    if account.owner.as_str() != token_program.to_string() {
+        return Err(snapshot_incomplete());
+    }
+    if account.data.len() != TOKEN_ACCOUNT_BASE_LEN {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+    let mint = Pubkey::try_from(&account.data[..32]).map_err(|_| snapshot_incomplete())?;
+    let owner = Pubkey::try_from(&account.data[32..64]).map_err(|_| snapshot_incomplete())?;
+    if mint != *expected_mint {
+        return Err(snapshot_incomplete());
+    }
+    if let Some(expected_owner) = expected_owner
+        && owner != *expected_owner
+    {
+        return Err(snapshot_incomplete());
+    }
+    if account.data[108] != 1 {
+        return Err(snapshot_incomplete());
+    }
+    Ok(())
+}
+
+fn derive_user_ata(
+    wallet: &WalletAddress,
+    token_program: &Pubkey,
+    mint: &Pubkey,
+) -> Result<Pubkey, PositionError> {
+    const ATA_PROGRAM_BYTES: [u8; 32] = [
+        140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153,
+        218, 255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
+    ];
+    let owner = Pubkey::new_from_array(wallet.bytes());
+    let ata_program = Pubkey::new_from_array(ATA_PROGRAM_BYTES);
+    Ok(Pubkey::find_program_address(
+        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
+        &ata_program,
+    )
+    .0)
+}
+
+fn pyth_quote(
+    value: i64,
+    confidence: u64,
+    exponent: i32,
+    timestamp: i64,
+) -> Result<OracleQuote, PositionError> {
+    if value < 0 || timestamp < 0 {
+        return Err(PositionError::PriceInvalid);
+    }
+    let exponent = u32::try_from(exponent.checked_abs().ok_or(PositionError::PriceInvalid)?)
+        .map_err(|_| PositionError::PriceInvalid)?;
+    Ok(OracleQuote {
+        value: u128::try_from(value).map_err(|_| PositionError::PriceInvalid)?,
+        exponent,
+        timestamp: u64::try_from(timestamp).map_err(|_| PositionError::PriceInvalid)?,
+        confidence: Some(OracleConfidence {
+            value: u128::from(confidence),
+            exponent,
+        }),
+        available: true,
+    })
+}
+
+fn observations_from_batch(
+    snapshot: &PositionSnapshot,
+    reserves: &[PositionReserve],
+    batch_slot: Slot,
+) -> Result<BTreeMap<String, Vec<OracleObservation>>, PositionError> {
+    let mut map = BTreeMap::new();
+    for entry in reserves {
+        let reserve = &entry.reserve;
+        if reserve.switchboard_price_oracle.is_some()
+            || reserve.switchboard_twap_oracle.is_some()
+            || reserve.scope_prices.is_some()
+        {
+            return Err(PositionError::UnsupportedConfiguration);
+        }
+        let Some(oracle_address) = reserve.pyth_oracle.as_deref() else {
+            return Err(PositionError::PriceInvalid);
+        };
+        let oracle_key = parse_pubkey_text(oracle_address).map_err(observed_verify_error)?;
+        let oracle_account = require_batch_account(
+            snapshot,
+            &AccountId::new(oracle_address.to_string()),
+            batch_slot,
+        )?;
+        let decoded = decode_pyth_price_update(&oracle_account.data)
+            .map_err(|_| PositionError::PriceInvalid)?;
+        if !decoded.full_verification {
+            return Err(PositionError::PriceInvalid);
+        }
+        let price = pyth_quote(
+            decoded.price,
+            decoded.confidence,
+            decoded.exponent,
+            decoded.publish_time,
+        )?;
+        let twap = pyth_quote(
+            decoded.ema_price,
+            decoded.ema_confidence,
+            decoded.exponent,
+            decoded.publish_time,
+        )?;
+        let observation = OracleObservation {
+            kind: OracleKind::Pyth,
+            address: oracle_key.to_string(),
+            twap_address: None,
+            price,
+            twap: Some(twap),
+            full_verification: decoded.full_verification,
+        };
+        map.insert(entry.address.clone(), vec![observation]);
+    }
+    Ok(map)
+}
+
+/// Re-derive every account reference from the final observed batch B and
+/// validate mint, token program, vault, user ATA and oracle/TWAP relations.
+fn validate_reserve_references(
+    snapshot: &PositionSnapshot,
+    program_id: &Pubkey,
+    market: &AccountId,
+    wallet: &WalletAddress,
+    target_reserve: &AccountId,
+    reserves: &[PositionReserve],
+    batch_slot: Slot,
+) -> Result<BTreeMap<String, Vec<OracleObservation>>, PositionError> {
+    let market_key = parse_pubkey(market).map_err(observed_verify_error)?;
+    let _ = market_key;
+    for entry in reserves {
+        let reserve_key = parse_pubkey_text(&entry.address).map_err(observed_verify_error)?;
+        let reserve = &entry.reserve;
+        validate_reserve_pdas(reserve, program_id, market, &reserve_key)
+            .map_err(observed_verify_error)?;
+        let token_program = validated_token_program(reserve).map_err(observed_verify_error)?;
+        let mint_key = parse_pubkey_text(&reserve.mint).map_err(observed_verify_error)?;
+        let mint_address = AccountId::new(reserve.mint.clone());
+        let mint_account = require_batch_account(snapshot, &mint_address, batch_slot)?;
+        validate_mint_account(
+            &mint_account,
+            &token_program,
+            reserve.mint_decimals,
+            &mint_key,
+        )?;
+
+        let supply_vault_key =
+            parse_pubkey_text(&reserve.supply_vault).map_err(observed_verify_error)?;
+        let supply_vault = require_batch_account(
+            snapshot,
+            &AccountId::new(reserve.supply_vault.clone()),
+            batch_slot,
+        )?;
+        validate_token_account(&supply_vault, &token_program, &mint_key, None)?;
+
+        let fee_vault_key = parse_pubkey_text(&reserve.fee_vault).map_err(observed_verify_error)?;
+        let fee_vault = require_batch_account(
+            snapshot,
+            &AccountId::new(reserve.fee_vault.clone()),
+            batch_slot,
+        )?;
+        validate_token_account(&fee_vault, &token_program, &mint_key, None)?;
+
+        if let Some(collateral_mint_text) = reserve.collateral_mint.as_deref() {
+            let collateral_mint_key =
+                parse_pubkey_text(collateral_mint_text).map_err(observed_verify_error)?;
+            let collateral_mint = require_batch_account(
+                snapshot,
+                &AccountId::new(collateral_mint_text.to_string()),
+                batch_slot,
+            )?;
+            validate_mint_account(
+                &collateral_mint,
+                &token_program,
+                super::COLLATERAL_MINT_DECIMALS,
+                &collateral_mint_key,
+            )?;
+            if let Some(collateral_supply_text) = reserve.collateral_supply_vault.as_deref() {
+                let collateral_supply = require_batch_account(
+                    snapshot,
+                    &AccountId::new(collateral_supply_text.to_string()),
+                    batch_slot,
+                )?;
+                validate_token_account(
+                    &collateral_supply,
+                    &token_program,
+                    &collateral_mint_key,
+                    None,
+                )?;
+            } else {
+                return Err(snapshot_incomplete());
+            }
+        } else {
+            return Err(snapshot_incomplete());
+        }
+
+        // The wallet ATA for the target reserve must be explicitly present or
+        // explicitly proven absent; an unread address is incomplete.
+        if entry.address == target_reserve.as_str() {
+            let user_ata = derive_user_ata(wallet, &token_program, &mint_key)?;
+            let user_ata_address = AccountId::new(user_ata.to_string());
+            require_batch_entry(snapshot, &user_ata_address)?;
+            if let Some(user_account) = batch_account(snapshot, &user_ata_address, batch_slot)? {
+                let wallet_key = Pubkey::new_from_array(wallet.bytes());
+                validate_token_account(
+                    &user_account,
+                    &token_program,
+                    &mint_key,
+                    Some(&wallet_key),
+                )?;
+            }
+        }
+        let _ = (supply_vault_key, fee_vault_key);
+    }
+    observations_from_batch(snapshot, reserves, batch_slot)
+}
+
+fn precheck_existing_closure(
+    snapshot: &PositionSnapshot,
+    obligation_account: &ChainAccount,
+    target_reserve: &AccountId,
+    target_requires_referrer_state: bool,
+    batch_slot: Slot,
+) -> Result<(), PositionError> {
+    let obligation = decode_obligation(&obligation_account.data).map_err(|error| match error {
+        DecodeError::UnsupportedLayout { .. } => {
+            observed_verify_error(WriteErrorCode::ContractViolation)
+        }
+        _ => snapshot_incomplete(),
+    })?;
+    let mut reserve_addresses: Vec<String> = Vec::new();
+    for deposit in &obligation.deposits {
+        if !reserve_addresses.contains(&deposit.reserve) {
+            reserve_addresses.push(deposit.reserve.clone());
+        }
+    }
+    for borrow in &obligation.borrows {
+        if !reserve_addresses.contains(&borrow.reserve) {
+            reserve_addresses.push(borrow.reserve.clone());
+        }
+    }
+    let target_text = target_reserve.as_str().to_string();
+    if !reserve_addresses.contains(&target_text) {
+        reserve_addresses.push(target_text.clone());
+    }
+    for address in &reserve_addresses {
+        require_batch_account(snapshot, &AccountId::new(address.clone()), batch_slot)?;
+    }
+    if let Some(referrer) =
+        super::obligation_referrer(&obligation).map_err(observed_verify_error)?
+    {
+        let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
+        let mut required = Vec::new();
+        for borrow in &obligation.borrows {
+            if !required.contains(&borrow.reserve) {
+                required.push(borrow.reserve.clone());
+            }
+        }
+        if target_requires_referrer_state && !required.contains(&target_text) {
+            required.push(target_text);
+        }
+        for reserved in required {
+            let reserve_key = parse_pubkey_text(&reserved).map_err(observed_verify_error)?;
+            let derived = derive_referrer_token_state(&program_id, &referrer, &reserve_key)
+                .map_err(observed_verify_error)?;
+            let state_address = account_of(&derived);
+            require_batch_account(snapshot, &state_address, batch_slot)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_observed_existing(
+    request: &ObservedSelectionRequest<'_>,
+    snapshot: &PositionSnapshot,
+    obligation: &AccountId,
+    clock: ChainClock,
+) -> Result<ObservedVerifiedPosition, PositionError> {
+    let batch_slot = snapshot.batch().slot();
+    let obligation_account = require_batch_account(snapshot, obligation, batch_slot)?;
+    precheck_existing_closure(
+        snapshot,
+        &obligation_account,
+        request.target_reserve,
+        request.target_requires_referrer_state,
+        batch_slot,
+    )?;
+    // Ensure the market and every derived reference exist in the same batch
+    // before decoding/verifying them.
+    require_batch_account(snapshot, request.market, batch_slot)?;
+
+    let mut accounts = BTreeMap::new();
+    for entry in snapshot.batch().entries() {
+        if let Some(account) = entry.account() {
+            let chain_account = ChainAccount {
+                address: account.address().clone(),
+                owner: account.owner().clone(),
+                data: account.data().to_vec(),
+                slot: Some(batch_slot),
+            };
+            accounts.insert(account.address().as_str().to_string(), chain_account);
+        }
+    }
+    let observation = ConfirmedObservation {
+        context_slot: batch_slot,
+        accounts,
+    };
+    let verify_request = PositionVerifyRequest {
+        program_id: AccountId::new(KLEND_PROGRAM_ID),
+        market: request.market.clone(),
+        wallet: request.wallet.clone(),
+        obligation: obligation.clone(),
+        target_reserve: request.target_reserve.clone(),
+        observed_slot: batch_slot,
+        min_context_slot: Some(snapshot.batch().min_context_slot()),
+        clock,
+        target_requires_referrer_state: request.target_requires_referrer_state,
+    };
+    let verified =
+        verify_confirmed_position(&observation, &verify_request).map_err(observed_verify_error)?;
+    let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
+    let observations = validate_reserve_references(
+        snapshot,
+        &program_id,
+        request.market,
+        request.wallet,
+        request.target_reserve,
+        &verified.reserves,
+        batch_slot,
+    )?;
+    Ok(ObservedVerifiedPosition {
+        position: verified,
+        observations,
+        scan_slot: snapshot.scan().scan_slot(),
+        floor_slot: snapshot.batch().min_context_slot(),
+        batch_slot,
+    })
+}
+
+fn verify_observed_create(
+    request: &ObservedSelectionRequest<'_>,
+    snapshot: &PositionSnapshot,
+    clock: ChainClock,
+) -> Result<ObservedCreatePosition, PositionError> {
+    let batch_slot = snapshot.batch().slot();
+    let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
+    let market_account = require_batch_account(snapshot, request.market, batch_slot)?;
+    if market_account.owner.as_str() != program_id.to_string() {
+        return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
+    }
+    if market_account.data.len() < 8 || market_account.data[..8] != MARKET_DISCRIMINATOR {
+        return Err(snapshot_incomplete());
+    }
+    let market = decode_market(&market_account.data).map_err(|error| match error {
+        DecodeError::UnsupportedLayout { .. } => {
+            observed_verify_error(WriteErrorCode::ReserveVersionMismatch)
+        }
+        _ => snapshot_incomplete(),
+    })?;
+    if market.emergency_mode {
+        return Err(observed_verify_error(WriteErrorCode::ReserveEmergencyMode));
+    }
+
+    let reserve_account = require_batch_account(snapshot, request.target_reserve, batch_slot)?;
+    if reserve_account.owner.as_str() != program_id.to_string() {
+        return Err(observed_verify_error(WriteErrorCode::ReserveNotFound));
+    }
+    let reserve = decode_reserve(&reserve_account.data).map_err(|error| match error {
+        DecodeError::UnsupportedLayout { .. } => {
+            observed_verify_error(WriteErrorCode::ReserveVersionMismatch)
+        }
+        _ => snapshot_incomplete(),
+    })?;
+    if reserve.lending_market != request.market.as_str() {
+        return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
+    }
+    if reserve.status == 1 {
+        return Err(observed_verify_error(WriteErrorCode::ReserveObsolete));
+    }
+    if reserve.status > 2 {
+        return Err(snapshot_incomplete());
+    }
+    if reserve.emergency_mode {
+        return Err(observed_verify_error(WriteErrorCode::ReserveEmergencyMode));
+    }
+    if reserve.stale {
+        return Err(observed_verify_error(WriteErrorCode::ReserveStale));
+    }
+    if reserve.farm_collateral.is_some() {
+        return Err(observed_verify_error(
+            WriteErrorCode::CollateralStakedInFarm,
+        ));
+    }
+    if reserve.farm_debt.is_some() {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+    let reserve_key = parse_pubkey(request.target_reserve).map_err(observed_verify_error)?;
+    validate_reserve_pdas(&reserve, &program_id, request.market, &reserve_key)
+        .map_err(observed_verify_error)?;
+    validated_token_program(&reserve).map_err(observed_verify_error)?;
+
+    let wallet_key = Pubkey::new_from_array(request.wallet.bytes());
+    let market_key = parse_pubkey(request.market).map_err(observed_verify_error)?;
+    let derived_pda = derive_vanilla_obligation_pda(&program_id, &wallet_key, &market_key)
+        .map_err(observed_verify_error)?;
+    let obligation_address = account_of(&derived_pda);
+    require_batch_entry(snapshot, &obligation_address)?;
+    match batch_account(snapshot, &obligation_address, batch_slot)? {
+        Some(_) => {
+            return Err(observed_verify_error(WriteErrorCode::ObligationPdaOccupied));
+        }
+        None => {}
+    }
+
+    let metadata_key =
+        derive_user_metadata_pda(&program_id, &wallet_key).map_err(observed_verify_error)?;
+    let user_metadata_address = account_of(&metadata_key);
+    require_batch_entry(snapshot, &user_metadata_address)?;
+    let create_user_metadata = match batch_account(snapshot, &user_metadata_address, batch_slot)? {
+        None => true,
+        Some(account) => {
+            if account.owner.as_str() != program_id.to_string() {
+                return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
+            }
+            let metadata = decode_user_metadata(&account.data)
+                .map_err(|_| observed_verify_error(WriteErrorCode::UserMetadataInvalid))?;
+            if metadata.owner != request.wallet.as_str() {
+                return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
+            }
+            false
+        }
+    };
+
+    let reserves = vec![PositionReserve {
+        address: request.target_reserve.as_str().to_string(),
+        reserve: reserve.clone(),
+    }];
+    let observations = validate_reserve_references(
+        snapshot,
+        &program_id,
+        request.market,
+        request.wallet,
+        request.target_reserve,
+        &reserves,
+        batch_slot,
+    )?;
+    Ok(ObservedCreatePosition {
+        market_address: request.market.clone(),
+        market,
+        wallet: request.wallet.clone(),
+        target_reserve_address: request.target_reserve.clone(),
+        target_reserve: reserve,
+        obligation_address,
+        user_metadata_address,
+        create_user_metadata,
+        clock,
+        observed_slot: batch_slot,
+        scan_slot: snapshot.scan().scan_slot(),
+        floor_slot: snapshot.batch().min_context_slot(),
+        observations,
+    })
+}
+
+/// Verify one selection and all derived references from the T21 `ObservedBatch`
+/// at its final slot B. Values always come from the batch at B; scan evidence
+/// at S only establishes membership/absence and selection.
+pub(crate) fn verify_observed_selection(
+    request: &ObservedSelectionRequest<'_>,
+) -> Result<ObservedSelection, PositionError> {
+    let snapshot = request.snapshot;
+    let clock = validate_observed_snapshot(snapshot)?;
+    if snapshot.wallet() != request.wallet
+        || snapshot.market() != request.market
+        || snapshot.target_reserve() != request.target_reserve
+    {
+        return Err(snapshot_incomplete());
+    }
+    let batch_slot = snapshot.batch().slot();
+    let members = snapshot.scan().members();
+    let member_set: BTreeSet<String> = members
+        .iter()
+        .map(|member| member.as_str().to_string())
+        .collect();
+
+    if let Some(requested) = request.requested_obligation {
+        if !member_set.contains(requested.as_str()) {
+            return Err(snapshot_incomplete());
+        }
+        if let Some(selected) = snapshot.obligation()
+            && selected != requested
+        {
+            return Err(snapshot_incomplete());
+        }
+        let existing = verify_observed_existing(request, snapshot, requested, clock)?;
+        return Ok(ObservedSelection::Existing(existing));
+    }
+
+    if members.len() > 1 {
+        return Err(observed_verify_error(
+            WriteErrorCode::MultipleObligationsInMarket,
+        ));
+    }
+    if snapshot.obligation().is_some() && members.is_empty() {
+        // Zero at S but an obligation appeared by B: never adopt it silently.
+        return Err(snapshot_incomplete());
+    }
+    if let Some(member) = members.first() {
+        if let Some(selected) = snapshot.obligation()
+            && selected != member
+        {
+            return Err(snapshot_incomplete());
+        }
+        let account = require_batch_account(snapshot, member, batch_slot)?;
+        let decoded = decode_obligation(&account.data).map_err(|_| snapshot_incomplete())?;
+        if decoded.owner != request.wallet.as_str()
+            || decoded.lending_market != request.market.as_str()
+        {
+            return Err(snapshot_incomplete());
+        }
+        let existing = verify_observed_existing(request, snapshot, member, clock)?;
+        return Ok(ObservedSelection::Existing(existing));
+    }
+
+    // Complete zero-member scan: only deposit may create a Vanilla obligation,
+    // and any obligation present in the final batch is "zero -> present".
+    if !request.allow_create_new {
+        return Err(observed_verify_error(WriteErrorCode::ObligationNotFound));
+    }
+    if snapshot.obligation().is_some() {
+        return Err(snapshot_incomplete());
+    }
+    let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
+    for entry in snapshot.batch().entries() {
+        let Some(account) = entry.account() else {
+            continue;
+        };
+        if account.owner().as_str() != program_id.to_string() {
+            continue;
+        }
+        if let Ok(decoded) = decode_obligation(account.data()) {
+            if decoded.owner == request.wallet.as_str()
+                && decoded.lending_market == request.market.as_str()
+            {
+                return Err(snapshot_incomplete());
+            }
+        }
+    }
+    let created = verify_observed_create(request, snapshot, clock)?;
+    Ok(ObservedSelection::CreateNew(created))
+}
+
+// Keep the unused compatibility import anchored.
+#[allow(dead_code)]
+fn _observed_type_anchor(_: Option<&PositionChainContext>) {}
+
+#[allow(dead_code)]
+fn _observed_unused(_: fn(PositionError) -> PositionError) {
+    let _ = observed_port_error;
+}
+
+// ------------------ source-backed observation and T>=B rescan (T23) ------------------
+
+const MAX_SCAN_PAGES: usize = 256;
+
+/// Caller inputs for one complete source-backed observation round. Only tests
+/// and private K helpers use this; the Host injects the already confirmed
+/// snapshot through `PositionPlannerTask`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObservedSnapshotReadRequest {
+    pub(crate) scope: Scope,
+    pub(crate) genesis_hash: AccountId,
+    pub(crate) wallet: WalletAddress,
+    pub(crate) market: AccountId,
+    pub(crate) requested_obligation: Option<AccountId>,
+    pub(crate) target_reserve: AccountId,
+    pub(crate) allow_create_new: bool,
+    pub(crate) target_requires_referrer_state: bool,
+    pub(crate) caller_floor: Option<Slot>,
+    pub(crate) block_time: Option<Timestamp>,
+    pub(crate) observed_at: Timestamp,
+}
+
+enum RoundAttempt {
+    Done(PositionSnapshot),
+    Retry(PositionError),
+}
+
+struct ObservedCollector<'a> {
+    source: &'a mut dyn KlendAccountSource,
+    accounts: BTreeMap<String, ChainAccount>,
+    absent: BTreeSet<String>,
+    required: BTreeSet<String>,
+    demand: Vec<AccountId>,
+    seen: BTreeSet<String>,
+    high_slot: u64,
+}
+
+impl<'a> ObservedCollector<'a> {
+    fn new(source: &'a mut dyn KlendAccountSource) -> Self {
+        Self {
+            source,
+            accounts: BTreeMap::new(),
+            absent: BTreeSet::new(),
+            required: BTreeSet::new(),
+            demand: Vec::new(),
+            seen: BTreeSet::new(),
+            high_slot: 0,
+        }
+    }
+
+    fn add_demand(&mut self, address: &AccountId) {
+        if self.seen.insert(address.as_str().to_string()) {
+            self.demand.push(address.clone());
+        }
+    }
+
+    fn fetch_required(
+        &mut self,
+        address: &AccountId,
+        slot: &mut Slot,
+    ) -> Result<ChainAccount, PositionError> {
+        if let Some(account) = self.accounts.get(address.as_str()) {
+            return Ok(account.clone());
+        }
+        self.add_demand(address);
+        self.required.insert(address.as_str().to_string());
+        match self.source.get_account(address) {
+            AccountResponse::Found(account) => {
+                if account.address != *address {
+                    return Err(snapshot_incomplete());
+                }
+                let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
+                self.high_slot = self.high_slot.max(observed_slot.0);
+                *slot = observed_slot;
+                self.accounts
+                    .insert(address.as_str().to_string(), account.clone());
+                Ok(account)
+            }
+            AccountResponse::NotFound { context_slot } => {
+                if let Some(observed) = context_slot {
+                    self.high_slot = self.high_slot.max(observed.0);
+                }
+                Err(snapshot_incomplete())
+            }
+            AccountResponse::Failed { context_slot, .. } => {
+                if let Some(observed) = context_slot {
+                    self.high_slot = self.high_slot.max(observed.0);
+                }
+                Err(snapshot_incomplete())
+            }
+        }
+    }
+
+    fn fetch_optional(
+        &mut self,
+        address: &AccountId,
+        slot: &mut Slot,
+    ) -> Result<Option<ChainAccount>, PositionError> {
+        if let Some(account) = self.accounts.get(address.as_str()) {
+            return Ok(Some(account.clone()));
+        }
+        if self.absent.contains(address.as_str()) {
+            return Ok(None);
+        }
+        self.add_demand(address);
+        match self.source.get_account(address) {
+            AccountResponse::Found(account) => {
+                if account.address != *address {
+                    return Err(snapshot_incomplete());
+                }
+                let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
+                self.high_slot = self.high_slot.max(observed_slot.0);
+                *slot = observed_slot;
+                self.accounts
+                    .insert(address.as_str().to_string(), account.clone());
+                Ok(Some(account))
+            }
+            AccountResponse::NotFound { context_slot } => {
+                if let Some(observed) = context_slot {
+                    self.high_slot = self.high_slot.max(observed.0);
+                }
+                self.absent.insert(address.as_str().to_string());
+                Ok(None)
+            }
+            AccountResponse::Failed { context_slot, .. } => {
+                if let Some(observed) = context_slot {
+                    self.high_slot = self.high_slot.max(observed.0);
+                }
+                Err(snapshot_incomplete())
+            }
+        }
+    }
+}
+
+fn scan_observed_obligations(
+    source: &mut dyn KlendAccountSource,
+    request: &ObservedSnapshotReadRequest,
+) -> Result<(Slot, u32, Vec<ChainAccount>), PositionError> {
+    let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
+    let owner_filter = super::super::layout::obligation_owner_filter(&request.wallet);
+    let market_filter = super::super::layout::obligation_market_filter(&request.market);
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors = BTreeSet::new();
+    let mut pages = 0u32;
+    let mut scan_slot: Option<Slot> = None;
+    let mut seen_accounts = BTreeSet::new();
+    let mut accounts = Vec::new();
+    loop {
+        pages = pages.checked_add(1).ok_or_else(snapshot_incomplete)?;
+        if pages as usize > MAX_SCAN_PAGES {
+            return Err(snapshot_incomplete());
+        }
+        let query = AccountScanQuery {
+            program_id: AccountId::new(KLEND_PROGRAM_ID),
+            filters: vec![owner_filter.clone(), market_filter.clone()],
+            cursor: cursor.clone(),
+        };
+        match source.scan_program_accounts(&query) {
+            ScanPage::Page {
+                accounts: page_accounts,
+                next_cursor,
+                context_slot,
+            } => {
+                let slot = context_slot.ok_or_else(snapshot_incomplete)?;
+                if slot.0 == 0 {
+                    return Err(snapshot_incomplete());
+                }
+                if let Some(existing) = scan_slot {
+                    if existing != slot {
+                        return Err(snapshot_incomplete());
+                    }
+                } else {
+                    scan_slot = Some(slot);
+                }
+                for account in page_accounts {
+                    if account.owner.as_str() != program_id.to_string() {
+                        return Err(snapshot_incomplete());
+                    }
+                    let decoded =
+                        decode_obligation(&account.data).map_err(|_| snapshot_incomplete())?;
+                    if decoded.owner != request.wallet.as_str()
+                        || decoded.lending_market != request.market.as_str()
+                    {
+                        return Err(snapshot_incomplete());
+                    }
+                    if !seen_accounts.insert(account.address.as_str().to_string()) {
+                        return Err(snapshot_incomplete());
+                    }
+                    accounts.push(account);
+                }
+                match next_cursor {
+                    None => break,
+                    Some(next) => {
+                        if next.is_empty() || !seen_cursors.insert(next.clone()) {
+                            return Err(snapshot_incomplete());
+                        }
+                        cursor = Some(next);
+                    }
+                }
+            }
+            ScanPage::Interrupted { .. } | ScanPage::Failed { .. } => {
+                return Err(snapshot_incomplete());
+            }
+        }
+    }
+    let scan_slot = scan_slot.ok_or_else(snapshot_incomplete)?;
+    Ok((scan_slot, pages, accounts))
+}
+
+fn selected_address(
+    request: &ObservedSnapshotReadRequest,
+    scanned: &[ChainAccount],
+) -> Result<Option<AccountId>, PositionError> {
+    let matches: Vec<&ChainAccount> = scanned
+        .iter()
+        .filter(|account| {
+            decode_obligation(&account.data)
+                .map(|decoded| {
+                    decoded.owner == request.wallet.as_str()
+                        && decoded.lending_market == request.market.as_str()
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    if let Some(requested) = &request.requested_obligation {
+        if !matches.iter().any(|account| account.address == *requested) {
+            return Err(snapshot_incomplete());
+        }
+        return Ok(Some(requested.clone()));
+    }
+    match matches.len() {
+        0 => {
+            if request.allow_create_new {
+                Ok(None)
+            } else {
+                Err(observed_verify_error(WriteErrorCode::ObligationNotFound))
+            }
+        }
+        1 => Ok(Some(matches[0].address.clone())),
+        _ => Err(observed_verify_error(
+            WriteErrorCode::MultipleObligationsInMarket,
+        )),
+    }
+}
+
+fn fetch_reserve_references(
+    collector: &mut ObservedCollector<'_>,
+    request: &ObservedSnapshotReadRequest,
+    program_id: &Pubkey,
+    wallet_key: &Pubkey,
+    market_key: &Pubkey,
+    reserve_address: &AccountId,
+    reserve: &DecodedReserve,
+    is_target: bool,
+    slot: &mut Slot,
+) -> Result<(), PositionError> {
+    let token_program = validated_token_program(reserve).map_err(observed_verify_error)?;
+    let mint_key = parse_pubkey_text(&reserve.mint).map_err(observed_verify_error)?;
+    collector.fetch_required(&AccountId::new(reserve.mint.clone()), slot)?;
+    collector.fetch_required(&AccountId::new(reserve.supply_vault.clone()), slot)?;
+    collector.fetch_required(&AccountId::new(reserve.fee_vault.clone()), slot)?;
+    if let Some(collateral_mint) = reserve.collateral_mint.as_deref() {
+        collector.fetch_required(&AccountId::new(collateral_mint.to_string()), slot)?;
+    }
+    if let Some(collateral_supply) = reserve.collateral_supply_vault.as_deref() {
+        collector.fetch_required(&AccountId::new(collateral_supply.to_string()), slot)?;
+    }
+    if reserve.switchboard_price_oracle.is_some()
+        || reserve.switchboard_twap_oracle.is_some()
+        || reserve.scope_prices.is_some()
+    {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+    let Some(oracle) = reserve.pyth_oracle.as_deref() else {
+        return Err(PositionError::PriceInvalid);
+    };
+    collector.fetch_required(&AccountId::new(oracle.to_string()), slot)?;
+    if is_target {
+        let user_ata = derive_user_ata(&request.wallet, &token_program, &mint_key)?;
+        collector.fetch_optional(&AccountId::new(user_ata.to_string()), slot)?;
+    }
+    let _ = (program_id, wallet_key, market_key, reserve_address);
+    Ok(())
+}
+
+fn read_observed_round(
+    source: &mut dyn KlendAccountSource,
+    request: &ObservedSnapshotReadRequest,
+) -> Result<RoundAttempt, PositionError> {
+    let (scan_slot, scan_pages, scanned) = match scan_observed_obligations(source, request) {
+        Ok(value) => value,
+        Err(error) => return Ok(RoundAttempt::Retry(error)),
+    };
+    let selected = selected_address(request, &scanned)?;
+    let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
+    let wallet_key = Pubkey::new_from_array(request.wallet.bytes());
+    let market_key = parse_pubkey(&request.market).map_err(observed_verify_error)?;
+    let mut slot = scan_slot;
+    let mut collector = ObservedCollector::new(source);
+    let market_account = collector.fetch_required(&request.market, &mut slot)?;
+    if market_account.owner.as_str() != program_id.to_string()
+        || market_account.data.len() < 8
+        || market_account.data[..8] != MARKET_DISCRIMINATOR
+    {
+        return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
+    }
+    let market = decode_market(&market_account.data)
+        .map_err(|_| observed_verify_error(WriteErrorCode::ReserveVersionMismatch))?;
+    if market.emergency_mode {
+        return Err(observed_verify_error(WriteErrorCode::ReserveEmergencyMode));
+    }
+
+    let target_account = collector.fetch_required(&request.target_reserve, &mut slot)?;
+    if target_account.owner.as_str() != program_id.to_string() {
+        return Err(observed_verify_error(WriteErrorCode::ReserveNotFound));
+    }
+    let target_decoded = decode_reserve(&target_account.data)
+        .map_err(|_| observed_verify_error(WriteErrorCode::ReserveVersionMismatch))?;
+    if target_decoded.lending_market != request.market.as_str() {
+        return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
+    }
+
+    let selection_slot = selected.clone();
+    if let Some(obligation_address) = &selected {
+        let obligation_account = collector.fetch_required(obligation_address, &mut slot)?;
+        let obligation =
+            decode_obligation(&obligation_account.data).map_err(|_| snapshot_incomplete())?;
+        if obligation.owner != request.wallet.as_str()
+            || obligation.lending_market != request.market.as_str()
+        {
+            return Err(snapshot_incomplete());
+        }
+        let mut reserve_addresses = Vec::new();
+        for deposit in &obligation.deposits {
+            if !reserve_addresses.contains(&deposit.reserve) {
+                reserve_addresses.push(deposit.reserve.clone());
+            }
+        }
+        for borrow in &obligation.borrows {
+            if !reserve_addresses.contains(&borrow.reserve) {
+                reserve_addresses.push(borrow.reserve.clone());
+            }
+        }
+        let target_text = request.target_reserve.as_str().to_string();
+        if !reserve_addresses.contains(&target_text) {
+            reserve_addresses.push(target_text.clone());
+        }
+        for address_text in &reserve_addresses {
+            let address = AccountId::new(address_text.clone());
+            let account = collector.fetch_required(&address, &mut slot)?;
+            let decoded = decode_reserve(&account.data)
+                .map_err(|_| observed_verify_error(WriteErrorCode::ReserveVersionMismatch))?;
+            fetch_reserve_references(
+                &mut collector,
+                request,
+                &program_id,
+                &wallet_key,
+                &market_key,
+                &address,
+                &decoded,
+                address_text == &target_text,
+                &mut slot,
+            )?;
+        }
+        if let Some(referrer) =
+            super::obligation_referrer(&obligation).map_err(observed_verify_error)?
+        {
+            let mut required = Vec::new();
+            for borrow in &obligation.borrows {
+                if !required.contains(&borrow.reserve) {
+                    required.push(borrow.reserve.clone());
+                }
+            }
+            if request.target_requires_referrer_state && !required.contains(&target_text) {
+                required.push(target_text);
+            }
+            for reserved in required {
+                let reserve_key = parse_pubkey_text(&reserved).map_err(observed_verify_error)?;
+                let derived = derive_referrer_token_state(&program_id, &referrer, &reserve_key)
+                    .map_err(observed_verify_error)?;
+                collector.fetch_required(&account_of(&derived), &mut slot)?;
+            }
+        }
+    } else {
+        let pda = derive_vanilla_obligation_pda(&program_id, &wallet_key, &market_key)
+            .map_err(observed_verify_error)?;
+        let pda_address = account_of(&pda);
+        match collector.fetch_optional(&pda_address, &mut slot)? {
+            Some(_) => {
+                return Err(observed_verify_error(WriteErrorCode::ObligationPdaOccupied));
+            }
+            None => {}
+        }
+        let metadata_key =
+            derive_user_metadata_pda(&program_id, &wallet_key).map_err(observed_verify_error)?;
+        let metadata_address = account_of(&metadata_key);
+        if let Some(metadata_account) = collector.fetch_optional(&metadata_address, &mut slot)? {
+            if metadata_account.owner.as_str() != program_id.to_string() {
+                return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
+            }
+            let metadata = decode_user_metadata(&metadata_account.data)
+                .map_err(|_| observed_verify_error(WriteErrorCode::UserMetadataInvalid))?;
+            if metadata.owner != request.wallet.as_str() {
+                return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
+            }
+        }
+        fetch_reserve_references(
+            &mut collector,
+            request,
+            &program_id,
+            &wallet_key,
+            &market_key,
+            &request.target_reserve,
+            &target_decoded,
+            true,
+            &mut slot,
+        )?;
+    }
+
+    let floor_slot = Slot(
+        request
+            .caller_floor
+            .map_or(0, |floor| floor.0)
+            .max(scan_slot.0)
+            .max(collector.high_slot),
+    );
+    let exploration = if collector.high_slot > scan_slot.0 {
+        Some(Slot(collector.high_slot))
+    } else {
+        None
+    };
+    let demand_addresses = collector.demand.clone();
+    let mut final_entries = Vec::with_capacity(demand_addresses.len());
+    let mut final_present: BTreeMap<String, PositionAccountSnapshot> = BTreeMap::new();
+    let mut batch_slot: Option<Slot> = None;
+    for address in &demand_addresses {
+        let key = address.as_str().to_string();
+        let response = collector.source.get_account(address);
+        match response {
+            AccountResponse::Found(account) => {
+                if account.address != *address {
+                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                }
+                let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
+                if let Some(existing) = batch_slot {
+                    if existing != observed_slot {
+                        return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                    }
+                } else {
+                    batch_slot = Some(observed_slot);
+                }
+                if observed_slot.0 < floor_slot.0 {
+                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                }
+                let snapshot_account = PositionAccountSnapshot::new(
+                    account.address.clone(),
+                    account.owner.clone(),
+                    0,
+                    account.data.clone(),
+                )
+                .map_err(|_| snapshot_incomplete())?;
+                final_present.insert(key.clone(), snapshot_account.clone());
+                final_entries.push(
+                    ObservedAccountEntry::present(snapshot_account)
+                        .map_err(|_| snapshot_incomplete())?,
+                );
+            }
+            AccountResponse::NotFound { context_slot } => {
+                if collector.required.contains(&key) {
+                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                }
+                if !collector.absent.contains(&key) {
+                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                }
+                if let Some(observed) = context_slot {
+                    if let Some(existing) = batch_slot {
+                        if existing != observed {
+                            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                        }
+                    } else {
+                        batch_slot = Some(observed);
+                    }
+                    if observed.0 < floor_slot.0 {
+                        return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+                    }
+                }
+                final_entries.push(
+                    ObservedAccountEntry::absent(address.clone())
+                        .map_err(|_| snapshot_incomplete())?,
+                );
+            }
+            AccountResponse::Failed { .. } => {
+                return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+            }
+        }
+    }
+    let batch_slot = batch_slot.ok_or_else(snapshot_incomplete)?;
+    // Optional entries that were absent during exploration must not have
+    // appeared by B.
+    for absent in &collector.absent {
+        if final_present.contains_key(absent) {
+            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+        }
+    }
+    let demand = AccountDemand::new(request.caller_floor, demand_addresses)
+        .map_err(|_| snapshot_incomplete())?;
+    let batch = ObservedBatch::new(
+        demand,
+        scan_slot,
+        exploration,
+        batch_slot,
+        floor_slot,
+        final_entries,
+    )
+    .map_err(|_| snapshot_incomplete())?;
+    let page_slots = vec![scan_slot; scan_pages as usize];
+    let members = scanned
+        .iter()
+        .map(|account| account.address.clone())
+        .collect();
+    let scan = ScanEvidence::new(
+        AccountId::new(KLEND_PROGRAM_ID),
+        scan_slot,
+        page_slots,
+        members,
+        Vec::new(),
+        true,
+        true,
+    )
+    .map_err(|_| snapshot_incomplete())?;
+    let chain = PositionChainContext::new(
+        Network::MainnetBeta,
+        request.genesis_hash.clone(),
+        batch_slot,
+        None,
+        request.block_time.clone(),
+        request.observed_at.clone(),
+    )
+    .map_err(|_| snapshot_incomplete())?;
+    let snapshot = PositionSnapshot::with_observed(
+        request.scope.clone(),
+        chain,
+        scan,
+        batch,
+        request.wallet.clone(),
+        request.market.clone(),
+        selection_slot.clone(),
+        request.target_reserve.clone(),
+    )
+    .map_err(|_| snapshot_incomplete())?;
+
+    // Auto selection and create-new require an independent complete rescan at
+    // T >= B. A changed selection or an out-of-window rescan requests exactly
+    // one full refetch round from the caller.
+    if request.requested_obligation.is_none() {
+        let (rescan_slot, _, rescan_accounts) = match scan_observed_obligations(source, request) {
+            Ok(value) => value,
+            Err(error) => return Ok(RoundAttempt::Retry(error)),
+        };
+        if rescan_slot.0 < batch_slot.0
+            || rescan_slot.0.saturating_sub(scan_slot.0) > MAX_OBSERVATION_SPAN_SLOTS
+        {
+            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+        }
+        let rescan_selected = match selected_address(request, &rescan_accounts) {
+            Ok(value) => value,
+            Err(error) => return Ok(RoundAttempt::Retry(error)),
+        };
+        if rescan_selected != selection_slot {
+            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
+        }
+    }
+
+    match verify_observed_selection(&ObservedSelectionRequest {
+        snapshot: &snapshot,
+        wallet: &request.wallet,
+        market: &request.market,
+        requested_obligation: request.requested_obligation.as_ref(),
+        target_reserve: &request.target_reserve,
+        target_requires_referrer_state: request.target_requires_referrer_state,
+        allow_create_new: request.allow_create_new,
+    }) {
+        Ok(_) => Ok(RoundAttempt::Done(snapshot)),
+        Err(PositionError::SnapshotIncomplete) => Ok(RoundAttempt::Retry(snapshot_incomplete())),
+        Err(error) => Err(error),
+    }
+}
+
+/// Read one complete source-backed observation with at most one full round
+/// refetch on dependency change or out-of-window slots. Persistent omissions,
+/// slot mismatches or selection changes end as `SnapshotIncomplete`.
+pub(crate) fn read_observed_snapshot(
+    source: &mut dyn KlendAccountSource,
+    request: &ObservedSnapshotReadRequest,
+) -> Result<PositionSnapshot, PositionError> {
+    let mut last = snapshot_incomplete();
+    for _ in 0..2 {
+        match read_observed_round(source, request)? {
+            RoundAttempt::Done(snapshot) => return Ok(snapshot),
+            RoundAttempt::Retry(error) => last = error,
+        }
+    }
+    Err(last)
 }

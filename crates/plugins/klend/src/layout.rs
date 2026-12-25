@@ -1057,6 +1057,76 @@ pub(crate) fn decode_user_metadata(data: &[u8]) -> Result<DecodedUserMetadata, D
     })
 }
 
+/// Anchor discriminator for Pyth Receiver `account:PriceUpdateV2`.
+pub(crate) const PYTH_PRICE_UPDATE_V2_DISCRIMINATOR: [u8; 8] =
+    [34, 241, 35, 99, 157, 126, 244, 205];
+/// Minimum serialized size of a Pyth Receiver `PriceUpdateV2` account.
+pub(crate) const PYTH_PRICE_UPDATE_V2_DATA_LEN: usize = 133;
+
+/// Decoded facts from a Pyth Receiver `PriceUpdateV2` account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecodedPythPriceUpdate {
+    pub(crate) price: i64,
+    pub(crate) confidence: u64,
+    pub(crate) exponent: i32,
+    pub(crate) publish_time: i64,
+    pub(crate) ema_price: i64,
+    pub(crate) ema_confidence: u64,
+    pub(crate) full_verification: bool,
+}
+
+/// Decode a Pyth Receiver `PriceUpdateV2` account payload. Only full
+/// verification is accepted; partial verification is surfaced as false so the
+/// caller can reject it as an invalid price. The Borsh layout matches the
+/// vendored KLend mock in `vendor/klend/libs/klend-interface/tests/integration/pyth.rs`.
+pub(crate) fn decode_pyth_price_update(data: &[u8]) -> Result<DecodedPythPriceUpdate, DecodeError> {
+    check_header(
+        data,
+        PYTH_PRICE_UPDATE_V2_DATA_LEN,
+        &PYTH_PRICE_UPDATE_V2_DISCRIMINATOR,
+    )?;
+    let verification = data[40];
+    let full_verification = match verification {
+        0 => false,
+        1 => true,
+        _ => {
+            return Err(DecodeError::InvalidField {
+                detail: "pyth verification level",
+            });
+        }
+    };
+    // Layout after discriminator:
+    // write_authority 32 bytes, verification_level u8, feed_id [u8;32],
+    // price i64, conf u64, exponent i32, publish_time i64, prev_publish_time i64,
+    // ema_price i64, ema_conf u64, posted_slot u64.
+    let price = read_i64(data, 73);
+    let confidence = read_u64(data, 81);
+    let exponent = read_i32(data, 89);
+    let publish_time = read_i64(data, 93);
+    let ema_price = read_i64(data, 109);
+    let ema_confidence = read_u64(data, 117);
+    if price < 0 || ema_price < 0 || publish_time < 0 {
+        return Err(DecodeError::InvalidField {
+            detail: "negative pyth price or publish time",
+        });
+    }
+    Ok(DecodedPythPriceUpdate {
+        price,
+        confidence,
+        exponent,
+        publish_time,
+        ema_price,
+        ema_confidence,
+        full_verification,
+    })
+}
+
+fn read_i32(data: &[u8], offset: usize) -> i32 {
+    let mut bytes = [0u8; 4];
+    bytes.copy_from_slice(&data[offset..offset + 4]);
+    i32::from_le_bytes(bytes)
+}
+
 fn check_header(data: &[u8], expected: usize, discriminator: &[u8; 8]) -> Result<(), DecodeError> {
     if data.len() < expected {
         return Err(DecodeError::TooShort {
