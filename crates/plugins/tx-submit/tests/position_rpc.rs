@@ -183,24 +183,141 @@ fn decode_base64(text: &str) -> Vec<u8> {
         .expect("valid base64 payload")
 }
 
+fn read_compact_u16(bytes: &[u8], offset: &mut usize) -> Result<usize, &'static str> {
+    let mut value = 0usize;
+    for index in 0..3 {
+        let byte = *bytes.get(*offset).ok_or("truncated compact-u16")?;
+        *offset += 1;
+        value |= usize::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err("compact-u16 is too long")
+}
+
+fn base58_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let zeros = bytes.iter().take_while(|byte| **byte == 0).count();
+    let mut digits: Vec<u8> = Vec::new();
+    for byte in &bytes[zeros..] {
+        let mut carry = u32::from(*byte);
+        for digit in digits.iter_mut() {
+            carry += u32::from(*digit) << 8;
+            *digit = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let mut out = String::new();
+    for _ in 0..zeros {
+        out.push('1');
+    }
+    for digit in digits.iter().rev() {
+        out.push(ALPHABET[*digit as usize] as char);
+    }
+    out
+}
+struct DecodedV0Message {
+    header: [u8; 3],
+    static_keys: usize,
+    blockhash: [u8; 32],
+    instructions: usize,
+    lookups: usize,
+}
+
+/// Independent v0 message decoder used to prove the simulation envelope holds
+/// one complete, exactly-sized v0 message with no trailing or missing bytes.
+fn decode_v0_message(message: &[u8]) -> Result<DecodedV0Message, &'static str> {
+    let mut offset = 0usize;
+    let version = *message.get(offset).ok_or("empty message")?;
+    if version & 0x80 == 0 {
+        return Err("not a v0 versioned message");
+    }
+    offset += 1;
+    let header_slice = message
+        .get(offset..offset + 3)
+        .ok_or("truncated message header")?;
+    let header = [header_slice[0], header_slice[1], header_slice[2]];
+    offset += 3;
+    let static_keys = read_compact_u16(message, &mut offset)?;
+    if static_keys == 0 || static_keys > 256 {
+        return Err("invalid static account count");
+    }
+    for _ in 0..static_keys {
+        if message.len() < offset + 32 {
+            return Err("truncated static account key");
+        }
+        offset += 32;
+    }
+    let blockhash_slice = message
+        .get(offset..offset + 32)
+        .ok_or("truncated recent blockhash")?;
+    let mut blockhash = [0u8; 32];
+    blockhash.copy_from_slice(blockhash_slice);
+    offset += 32;
+    let instructions = read_compact_u16(message, &mut offset)?;
+    if instructions == 0 || instructions > 64 {
+        return Err("invalid instruction count");
+    }
+    for _ in 0..instructions {
+        let _program_index = *message
+            .get(offset)
+            .ok_or("truncated instruction program index")?;
+        offset += 1;
+        let accounts = read_compact_u16(message, &mut offset)?;
+        if message.len() < offset + accounts {
+            return Err("truncated instruction accounts");
+        }
+        offset += accounts;
+        let data_len = read_compact_u16(message, &mut offset)?;
+        if message.len() < offset + data_len {
+            return Err("truncated instruction data");
+        }
+        offset += data_len;
+    }
+    let lookups = read_compact_u16(message, &mut offset)?;
+    for _ in 0..lookups {
+        if message.len() < offset + 32 {
+            return Err("truncated lookup table key");
+        }
+        offset += 32;
+        let writable = read_compact_u16(message, &mut offset)?;
+        if message.len() < offset + writable {
+            return Err("truncated writable lookup indexes");
+        }
+        offset += writable;
+        let readonly = read_compact_u16(message, &mut offset)?;
+        if message.len() < offset + readonly {
+            return Err("truncated readonly lookup indexes");
+        }
+        offset += readonly;
+    }
+    if offset != message.len() {
+        return Err("trailing bytes after v0 message");
+    }
+    Ok(DecodedV0Message {
+        header,
+        static_keys,
+        blockhash,
+        instructions,
+        lookups,
+    })
+}
+
 /// Independent envelope checker for `simulateTransaction`: compact-u16
 /// signature count 1, 64 zero placeholder bytes, then one complete v0 message
-/// with no trailing bytes.
+/// that decodes to its exact last byte with no trailing bytes.
 fn inspect_unsigned_envelope(payload_base64: &str) -> Result<Vec<u8>, &'static str> {
     let bytes = decode_base64(payload_base64);
     if bytes.len() <= 65 {
         return Err("missing zero placeholder signature");
     }
     let mut offset = 0usize;
-    let mut count = 0usize;
-    for index in 0..3 {
-        let byte = bytes[offset];
-        offset += 1;
-        count |= usize::from(byte & 0x7f) << (7 * index);
-        if byte & 0x80 == 0 {
-            break;
-        }
-    }
+    let count = read_compact_u16(&bytes, &mut offset)?;
     if count != 1 {
         return Err("signature count must be exactly one");
     }
@@ -211,12 +328,10 @@ fn inspect_unsigned_envelope(payload_base64: &str) -> Result<Vec<u8>, &'static s
         return Err("placeholder signature must be all zero");
     }
     let message = &bytes[offset + 64..];
-    if message.is_empty() || message[0] & 0x80 == 0 {
-        return Err("remaining bytes must be one complete v0 message");
-    }
     if bytes.len() > 1232 {
         return Err("envelope exceeds 1232 bytes");
     }
+    decode_v0_message(message)?;
     Ok(message.to_vec())
 }
 
@@ -350,6 +465,42 @@ fn simulate_request_uses_full_zero_placeholder_envelope_and_rejects_bare_or_over
         inspect_unsigned_envelope(payload).expect("complete unsigned envelope"),
         message_bytes,
         "envelope message bytes must match the exact v0 message"
+    );
+    let decoded = decode_v0_message(&message_bytes).expect("independent v0 decode");
+    let vector = wire_vector();
+    assert_eq!(decoded.header[0], 1);
+    assert_eq!(
+        decoded.header[0] as u64,
+        vector["header"]["numRequiredSignatures"].as_u64().unwrap()
+    );
+    assert_eq!(
+        decoded.header[1] as u64,
+        vector["header"]["numReadonlySignedAccounts"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(
+        decoded.header[2] as u64,
+        vector["header"]["numReadonlyUnsignedAccounts"]
+            .as_u64()
+            .unwrap()
+    );
+    assert_eq!(
+        decoded.static_keys,
+        vector["accountKeys"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        decoded.instructions,
+        vector["instructions"].as_array().unwrap().len()
+    );
+    assert_eq!(decoded.lookups, vector["lookups"].as_array().unwrap().len());
+    assert_eq!(
+        base58_encode(&decoded.blockhash),
+        vector["recentBlockhash"].as_str().unwrap()
+    );
+    assert_eq!(
+        message_bytes.len() as u64,
+        vector["messageLen"].as_u64().unwrap()
     );
     let config_json = &body["params"][1];
     assert_eq!(config_json["encoding"], "base64");
@@ -1093,4 +1244,293 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
             "invalid endpoint must be refused before any request: {endpoint:?}"
         );
     }
+}
+
+#[test]
+fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_validated() {
+    let cfg = config();
+    let message = message();
+    let before = before_accounts();
+    let digest = MessageDigest::from_bytes([0x24; 32]);
+    let signature = fixture_signature();
+
+    // Counterexample: zero floors are refused locally with zero requests.
+    let transport = ScriptedTransport::new(Vec::new());
+    let task = PositionRpcTask::new(&transport, &cfg);
+    assert!(task.get_latest_blockhash_at(Slot(0)).failure().is_some());
+    assert!(
+        task.quote_position_fee_at(&message, Slot(0))
+            .failure()
+            .is_some()
+    );
+    assert!(
+        task.simulate_position_transaction_at(&message, digest, &before, Slot(0))
+            .failure()
+            .is_some()
+    );
+    assert!(transport.requests().is_empty());
+    assert!(
+        PositionRpcTask::latest_context_floor(Slot(0), Some(Slot(1)), Slot(2))
+            .failure()
+            .is_some()
+    );
+    assert!(
+        PositionRpcTask::latest_context_floor(Slot(1), Some(Slot(0)), Slot(2))
+            .failure()
+            .is_some()
+    );
+    assert!(
+        PositionRpcTask::latest_context_floor(Slot(1), Some(Slot(2)), Slot(0))
+            .failure()
+            .is_some()
+    );
+
+    // Blockhash with an explicit floor: response below the floor is rejected.
+    let blockhash_body = |slot: u64| {
+        ok_response(json!({
+            "context": {"slot": slot},
+            "value": {
+                "blockhash": "11111111111111111111111111111111",
+                "lastValidBlockHeight": 1234u64
+            }
+        }))
+    };
+    let transport = ScriptedTransport::new(vec![blockhash_body(119)]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let early = task.get_latest_blockhash_at(Slot(120));
+    assert_eq!(early.failure().unwrap().code(), "SimulationFailed");
+    assert_eq!(transport.request_json(0)["method"], "getLatestBlockhash");
+    assert_eq!(
+        transport.request_json(0)["params"][0]["minContextSlot"],
+        120
+    );
+
+    let transport = ScriptedTransport::new(vec![blockhash_body(120)]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let blockhash = task
+        .get_latest_blockhash_at(Slot(120))
+        .completed()
+        .expect("blockhash at floor");
+    assert_eq!(blockhash.context_slot, Slot(120));
+    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(transport.requests()[0].url, ENDPOINT);
+
+    // Latest floor combines B, selection review and compiled blockhash context.
+    let latest = PositionRpcTask::latest_context_floor(Slot(100), Some(Slot(120)), Slot(130))
+        .completed()
+        .expect("latest floor");
+    assert_eq!(latest, Slot(130));
+    let without_review =
+        PositionRpcTask::latest_context_floor(Slot(100), None, blockhash.context_slot)
+            .completed()
+            .unwrap();
+    assert_eq!(without_review, Slot(120));
+
+    // Fee query with explicit floor: response below the floor is rejected.
+    let fee_body = |slot: u64| ok_response(json!({"context": {"slot": slot}, "value": 5000u64}));
+    let transport = ScriptedTransport::new(vec![fee_body(119)]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let early_fee = task.quote_position_fee_at(&message, Slot(120));
+    assert_eq!(early_fee.failure().unwrap().code(), "SimulationFailed");
+    let fee_request = transport.request_json(0);
+    assert_eq!(fee_request["method"], "getFeeForMessage");
+    assert_eq!(fee_request["params"][1]["minContextSlot"], 120);
+    assert_eq!(
+        decode_base64(fee_request["params"][0].as_str().unwrap()),
+        wire_message_bytes(),
+        "fee query still carries the exact v0 message only"
+    );
+
+    let transport = ScriptedTransport::new(vec![fee_body(121)]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    assert_eq!(
+        task.quote_position_fee_at(&message, Slot(120))
+            .completed()
+            .unwrap(),
+        5_000
+    );
+    assert_eq!(
+        transport.request_json(0)["params"][1]["minContextSlot"],
+        120
+    );
+
+    // Simulation with the newest floor: 129 < 130 is rejected, 130 passes.
+    let transport = ScriptedTransport::new(vec![ok_response(simulation_result(
+        Value::Null,
+        Some(post_accounts_result(&before)),
+        129,
+    ))]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let early_simulation = task.simulate_position_transaction_with_context(
+        &message,
+        digest,
+        &before,
+        Slot(100),
+        Some(Slot(120)),
+        Slot(130),
+    );
+    assert_eq!(
+        early_simulation.failure().unwrap().code(),
+        "SimulationFailed"
+    );
+    let simulation_request = transport.request_json(0);
+    assert_eq!(simulation_request["method"], "simulateTransaction");
+    assert_eq!(simulation_request["params"][1]["minContextSlot"], 130);
+    let payload = simulation_request["params"][0].as_str().unwrap();
+    assert_eq!(
+        inspect_unsigned_envelope(payload).unwrap(),
+        wire_message_bytes(),
+        "simulation envelope carries the exact v0 message"
+    );
+
+    let transport = ScriptedTransport::new(vec![ok_response(simulation_result(
+        Value::Null,
+        Some(post_accounts_result(&before)),
+        130,
+    ))]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let receipt = task
+        .simulate_position_transaction_with_context(
+            &message,
+            digest,
+            &before,
+            Slot(100),
+            Some(Slot(120)),
+            Slot(130),
+        )
+        .completed()
+        .expect("simulation at latest floor");
+    assert_eq!(receipt.slot(), Slot(130));
+    assert_eq!(receipt.account_diffs().len(), before.len());
+    let body = transport.request_json(0);
+    assert_eq!(body["params"][1]["minContextSlot"], 130);
+    assert_eq!(body["params"][1]["commitment"], "confirmed");
+    assert_eq!(body["params"][1]["sigVerify"], false);
+    assert_eq!(body["params"][1]["replaceRecentBlockhash"], false);
+    let requested: Vec<&str> = body["params"][1]["accounts"]["addresses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    let expected: Vec<&str> = before.iter().map(|a| a.address().as_str()).collect();
+    assert_eq!(requested, expected);
+    assert_eq!(transport.requests()[0].url, ENDPOINT);
+    let _ = signature;
+
+    // Legacy methods keep their exact old request shapes (no minContextSlot).
+    let transport = ScriptedTransport::new(vec![
+        blockhash_body(10),
+        fee_body(10),
+        ok_response(simulation_result(
+            Value::Null,
+            Some(post_accounts_result(&before)),
+            10,
+        )),
+    ]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    assert!(task.get_latest_blockhash().result.is_some());
+    assert!(task.quote_position_fee(&message).result.is_some());
+    assert!(
+        task.simulate_position_transaction(&message, digest, &before)
+            .result
+            .is_some()
+    );
+    for index in 0..3 {
+        let body = transport.request_json(index);
+        assert!(
+            body["params"][0].get("minContextSlot").is_none()
+                && body["params"][1].get("minContextSlot").is_none(),
+            "legacy request {index} must not add a min context floor"
+        );
+    }
+}
+
+#[test]
+fn simulation_at_preserves_created_and_closed_post_accounts() {
+    let cfg = config();
+    let vector = wire_vector();
+    let keys = vector["accountKeys"].as_array().unwrap();
+    let owner = AccountId::new("11111111111111111111111111111111");
+    let before = vec![
+        PositionAccountSnapshot::new(
+            AccountId::new(keys[0].as_str().unwrap()),
+            owner.clone(),
+            1_000,
+            vec![1, 2, 3],
+        )
+        .unwrap(),
+        PositionAccountSnapshot::new(
+            AccountId::new(keys[1].as_str().unwrap()),
+            owner.clone(),
+            0,
+            Vec::new(),
+        )
+        .unwrap(),
+    ];
+    let digest = MessageDigest::from_bytes([0x44; 32]);
+    let accounts_response = json!([
+        Value::Null,
+        {
+            "lamports": 4_000u64,
+            "owner": owner.as_str(),
+            "data": ["BAU=", "base64"],
+            "executable": false,
+            "rentEpoch": 0u64,
+        }
+    ]);
+
+    // Negative: the old method still rejects null post accounts.
+    let transport = ScriptedTransport::new(vec![ok_response(simulation_result(
+        Value::Null,
+        Some(accounts_response.clone()),
+        11,
+    ))]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let old = task.simulate_position_transaction(&message(), digest, &before);
+    assert_eq!(old.error, Some(TxSubmitError::MalformedResponse));
+    assert!(old.result.is_none());
+
+    // Negative: wrong post account count is still rejected by the new method.
+    let transport = ScriptedTransport::new(vec![ok_response(simulation_result(
+        Value::Null,
+        Some(json!([Value::Null])),
+        11,
+    ))]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    assert!(
+        task.simulate_position_transaction_at(&message(), digest, &before, Slot(10))
+            .failure()
+            .is_some()
+    );
+
+    // Positive: new method represents explicit closure as zero/empty and
+    // creation as a present post account with zero before lamports/data.
+    let transport = ScriptedTransport::new(vec![ok_response(simulation_result(
+        Value::Null,
+        Some(accounts_response),
+        11,
+    ))]);
+    let task = PositionRpcTask::new(&transport, &cfg);
+    let receipt = task
+        .simulate_position_transaction_at(&message(), digest, &before, Slot(10))
+        .completed()
+        .expect("created and closed post accounts");
+    assert_eq!(receipt.account_diffs().len(), 2);
+    let closed = &receipt.account_diffs()[0];
+    assert_eq!(closed.address(), before[0].address());
+    assert_eq!(closed.owner(), before[0].owner());
+    assert_eq!(closed.lamports_before(), 1_000);
+    assert_eq!(closed.lamports_after(), 0);
+    assert_eq!(closed.data_before(), &[1, 2, 3]);
+    assert!(closed.data_after().is_empty());
+    let created = &receipt.account_diffs()[1];
+    assert_eq!(created.address(), before[1].address());
+    assert_eq!(created.owner(), &owner);
+    assert_eq!(created.lamports_before(), 0);
+    assert_eq!(created.lamports_after(), 4_000);
+    assert!(created.data_before().is_empty());
+    assert_eq!(created.data_after(), &[4, 5]);
+    let body = transport.request_json(0);
+    assert_eq!(body["params"][1]["minContextSlot"], 10);
 }

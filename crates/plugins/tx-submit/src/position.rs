@@ -8,10 +8,10 @@
 //! `rpc` module.
 
 use kamino_agent_data::position::{
-    MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, PositionAccountSnapshot, PositionStatus,
-    SimulatedAccountDiff, SimulationReceipt,
+    MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, PositionAccountSnapshot, PositionError,
+    PositionFailure, PositionStatus, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
 };
-use kamino_agent_data::shapes::{Network, WalletAddress};
+use kamino_agent_data::shapes::{Network, Slot, WalletAddress};
 use kamino_agent_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 
 use crate::rpc;
@@ -22,6 +22,55 @@ use crate::{
 };
 
 const MAX_RESENDS: u8 = 2;
+
+fn position_error(error: TxSubmitError) -> PositionError {
+    match error {
+        TxSubmitError::FeeExceeded => PositionError::FeeExceeded,
+        TxSubmitError::FeeUnavailable => PositionError::FeeUnavailable,
+        TxSubmitError::UnsupportedNetwork => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::UnsupportedNetwork)
+        }
+        TxSubmitError::InvalidRequest => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::ContractViolation)
+        }
+        TxSubmitError::RentExceeded => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::BoundsExceeded)
+        }
+        TxSubmitError::BlockhashExpired => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::BlockhashExpired)
+        }
+        TxSubmitError::SignatureMismatch => PositionError::from_write(
+            kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+        ),
+        TxSubmitError::Timeout
+        | TxSubmitError::ConnectionFailed
+        | TxSubmitError::ConnectionReset
+        | TxSubmitError::RateLimited
+        | TxSubmitError::ServerError
+        | TxSubmitError::HttpRejected { .. }
+        | TxSubmitError::JsonRpcError { .. }
+        | TxSubmitError::MalformedResponse => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::SimulationFailed)
+        }
+        TxSubmitError::ResendMismatch => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::ContractViolation)
+        }
+        TxSubmitError::RetryLimitExceeded => {
+            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::SubmitUnknown)
+        }
+    }
+}
+
+fn position_failure(error: TxSubmitError) -> PositionFailure {
+    PositionFailure::new(position_error(error))
+}
+
+fn position_outcome<T>(outcome: TxSubmitOutcome<T>) -> PositionTaskResult<T> {
+    match outcome.into_result() {
+        Ok(value) => PositionTaskResult::Completed(value),
+        Err(error) => PositionTaskResult::Failed(position_failure(error)),
+    }
+}
 
 struct FrozenSubmission {
     signed: SignedTransaction,
@@ -50,6 +99,64 @@ impl<'a> PositionRpcTask<'a> {
 
     pub fn get_latest_blockhash(&self) -> TxSubmitOutcome<Blockhash> {
         TxSubmitTask::new(self.transport, self.config).get_latest_blockhash()
+    }
+
+    /// Latest context floor from the prepared snapshot batch slot, an optional
+    /// selection re-review slot and the compiled blockhash context. A zero slot
+    /// is never accepted as a floor.
+    pub fn latest_context_floor(
+        batch_slot: Slot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+    ) -> PositionTaskResult<Slot> {
+        let review = selection_review_slot.map_or(0, Slot::get);
+        if batch_slot.get() == 0 || blockhash_context_slot.get() == 0 {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::from_write(
+                kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            )));
+        }
+        if let Some(slot) = selection_review_slot
+            && slot.get() == 0
+        {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::from_write(
+                kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            )));
+        }
+        PositionTaskResult::Completed(Slot(
+            batch_slot
+                .get()
+                .max(review)
+                .max(blockhash_context_slot.get()),
+        ))
+    }
+
+    /// Read the latest blockhash with an explicit minimum context slot and
+    /// reject any response whose observed context predates the floor.
+    pub fn get_latest_blockhash_at(&self, min_context_slot: Slot) -> PositionTaskResult<Blockhash> {
+        if min_context_slot.get() == 0 {
+            return PositionTaskResult::Failed(position_failure(TxSubmitError::InvalidRequest));
+        }
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        let outcome = rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "getLatestBlockhash",
+                    rpc::latest_blockhash_params_with_floor(commitment, Some(min_context_slot)),
+                ))
+            },
+            move |root| {
+                let blockhash = rpc::parse_latest_blockhash(root)?;
+                if blockhash.context_slot.get() < min_context_slot.get() {
+                    return Err(TxSubmitError::MalformedResponse);
+                }
+                Ok(blockhash)
+            },
+        );
+        position_outcome(outcome)
     }
 
     pub fn get_balance(&self, wallet: &WalletAddress) -> TxSubmitOutcome<WalletBalance> {
@@ -118,6 +225,46 @@ impl<'a> PositionRpcTask<'a> {
         )
     }
 
+    /// Quote the network fee for the exact v0 message with an explicit minimum
+    /// context slot and reject any response whose context predates the floor.
+    pub fn quote_position_fee_at(
+        &self,
+        message: &UnsignedMessage,
+        min_context_slot: Slot,
+    ) -> PositionTaskResult<u64> {
+        if min_context_slot.get() == 0 {
+            return PositionTaskResult::Failed(position_failure(TxSubmitError::InvalidRequest));
+        }
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        let outcome = rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "getFeeForMessage",
+                    rpc::fee_for_message_params_with_floor(
+                        message,
+                        commitment,
+                        Some(min_context_slot),
+                    ),
+                ))
+            },
+            move |root| {
+                let quote: FeeQuote = rpc::parse_fee_for_message(root)?;
+                if quote.context_slot.get() < min_context_slot.get() {
+                    return Err(TxSubmitError::MalformedResponse);
+                }
+                if quote.lamports > MAX_NETWORK_FEE_LAMPORTS {
+                    return Err(TxSubmitError::FeeExceeded);
+                }
+                Ok(quote.lamports)
+            },
+        );
+        position_outcome(outcome)
+    }
+
     pub fn get_block_height(&self) -> TxSubmitOutcome<u64> {
         TxSubmitTask::new(self.transport, self.config).get_block_height()
     }
@@ -158,7 +305,10 @@ impl<'a> PositionRpcTask<'a> {
                     diffs.push(
                         SimulatedAccountDiff::new(
                             snapshot.address().clone(),
-                            after.owner.clone(),
+                            after
+                                .owner
+                                .clone()
+                                .ok_or(TxSubmitError::MalformedResponse)?,
                             snapshot.lamports(),
                             after.lamports,
                             snapshot.data().to_vec(),
@@ -177,6 +327,112 @@ impl<'a> PositionRpcTask<'a> {
                 .map_err(|_| TxSubmitError::MalformedResponse)
             },
         )
+    }
+
+    /// Simulate with an explicit minimum context slot. The response must be
+    /// at or above the floor. Post accounts may include explicit closures
+    /// (`null` entries) so lifecycle evidence is preserved.
+    pub fn simulate_position_transaction_at(
+        &self,
+        message: &UnsignedMessage,
+        message_digest: MessageDigest,
+        before_accounts: &[PositionAccountSnapshot],
+        min_context_slot: Slot,
+    ) -> PositionTaskResult<SimulationReceipt> {
+        if min_context_slot.get() == 0 {
+            return PositionTaskResult::Failed(position_failure(TxSubmitError::InvalidRequest));
+        }
+        let transport = self.transport;
+        let config = self.config;
+        let commitment = config.commitment();
+        let addresses: Vec<kamino_agent_data::shapes::AccountId> = before_accounts
+            .iter()
+            .map(|account| account.address().clone())
+            .collect();
+        let request_addresses = addresses.clone();
+        let before = before_accounts.to_vec();
+        let message_for_request = message.clone();
+        let message_for_receipt = message.clone();
+        let outcome = rpc::call(
+            transport,
+            config,
+            move || {
+                Ok((
+                    "simulateTransaction",
+                    rpc::simulate_params_with_floor(
+                        &message_for_request,
+                        commitment,
+                        &request_addresses,
+                        Some(min_context_slot),
+                    )?,
+                ))
+            },
+            move |root| {
+                let parsed = rpc::parse_simulation_detailed_with_closed(root, &addresses)?;
+                if parsed.context_slot.get() < min_context_slot.get() {
+                    return Err(TxSubmitError::MalformedResponse);
+                }
+                let mut diffs = Vec::with_capacity(parsed.post_accounts.len());
+                for (snapshot, after) in before.iter().zip(parsed.post_accounts.iter()) {
+                    let owner = if after.closed {
+                        snapshot.owner().clone()
+                    } else {
+                        after
+                            .owner
+                            .clone()
+                            .ok_or(TxSubmitError::MalformedResponse)?
+                    };
+                    diffs.push(
+                        SimulatedAccountDiff::new(
+                            snapshot.address().clone(),
+                            owner,
+                            snapshot.lamports(),
+                            if after.closed { 0 } else { after.lamports },
+                            snapshot.data().to_vec(),
+                            if after.closed {
+                                Vec::new()
+                            } else {
+                                after.data.clone()
+                            },
+                        )
+                        .map_err(|_| TxSubmitError::MalformedResponse)?,
+                    );
+                }
+                SimulationReceipt::new(
+                    message_for_receipt,
+                    message_digest,
+                    parsed.context_slot,
+                    parsed.outcome,
+                    diffs,
+                )
+                .map_err(|_| TxSubmitError::MalformedResponse)
+            },
+        );
+        position_outcome(outcome)
+    }
+
+    /// Simulate after deriving the newest floor across the snapshot batch slot,
+    /// optional selection re-review slot and compiled blockhash context.
+    pub fn simulate_position_transaction_with_context(
+        &self,
+        message: &UnsignedMessage,
+        message_digest: MessageDigest,
+        before_accounts: &[PositionAccountSnapshot],
+        batch_slot: Slot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+    ) -> PositionTaskResult<SimulationReceipt> {
+        let floor = match PositionRpcTask::latest_context_floor(
+            batch_slot,
+            selection_review_slot,
+            blockhash_context_slot,
+        ) {
+            PositionTaskResult::Completed(floor) => floor,
+            PositionTaskResult::Failed(failure) => {
+                return PositionTaskResult::Failed(failure);
+            }
+        };
+        self.simulate_position_transaction_at(message, message_digest, before_accounts, floor)
     }
 
     pub fn send_frozen_transaction(

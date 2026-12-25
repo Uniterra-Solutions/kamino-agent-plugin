@@ -8,6 +8,14 @@
 
 mod position_support;
 
+pub(crate) use position_support::{collateral, fixed, layout, rpc};
+
+#[path = "../src/position_core.rs"]
+mod position_core;
+
+#[path = "../src/position_deposit.rs"]
+mod position_deposit;
+
 use std::collections::BTreeMap;
 
 use kamino_agent_data::shapes::{AccountId, ChainAccount, Slot, WalletAddress};
@@ -32,7 +40,22 @@ use position_support::{
     source_from_roles, write_u64,
 };
 
-const ATA_PROGRAM: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+const ATA_PROGRAM_BYTES: [u8; 32] = [
+    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
+    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
+];
+const KLEND_PROGRAM_BYTES: [u8; 32] = [
+    4, 178, 172, 177, 18, 88, 204, 227, 104, 44, 65, 139, 168, 114, 255, 61, 249, 17, 2, 113, 47,
+    21, 175, 18, 182, 190, 105, 179, 67, 91, 0, 8,
+];
+
+fn ata_program_text() -> String {
+    Pubkey::new_from_array(ATA_PROGRAM_BYTES).to_string()
+}
+
+fn klend_program_text() -> String {
+    Pubkey::new_from_array(KLEND_PROGRAM_BYTES).to_string()
+}
 
 fn slot(fixture: &Json) -> Slot {
     Slot(fixture.get("slot").as_u64())
@@ -170,7 +193,7 @@ fn t11_fixture_metadata_and_vectors_are_nonzero() {
     );
     assert_eq!(
         fixture.get("program_id").as_str(),
-        "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+        klend_program_text().as_str()
     );
     assert_eq!(fixture.get("source").as_str(), "synthetic");
     let accounts = fixture.get("accounts").as_arr();
@@ -583,7 +606,7 @@ fn t11_refresh_prefix_referrer_padding_and_instruction_skeleton() {
     let pre_refresh = vec![
         InstructionPlan::new(
             InstructionKind::CreateAssociatedTokenAccount,
-            AccountId::new(ATA_PROGRAM),
+            AccountId::new(ata_program_text()),
             Vec::new(),
             vec![1],
         )
@@ -636,7 +659,7 @@ fn t11_refresh_prefix_referrer_padding_and_instruction_skeleton() {
     );
     let wrong_program_main = InstructionPlan::new(
         InstructionKind::BorrowV2,
-        AccountId::new(ATA_PROGRAM),
+        AccountId::new(ata_program_text()),
         Vec::new(),
         vec![1],
     )
@@ -897,4 +920,1047 @@ fn t11_refresh_health_interest_price_group_and_thresholds() {
 
 fn to_u128_limbs(limbs: [u64; 4]) -> u128 {
     u128::from(limbs[0]) | (u128::from(limbs[1]) << 64)
+}
+
+// ---------------------------------------------------------------------------
+// T24 simulation evidence and same-call readback validation.
+// ---------------------------------------------------------------------------
+
+use std::collections::VecDeque;
+
+use kamino_agent_data::position::{
+    LiquidityN, PositionAccountSnapshot, PositionAction, PositionChainContext,
+    PositionCompletenessEvidence, PositionDepositQuote, PositionFeeBreakdown, PositionPlan,
+    PositionPolicy, PositionQuote, PositionRisk, PositionRiskValues, PositionSnapshot,
+    PositionTargetView, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
+};
+use kamino_agent_data::shapes::{ExactDecimal, Network, Scope, Timestamp};
+use kamino_agent_data::write::{
+    FeeBound, MessageDigest, QuoteBounds, RentBound, RentEstimate, SimulationOutcome,
+    UnsignedMessage,
+};
+use position_core::{
+    AccountLifecycle, SimulationEvidence, build_simulation_evidence, validate_simulation_evidence,
+};
+use position_support::ScriptedAccounts;
+use position_support::rpc::{KlendAccountSource, ScanPage};
+use sha2::{Digest, Sha256};
+
+fn token_program_bytes() -> [u8; 32] {
+    [
+        6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133,
+        237, 95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
+    ]
+}
+
+fn token_program_text() -> String {
+    Pubkey::new_from_array(token_program_bytes()).to_string()
+}
+
+fn t24_derive_ata(wallet: &str, mint: &str) -> String {
+    let program = ata_program_text().parse::<Pubkey>().unwrap();
+    Pubkey::find_program_address(
+        &[
+            wallet.parse::<Pubkey>().unwrap().as_ref(),
+            token_program_bytes().as_ref(),
+            mint.parse::<Pubkey>().unwrap().as_ref(),
+        ],
+        &program,
+    )
+    .0
+    .to_string()
+}
+
+fn t24_token_data(mint: &str, token_owner: &str, amount: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 165];
+    position_support::write_pubkey_text(&mut data, 0, mint);
+    position_support::write_pubkey_text(&mut data, 32, token_owner);
+    write_u64(&mut data, 64, amount);
+    data[108] = 1;
+    data
+}
+
+fn t24_token_account(
+    address: &str,
+    mint: &str,
+    token_owner: &str,
+    amount: u64,
+    slot: Slot,
+) -> ChainAccount {
+    ChainAccount {
+        address: AccountId::new(address),
+        owner: AccountId::new(token_program_text()),
+        data: t24_token_data(mint, token_owner, amount),
+        slot: Some(slot),
+    }
+}
+
+fn t24_snapshot(
+    accounts: &BTreeMap<String, ChainAccount>,
+    wallet: &str,
+    market: &str,
+    obligation: Option<&str>,
+    target_reserve: &str,
+    slot: u64,
+) -> PositionSnapshot {
+    let scope = Scope::new("t24-sim-evidence", Network::MainnetBeta);
+    let genesis = AccountId::new("11111111111111111111111111111111");
+    let chain = PositionChainContext::new(
+        Network::MainnetBeta,
+        genesis,
+        Slot(slot),
+        None,
+        None,
+        Timestamp::from_millis(slot as i64 * 1000),
+    )
+    .unwrap();
+    let list: Vec<PositionAccountSnapshot> = accounts
+        .values()
+        .map(|account| {
+            PositionAccountSnapshot::new(
+                account.address.clone(),
+                account.owner.clone(),
+                1_000_000,
+                account.data.clone(),
+            )
+            .unwrap()
+        })
+        .collect();
+    let evidence = PositionCompletenessEvidence::new(
+        AccountId::new(klend_program_text()),
+        Slot(slot),
+        1,
+        u32::try_from(list.len()).unwrap(),
+        true,
+        true,
+    )
+    .unwrap();
+    PositionSnapshot::new(
+        scope,
+        chain,
+        evidence,
+        WalletAddress::parse(wallet).unwrap(),
+        AccountId::new(market),
+        obligation.map(AccountId::new),
+        AccountId::new(target_reserve),
+        list,
+    )
+    .unwrap()
+}
+
+fn t24_zero() -> ExactDecimal {
+    ExactDecimal::parse("0").unwrap()
+}
+
+fn t24_zero_risk() -> PositionRiskValues {
+    PositionRiskValues::new(
+        t24_zero(),
+        t24_zero(),
+        t24_zero(),
+        t24_zero(),
+        t24_zero(),
+        t24_zero(),
+        Some(t24_zero()),
+        None,
+        Some(t24_zero()),
+        Some(t24_zero()),
+        None,
+    )
+    .unwrap()
+}
+
+fn t24_to_position_plan(
+    deposit: position_deposit::DepositPlan,
+    scope: Scope,
+    wallet: WalletAddress,
+    policy: PositionPolicy,
+) -> PositionPlan {
+    let actual = deposit.quote.actual_liquidity;
+    let bounds = deposit
+        .quote
+        .bounds
+        .unwrap_or_else(|| QuoteBounds::new(actual, actual).unwrap());
+    let before = PositionTargetView::new(
+        deposit.quote.previous_collateral,
+        t24_zero(),
+        Some(deposit.quote.source_balance_before),
+    )
+    .unwrap();
+    let after = PositionTargetView::new(
+        deposit.quote.resulting_collateral,
+        t24_zero(),
+        Some(deposit.quote.source_balance_after),
+    )
+    .unwrap();
+    let fees = PositionFeeBreakdown::new(None, deposit.total_rent_lamports, 0, 0, 0, 0).unwrap();
+    let quote = PositionDepositQuote::new(
+        deposit.quote.requested_liquidity,
+        deposit.quote.actual_liquidity,
+        deposit.quote.minted_collateral,
+        deposit.quote.liquidity_decimals,
+        deposit.quote.collateral_decimals,
+        bounds,
+        before,
+        after,
+        fees,
+    )
+    .unwrap();
+    let risk = PositionRisk::new(t24_zero_risk(), t24_zero_risk());
+    PositionPlan::new(
+        scope,
+        wallet.clone(),
+        wallet.clone(),
+        wallet,
+        deposit.market,
+        Some(deposit.obligation),
+        deposit.reserve,
+        deposit.liquidity_mint,
+        PositionAction::Deposit(LiquidityN::new(deposit.quote.requested_liquidity).unwrap()),
+        deposit.resolution,
+        deposit.instructions,
+        deposit.compute_unit_limit,
+        deposit.rent,
+        deposit.requires_ata_creation,
+        PositionQuote::Deposit(quote),
+        risk,
+        policy,
+    )
+    .unwrap()
+}
+
+fn t24_policy() -> PositionPolicy {
+    PositionPolicy::new(
+        FeeBound::new(5_000).unwrap(),
+        RentBound::new(10_000_000).unwrap(),
+    )
+    .unwrap()
+}
+
+fn t24_rent_context(fixture: &Json, slot: Slot) -> position_deposit::DepositRentContext {
+    let rent = fixture.get("rent");
+    position_deposit::DepositRentContext {
+        wallet_sol_balance: Some(10_000_000_000),
+        user_metadata_rent: Some(
+            RentEstimate::new(
+                rent.get("user_metadata").get("lamports").as_u64(),
+                rent.get("user_metadata").get("bytes").as_u32(),
+                slot,
+            )
+            .unwrap(),
+        ),
+        obligation_rent: Some(
+            RentEstimate::new(
+                rent.get("obligation").get("lamports").as_u64(),
+                rent.get("obligation").get("bytes").as_u32(),
+                slot,
+            )
+            .unwrap(),
+        ),
+        rent_bound: RentBound::new(10_000_000).unwrap(),
+    }
+}
+
+struct T24Source {
+    accounts: BTreeMap<String, ChainAccount>,
+    pages: VecDeque<ScanPage>,
+}
+
+impl KlendAccountSource for T24Source {
+    fn scan_program_accounts(
+        &mut self,
+        _query: &position_support::rpc::AccountScanQuery,
+    ) -> ScanPage {
+        self.pages.pop_front().unwrap_or(ScanPage::Failed {
+            reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+            context_slot: None,
+        })
+    }
+
+    fn get_account(&mut self, address: &AccountId) -> position_support::rpc::AccountResponse {
+        match self.accounts.get(address.as_str()) {
+            Some(account) => position_support::rpc::AccountResponse::Found(account.clone()),
+            None => position_support::rpc::AccountResponse::NotFound { context_slot: None },
+        }
+    }
+}
+
+fn t24_existing_deposit_plan() -> (PositionSnapshot, PositionPlan, Slot) {
+    let common = common_fixture();
+    let deposit_fixture =
+        position_support::load_json("../../../fixtures/klend/position/deposit.json");
+    let roles = common.get("roles");
+    let slot = Slot(common.get("slot").as_u64());
+    let wallet = roles.get("wallet").as_str();
+    let market = roles.get("market").as_str();
+    let obligation = roles.get("obligation").as_str();
+    let target_reserve = address_by_role(&common, "reserve_dep1");
+    let mint = roles.get("mints").get("reserve_dep1").as_str();
+    let role_accounts = fixture_accounts_by_role(&common);
+    let reserve_account = role_accounts.get("reserve_dep1").unwrap();
+    let decoded = layout::decode_reserve(&reserve_account.data).unwrap();
+    let supply_vault = decoded.supply_vault.clone();
+    let mut accounts: BTreeMap<String, ChainAccount> = role_accounts
+        .values()
+        .map(|account| (account.address.as_str().to_string(), account.clone()))
+        .collect();
+    let ata = t24_derive_ata(wallet, mint);
+    let source = t24_token_account(&ata, mint, wallet, 10_000_000, slot);
+    accounts.insert(ata.clone(), source.clone());
+    accounts.entry(supply_vault.clone()).or_insert_with(|| {
+        t24_token_account(
+            &supply_vault,
+            mint,
+            &Pubkey::new_from_array([5u8; 32]).to_string(),
+            5_000_000,
+            slot,
+        )
+    });
+    let request = PositionVerifyRequest {
+        program_id: AccountId::new(klend_program_text()),
+        market: AccountId::new(market),
+        wallet: WalletAddress::parse(wallet).unwrap(),
+        obligation: AccountId::new(obligation),
+        target_reserve: AccountId::new(&target_reserve),
+        observed_slot: slot,
+        min_context_slot: Some(slot),
+        clock: ChainClock {
+            slot: slot.get(),
+            unix_timestamp: common.get("unix_timestamp").as_u64(),
+        },
+        target_requires_referrer_state: false,
+    };
+    let mut source_accounts = ScriptedAccounts::new(accounts.clone());
+    let verified = verify_position(&mut source_accounts, &request).unwrap();
+    let plan_request = position_deposit::DepositPlanRequest {
+        requested_liquidity: 100_000,
+        source_liquidity: source,
+        rent: t24_rent_context(&deposit_fixture, slot),
+        quote_bounds: None,
+    };
+    let deposit_plan = position_deposit::plan_deposit(
+        &position_deposit::VerifiedDepositPosition::Existing(verified),
+        &plan_request,
+    )
+    .unwrap();
+    let plan = t24_to_position_plan(
+        deposit_plan,
+        Scope::new("t24-sim-evidence", Network::MainnetBeta),
+        WalletAddress::parse(wallet).unwrap(),
+        t24_policy(),
+    );
+    let snapshot = t24_snapshot(
+        &accounts,
+        wallet,
+        market,
+        Some(obligation),
+        &target_reserve,
+        slot.get(),
+    );
+    (snapshot, plan, slot)
+}
+
+fn t24_create_deposit_plan() -> (PositionSnapshot, PositionPlan, Slot) {
+    let common = common_fixture();
+    let deposit_fixture =
+        position_support::load_json("../../../fixtures/klend/position/deposit.json");
+    let common_slot = Slot(common.get("slot").as_u64());
+    let fixture_roles = deposit_fixture.get("roles");
+    let new_wallet = fixture_roles.get("new_wallet").as_str();
+    let market = fixture_roles.get("market").as_str();
+    let target_reserve = fixture_roles.get("target_reserve").as_str();
+    let mint = fixture_roles.get("mint").as_str();
+    let role_accounts = fixture_accounts_by_role(&common);
+    let mut accounts = BTreeMap::new();
+    for role in ["market", "reserve_target"] {
+        let account = role_accounts.get(role).unwrap().clone();
+        accounts.insert(account.address.as_str().to_string(), account);
+    }
+    let reserve_account = accounts
+        .get(
+            &role_accounts
+                .get("reserve_target")
+                .unwrap()
+                .address
+                .as_str()
+                .to_string(),
+        )
+        .unwrap();
+    let decoded = layout::decode_reserve(&reserve_account.data).unwrap();
+    let supply_vault = decoded.supply_vault.clone();
+    accounts.insert(
+        supply_vault.clone(),
+        t24_token_account(
+            &supply_vault,
+            mint,
+            &Pubkey::new_from_array([5u8; 32]).to_string(),
+            5_000_000,
+            common_slot,
+        ),
+    );
+    let requested = deposit_fixture
+        .get("accept")
+        .get("create_missing_metadata")
+        .get("requested_liquidity")
+        .as_u64();
+    let ata = t24_derive_ata(new_wallet, mint);
+    let source = t24_token_account(&ata, mint, new_wallet, requested, common_slot);
+    accounts.insert(ata.clone(), source.clone());
+    let empty_page = ScanPage::Page {
+        accounts: Vec::new(),
+        next_cursor: None,
+        context_slot: Some(common_slot),
+    };
+    let mut source_accounts = T24Source {
+        accounts: accounts.clone(),
+        pages: VecDeque::from([empty_page]),
+    };
+    let discovery_request = position_deposit::DepositDiscoveryRequest {
+        program_id: AccountId::new(klend_program_text()),
+        wallet: WalletAddress::parse(new_wallet).unwrap(),
+        market: AccountId::new(market),
+        target_reserve: AccountId::new(target_reserve),
+        requested_obligation: None,
+        observed_slot: common_slot,
+        min_context_slot: Some(common_slot),
+        clock: ChainClock {
+            slot: common_slot.get(),
+            unix_timestamp: common.get("unix_timestamp").as_u64(),
+        },
+    };
+    let discovered =
+        position_deposit::discover_deposit_position(&mut source_accounts, &discovery_request)
+            .unwrap();
+    let plan_request = position_deposit::DepositPlanRequest {
+        requested_liquidity: requested,
+        source_liquidity: source,
+        rent: t24_rent_context(&deposit_fixture, common_slot),
+        quote_bounds: None,
+    };
+    let deposit_plan = position_deposit::plan_deposit(&discovered, &plan_request).unwrap();
+    let plan = t24_to_position_plan(
+        deposit_plan,
+        Scope::new("t24-sim-evidence", Network::MainnetBeta),
+        WalletAddress::parse(new_wallet).unwrap(),
+        t24_policy(),
+    );
+    let snapshot = t24_snapshot(
+        &accounts,
+        new_wallet,
+        market,
+        None,
+        target_reserve,
+        common_slot.get(),
+    );
+    (snapshot, plan, common_slot)
+}
+
+fn t24_obligation_template() -> Vec<u8> {
+    let common = common_fixture();
+    fixture_accounts_by_role(&common)
+        .get("obligation")
+        .unwrap()
+        .data
+        .clone()
+}
+
+fn t24_patch_obligation(
+    data: &mut [u8],
+    obligation: &position_core::ObligationExpectation,
+    slot: u64,
+) {
+    // last_update: stale=0, slot and timestamp.
+    data[24] = 0;
+    write_u64(data, 16, slot);
+    data[28..32].copy_from_slice(&2_000_000_000u32.to_le_bytes());
+    position_support::write_pubkey_text(data, 32, obligation.market());
+    position_support::write_pubkey_text(data, 64, obligation.wallet());
+    data[2760..2792].fill(0);
+    // Find or allocate the target deposit slot, then set its exact cToken amount.
+    let target = obligation.target_reserve().parse::<Pubkey>().unwrap();
+    let mut chosen = None;
+    for index in 0..8usize {
+        let base = 96 + index * 136;
+        if &data[base..base + 32] == target.as_ref() {
+            chosen = Some(base);
+            break;
+        }
+        if data[base..base + 32].iter().all(|byte| *byte == 0) && chosen.is_none() {
+            chosen = Some(base);
+        }
+    }
+    let base = chosen.expect("obligation deposit slot");
+    data[base..base + 32].copy_from_slice(target.as_ref());
+    write_u64(data, base + 32, obligation.expected_collateral());
+}
+
+fn t24_build_diffs(evidence: &SimulationEvidence, receipt_slot: Slot) -> Vec<SimulatedAccountDiff> {
+    let mut diffs = Vec::new();
+    for expectation in evidence.accounts() {
+        let before = expectation.before();
+        let (owner, lamports_before, data_before) = match before {
+            Some(before) => (
+                before.owner().clone(),
+                before.lamports(),
+                before.data().to_vec(),
+            ),
+            None => (expectation.owner().clone(), 0, Vec::new()),
+        };
+        let closed = expectation.lifecycle() == AccountLifecycle::Closed;
+        let (after_lamports, after_data) = if closed {
+            (0, Vec::new())
+        } else if let Some(token) = expectation.token() {
+            let lamports = before.map_or_else(
+                || expectation.min_lamports_after().unwrap_or(1_000_000),
+                PositionAccountSnapshot::lamports,
+            );
+            let amount = match (before, token.balance_after()) {
+                (_, Some(expected)) => expected,
+                (Some(before), None) => {
+                    u64::from_le_bytes(before.data()[64..72].try_into().unwrap())
+                }
+                (None, None) => 0,
+            };
+            let mut data = match before {
+                Some(before) => before.data().to_vec(),
+                None => t24_token_data(token.mint(), token.token_owner(), 0),
+            };
+            write_u64(&mut data, 64, amount);
+            (lamports, data)
+        } else if let Some(obligation) = expectation.obligation() {
+            let lamports = before.map_or_else(
+                || expectation.min_lamports_after().unwrap_or(3_000_000),
+                PositionAccountSnapshot::lamports,
+            );
+            let mut data = match before {
+                Some(before) => before.data().to_vec(),
+                None => t24_obligation_template(),
+            };
+            if before.is_none() {
+                data[96..96 + 8 * 136].fill(0);
+                data[1208..1208 + 8 * 200].fill(0);
+            }
+            t24_patch_obligation(&mut data, obligation, receipt_slot.get());
+            (lamports, data)
+        } else if expectation.is_metadata() {
+            (
+                expectation.min_lamports_after().unwrap_or(1_000_000),
+                vec![7u8; 1_032],
+            )
+        } else {
+            // Refreshed reserve: progress last_update_slot and timestamp.
+            let mut data = data_before.clone();
+            let timestamp = u32::from_le_bytes(data[28..32].try_into().unwrap());
+            data[24] = 0;
+            write_u64(&mut data, 16, receipt_slot.get());
+            data[28..32].copy_from_slice(&timestamp.wrapping_add(1).to_le_bytes());
+            (lamports_before, data)
+        };
+        diffs.push(
+            SimulatedAccountDiff::new(
+                expectation.address().clone(),
+                owner,
+                lamports_before,
+                after_lamports,
+                data_before,
+                after_data,
+            )
+            .unwrap(),
+        );
+    }
+    diffs
+}
+
+fn t24_message() -> (UnsignedMessage, MessageDigest) {
+    let message = UnsignedMessage::new(vec![0x80, 1, 2, 3, 4, 5]).unwrap();
+    let digest: [u8; 32] = Sha256::digest(message.bytes()).into();
+    (message, MessageDigest::from_bytes(digest))
+}
+
+fn t24_receipt(
+    _evidence: &SimulationEvidence,
+    slot: Slot,
+    diffs: Vec<SimulatedAccountDiff>,
+) -> SimulationReceipt {
+    let (message, digest) = t24_message();
+    SimulationReceipt::new(
+        message,
+        digest,
+        slot,
+        SimulationOutcome::passed(Some(12_345)),
+        diffs,
+    )
+    .unwrap()
+}
+
+fn t24_expect_failure<T: std::fmt::Debug>(result: PositionTaskResult<T>, expected_code: &str) {
+    match result {
+        PositionTaskResult::Completed(value) => {
+            panic!("expected failure {expected_code}, got completion {value:?}")
+        }
+        PositionTaskResult::Failed(failure) => {
+            assert_eq!(failure.code(), expected_code, "wrong fixed failure code");
+        }
+    }
+}
+
+fn t24_replace_diff(
+    diffs: &mut Vec<SimulatedAccountDiff>,
+    address: &AccountId,
+    f: impl FnOnce(&SimulatedAccountDiff) -> (u64, u64, Vec<u8>, Vec<u8>, AccountId),
+) {
+    let index = diffs
+        .iter()
+        .position(|diff| diff.address() == address)
+        .expect("diff address present");
+    let old = &diffs[index];
+    let (before, after, before_data, after_data, owner) = f(old);
+    diffs[index] = SimulatedAccountDiff::new(
+        old.address().clone(),
+        owner,
+        before,
+        after,
+        before_data,
+        after_data,
+    )
+    .unwrap();
+}
+
+#[test]
+fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() {
+    let (snapshot, plan, base_slot) = t24_existing_deposit_plan();
+    let review_slot = Slot(base_slot.get() + 2);
+    let blockhash_slot = Slot(base_slot.get() + 3);
+    let evidence = build_simulation_evidence(&plan, &snapshot, Some(review_slot), blockhash_slot)
+        .completed()
+        .expect("simulation evidence");
+    assert_eq!(evidence.minimum_slot(), blockhash_slot);
+    let required = evidence
+        .required_post_accounts()
+        .completed()
+        .expect("post account request snapshots");
+    assert!(required.len() >= 4);
+    assert!(evidence.addresses().iter().any(|a| a == plan.reserve()));
+    assert!(
+        evidence
+            .addresses()
+            .iter()
+            .any(|a| Some(a) == plan.obligation())
+    );
+
+    // Counterexample: minimum floor calculation never accepts zero slots.
+    let bad_floor = build_simulation_evidence(&plan, &snapshot, Some(Slot(0)), blockhash_slot);
+    t24_expect_failure(bad_floor, "ContractViolation");
+    let bad_blockhash = build_simulation_evidence(&plan, &snapshot, Some(review_slot), Slot(0));
+    t24_expect_failure(bad_blockhash, "ContractViolation");
+
+    let receipt_slot = Slot(base_slot.get() + 5);
+    let valid_diffs = t24_build_diffs(&evidence, receipt_slot);
+    let valid_receipt = t24_receipt(&evidence, receipt_slot, valid_diffs.clone());
+
+    // Counterexample: err=null with empty evidence is still rejected.
+    let empty = t24_receipt(&evidence, receipt_slot, Vec::new());
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &empty),
+        "SimulationFailed",
+    );
+
+    // Counterexample: missing one required post account (漏帳).
+    let mut missing = valid_diffs.clone();
+    missing.pop();
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, missing)),
+        "SimulationFailed",
+    );
+
+    // Counterexample: extra account not derived as required.
+    let mut extra = valid_diffs.clone();
+    let stray = AccountId::new(Pubkey::new_from_array([42u8; 32]).to_string());
+    extra.push(
+        SimulatedAccountDiff::new(
+            stray,
+            AccountId::new(klend_program_text()),
+            1,
+            1,
+            vec![1],
+            vec![1],
+        )
+        .unwrap(),
+    );
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, extra)),
+        "SimulationFailed",
+    );
+
+    // Counterexample: before values disagree with the confirmed snapshot.
+    let obligation_address = evidence.obligation_address().clone();
+    let mut wrong_before = valid_diffs.clone();
+    t24_replace_diff(&mut wrong_before, &obligation_address, |old| {
+        (
+            old.lamports_before().saturating_add(1),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            old.data_after().to_vec(),
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, wrong_before),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: token account delta is wrong.
+    let token_account = evidence
+        .accounts()
+        .iter()
+        .find(|account| {
+            account
+                .token()
+                .is_some_and(|token| token.balance_after().is_some())
+                && account.lifecycle() == AccountLifecycle::Existing
+                && account
+                    .before()
+                    .is_some_and(|before| !before.data().is_empty())
+        })
+        .expect("token expectation")
+        .address()
+        .clone();
+    let mut wrong_delta = valid_diffs.clone();
+    t24_replace_diff(&mut wrong_delta, &token_account, |old| {
+        let mut data = old.data_after().to_vec();
+        let amount = u64::from_le_bytes(data[64..72].try_into().unwrap());
+        write_u64(&mut data, 64, amount.saturating_add(1));
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, wrong_delta),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: obligation target collateral delta is wrong.
+    let mut wrong_collateral = valid_diffs.clone();
+    t24_replace_diff(&mut wrong_collateral, &obligation_address, |old| {
+        let mut data = old.data_after().to_vec();
+        let obligation = evidence
+            .account(&obligation_address)
+            .and_then(|account| account.obligation())
+            .unwrap();
+        let target = obligation.target_reserve().parse::<Pubkey>().unwrap();
+        for index in 0..8usize {
+            let base = 96 + index * 136;
+            if &data[base..base + 32] == target.as_ref() {
+                write_u64(
+                    &mut data,
+                    base + 32,
+                    obligation.expected_collateral().saturating_add(1),
+                );
+                break;
+            }
+        }
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, wrong_collateral),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: obligation metadata goes backwards (regression).
+    let mut regression = valid_diffs.clone();
+    t24_replace_diff(&mut regression, &obligation_address, |old| {
+        let mut data = old.data_after().to_vec();
+        write_u64(&mut data, 16, base_slot.get().saturating_sub(1));
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, regression)),
+        "SimulationFailed",
+    );
+
+    // Counterexample: refreshed reserve metadata goes backwards.
+    let reserve_address = plan.reserve().clone();
+    let mut reserve_regression = valid_diffs.clone();
+    t24_replace_diff(&mut reserve_regression, &reserve_address, |old| {
+        let mut data = old.data_after().to_vec();
+        write_u64(&mut data, 16, base_slot.get().saturating_sub(1));
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, reserve_regression),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: an existing account unexpectedly closes.
+    let mut unexpected_close = valid_diffs.clone();
+    t24_replace_diff(&mut unexpected_close, &token_account, |old| {
+        (
+            old.lamports_before(),
+            0,
+            old.data_before().to_vec(),
+            Vec::new(),
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, unexpected_close),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: receipt slot is earlier than the newest floor.
+    let early_slot = Slot(evidence.minimum_slot().get() - 1);
+    let early = t24_receipt(
+        &evidence,
+        early_slot,
+        t24_build_diffs(&evidence, early_slot),
+    );
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &early),
+        "SimulationFailed",
+    );
+
+    // Counterexample: message digest is not bound to the receipt message.
+    let (message, _) = t24_message();
+    let wrong_digest_receipt = SimulationReceipt::new(
+        message,
+        MessageDigest::from_bytes([0xAA; 32]),
+        receipt_slot,
+        SimulationOutcome::passed(None),
+        valid_diffs.clone(),
+    )
+    .unwrap();
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &wrong_digest_receipt),
+        "SimulationFailed",
+    );
+
+    // Counterexample: non-null simulation failure surfaces its fixed code.
+    let (message, digest) = t24_message();
+    let failed_receipt = SimulationReceipt::new(
+        message,
+        digest,
+        receipt_slot,
+        SimulationOutcome::failed(WriteErrorCode::InsufficientLiquidity, Some(99)),
+        valid_diffs.clone(),
+    )
+    .unwrap();
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &failed_receipt),
+        "InsufficientLiquidity",
+    );
+
+    // Positive: newer receipt slot is valid once every expected change matches.
+    let completed = validate_simulation_evidence(&evidence, &valid_receipt)
+        .completed()
+        .expect("valid readback");
+    assert_eq!(completed, valid_receipt);
+    assert_eq!(completed.slot(), receipt_slot);
+}
+
+#[test]
+fn t24_creation_and_closure_have_explicit_decisions() {
+    let (snapshot, plan, base_slot) = t24_create_deposit_plan();
+    let evidence = build_simulation_evidence(&plan, &snapshot, None, Slot(base_slot.get() + 1))
+        .completed()
+        .expect("create evidence");
+    let created: Vec<_> = evidence
+        .accounts()
+        .iter()
+        .filter(|account| account.lifecycle() == AccountLifecycle::Created)
+        .collect();
+    assert!(
+        created.len() >= 2,
+        "expected obligation and user metadata creation"
+    );
+    let required = evidence
+        .required_post_accounts()
+        .completed()
+        .expect("required post accounts");
+    for account in &created {
+        let placeholder = required
+            .iter()
+            .find(|snapshot| snapshot.address() == account.address())
+            .unwrap();
+        assert_eq!(placeholder.lamports(), 0);
+        assert!(placeholder.data().is_empty());
+        assert_eq!(placeholder.owner(), account.owner());
+    }
+    let metadata_address = created
+        .iter()
+        .find(|account| account.is_metadata())
+        .expect("metadata creation")
+        .address()
+        .clone();
+    let obligation_address = evidence.obligation_address().clone();
+    let receipt_slot = Slot(base_slot.get() + 4);
+    let valid_diffs = t24_build_diffs(&evidence, receipt_slot);
+    let valid_receipt = t24_receipt(&evidence, receipt_slot, valid_diffs.clone());
+
+    // Counterexample: missing a required created account readback.
+    let missing_created = valid_diffs
+        .iter()
+        .filter(|diff| diff.address() != &obligation_address)
+        .filter(|diff| diff.address() != &metadata_address)
+        .cloned()
+        .collect::<Vec<_>>();
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, missing_created),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: created account carries non-empty before evidence.
+    let mut fake_before = valid_diffs.clone();
+    t24_replace_diff(&mut fake_before, &obligation_address, |old| {
+        (
+            1,
+            old.lamports_after(),
+            vec![9],
+            old.data_after().to_vec(),
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, fake_before),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: expected creation ends closed/absent.
+    let mut closed_creation = valid_diffs.clone();
+    t24_replace_diff(&mut closed_creation, &obligation_address, |old| {
+        (
+            old.lamports_before(),
+            0,
+            old.data_before().to_vec(),
+            Vec::new(),
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, closed_creation),
+        ),
+        "SimulationFailed",
+    );
+
+    // Positive: all created accounts present with expected delta are accepted.
+    assert_eq!(
+        validate_simulation_evidence(&evidence, &valid_receipt)
+            .completed()
+            .expect("valid creation readback")
+            .slot(),
+        receipt_slot
+    );
+
+    // Closure decision: an existing account explicitly expected to close.
+    let (existing_snapshot, existing_plan, existing_slot) = t24_existing_deposit_plan();
+    let mut closable =
+        build_simulation_evidence(&existing_plan, &existing_snapshot, None, existing_slot)
+            .completed()
+            .expect("existing evidence");
+    let close_address = closable
+        .accounts()
+        .iter()
+        .find(|account| {
+            account.lifecycle() == AccountLifecycle::Existing
+                && account.token().is_some()
+                && account.before().is_some()
+        })
+        .expect("existing token account")
+        .address()
+        .clone();
+    let close_receipt_slot = Slot(existing_slot.get() + 2);
+    let mut closed_diffs = t24_build_diffs(&closable, close_receipt_slot);
+    t24_replace_diff(&mut closed_diffs, &close_address, |old| {
+        (
+            old.lamports_before(),
+            0,
+            old.data_before().to_vec(),
+            Vec::new(),
+            old.owner().clone(),
+        )
+    });
+    // Without an explicit closure expectation the same close is rejected.
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &closable,
+            &t24_receipt(&closable, close_receipt_slot, closed_diffs.clone()),
+        ),
+        "SimulationFailed",
+    );
+    // Counterexample: expected closure but the account remains present.
+    let still_present = t24_build_diffs(&closable, close_receipt_slot);
+    closable
+        .expect_account_closed(&close_address)
+        .completed()
+        .expect("mark expected closure");
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &closable,
+            &t24_receipt(&closable, close_receipt_slot, still_present),
+        ),
+        "SimulationFailed",
+    );
+    // Positive: expected closure with explicit closed readback is accepted.
+    assert_eq!(
+        validate_simulation_evidence(
+            &closable,
+            &t24_receipt(&closable, close_receipt_slot, closed_diffs),
+        )
+        .completed()
+        .expect("valid closure readback")
+        .slot(),
+        close_receipt_slot
+    );
+    // Creation expectations cannot be retargeted as closures.
+    let mut creation_check =
+        build_simulation_evidence(&plan, &snapshot, None, Slot(base_slot.get() + 1))
+            .completed()
+            .unwrap();
+    t24_expect_failure(
+        creation_check.expect_account_closed(&obligation_address),
+        "ContractViolation",
+    );
 }
