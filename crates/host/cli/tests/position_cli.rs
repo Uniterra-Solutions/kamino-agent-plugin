@@ -13,6 +13,9 @@ mod position_cli;
 #[path = "position_cases/deposit.rs"]
 mod deposit;
 
+#[path = "position_cases/withdraw.rs"]
+mod withdraw;
+
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -22,12 +25,15 @@ use kamino_agent_data::position::{
     PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence, PositionPlan,
     PositionRequest, PositionSnapshot,
 };
-use kamino_agent_data::shapes::{AccountId, RequestId, SafeError, SafeErrorCode, Timestamp};
+use kamino_agent_data::shapes::{
+    AccountId, Network, RequestId, SafeError, SafeErrorCode, Slot, Timestamp,
+};
 use kamino_agent_host::{
     HostRetryPolicy, HostStatus, PositionHostOutcome, PositionNonceSource, PositionPlannerPort,
     RealTaskRunner,
 };
 use kamino_agent_plugin_klend::PositionPlannerTask as KlendPlannerTask;
+use kamino_agent_plugin_terminal::parse_position_argv;
 use serde_json::{Value, json};
 use solana_pubkey::Pubkey;
 
@@ -489,5 +495,297 @@ fn c1_deposit_cli_simulates_default_and_simulate_only_with_zero_effects() {
     for simulate_only in [false, true] {
         let (capture, _run) = deposit_cli_run(simulate_only, true);
         assert_deposit_cli_simulated(&capture);
+    }
+}
+
+
+// ------------------------------ C2 withdraw ------------------------------
+
+fn json_u64(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or_else(|| panic!("not u64: {value}"))
+}
+
+fn json_i64(value: &Value) -> i64 {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or_else(|| panic!("not i64: {value}"))
+}
+
+fn json_u128(value: &Value) -> u128 {
+    value
+        .as_u64()
+        .map(u128::from)
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or_else(|| panic!("not u128: {value}"))
+}
+
+fn json_u8(value: &Value) -> u8 {
+    u8::try_from(json_u64(value)).unwrap()
+}
+
+
+fn write_u64_at(data: &mut [u8], offset: usize, value: u64) {
+    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_i64_at(data: &mut [u8], offset: usize, value: i64) {
+    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_u128_at(data: &mut [u8], offset: usize, value: u128) {
+    data[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
+}
+
+fn withdraw_role_address(roles: &serde_json::Map<String, Value>, role: &str) -> String {
+    match role {
+        "reserve_dep1" | "reserve_dep2" | "reserve_borrow_pad" | "reserve_borrow_fee"
+        | "reserve_target" => {
+            let list_key = if role.starts_with("reserve_dep") {
+                "deposit_reserves"
+            } else {
+                "borrow_reserves"
+            };
+            if role == "reserve_dep1" {
+                roles[list_key][0].as_str().unwrap().to_string()
+            } else if role == "reserve_dep2" {
+                roles[list_key][1].as_str().unwrap().to_string()
+            } else if role == "reserve_borrow_pad" {
+                roles[list_key][0].as_str().unwrap().to_string()
+            } else if role == "reserve_borrow_fee" {
+                roles[list_key][1].as_str().unwrap().to_string()
+            } else {
+                roles["target_reserve"].as_str().unwrap().to_string()
+            }
+        }
+        "obligation" => roles["obligation"].as_str().unwrap().to_string(),
+        "market" => roles["market"].as_str().unwrap().to_string(),
+        other => panic!("unknown withdraw role {other}"),
+    }
+}
+
+fn apply_withdraw_vector_mutations(
+    accounts: &mut BTreeMap<String, FixtureAccount>,
+    roles: &serde_json::Map<String, Value>,
+    vector: &Value,
+) {
+    let Some(mutations) = vector.get("mutations").and_then(Value::as_array) else {
+        return;
+    };
+    for mutation in mutations {
+        let kind = mutation["kind"].as_str().unwrap();
+        match kind {
+            "remove_target_deposit" => {
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                data[96..96 + 136].fill(0);
+            }
+            "zero_target_deposit_amount" => {
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                write_u64_at(data, 96 + 32, 0);
+            }
+            "zero_second_deposit" => {
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                data[96 + 136..96 + 272].fill(0);
+            }
+            "clear_borrows" => {
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                data[1208..1408].fill(0);
+                data[1408..1608].fill(0);
+                data[2287] = 0;
+            }
+            "set_borrow_amount_sf" => {
+                let slot = json_u64(&mutation["slot"]) as usize;
+                let value = json_u128(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                write_u128_at(data, 1208 + slot * 200 + 88, value);
+            }
+            "set_reserve_available" => {
+                let role = mutation["role"].as_str().unwrap();
+                let value = json_u64(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                write_u64_at(data, 224, value);
+            }
+            "set_reserve_borrowed_sf" => {
+                let role = mutation["role"].as_str().unwrap();
+                let value = json_u128(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                write_u128_at(data, 232, value);
+            }
+            "set_reserve_queued" => {
+                let role = mutation["role"].as_str().unwrap();
+                let value = json_u64(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                write_u64_at(data, 6968, value);
+            }
+            "set_deposit_withdrawal_cap" => {
+                let role = mutation["role"].as_str().unwrap();
+                let capacity = json_i64(&mutation["capacity"]);
+                let current_total = json_i64(&mutation["current_total"]);
+                let last_start = json_u64(&mutation["last_interval_start"]);
+                let interval = json_u64(&mutation["interval_seconds"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                write_i64_at(data, 5416, capacity);
+                write_i64_at(data, 5424, current_total);
+                write_u64_at(data, 5432, last_start);
+                write_u64_at(data, 5440, interval);
+            }
+            "set_market_min_net" => {
+                let value = json_u128(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "market")).unwrap().data;
+                write_u128_at(data, 3224, value);
+            }
+            "set_reserve_liquidation_threshold" => {
+                let role = mutation["role"].as_str().unwrap();
+                let value = json_u8(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, role)).unwrap().data;
+                data[4873] = value;
+            }
+            "set_obligation_obsolete_deposit" => {
+                let value = json_u8(&mutation["value"]);
+                let data = &mut accounts.get_mut(&withdraw_role_address(roles, "obligation")).unwrap().data;
+                data[2286] = value;
+            }
+            other => panic!("unknown withdraw mutation {other}"),
+        }
+    }
+}
+
+fn withdraw_vector<'a>(fixture: &'a Value, id: &str) -> &'a Value {
+    fixture["accept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(fixture["reject"].as_array().unwrap().iter())
+        .find(|vector| vector["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("missing withdraw fixture vector {id}"))
+}
+
+fn withdraw_accounts_for(vector: &Value) -> BTreeMap<String, FixtureAccount> {
+    let common = fixture_json("klend/position/common.json");
+    let roles = common["roles"].as_object().unwrap();
+    let mut accounts = common_accounts();
+    apply_withdraw_vector_mutations(&mut accounts, roles, vector);
+    if let Some(destination) = vector.get("destination") {
+        if destination["kind"].as_str() == Some("existing") {
+            let wallet = roles["wallet"].as_str().unwrap();
+            let mint = roles["mints"]["reserve_dep1"].as_str().unwrap();
+            let amount = json_u64(&destination["amount"]);
+            add_token_account(&mut accounts, wallet, mint, amount);
+        }
+    }
+    accounts
+}
+
+#[test]
+fn c2_withdraw_cli_accept_cases_simulate_and_reject_cases_refuse_with_zero_effects() {
+    let fixture = fixture_json("klend/position/withdraw.json");
+    let market = withdraw::MARKET.to_string();
+    let reserve = withdraw::RESERVE_DEP1.to_string();
+    let obligation = withdraw::OBLIGATION.to_string();
+    let batch = vec![market.clone(), reserve.clone(), obligation.clone()];
+
+    for case in withdraw::withdraw_cases() {
+        if case.id == "stale_oracle_refused" {
+            // Observation-offset staleness is covered by the T14
+            // position_withdraw accept/reject vectors with injected oracle
+            // observations; the frozen T12 CLI snapshot read batch carries no
+            // oracle account payload to derive an aged quote from.
+            continue;
+        }
+        let vector = withdraw_vector(&fixture, case.fixture_vector);
+        let accounts = withdraw_accounts_for(vector);
+        let mut argv: Vec<String> = case.args.iter().map(|arg| arg.to_string()).collect();
+        if case.json {
+            argv.push("--json".to_string());
+        }
+        argv.push("--rpc-url".to_string());
+        argv.push(ENDPOINT.to_string());
+        if case.expected_exit == 0 {
+            let requires_rent = vector["expected"]["requires_ata_creation"].as_bool().unwrap();
+            let rent = if requires_rent { vec![2_039_280u64] } else { Vec::new() };
+            let root = TempRoot::new("position-cli-withdraw-ok");
+            let run = run_injected(&root, &argv, accounts, &batch, 5_000, &rent);
+            run.signer.assert_zero_contact();
+            assert_eq!(
+                hosted_exit_code(&run.outcome),
+                0,
+                "case {} status={:?} errors={:?} contract={:?} methods={:?}",
+                case.id,
+                run.outcome.status,
+                run.outcome.errors,
+                run.outcome.contract_errors,
+                run.rpc.methods()
+            );
+            assert_eq!(run.outcome.status, HostStatus::Reported, "case {}", case.id);
+            assert_eq!(run.io.outputs.len(), 1, "case {}", case.id);
+            run.io.assert_no_prompts();
+            assert_eq!(run.signer.connection_count(), 0);
+            assert_eq!(run.rpc.sent_transaction_bytes().len(), 0);
+            assert_eq!(signature_status_calls(&run.rpc), 0);
+            assert_eq!(simulate_payloads(&run.rpc).len(), 1);
+            if case.json {
+                let value: Value = serde_json::from_str(&capture_json(&run))
+                    .unwrap_or_else(|error| panic!("{} JSON: {error}", case.id));
+                assert_eq!(value["schemaVersion"], "tx-output/v2");
+                assert_eq!(value["command"], "withdraw-collateral");
+                assert_eq!(value["status"], case.expected_status, "case {}", case.id);
+                assert_eq!(value["submitted"], false);
+                assert!(value["signature"].is_null());
+                if let Some(expected_liquidity) = case.expected_liquidity {
+                    assert_eq!(
+                        value["quote"]["expectedLiquidity"],
+                        expected_liquidity,
+                        "case {}",
+                        case.id
+                    );
+                }
+                if let Some(expected_collateral) = case.expected_collateral_after {
+                    assert_eq!(
+                        value["quote"]["after"]["collateral"],
+                        expected_collateral,
+                        "case {}",
+                        case.id
+                    );
+                }
+                if let Some(closes) = case.expected_closes_obligation {
+                    assert_eq!(
+                        value["quote"]["closesObligation"], closes,
+                        "case {}",
+                        case.id
+                    );
+                }
+            }
+        } else {
+            // Plan-time refusals are verified directly against the same K
+            // planner registry that the Host port calls.
+            let request_argv: Vec<String> = case.args.iter().map(|arg| arg.to_string()).collect();
+            let parsed = match parse_position_argv(&request_argv, None) {
+                kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => parsed,
+                other => panic!("{} parse failed: {other:?}", case.id),
+            };
+            let request = parsed.request().clone();
+            let chain = PositionChainContext::new(
+                Network::MainnetBeta,
+                AccountId::new(FIXED_GENESIS_HASH),
+                Slot(FIXED_SLOT),
+                None,
+                None,
+                Timestamp::from_millis(FIXED_NOW_MILLIS),
+            )
+            .unwrap();
+            let snapshot = snapshot_from_accounts(&request, &chain, &accounts);
+            match KlendPlannerTask.plan(&request, &snapshot) {
+                Ok(_) => panic!("{} expected refusal", case.id),
+                Err(error) => assert_eq!(
+                    error.code(),
+                    case.expected_error.unwrap(),
+                    "case {}",
+                    case.id
+                ),
+            }
+        }
     }
 }

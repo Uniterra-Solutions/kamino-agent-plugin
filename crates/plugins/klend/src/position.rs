@@ -22,8 +22,8 @@ use kamino_agent_data::shapes::{
     AccountId, ChainAccount, ExactDecimal, MintId, Scope, Slot, WalletAddress,
 };
 use kamino_agent_data::write::{
-    FeeBound, InstructionPlan, ObligationResolution, QuoteBounds, RentBound, RentEstimate,
-    WriteErrorCode,
+    AccountMetaPlan, FeeBound, InstructionPlan, ObligationResolution, QuoteBounds, RentBound,
+    RentEstimate, WriteErrorCode,
 };
 use solana_pubkey::Pubkey;
 
@@ -86,7 +86,7 @@ enum RegisteredOperation {
 fn registered(action: PositionAction) -> Option<RegisteredOperation> {
     match action {
         PositionAction::Deposit(_) => Some(RegisteredOperation::Deposit),
-        PositionAction::Withdraw(_) => None,
+        PositionAction::Withdraw(_) => Some(RegisteredOperation::Withdraw),
         PositionAction::Repay(_) => None,
         PositionAction::Borrow(_) => None,
     }
@@ -100,14 +100,73 @@ fn execute(
     let mut source = SnapshotSource::from_snapshot(snapshot)?;
     let clock = chain_clock(snapshot)?;
     let policy = default_policy()?;
-    match operation {
+    let plan = match operation {
         RegisteredOperation::Deposit => plan_deposit(&mut source, request, snapshot, clock, policy),
         RegisteredOperation::Withdraw => {
             plan_withdraw(&mut source, request, snapshot, clock, policy)
         }
         RegisteredOperation::Repay => plan_repay(&mut source, request, snapshot, clock, policy),
         RegisteredOperation::Borrow => plan_borrow(&mut source, request, snapshot, clock, policy),
+    }?;
+    normalize_instruction_signers(plan)
+}
+
+/// The vendor-compatible ATA creation helper repeats the wallet as both payer
+/// and owner (signer and readonly). The T07 compile core rejects per-instruction
+/// duplicate keys that disagree on the signer flag, while Solana's message
+/// header has one global signer bit for a key. Normalize duplicate occurrences
+/// within each instruction to the union of their signer flags so the canonical
+/// plan compiles without changing instruction accounts or semantics.
+fn normalize_instruction_signers(
+    plan: PositionPlan,
+) -> Result<PositionPlan, PositionError> {
+    let mut rebuilt = Vec::with_capacity(plan.instructions().len());
+    for instruction in plan.instructions() {
+        let mut signers: BTreeMap<AccountId, bool> = BTreeMap::new();
+        for meta in instruction.accounts() {
+            let entry = signers.entry(meta.address().clone()).or_insert(false);
+            *entry |= meta.is_signer();
+        }
+        let mut accounts = Vec::with_capacity(instruction.accounts().len());
+        for meta in instruction.accounts() {
+            let signer = *signers
+                .get(meta.address())
+                .ok_or_else(|| write_error(WriteErrorCode::ContractViolation))?;
+            accounts.push(
+                AccountMetaPlan::new(meta.address().clone(), signer, meta.is_writable())
+                    .map_err(|_| write_error(WriteErrorCode::ContractViolation))?,
+            );
+        }
+        rebuilt.push(
+            InstructionPlan::new(
+                instruction.kind(),
+                instruction.program_id().clone(),
+                accounts,
+                instruction.data().to_vec(),
+            )
+            .map_err(|_| write_error(WriteErrorCode::ContractViolation))?,
+        );
     }
+    PositionPlan::new(
+        plan.scope().clone(),
+        plan.wallet().clone(),
+        plan.payer().clone(),
+        plan.signer().clone(),
+        plan.market().clone(),
+        plan.obligation().cloned(),
+        plan.reserve().clone(),
+        plan.liquidity_mint().clone(),
+        plan.action(),
+        plan.obligation_resolution().clone(),
+        rebuilt,
+        plan.compute_unit_limit(),
+        plan.rent().to_vec(),
+        plan.requires_ata_creation(),
+        plan.quote().clone(),
+        plan.risk().clone(),
+        plan.policy(),
+    )
+    .map_err(|_| write_error(WriteErrorCode::ContractViolation))
 }
 
 fn default_policy() -> Result<PositionPolicy, PositionError> {
