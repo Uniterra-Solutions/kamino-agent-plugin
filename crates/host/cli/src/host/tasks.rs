@@ -36,7 +36,7 @@ use kamino_agent_plugin_metrics::{
 use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
-use kamino_agent_plugin_rpc::RpcTransport;
+use kamino_agent_plugin_rpc::{PositionReadEndpoint, RpcTransport};
 use kamino_agent_plugin_solana_tx::{AssembleRequest, CompileRequest, TransactionCompiler};
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::{
@@ -167,6 +167,39 @@ impl RealTaskRunner {
                     .unwrap_or(execution::MAX_SAME_BYTES_RESENDS)
                     .min(execution::MAX_SAME_BYTES_RESENDS),
             ),
+        }
+    }
+
+    /// Reviewed production D1 B position-execution runner.
+    ///
+    /// This is the only reviewed production constructor that mounts the
+    /// formal D1 B approval (`ExplicitlyAuthorized`). The production position
+    /// CLI entry calls it with the single selected endpoint, the same local
+    /// store, a Solana RPC transport bound to that endpoint and the optional
+    /// execute-only signer socket. No URL, environment value, `HostConfig`
+    /// field or test cfg switch can elevate any other constructor: `offline`,
+    /// `live`, `live_with`, `live_with_sources`, `new` and the builder methods
+    /// always keep the default closed wiring.
+    pub fn production_d1_b(
+        store: LocalStore,
+        endpoint: PositionReadEndpoint,
+        write_transport: Box<dyn SolanaRpcTransport>,
+        signer_socket: Option<SignerSocketPath>,
+    ) -> Self {
+        Self {
+            store,
+            portfolio_transport: Box::new(OfflineHttpTransport),
+            portfolio_config: PortfolioConfig::default(),
+            klend_source: Box::new(OfflineKlendSource),
+            metrics_source: Box::new(MetricTable::new()),
+            terminal: Box::new(StdioTerminal),
+            binding_session: BindingTaskSession::new(),
+            query_session: QueryTaskSession::new(),
+            write_transport,
+            write_rpc_url: Some(endpoint.as_str().to_string()),
+            signer_socket,
+            execution_wiring: authorization::FormalExecutionWiring::production_d1_b(),
+            execution: execution::PositionExecutionState::new(),
         }
     }
 
