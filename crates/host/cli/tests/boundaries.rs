@@ -61,6 +61,92 @@ fn assert_absent(relative: &str, forbidden: &[&str]) {
     }
 }
 
+/// Strip line and block comments while preserving code and string literals.
+fn strip_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut block_depth = 0usize;
+    let mut in_string = false;
+    let mut in_char = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if block_depth > 0 {
+            if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+                block_depth += 1;
+                index += 2;
+            } else if index + 1 < bytes.len() && byte == b'*' && bytes[index + 1] == b'/' {
+                block_depth -= 1;
+                index += 2;
+            } else {
+                if byte == b'\n' {
+                    out.push(b'\n');
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if in_string {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if in_char {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'\'' {
+                in_char = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' {
+            let is_char_literal = (index + 2 < bytes.len() && bytes[index + 2] == b'\'')
+                || (index + 1 < bytes.len()
+                    && bytes[index + 1] == b'\\'
+                    && bytes[index + 2..].iter().take(6).any(|byte| *byte == b'\''));
+            if is_char_literal {
+                in_char = true;
+            }
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+            block_depth = 1;
+            index += 2;
+            continue;
+        }
+        out.push(byte);
+        index += 1;
+    }
+    String::from_utf8(out).expect("comment stripping preserves UTF-8")
+}
+
 #[test]
 fn host_has_no_direct_pure_function_dependency_edges() {
     assert_absent(
@@ -83,6 +169,17 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "seal_dataset",
             "reconcile_task",
             "binding_is_bound",
+            "compute_position_digest",
+            "validate_position_intent",
+            "validate_position_quote",
+            "position_warnings",
+            "kamino_agent_component_write_transaction::position_digest",
+            "kamino_agent_component_write_transaction::position_policy",
+            "kamino_agent_component_write_transaction::position_execution",
+            "fn compute_position_digest",
+            "fn validate_position_intent",
+            "fn validate_position_quote",
+            "fn position_warnings",
         ],
     );
     // Host calls only declared tasks: the shared-write descriptor is used once
@@ -181,6 +278,7 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         "crates/components/wallet-binding",
         "crates/components/positions-query",
         "crates/components/position-reconcile",
+        "crates/components/write-transaction",
     ];
     for crate_dir in component_crates {
         assert_absent(
@@ -207,7 +305,17 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         assert!(!components_cargo.contains("kamino-agent-plugin"));
     }
 
-    let plugin_names = ["klend", "metrics", "portfolio", "store", "terminal"];
+    let plugin_names = [
+        "klend",
+        "metrics",
+        "portfolio",
+        "store",
+        "terminal",
+        "rpc",
+        "solana-tx",
+        "tx-submit",
+        "signer-client",
+    ];
     for plugin in plugin_names {
         let crate_dir = format!("crates/plugins/{plugin}");
         assert_absent(
@@ -259,12 +367,14 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         "kamino-agent-component-wallet-binding",
         "kamino-agent-component-positions-query",
         "kamino-agent-component-position-reconcile",
+        "kamino-agent-component-write-transaction",
     ];
     let component_dirs = [
         "crates/components/task-contract",
         "crates/components/wallet-binding",
         "crates/components/positions-query",
         "crates/components/position-reconcile",
+        "crates/components/write-transaction",
     ];
     for crate_dir in component_dirs {
         let cargo =
@@ -315,7 +425,17 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         }
     }
 
-    for plugin in ["klend", "metrics", "portfolio", "store", "terminal"] {
+    for plugin in [
+        "klend",
+        "metrics",
+        "portfolio",
+        "store",
+        "terminal",
+        "rpc",
+        "solana-tx",
+        "tx-submit",
+        "signer-client",
+    ] {
         let crate_dir = format!("crates/plugins/{plugin}");
         let cargo =
             fs::read_to_string(workspace_root().join(&crate_dir).join("Cargo.toml")).unwrap();
@@ -473,11 +593,16 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         "crates/components/wallet-binding/src",
         "crates/components/positions-query/src",
         "crates/components/position-reconcile/src",
+        "crates/components/write-transaction/src",
         "crates/plugins/klend/src",
         "crates/plugins/metrics/src",
         "crates/plugins/portfolio/src",
         "crates/plugins/store/src",
         "crates/plugins/terminal/src",
+        "crates/plugins/rpc/src",
+        "crates/plugins/solana-tx/src",
+        "crates/plugins/tx-submit/src",
+        "crates/plugins/signer-client/src",
         "crates/host/cli/src",
     ] {
         for (path, text) in sources(relative) {
@@ -521,6 +646,22 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         2,
         "one authority enum variant plus one StoreBindingTask declaration"
     );
+    assert_eq!(
+        contracts
+            .matches("WriteAuthority::HostExclusivePreviewWrite")
+            .count(),
+        2,
+        "one authority enum variant plus one PreviewStoreTask declaration"
+    );
+    assert_eq!(contracts.matches("pub struct StoreBindingTask;").count(), 1);
+    assert_eq!(contracts.matches("pub struct PreviewStoreTask;").count(), 1);
+    assert_eq!(contracts.matches("pub struct SignMessageTask;").count(), 1);
+    assert_eq!(
+        contracts
+            .matches("pub struct SubmitTransactionTask;")
+            .count(),
+        1
+    );
     let host_sources: String = sources("crates/host/cli/src")
         .into_iter()
         .map(|(_, text)| text)
@@ -532,5 +673,318 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
             .matches("StoreBindingTask::descriptor()")
             .count(),
         1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T03: v2 position-management layer boundaries and legacy call guard
+// ---------------------------------------------------------------------------
+
+fn normal_dependency_lines(cargo: &str) -> Vec<String> {
+    let mut in_normal = false;
+    let mut lines = Vec::new();
+    for line in cargo.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_normal = line == "[dependencies]";
+            continue;
+        }
+        if !in_normal || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        lines.push(line.to_string());
+    }
+    lines
+}
+
+#[test]
+fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plugin_edges() {
+    // C = write-transaction; K/S/X/F/U/J/Q plugins.
+    let component_dirs = ["crates/components/write-transaction"];
+    let plugin_dirs = [
+        "crates/plugins/klend",
+        "crates/plugins/solana-tx",
+        "crates/plugins/tx-submit",
+        "crates/plugins/store",
+        "crates/plugins/terminal",
+        "crates/plugins/signer-client",
+        "crates/plugins/rpc",
+    ];
+    let all_plugin_names = [
+        "klend",
+        "solana-tx",
+        "tx-submit",
+        "store",
+        "terminal",
+        "signer-client",
+        "rpc",
+        "metrics",
+        "portfolio",
+        "openssl-signer",
+    ];
+    let component_impl_crates = [
+        "kamino-agent-component-wallet-binding",
+        "kamino-agent-component-positions-query",
+        "kamino-agent-component-position-reconcile",
+        "kamino-agent-component-write-transaction",
+    ];
+
+    for crate_dir in component_dirs.iter().chain(plugin_dirs.iter()) {
+        let cargo =
+            fs::read_to_string(workspace_root().join(crate_dir).join("Cargo.toml")).unwrap();
+        // Only normal `[dependencies]` are constrained here; section header is
+        // explicit so dev-dependencies cannot be mistaken for runtime edges.
+        for line in normal_dependency_lines(&cargo) {
+            if !line.starts_with("kamino-agent-") {
+                continue;
+            }
+            let allowed = line.starts_with("kamino-agent-kernel")
+                || line.starts_with("kamino-agent-data")
+                || line.starts_with("kamino-agent-component-task-contract");
+            assert!(
+                allowed,
+                "{crate_dir}/Cargo.toml normal dependency edge is forbidden: {line:?}"
+            );
+        }
+        assert!(
+            !cargo.contains("kamino-agent-host"),
+            "{crate_dir}/Cargo.toml must not depend on the host"
+        );
+        for other in all_plugin_names {
+            let self_plugin = crate_dir
+                .strip_prefix("crates/plugins/")
+                .filter(|name| *name == other)
+                .is_some();
+            if self_plugin {
+                continue;
+            }
+            assert!(
+                !cargo.contains(&format!("kamino-agent-plugin-{other}")),
+                "{crate_dir}/Cargo.toml names another plugin kamino-agent-plugin-{other}"
+            );
+        }
+    }
+
+    for crate_dir in component_dirs {
+        for (path, text) in sources(&format!("{crate_dir}/src")) {
+            let code = strip_comments(&text);
+            for token in [
+                "kamino_agent_plugin",
+                "kamino_agent_host",
+                "kamino_agent_component_wallet_binding",
+                "kamino_agent_component_positions_query",
+                "kamino_agent_component_position_reconcile",
+            ] {
+                assert!(
+                    !code.contains(token),
+                    "{} must not name forbidden layer token {token:?}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    for crate_dir in plugin_dirs {
+        let self_name = crate_dir
+            .strip_prefix("crates/plugins/")
+            .expect("plugin directory")
+            .to_string();
+        for (path, text) in sources(&format!("{crate_dir}/src")) {
+            let code = strip_comments(&text);
+            for token in [
+                "kamino_agent_host",
+                "HostTasks",
+                "HostConfig",
+                "HostRequest",
+                "HostOutcome",
+                "HostClock",
+            ] {
+                assert!(
+                    !code.contains(token),
+                    "{} must not name host token {token:?}",
+                    path.display()
+                );
+            }
+            for component in component_impl_crates {
+                assert!(
+                    !code.contains(&component.replace('-', "_")),
+                    "{} must not name component implementation crate {component}",
+                    path.display()
+                );
+            }
+            for other in all_plugin_names {
+                if other == self_name {
+                    continue;
+                }
+                let underscore = format!("kamino_agent_plugin_{}", other.replace('-', "_"));
+                assert!(
+                    !code.contains(&underscore),
+                    "{} names another plugin {underscore}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn position_management_machines_keep_no_new_scheduling_words() {
+    // Existing legacy machines predate T03 and already declare these explicit
+    // transport/time result names. Any *new* machine state or event containing
+    // scheduling vocabulary fails; the frozen baseline cannot grow here.
+    let expected: Vec<String> = [
+        "crates/components/write-transaction/src/execute.rs:AwaitingSignature",
+        "crates/components/write-transaction/src/execute.rs:PollTimeout",
+        "crates/plugins/klend/src/task.rs:ReachTimeout",
+        "crates/plugins/klend/src/task.rs:UnavailableTimeout",
+        "crates/plugins/rpc/src/task.rs:ReachTimeout",
+        "crates/plugins/rpc/src/task.rs:TransportTimedOut",
+        "crates/plugins/rpc/src/task.rs:UnavailableTimeout",
+        "crates/plugins/tx-submit/src/task.rs:ReachTimedOut",
+        "crates/plugins/tx-submit/src/task.rs:TimedOut",
+        "crates/plugins/tx-submit/src/task.rs:TransportTimeout",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let forbidden = [
+        "wait", "retry", "backoff", "sleep", "timeout", "timed", "poll", "delay", "deadline",
+        "schedule", "interval",
+    ];
+    let mut found = Vec::new();
+    for relative in [
+        "crates/components/write-transaction/src",
+        "crates/plugins/klend/src",
+        "crates/plugins/solana-tx/src",
+        "crates/plugins/tx-submit/src",
+        "crates/plugins/store/src",
+        "crates/plugins/terminal/src",
+        "crates/plugins/signer-client/src",
+        "crates/plugins/rpc/src",
+    ] {
+        for (path, text) in sources(relative) {
+            let code = strip_comments(&text);
+            let bytes = code.as_bytes();
+            let mut index = 0;
+            while index < bytes.len() {
+                let Some(found_at) = code[index..].find("machine!") else {
+                    break;
+                };
+                let start = index + found_at;
+                let Some(open_rel) = code[start..].find('{') else {
+                    break;
+                };
+                let open = start + open_rel;
+                let mut depth = 0usize;
+                let mut end = open;
+                for (offset, byte) in bytes[open..].iter().enumerate() {
+                    if *byte == b'{' {
+                        depth += 1;
+                    } else if *byte == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = open + offset + 1;
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    depth == 0,
+                    "{} has an unterminated machine! block",
+                    path.display()
+                );
+                let block = &code[open..end];
+                let relative_path = path
+                    .strip_prefix(workspace_root())
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let mut tokens: Vec<&str> = block
+                    .split(|character: char| {
+                        !(character.is_ascii_alphanumeric() || character == '_')
+                    })
+                    .filter(|token| !token.is_empty())
+                    .collect();
+                tokens.sort_unstable();
+                tokens.dedup();
+                for token in tokens {
+                    let lower = token.to_ascii_lowercase();
+                    if forbidden.iter().any(|word| lower.contains(word)) {
+                        found.push(format!("{relative_path}:{token}"));
+                    }
+                }
+                index = end;
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert_eq!(
+        found, expected,
+        "new machine! declarations must not introduce scheduling/time words"
+    );
+}
+
+#[test]
+fn legacy_prepare_sign_request_call_sites_do_not_grow_before_t18() {
+    // Baseline before T18 migration: one production invocation (Host tasks)
+    // and three test invocations. T18 moves the Host call behind a J task and
+    // migrates the old signer e2e call; it must never add direct call sites.
+    let mut call_sites = Vec::new();
+    let mut host_calls = 0usize;
+    let mut all_files = Vec::new();
+    for layer in [
+        "crates/kernel",
+        "crates/data",
+        "crates/components",
+        "crates/plugins",
+        "crates/host",
+    ] {
+        collect_rs(&workspace_root().join(layer), &mut all_files);
+    }
+    all_files.sort();
+    for path in all_files {
+        let relative = path
+            .strip_prefix(workspace_root())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        // Do not count this guard's own pattern strings as call sites.
+        if relative == "crates/host/cli/tests/boundaries.rs" {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let code = strip_comments(&text);
+        for line in code.lines() {
+            if !line.contains("prepare_sign_request(") {
+                continue;
+            }
+            // The single definition of the free function is not a call site.
+            if line
+                .trim_start()
+                .starts_with("pub fn prepare_sign_request(")
+                || line.trim_start().starts_with("fn prepare_sign_request(")
+            {
+                continue;
+            }
+            call_sites.push(format!("{relative}: {}", line.trim()));
+            if relative.starts_with("crates/host/cli/src/") {
+                host_calls += 1;
+            }
+        }
+    }
+    assert_eq!(
+        call_sites.len(),
+        4,
+        "prepare_sign_request call sites must not grow before T18; got {call_sites:#?}"
+    );
+    assert!(
+        host_calls <= 1,
+        "Host must keep at most its existing single direct prepare_sign_request call before T18"
+    );
+    assert!(
+        !call_sites
+            .iter()
+            .any(|site| site.starts_with("crates/host/signer/src/")),
+        "Signer Host must not call prepare_sign_request directly"
     );
 }
