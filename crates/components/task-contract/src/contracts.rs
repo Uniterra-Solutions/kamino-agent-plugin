@@ -3,7 +3,11 @@
 //! The Host is the only actor that owns shared-setting write authority. Task
 //! declarations state their input/output types and authority; binding tasks
 //! only hand back a [`ConditionalWriteProposal`] and the conditional store task
-//! is the sole task marked [`WriteAuthority::HostExclusiveSharedWrite`].
+//! is the sole task marked [`WriteAuthority::HostExclusiveSharedWrite`]. The v2
+//! position preview record lives in its own namespace and is written only by
+//! [`PreviewStoreTask`] under [`WriteAuthority::HostExclusivePreviewWrite`].
+//! Exact-message signing and frozen-transaction broadcast remain separate
+//! authorities held only by [`SignMessageTask`] and [`SubmitTransactionTask`].
 //!
 //! Pure data and result shapes live in `kamino-agent-data`; this module keeps
 //! only the task declarations that describe how work is dispatched.
@@ -11,6 +15,7 @@
 use std::marker::PhantomData;
 
 use kamino_agent_data::contracts::*;
+use kamino_agent_data::position::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
 use kamino_agent_data::write::*;
@@ -28,6 +33,9 @@ data! {
         ProposeConditionalWrite,
         /// Host-owned, cross-process locked conditional store with revision check.
         HostExclusiveSharedWrite,
+        /// Host-only v2 position preview record store with revision-checked CAS.
+        /// It never uses the binding load shape or its namespace.
+        HostExclusivePreviewWrite,
         /// Signs one exact unsigned message digest through the Signer Host
         /// OpenSSL provider task only.
         SignExactDigest,
@@ -70,6 +78,30 @@ data! {
         SubmitTransaction,
         CheckSignatureStatus,
         ProjectWriteOutput,
+        /// Full v2 position scan and consistent account batch through one endpoint.
+        ReadPositionSnapshot,
+        /// Plans one v2 position action from a request and verified snapshot.
+        PlanPosition,
+        /// Compiles one v2 position plan into an unsigned message and digest.
+        CompilePositionPlan,
+        /// Simulates one exact v2 unsigned position message.
+        SimulatePositionTransaction,
+        /// Quotes the network fee for one exact v2 unsigned message.
+        QuotePositionFee,
+        /// Quotes rent exemption for one requested account byte size.
+        QuotePositionRent,
+        /// Reads the current block height for expiry checks.
+        ReadPositionBlockHeight,
+        /// Host-exclusive v2 preview record create/load/CAS store task.
+        PreviewStore,
+        /// Validates a preview record and binds its confirmation digest.
+        ConfirmPositionIntent,
+        /// Prepares one exact signer request without signing it.
+        PrepareSignRequest,
+        /// Classifies one v2 position transaction signature status.
+        CheckPositionSignatureStatus,
+        /// Projects one v2 position report into text or JSON output.
+        ProjectPositionOutput,
     }
 }
 
@@ -315,6 +347,123 @@ impl TaskContract for ProjectWriteOutputTask {
     type Input = WriteReport;
     type Output = ProcessResult<RenderedOutput>;
     const KIND: TaskKind = TaskKind::ProjectWriteOutput;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Performs the complete v2 position scan and returns one complete,
+/// slot-bounded snapshot from the single selected endpoint.
+pub struct ReadPositionSnapshotTask;
+impl TaskContract for ReadPositionSnapshotTask {
+    type Input = PositionRequest;
+    type Output = ProcessResult<PositionSnapshot>;
+    const KIND: TaskKind = TaskKind::ReadPositionSnapshot;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Single v2 position planner for all four actions; the K plugin keeps its
+/// private exhaustive registry and refuses unregistered actions.
+pub struct PositionPlannerTask;
+impl TaskContract for PositionPlannerTask {
+    type Input = (PositionRequest, PositionSnapshot);
+    type Output = ProcessResult<PositionPlan>;
+    const KIND: TaskKind = TaskKind::PlanPosition;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Compiles one v2 position plan with a fresh blockhash into an unsigned
+/// message and its digest inside the shared compile core.
+pub struct CompilePositionPlanTask;
+impl TaskContract for CompilePositionPlanTask {
+    type Input = (PositionPlan, String);
+    type Output = ProcessResult<PositionExecution>;
+    const KIND: TaskKind = TaskKind::CompilePositionPlan;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Simulates one exact v2 unsigned position message and returns the receipt
+/// bound to its digest, slot, outcome and required account diffs.
+pub struct SimulatePositionTransactionTask;
+impl TaskContract for SimulatePositionTransactionTask {
+    type Input = UnsignedMessage;
+    type Output = ProcessResult<SimulationReceipt>;
+    const KIND: TaskKind = TaskKind::SimulatePositionTransaction;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Quotes the network fee for one exact v2 unsigned position message.
+pub struct QuotePositionFeeTask;
+impl TaskContract for QuotePositionFeeTask {
+    type Input = UnsignedMessage;
+    type Output = ProcessResult<u64>;
+    const KIND: TaskKind = TaskKind::QuotePositionFee;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Quotes rent exemption for one account byte size.
+pub struct QuotePositionRentTask;
+impl TaskContract for QuotePositionRentTask {
+    type Input = u64;
+    type Output = ProcessResult<u64>;
+    const KIND: TaskKind = TaskKind::QuotePositionRent;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Reads the current block height through the selected endpoint.
+pub struct ReadPositionBlockHeightTask;
+impl TaskContract for ReadPositionBlockHeightTask {
+    type Input = Scope;
+    type Output = ProcessResult<u64>;
+    const KIND: TaskKind = TaskKind::ReadPositionBlockHeight;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// The only task allowed to write v2 preview records in the dedicated
+/// position-preview namespace. The Host injects the exclusive preview write
+/// authority and the preview store performs create/load/claim/signature/outcome
+/// CAS with the Host-observed timestamp and expected revision.
+pub struct PreviewStoreTask;
+impl TaskContract for PreviewStoreTask {
+    type Input = (PreviewRecord, Revision, Timestamp);
+    type Output = ProcessResult<PreviewRecord>;
+    const KIND: TaskKind = TaskKind::PreviewStore;
+    const AUTHORITY: WriteAuthority = WriteAuthority::HostExclusivePreviewWrite;
+}
+
+/// Validates one frozen preview record and re-derives its confirmation digest.
+pub struct ConfirmPositionIntentTask;
+impl TaskContract for ConfirmPositionIntentTask {
+    type Input = PreviewRecord;
+    type Output = ProcessResult<ConfirmationDigest>;
+    const KIND: TaskKind = TaskKind::ConfirmPositionIntent;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Prepares one exact signer request from the final simulated unsigned message,
+/// request id and public context. It never contacts the signer or signs.
+pub struct PrepareSignRequestTask;
+impl TaskContract for PrepareSignRequestTask {
+    type Input = (UnsignedMessage, RequestId, String);
+    type Output = ProcessResult<SignMessageRequest>;
+    const KIND: TaskKind = TaskKind::PrepareSignRequest;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Classifies one v2 position transaction signature status without
+/// re-signing, rebuilding or broadcasting bytes.
+pub struct CheckPositionSignatureStatusTask;
+impl TaskContract for CheckPositionSignatureStatusTask {
+    type Input = SignatureBytes;
+    type Output = ProcessResult<PositionStatus>;
+    const KIND: TaskKind = TaskKind::CheckPositionSignatureStatus;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Projects the single v2 position report into text or JSON output.
+pub struct ProjectPositionOutputTask;
+impl TaskContract for ProjectPositionOutputTask {
+    type Input = PositionReport;
+    type Output = ProcessResult<RenderedOutput>;
+    const KIND: TaskKind = TaskKind::ProjectPositionOutput;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
