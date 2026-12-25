@@ -13,6 +13,8 @@ use kamino_agent_host::{
 use kamino_agent_plugin_store::LocalStore;
 use kamino_agent_plugin_terminal::StdioTerminal;
 
+mod position_cli;
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
@@ -72,7 +74,7 @@ fn apply_signer_socket(
 }
 
 fn usage() -> &'static str {
-    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       kamino-agent deposit-collateral --market <account> --reserve <account> --liquidity-base-units <u64> [--obligation <account>] [--wallet <address>] [--signer-socket <path>] [--confirm-digest <hex>] [--json] [--network <name>] [--config <id>]\n       kamino-agent withdraw-collateral --market <account> --reserve <account> (--collateral-base-units <u64> | --all) [--obligation <account>] [--wallet <address>] [--signer-socket <path>] [--confirm-digest <hex>] [--json] [--network <name>] [--config <id>]\n       kamino-agent --version"
+    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       kamino-agent <deposit-collateral|withdraw-collateral|repay|borrow> [--market <account> --reserve <account>] [--obligation <account>] [--wallet <address>] [--json] [--network <mainnet-beta>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--simulate-only] [--execute --confirm-digest <64 hex>]\n       kamino-agent deposit-collateral --liquidity-base-units <u64>\n       kamino-agent withdraw-collateral (--collateral-base-units <u64> | --all)\n       kamino-agent repay --liquidity-base-units <u64>\n       kamino-agent borrow --liquidity-base-units <u64>\n       kamino-agent --version"
 }
 
 fn parse_account(value: &str) -> Result<AccountId, &'static str> {
@@ -81,6 +83,10 @@ fn parse_account(value: &str) -> Result<AccountId, &'static str> {
 }
 
 fn run() -> Result<ExitCode, &'static str> {
+    let position_args: Vec<String> = std::env::args().skip(1).collect();
+    if position_cli::is_position_invocation(&position_args) {
+        return Ok(position_cli::run_from_env());
+    }
     let mut json = false;
     let mut network = Network::MainnetBeta;
     let mut config_id = DEFAULT_CONFIG_ID.to_string();
