@@ -598,7 +598,7 @@ fn legacy_direct_real_runner_with_url_override_refuses_without_rpc_or_signer_con
 }
 
 #[test]
-fn legacy_cli_binary_refuses_before_any_signer_or_rpc_connection() {
+fn cli_binary_parse_errors_refuse_before_any_signer_or_rpc_connection() {
     let root = TempRoot::new("binary");
     let config_home = root.path.join("xdg");
     fs::create_dir_all(&config_home).unwrap();
@@ -620,6 +620,8 @@ fn legacy_cli_binary_refuses_before_any_signer_or_rpc_connection() {
             "1000000",
             "--wallet",
             WALLET,
+            "--obligation-id",
+            "5",
             "--json",
             "--rpc-url",
             &rpc_url,
@@ -635,14 +637,8 @@ fn legacy_cli_binary_refuses_before_any_signer_or_rpc_connection() {
     let code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(code, 1, "stderr: {stderr}");
-    let report: serde_json::Value = serde_json::from_str(&stdout).expect("refusal JSON");
-    assert_eq!(report["schemaVersion"], "tx-output/v1");
-    assert_eq!(report["status"], "refused");
-    assert_eq!(report["errorCode"], "UnsupportedOperation");
-    assert!(report["signature"].is_null());
-    assert!(report["slot"].is_null());
-    assert!(report.get("confirmationDigest").is_none() || report["confirmationDigest"].is_null());
+    assert_eq!(code, 2, "stderr: {stderr}");
+    assert!(stdout.is_empty(), "parse error writes no output document");
     assert!(!stdout.contains("passphrase"));
     assert!(!stderr.contains("passphrase"));
     match unix_listener.accept() {

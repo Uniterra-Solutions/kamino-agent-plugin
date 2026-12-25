@@ -1483,29 +1483,8 @@ fn legacy_host_refusal_uses_shared_assertions_with_zero_external_calls() {
 }
 
 #[test]
-fn cli_harness_runs_legacy_refusal_help_and_syntax_errors_offline() {
+fn cli_harness_runs_help_and_syntax_errors_offline() {
     let harness = CliHarness::new("cli");
-    let run = harness.run(&[
-        "deposit-collateral",
-        "--market",
-        MARKET_7U3,
-        "--reserve",
-        RESERVE_7U3,
-        "--liquidity-base-units",
-        "1000000",
-        "--wallet",
-        VECTOR_WALLET,
-        "--json",
-    ]);
-    run.assert_exit(1);
-    run.assert_no_sensitive_output();
-    run.assert_no_root_path(harness.root());
-    let report = run.json();
-    assert_eq!(report["schemaVersion"], "tx-output/v1");
-    assert_eq!(report["status"], "refused");
-    assert_eq!(report["errorCode"], "UnsupportedOperation");
-    assert!(report["signature"].is_null());
-
     let help = harness.run(&["--help"]);
     help.assert_exit(0);
     assert!(help.stdout.contains("deposit-collateral"));

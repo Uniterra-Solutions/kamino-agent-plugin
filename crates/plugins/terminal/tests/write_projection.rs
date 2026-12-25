@@ -1242,6 +1242,7 @@ fn position_output_withholds_sensitive_material_in_text_and_json() {
     for warning in [
         "https://user:pass@rpc.example/path?api-key=topsecret",
         "PRIVATE KEY material",
+        "wallet passphrase material",
         "/tmp/kamino-signer.sock socket",
     ] {
         let report = position_report(
@@ -1270,6 +1271,7 @@ fn position_output_withholds_sensitive_material_in_text_and_json() {
                     assert_eq!(error.code, SafeErrorCode::SensitiveInput);
                     assert!(!error.message.contains("topsecret"));
                     assert!(!error.message.contains("PRIVATE KEY"));
+                    assert!(!error.message.contains("passphrase"));
                 }
                 other => panic!("expected sensitive output refusal, got {other:?}"),
             }
