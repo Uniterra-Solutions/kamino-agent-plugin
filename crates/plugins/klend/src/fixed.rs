@@ -385,6 +385,167 @@ pub(crate) fn mul_div_u128(a: u128, b: u128, c: u128) -> Result<u128, FixedPoint
     quotient.to_u128().ok_or(FixedPointError::Overflow)
 }
 
+#[allow(dead_code)]
+const FULL_BPS: u128 = 10_000;
+#[allow(dead_code)]
+const FULL_PERCENT: u128 = 100;
+#[allow(dead_code)]
+const FRACTION_MASK: u128 = SCALE_SF - 1;
+
+/// Convert basis points into a U68F60 scaled fraction exactly as vendor
+/// `Fraction::from_bps` does: `floor(bps * 2^60 / 10_000)`.
+#[allow(dead_code)]
+pub(crate) fn bps_to_sf(bps: u32) -> Result<u128, FixedPointError> {
+    let scaled = WideUint::from_u64(u64::from(bps)).checked_mul(WideUint::from_u128(SCALE_SF))?;
+    let (quotient, _) = scaled.div_rem(WideUint::from_u128(FULL_BPS))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Convert whole percent into a U68F60 scaled fraction exactly as vendor
+/// `Fraction::from_percent` does: `floor(percent * 2^60 / 100)`.
+#[allow(dead_code)]
+pub(crate) fn percent_to_sf(percent: u32) -> Result<u128, FixedPointError> {
+    let scaled =
+        WideUint::from_u64(u64::from(percent)).checked_mul(WideUint::from_u128(SCALE_SF))?;
+    let (quotient, _) = scaled.div_rem(WideUint::from_u128(FULL_PERCENT))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+#[allow(dead_code)]
+fn wide_to_u64(value: WideUint) -> Result<u64, FixedPointError> {
+    let value = value.to_u128().ok_or(FixedPointError::Overflow)?;
+    u64::try_from(value).map_err(|_| FixedPointError::Overflow)
+}
+
+#[allow(dead_code)]
+fn round_scaled_bits_to_u64(bits: WideUint) -> Result<u64, FixedPointError> {
+    let rounded = bits.checked_add(WideUint::from_u128(SCALE_SF / 2))?;
+    let (quotient, _) = rounded.div_rem(WideUint::from_u128(SCALE_SF))?;
+    wide_to_u64(quotient)
+}
+
+/// Vendor `Fraction::to_floor::<u64>()` for a raw U68F60 scaled value.
+#[allow(dead_code)]
+pub(crate) fn sf_to_floor_u64(sf: u128) -> Result<u64, FixedPointError> {
+    u64::try_from(sf >> SCALE_EXPONENT).map_err(|_| FixedPointError::Overflow)
+}
+
+/// Vendor `Fraction::to_ceil::<u64>()` for a raw U68F60 scaled value.
+#[allow(dead_code)]
+pub(crate) fn sf_to_ceil_u64(sf: u128) -> Result<u64, FixedPointError> {
+    let floor = sf >> SCALE_EXPONENT;
+    let value = if sf & FRACTION_MASK == 0 {
+        floor
+    } else {
+        floor.checked_add(1).ok_or(FixedPointError::Overflow)?
+    };
+    u64::try_from(value).map_err(|_| FixedPointError::Overflow)
+}
+
+/// Vendor `Fraction::to_round::<u64>()` for a raw U68F60 scaled value
+/// (nearest integer, midpoint rounded up).
+#[allow(dead_code)]
+pub(crate) fn sf_to_round_u64(sf: u128) -> Result<u64, FixedPointError> {
+    round_scaled_bits_to_u64(WideUint::from_u128(sf))
+}
+
+/// Vendor `Fraction::to_bps::<u64>()`: multiply by 10_000 then round.
+#[allow(dead_code)]
+pub(crate) fn sf_to_bps_rounded(sf: u128) -> Result<u64, FixedPointError> {
+    let scaled = WideUint::from_u128(sf).checked_mul(WideUint::from_u128(FULL_BPS))?;
+    round_scaled_bits_to_u64(scaled)
+}
+
+/// Vendor `Fraction::to_percent::<u64>()`: multiply by 100 then round.
+#[allow(dead_code)]
+pub(crate) fn sf_to_percent_rounded(sf: u128) -> Result<u64, FixedPointError> {
+    let scaled = WideUint::from_u128(sf).checked_mul(WideUint::from_u128(FULL_PERCENT))?;
+    round_scaled_bits_to_u64(scaled)
+}
+
+/// Vendor U68F60 multiplication: `floor(a * b / 2^60)`.
+#[allow(dead_code)]
+pub(crate) fn sf_mul(a_sf: u128, b_sf: u128) -> Result<u128, FixedPointError> {
+    let numerator = WideUint::from_u128(a_sf).checked_mul(WideUint::from_u128(b_sf))?;
+    let (quotient, _) = numerator.div_rem(WideUint::from_u128(SCALE_SF))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Vendor U68F60 division: `floor(a * 2^60 / b)`.
+#[allow(dead_code)]
+pub(crate) fn sf_div(a_sf: u128, b_sf: u128) -> Result<u128, FixedPointError> {
+    if b_sf == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    mul_div_u128(a_sf, SCALE_SF, b_sf)
+}
+
+/// Vendor `Fraction::div_ceil`: `ceil(a * 2^60 / b)`.
+#[allow(dead_code)]
+pub(crate) fn sf_div_ceil(a_sf: u128, b_sf: u128) -> Result<u128, FixedPointError> {
+    if b_sf == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    let numerator = WideUint::from_u128(a_sf)
+        .checked_mul(WideUint::from_u128(SCALE_SF))?
+        .checked_add(WideUint::from_u128(b_sf - 1))?;
+    let (quotient, _) = numerator.div_rem(WideUint::from_u128(b_sf))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Vendor `Fraction * u128`: exact bit product with checked overflow.
+#[allow(dead_code)]
+pub(crate) fn sf_mul_int(a_sf: u128, factor: u128) -> Result<u128, FixedPointError> {
+    let product = WideUint::from_u128(a_sf).checked_mul(WideUint::from_u128(factor))?;
+    product.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Vendor `Fraction::mul_int_ratio`: `floor(a_sf * numerator / denominator)`.
+#[allow(dead_code)]
+pub(crate) fn sf_mul_int_ratio(
+    a_sf: u128,
+    numerator: u128,
+    denominator: u128,
+) -> Result<u128, FixedPointError> {
+    if denominator == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    let product = WideUint::from_u128(a_sf).checked_mul(WideUint::from_u128(numerator))?;
+    let (quotient, _) = product.div_rem(WideUint::from_u128(denominator))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Vendor `Fraction::full_mul_int_ratio_ceil`:
+/// `ceil(a_sf * numerator / denominator)` with a 512-bit intermediate.
+#[allow(dead_code)]
+pub(crate) fn sf_mul_int_ratio_ceil(
+    a_sf: u128,
+    numerator: u128,
+    denominator: u128,
+) -> Result<u128, FixedPointError> {
+    if denominator == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    let product = WideUint::from_u128(a_sf)
+        .checked_mul(WideUint::from_u128(numerator))?
+        .checked_add(WideUint::from_u128(denominator - 1))?;
+    let (quotient, _) = product.div_rem(WideUint::from_u128(denominator))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
+/// Checked `ceil(a * b / c)` with a 512-bit intermediate.
+#[allow(dead_code)]
+pub(crate) fn mul_div_ceil_u128(a: u128, b: u128, c: u128) -> Result<u128, FixedPointError> {
+    if c == 0 {
+        return Err(FixedPointError::DivisionByZero);
+    }
+    let numerator = WideUint::from_u128(a)
+        .checked_mul(WideUint::from_u128(b))?
+        .checked_add(WideUint::from_u128(c - 1))?;
+    let (quotient, _) = numerator.div_rem(WideUint::from_u128(c))?;
+    quotient.to_u128().ok_or(FixedPointError::Overflow)
+}
+
 /// KLend `MIN_NET_VALUE_IN_OBLIGATION` (0.000001 in scaled-fraction bits).
 pub(crate) const fn min_net_value_sf() -> u128 {
     SCALE_SF / 1_000_000

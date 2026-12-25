@@ -9,10 +9,20 @@ use crate::collateral::{
     ReservePdaScheme, derive_lending_market_authority, derive_referrer_token_state,
     derive_reserve_pdas, derive_user_metadata_pda, derive_vanilla_obligation_pda,
 };
-use crate::fixed::WideUint;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use crate::fixed::{
+    FixedPointError, SCALE_SF, ScaledFactor, WideUint, accrue_borrow_sf, bps_to_sf,
+    collateral_to_liquidity_atoms, collateral_to_liquidity_ceil_atoms, liquidity_sf,
+    mul_div_ceil_u128, mul_div_u128, percent_to_sf, sf_div, sf_div_ceil, sf_mul, sf_mul_int,
+    sf_mul_int_ratio, sf_mul_int_ratio_ceil, sf_to_bps_rounded, sf_to_ceil_u64, sf_to_floor_u64,
+    sf_to_percent_rounded, sf_to_round_u64,
+};
 use crate::layout::{
-    OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
-    USER_METADATA_DATA_LEN, USER_METADATA_DISCRIMINATOR, decode_obligation, decode_reserve,
+    DecodeError, MARKET_DATA_LEN, MARKET_DISCRIMINATOR, OBLIGATION_DATA_LEN,
+    OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR, USER_METADATA_DATA_LEN,
+    USER_METADATA_DISCRIMINATOR, decode_market, decode_obligation, decode_reserve,
     decode_user_metadata,
 };
 
@@ -656,4 +666,2185 @@ fn layout_decode_roundtrip_and_rejection_properties() {
         WalletAddress::from_bytes(owner.to_bytes()).bytes(),
         WALLET_NO_OB
     );
+}
+
+// ---------------------------------------------------------------------------
+// T11a: fixtures/klend/position/layout.json independent layout/fixed vectors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(String),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> &Json {
+        match self {
+            Json::Obj(map) => map
+                .get(key)
+                .unwrap_or_else(|| panic!("missing JSON key {key}")),
+            _ => panic!("JSON value is not an object when reading {key}"),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Json::Str(text) | Json::Number(text) => text,
+            _ => panic!("JSON value is not a string: {self:?}"),
+        }
+    }
+
+    fn as_arr(&self) -> &[Json] {
+        match self {
+            Json::Arr(items) => items,
+            _ => panic!("JSON value is not an array: {self:?}"),
+        }
+    }
+
+    fn as_u64(&self) -> u64 {
+        self.as_str().parse().unwrap()
+    }
+
+    fn as_u128(&self) -> u128 {
+        self.as_str().parse().unwrap()
+    }
+
+    fn as_usize(&self) -> usize {
+        usize::try_from(self.as_u64()).unwrap()
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            bytes: text.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn parse(mut self) -> Json {
+        let value = self.value();
+        self.skip_ws();
+        assert!(self.pos == self.bytes.len(), "trailing JSON data");
+        value
+    }
+
+    fn value(&mut self) -> Json {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => Json::Str(self.string()),
+            Some(b't') => {
+                self.literal("true");
+                Json::Bool(true)
+            }
+            Some(b'f') => {
+                self.literal("false");
+                Json::Bool(false)
+            }
+            Some(b'n') => {
+                self.literal("null");
+                Json::Null
+            }
+            Some(byte) if byte == b'-' || byte.is_ascii_digit() => self.number(),
+            other => panic!("unexpected JSON byte {other:?} at {}", self.pos),
+        }
+    }
+
+    fn object(&mut self) -> Json {
+        self.expect(b'{');
+        let mut map = BTreeMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Json::Obj(map);
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string();
+            self.skip_ws();
+            self.expect(b':');
+            let value = self.value();
+            map.insert(key, value);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Json::Obj(map);
+                }
+                other => panic!("unexpected JSON object separator {other:?}"),
+            }
+        }
+    }
+
+    fn array(&mut self) -> Json {
+        self.expect(b'[');
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Json::Arr(items);
+        }
+        loop {
+            items.push(self.value());
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Json::Arr(items);
+                }
+                other => panic!("unexpected JSON array separator {other:?}"),
+            }
+        }
+    }
+
+    fn string(&mut self) -> String {
+        self.expect(b'"');
+        let mut text = String::new();
+        loop {
+            let byte = self.peek().expect("unterminated JSON string");
+            self.pos += 1;
+            match byte {
+                b'"' => return text,
+                b'\\' => {
+                    let escape = self.peek().expect("unterminated JSON escape");
+                    self.pos += 1;
+                    match escape {
+                        b'"' => text.push('"'),
+                        b'\\' => text.push('\\'),
+                        b'/' => text.push('/'),
+                        b'b' => text.push('\u{0008}'),
+                        b'f' => text.push('\u{000c}'),
+                        b'n' => text.push('\n'),
+                        b'r' => text.push('\r'),
+                        b't' => text.push('\t'),
+                        b'u' => {
+                            let hex =
+                                std::str::from_utf8(&self.bytes[self.pos..self.pos + 4]).unwrap();
+                            self.pos += 4;
+                            let code = u32::from_str_radix(hex, 16).unwrap();
+                            text.push(char::from_u32(code).unwrap());
+                        }
+                        other => panic!("unsupported JSON escape {other}"),
+                    }
+                }
+                other => text.push(char::from(other)),
+            }
+        }
+    }
+
+    fn number(&mut self) -> Json {
+        let start = self.pos;
+        while let Some(byte) = self.peek() {
+            if byte == b'-'
+                || byte == b'+'
+                || byte == b'.'
+                || byte == b'e'
+                || byte == b'E'
+                || byte.is_ascii_digit()
+            {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        Json::Number(
+            std::str::from_utf8(&self.bytes[start..self.pos])
+                .unwrap()
+                .to_string(),
+        )
+    }
+
+    fn literal(&mut self, expected: &str) {
+        let slice = &self.bytes[self.pos..self.pos + expected.len()];
+        assert_eq!(slice, expected.as_bytes());
+        self.pos += expected.len();
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(byte) = self.peek() {
+            if byte.is_ascii_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn expect(&mut self, expected: u8) {
+        assert_eq!(
+            self.peek(),
+            Some(expected),
+            "unexpected JSON byte at {}",
+            self.pos
+        );
+        self.pos += 1;
+    }
+}
+
+fn layout_fixture() -> Json {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fixtures/klend/position/layout.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    JsonParser::new(&text).parse()
+}
+
+fn fixture_account<'a>(fixture: &'a Json, account: &str) -> &'a Json {
+    fixture.get("accounts").get(account)
+}
+
+fn fixture_field<'a>(fixture: &'a Json, account: &str, name: &str) -> &'a Json {
+    fixture_account(fixture, account)
+        .get("fields")
+        .as_arr()
+        .iter()
+        .find(|field| field.get("name").as_str() == name)
+        .unwrap_or_else(|| panic!("missing layout field {account}.{name}"))
+}
+
+fn fixture_offset(fixture: &Json, account: &str, name: &str) -> usize {
+    fixture_field(fixture, account, name)
+        .get("offset")
+        .as_usize()
+}
+
+fn fixture_width(fixture: &Json, account: &str, name: &str) -> usize {
+    fixture_field(fixture, account, name)
+        .get("width")
+        .as_usize()
+}
+
+fn write_field_bytes(data: &mut [u8], fixture: &Json, account: &str, name: &str, bytes: &[u8]) {
+    let offset = fixture_offset(fixture, account, name);
+    let width = fixture_width(fixture, account, name);
+    assert_eq!(
+        bytes.len(),
+        width,
+        "field width mismatch for {account}.{name}"
+    );
+    data[offset..offset + width].copy_from_slice(bytes);
+}
+
+fn write_field_u64(data: &mut [u8], fixture: &Json, account: &str, name: &str, value: u64) {
+    write_field_bytes(data, fixture, account, name, &value.to_le_bytes());
+}
+
+fn write_field_u128(data: &mut [u8], fixture: &Json, account: &str, name: &str, value: u128) {
+    write_field_bytes(data, fixture, account, name, &value.to_le_bytes());
+}
+
+fn write_field_u32(data: &mut [u8], fixture: &Json, account: &str, name: &str, value: u32) {
+    write_field_bytes(data, fixture, account, name, &value.to_le_bytes());
+}
+
+fn write_field_u16(data: &mut [u8], fixture: &Json, account: &str, name: &str, value: u16) {
+    write_field_bytes(data, fixture, account, name, &value.to_le_bytes());
+}
+
+fn write_field_u8(data: &mut [u8], fixture: &Json, account: &str, name: &str, value: u8) {
+    write_field_bytes(data, fixture, account, name, &[value]);
+}
+
+fn write_field_i64(data: &mut [u8], fixture: &Json, account: &str, name: &str, value: i64) {
+    write_field_bytes(data, fixture, account, name, &value.to_le_bytes());
+}
+
+fn write_field_text(data: &mut [u8], fixture: &Json, account: &str, name: &str, text: &str) {
+    let width = fixture_width(fixture, account, name);
+    let mut bytes = vec![0u8; width];
+    bytes[..text.len()].copy_from_slice(text.as_bytes());
+    write_field_bytes(data, fixture, account, name, &bytes);
+}
+
+fn write_field_pk(data: &mut [u8], fixture: &Json, account: &str, name: &str, key: &Pubkey) {
+    write_field_bytes(data, fixture, account, name, key.as_ref());
+}
+
+fn encode_market_from_fixture(fixture: &Json, owner: &Pubkey) -> Vec<u8> {
+    let mut data = vec![0u8; MARKET_DATA_LEN];
+    let discriminator: Vec<u8> = fixture_account(fixture, "market")
+        .get("discriminator")
+        .as_arr()
+        .iter()
+        .map(|byte| u8::try_from(byte.as_u64()).unwrap())
+        .collect();
+    data[..8].copy_from_slice(&discriminator);
+    write_field_u64(&mut data, fixture, "market", "version", 1);
+    write_field_pk(&mut data, fixture, "market", "lending_market_owner", owner);
+    data
+}
+
+#[test]
+fn t11a_layout_fixture_table_is_complete_and_bounds_checked() {
+    let fixture = layout_fixture();
+    let expected: [(&str, usize, [u8; 8]); 3] = [
+        ("market", MARKET_DATA_LEN, MARKET_DISCRIMINATOR),
+        ("reserve", RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR),
+        ("obligation", OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR),
+    ];
+    let mut categories = BTreeSet::new();
+    for (account, data_len, discriminator) in expected {
+        let entry = fixture_account(&fixture, account);
+        assert_eq!(entry.get("data_len").as_usize(), data_len);
+        assert_eq!(entry.get("version_offset").as_usize(), 8);
+        assert_eq!(entry.get("version_width").as_usize(), 8);
+        let fixture_discriminator: Vec<u8> = entry
+            .get("discriminator")
+            .as_arr()
+            .iter()
+            .map(|byte| u8::try_from(byte.as_u64()).unwrap())
+            .collect();
+        assert_eq!(fixture_discriminator, discriminator);
+        let fields = entry.get("fields").as_arr();
+        assert!(!fields.is_empty());
+        let mut names = BTreeSet::new();
+        for field in fields {
+            let name = field.get("name").as_str();
+            assert!(
+                names.insert(name.to_string()),
+                "duplicate field {account}.{name}"
+            );
+            let offset = field.get("offset").as_usize();
+            let width = field.get("width").as_usize();
+            assert!(offset >= 8, "{account}.{name} overlaps discriminator");
+            assert!(width > 0, "{account}.{name} has zero width");
+            assert!(
+                offset + width <= data_len,
+                "{account}.{name} exceeds account data length"
+            );
+            assert!(!field.get("unit").as_str().is_empty());
+            assert!(!field.get("vendor").as_str().is_empty());
+            categories.insert(field.get("category").as_str().to_string());
+        }
+    }
+    for required in ["rate", "term", "group", "cap", "oracle", "cumulative"] {
+        assert!(
+            categories.contains(required),
+            "fixture table must cover category {required}"
+        );
+    }
+}
+
+#[test]
+fn t11a_layout_offsets_widths_and_units_match_decode() {
+    let fixture = layout_fixture();
+    let owner = pk(MARKET_7U3);
+    let owner_cached = pk(MARKET_BTU);
+    let council = pk(USDC_MINT);
+    let reserve_key = pk(RESERVE_D6Q6);
+    let mint_key = pk(CBTC_MINT);
+    let proposer = pk(WALLET_NO_OB);
+    let permission = pk(REFERRER);
+
+    // Market: rate, term, group, cap and oracle-adjacent fields at fixture offsets.
+    let mut market_data = encode_market_from_fixture(&fixture, &owner);
+    write_field_pk(
+        &mut market_data,
+        &fixture,
+        "market",
+        "lending_market_owner_cached",
+        &owner_cached,
+    );
+    write_field_text(
+        &mut market_data,
+        &fixture,
+        "market",
+        "quote_currency",
+        "USD",
+    );
+    write_field_text(&mut market_data, &fixture, "market", "name", "MainMarket");
+    write_field_u16(
+        &mut market_data,
+        &fixture,
+        "market",
+        "referral_fee_bps",
+        250,
+    );
+    write_field_u8(&mut market_data, &fixture, "market", "emergency_mode", 1);
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "autodeleverage_enabled",
+        1,
+    );
+    write_field_u8(&mut market_data, &fixture, "market", "borrow_disabled", 1);
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "liquidation_max_debt_close_factor_pct",
+        25,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "insolvency_risk_unhealthy_ltv_pct",
+        95,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_full_liquidation_value_threshold",
+        2_000_000,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "max_liquidatable_debt_market_value_at_once",
+        500_000,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "global_allowed_borrow_value",
+        45_000_000,
+    );
+    write_field_pk(
+        &mut market_data,
+        &fixture,
+        "market",
+        "emergency_council",
+        &council,
+    );
+    write_field_u16(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].max_liquidation_bonus_bps",
+        125,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].id",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].ltv_pct",
+        85,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].liquidation_threshold_pct",
+        90,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].allow_new_loans",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].max_reserves_as_collateral",
+        4,
+    );
+    write_field_pk(
+        &mut market_data,
+        &fixture,
+        "market",
+        "elevation_groups[0].debt_reserve",
+        &mint_key,
+    );
+    write_field_u128(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_net_value_in_obligation_sf",
+        1_152_921_504,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_value_skip_liquidation_ltv_checks",
+        10,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_value_skip_liquidation_bf_checks",
+        20,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "individual_autodeleverage_margin_call_period_secs",
+        3_600,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_initial_deposit_amount",
+        100_000,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "obligation_order_execution_enabled",
+        1,
+    );
+    write_field_u8(&mut market_data, &fixture, "market", "immutable", 1);
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "obligation_order_creation_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "price_triggered_liquidation_disabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "mature_reserve_debt_liquidation_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "obligation_borrow_debt_term_liquidation_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "borrow_order_creation_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "borrow_order_execution_enabled",
+        1,
+    );
+    write_field_pk(
+        &mut market_data,
+        &fixture,
+        "market",
+        "proposer_authority",
+        &proposer,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_borrow_order_fill_value",
+        2,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "withdraw_ticket_issuance_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "withdraw_ticket_redemption_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "obligation_borrow_rollover_configuration_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "obligation_borrow_migration_to_fixed_execution_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "withdraw_ticket_cancellation_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut market_data,
+        &fixture,
+        "market",
+        "disable_nonce_block",
+        1,
+    );
+    write_field_u16(
+        &mut market_data,
+        &fixture,
+        "market",
+        "reserve_rewards_max_apr_bps",
+        500,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_withdraw_queued_liquidity_value",
+        3,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "fixed_term_rollover_window_duration_seconds",
+        7_200,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "open_term_rollover_window_duration_seconds",
+        3_600,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_partial_rollover_value",
+        100,
+    );
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "term_based_full_liquidation_duration_secs",
+        86_400,
+    );
+    write_field_pk(
+        &mut market_data,
+        &fixture,
+        "market",
+        "permissioning_authority",
+        &permission,
+    );
+    write_field_u64(&mut market_data, &fixture, "market", "permissioned_ops", 7);
+    write_field_u64(
+        &mut market_data,
+        &fixture,
+        "market",
+        "min_obligation_order_execution_value",
+        4,
+    );
+
+    let market = decode_market(&market_data).expect("market decode");
+    assert_eq!(market.version, 1);
+    assert_eq!(market.bump_seed, 0);
+    assert_eq!(market.lending_market_owner, owner.to_string());
+    assert_eq!(market.lending_market_owner_cached, owner_cached.to_string());
+    assert_eq!(market.quote_currency, "USD");
+    assert_eq!(market.name, "MainMarket");
+    assert_eq!(market.referral_fee_bps, 250);
+    assert!(market.emergency_mode);
+    assert!(market.autodeleverage_enabled);
+    assert!(market.borrow_disabled);
+    assert_eq!(market.liquidation_max_debt_close_factor_pct, 25);
+    assert_eq!(market.insolvency_risk_unhealthy_ltv_pct, 95);
+    assert_eq!(market.min_full_liquidation_value_threshold, 2_000_000);
+    assert_eq!(market.max_liquidatable_debt_market_value_at_once, 500_000);
+    assert_eq!(market.global_allowed_borrow_value, 45_000_000);
+    assert_eq!(
+        market.emergency_council.as_deref(),
+        Some(council.to_string().as_str())
+    );
+    let group = &market.elevation_groups[0];
+    assert_eq!(group.max_liquidation_bonus_bps, 125);
+    assert_eq!(group.id, 1);
+    assert_eq!(group.ltv_pct, 85);
+    assert_eq!(group.liquidation_threshold_pct, 90);
+    assert!(group.allow_new_loans);
+    assert_eq!(group.max_reserves_as_collateral, 4);
+    assert_eq!(
+        group.debt_reserve.as_deref(),
+        Some(mint_key.to_string().as_str())
+    );
+    assert_eq!(market.elevation_groups[1].id, 0);
+    assert_eq!(market.min_net_value_in_obligation_sf, 1_152_921_504);
+    assert_eq!(market.min_value_skip_liquidation_ltv_checks, 10);
+    assert_eq!(market.min_value_skip_liquidation_bf_checks, 20);
+    assert_eq!(
+        market.individual_autodeleverage_margin_call_period_secs,
+        3_600
+    );
+    assert_eq!(market.min_initial_deposit_amount, 100_000);
+    assert!(market.obligation_order_execution_enabled);
+    assert!(market.immutable);
+    assert!(market.obligation_order_creation_enabled);
+    assert!(market.price_triggered_liquidation_disabled);
+    assert!(market.mature_reserve_debt_liquidation_enabled);
+    assert!(market.obligation_borrow_debt_term_liquidation_enabled);
+    assert!(market.borrow_order_creation_enabled);
+    assert!(market.borrow_order_execution_enabled);
+    assert_eq!(
+        market.proposer_authority.as_deref(),
+        Some(proposer.to_string().as_str())
+    );
+    assert_eq!(market.min_borrow_order_fill_value, 2);
+    assert!(market.withdraw_ticket_issuance_enabled);
+    assert!(market.withdraw_ticket_redemption_enabled);
+    assert!(market.obligation_borrow_rollover_configuration_enabled);
+    assert!(market.obligation_borrow_migration_to_fixed_execution_enabled);
+    assert!(market.withdraw_ticket_cancellation_enabled);
+    assert!(market.disable_nonce_block);
+    assert_eq!(market.reserve_rewards_max_apr_bps, 500);
+    assert_eq!(market.min_withdraw_queued_liquidity_value, 3);
+    assert_eq!(market.fixed_term_rollover_window_duration_seconds, 7_200);
+    assert_eq!(market.open_term_rollover_window_duration_seconds, 3_600);
+    assert_eq!(market.min_partial_rollover_value, 100);
+    assert_eq!(market.term_based_full_liquidation_duration_secs, 86_400);
+    assert_eq!(
+        market.permissioning_authority.as_deref(),
+        Some(permission.to_string().as_str())
+    );
+    assert_eq!(market.permissioned_ops, 7);
+    assert_eq!(market.min_obligation_order_execution_value, 4);
+
+    // Reserve: rates, terms, groups, caps, oracles and cumulative factors.
+    let mut reserve_data = vec![0u8; RESERVE_DATA_LEN];
+    reserve_data[..8].copy_from_slice(&RESERVE_DISCRIMINATOR);
+    write_field_u64(&mut reserve_data, &fixture, "reserve", "version", 1);
+    write_field_pk(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "lending_market",
+        &owner,
+    );
+    write_field_pk(&mut reserve_data, &fixture, "reserve", "mint", &mint_key);
+    write_field_pk(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "token_program",
+        &pk(TOKEN_PROGRAM),
+    );
+    write_field_text(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.name",
+        "USDC",
+    );
+    write_field_u64(&mut reserve_data, &fixture, "reserve", "mint_decimals", 6);
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "deposit_limit_crossed_timestamp",
+        111,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "borrow_limit_crossed_timestamp",
+        222,
+    );
+    write_field_bytes(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "cumulative_borrow_rate_bsf.value",
+        &[0u8; 32],
+    );
+    let cumulative_offset = fixture_offset(&fixture, "reserve", "cumulative_borrow_rate_bsf.value");
+    for (index, limb) in [1_152_921_504_606_846_976u64, 2, 3, 4].iter().enumerate() {
+        reserve_data[cumulative_offset + index * 8..cumulative_offset + index * 8 + 8]
+            .copy_from_slice(&limb.to_le_bytes());
+    }
+    write_field_u128(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "absolute_referral_rate_sf",
+        333,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "rewards_amount_available",
+        444,
+    );
+    write_field_u8(&mut reserve_data, &fixture, "reserve", "config.status", 0);
+    write_field_u16(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.host_fixed_interest_rate_bps",
+        1_234,
+    );
+    write_field_u16(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.min_deleveraging_bonus_bps",
+        55,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.block_ctoken_usage",
+        1,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.early_repay_remaining_interest_pct",
+        40,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.interest_rate_basis",
+        1,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.protocol_order_execution_fee_pct",
+        5,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.protocol_take_rate_pct",
+        10,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.protocol_liquidation_fee_pct",
+        15,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.loan_to_value_pct",
+        80,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.liquidation_threshold_pct",
+        90,
+    );
+    write_field_u16(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.min_liquidation_bonus_bps",
+        100,
+    );
+    write_field_u16(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.max_liquidation_bonus_bps",
+        200,
+    );
+    write_field_u16(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.bad_debt_liquidation_bonus_bps",
+        50,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deleveraging_margin_call_period_secs",
+        600,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deleveraging_threshold_decrease_bps_per_day",
+        25,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.fees.origination_fee_sf",
+        123,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.fees.flash_loan_fee_sf",
+        456,
+    );
+    write_field_u32(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_rate_curve.points[0].utilization_rate_bps",
+        0,
+    );
+    write_field_u32(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_rate_curve.points[0].borrow_rate_bps",
+        100,
+    );
+    write_field_u32(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_rate_curve.points[1].utilization_rate_bps",
+        5_000,
+    );
+    write_field_u32(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_rate_curve.points[1].borrow_rate_bps",
+        200,
+    );
+    write_field_u32(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_rate_curve.points[10].utilization_rate_bps",
+        10_000,
+    );
+    write_field_u32(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_rate_curve.points[10].borrow_rate_bps",
+        1_000,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_factor_pct",
+        125,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deposit_limit",
+        1_000_000,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_limit",
+        900_000,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.heuristic.lower",
+        1,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.heuristic.upper",
+        2,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.heuristic.exp",
+        3,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.max_twap_divergence_bps",
+        300,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.max_age_price_seconds",
+        60,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.max_age_twap_seconds",
+        120,
+    );
+    write_field_pk(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.scope_configuration.price_feed",
+        &owner_cached,
+    );
+    write_field_bytes(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.scope_configuration.price_chain",
+        &[1u8, 0, 2, 0, 3, 0, 4, 0],
+    );
+    write_field_bytes(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.scope_configuration.twap_chain",
+        &[5u8, 0, 6, 0, 7, 0, 8, 0],
+    );
+    write_field_pk(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.switchboard_configuration.price_aggregator",
+        &reserve_key,
+    );
+    write_field_pk(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.switchboard_configuration.twap_aggregator",
+        &mint_key,
+    );
+    write_field_pk(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.pyth_configuration.price",
+        &owner,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.token_info.block_price_usage",
+        1,
+    );
+    write_field_i64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deposit_withdrawal_cap.config_capacity",
+        1_000,
+    );
+    write_field_i64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deposit_withdrawal_cap.current_total",
+        250,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deposit_withdrawal_cap.last_interval_start_timestamp",
+        1_690_000_000,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deposit_withdrawal_cap.config_interval_length_seconds",
+        60,
+    );
+    write_field_i64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.debt_withdrawal_cap.config_capacity",
+        2_000,
+    );
+    write_field_i64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.debt_withdrawal_cap.current_total",
+        300,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.debt_withdrawal_cap.last_interval_start_timestamp",
+        1_690_000_100,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.debt_withdrawal_cap.config_interval_length_seconds",
+        120,
+    );
+    write_field_bytes(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.elevation_groups",
+        &core::array::from_fn::<u8, 20, _>(|index| index as u8),
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.disable_usage_as_coll_outside_emode",
+        1,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.utilization_limit_block_borrowing_above_pct",
+        75,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.autodeleverage_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.proposer_authority_locked",
+        1,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_limit_outside_elevation_group",
+        500_000,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.borrow_limit_against_this_collateral_in_elevation_group[0]",
+        3_333,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.deleveraging_bonus_increase_bps_per_day",
+        7,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.debt_maturity_timestamp",
+        1_700_000_000,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.debt_term_seconds",
+        86_400,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.rewards_amount_per_accrual_unit",
+        99,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "config.permissioned_ops",
+        15,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "borrowed_amount_outside_elevation_group",
+        1_234,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "borrowed_amounts_against_this_reserve_in_elevation_groups[0]",
+        5_678,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "withdraw_queue.queued_collateral_amount",
+        77,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "withdraw_queue.next_issued_ticket_sequence_number",
+        8,
+    );
+    write_field_u64(
+        &mut reserve_data,
+        &fixture,
+        "reserve",
+        "withdraw_queue.next_withdrawable_ticket_sequence_number",
+        7,
+    );
+
+    let reserve = decode_reserve(&reserve_data).expect("reserve decode");
+    assert_eq!(reserve.version, 1);
+    assert_eq!(reserve.mint, mint_key.to_string());
+    assert_eq!(reserve.mint_decimals, 6);
+    assert_eq!(reserve.deposit_limit_crossed_timestamp, 111);
+    assert_eq!(reserve.borrow_limit_crossed_timestamp, 222);
+    assert_eq!(
+        reserve.cumulative_borrow_rate_sf.value(),
+        WideUint::from_limbs_256([1_152_921_504_606_846_976, 2, 3, 4])
+    );
+    assert_eq!(reserve.absolute_referral_rate_sf, 333);
+    assert_eq!(reserve.rewards_amount_available, 444);
+    assert_eq!(reserve.host_fixed_interest_rate_bps, 1_234);
+    assert_eq!(reserve.min_deleveraging_bonus_bps, 55);
+    assert!(reserve.block_ctoken_usage);
+    assert_eq!(reserve.early_repay_remaining_interest_pct, 40);
+    assert_eq!(reserve.interest_rate_basis, 1);
+    assert_eq!(reserve.protocol_order_execution_fee_pct, 5);
+    assert_eq!(reserve.protocol_take_rate_pct, 10);
+    assert_eq!(reserve.protocol_liquidation_fee_pct, 15);
+    assert_eq!(reserve.loan_to_value_pct, 80);
+    assert_eq!(reserve.liquidation_threshold_pct, 90);
+    assert_eq!(reserve.min_liquidation_bonus_bps, 100);
+    assert_eq!(reserve.max_liquidation_bonus_bps, 200);
+    assert_eq!(reserve.bad_debt_liquidation_bonus_bps, 50);
+    assert_eq!(reserve.deleveraging_margin_call_period_secs, 600);
+    assert_eq!(reserve.deleveraging_threshold_decrease_bps_per_day, 25);
+    assert_eq!(reserve.origination_fee_sf, 123);
+    assert_eq!(reserve.flash_loan_fee_sf, 456);
+    assert_eq!(reserve.borrow_rate_curve[0].utilization_rate_bps, 0);
+    assert_eq!(reserve.borrow_rate_curve[0].borrow_rate_bps, 100);
+    assert_eq!(reserve.borrow_rate_curve[1].utilization_rate_bps, 5_000);
+    assert_eq!(reserve.borrow_rate_curve[1].borrow_rate_bps, 200);
+    assert_eq!(reserve.borrow_rate_curve[10].utilization_rate_bps, 10_000);
+    assert_eq!(reserve.borrow_rate_curve[10].borrow_rate_bps, 1_000);
+    assert_eq!(reserve.borrow_factor_pct, 125);
+    assert_eq!(reserve.deposit_limit, 1_000_000);
+    assert_eq!(reserve.borrow_limit, 900_000);
+    assert_eq!(reserve.token_name, "USDC");
+    assert_eq!(reserve.price_heuristic_lower, 1);
+    assert_eq!(reserve.price_heuristic_upper, 2);
+    assert_eq!(reserve.price_heuristic_exp, 3);
+    assert_eq!(reserve.max_twap_divergence_bps, 300);
+    assert_eq!(reserve.max_age_price_seconds, 60);
+    assert_eq!(reserve.max_age_twap_seconds, 120);
+    assert_eq!(
+        reserve.scope_prices.as_deref(),
+        Some(owner_cached.to_string().as_str())
+    );
+    assert_eq!(reserve.scope_price_chain, [1, 2, 3, 4]);
+    assert_eq!(reserve.scope_twap_chain, [5, 6, 7, 8]);
+    assert_eq!(
+        reserve.switchboard_price_oracle.as_deref(),
+        Some(reserve_key.to_string().as_str())
+    );
+    assert_eq!(
+        reserve.switchboard_twap_oracle.as_deref(),
+        Some(mint_key.to_string().as_str())
+    );
+    assert_eq!(
+        reserve.pyth_oracle.as_deref(),
+        Some(owner.to_string().as_str())
+    );
+    assert!(reserve.block_price_usage);
+    assert_eq!(reserve.deposit_withdrawal_cap.config_capacity, 1_000);
+    assert_eq!(reserve.deposit_withdrawal_cap.current_total, 250);
+    assert_eq!(
+        reserve.deposit_withdrawal_cap.last_interval_start_timestamp,
+        1_690_000_000
+    );
+    assert_eq!(
+        reserve
+            .deposit_withdrawal_cap
+            .config_interval_length_seconds,
+        60
+    );
+    assert_eq!(reserve.debt_withdrawal_cap.config_capacity, 2_000);
+    assert_eq!(reserve.debt_withdrawal_cap.current_total, 300);
+    assert_eq!(
+        reserve.debt_withdrawal_cap.last_interval_start_timestamp,
+        1_690_000_100
+    );
+    assert_eq!(
+        reserve.debt_withdrawal_cap.config_interval_length_seconds,
+        120
+    );
+    assert_eq!(
+        reserve.elevation_groups,
+        core::array::from_fn::<u8, 20, _>(|index| index as u8)
+    );
+    assert!(reserve.disable_usage_as_coll_outside_emode);
+    assert_eq!(reserve.utilization_limit_block_borrowing_above_pct, 75);
+    assert!(reserve.autodeleverage_enabled);
+    assert!(reserve.proposer_authority_locked);
+    assert_eq!(reserve.borrow_limit_outside_elevation_group, 500_000);
+    assert_eq!(
+        reserve.borrow_limit_against_this_collateral_in_elevation_group[0],
+        3_333
+    );
+    assert_eq!(reserve.deleveraging_bonus_increase_bps_per_day, 7);
+    assert_eq!(reserve.debt_maturity_timestamp, 1_700_000_000);
+    assert_eq!(reserve.debt_term_seconds, 86_400);
+    assert_eq!(reserve.rewards_amount_per_accrual_unit, 99);
+    assert_eq!(reserve.permissioned_ops, 15);
+    assert_eq!(reserve.borrowed_amount_outside_elevation_group, 1_234);
+    assert_eq!(
+        reserve.borrowed_amounts_against_this_reserve_in_elevation_groups[0],
+        5_678
+    );
+    assert_eq!(reserve.queued_collateral_amount, 77);
+    assert_eq!(reserve.next_issued_ticket_sequence_number, 8);
+    assert_eq!(reserve.next_withdrawable_ticket_sequence_number, 7);
+
+    // Obligation: borrow factor, terms, group trackers and order terms.
+    let mut obligation_data = vec![0u8; OBLIGATION_DATA_LEN];
+    obligation_data[..8].copy_from_slice(&OBLIGATION_DISCRIMINATOR);
+    write_field_u64(&mut obligation_data, &fixture, "obligation", "tag", 1);
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "lending_market",
+        &owner,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "owner",
+        &proposer,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "pending_owner",
+        &permission,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "deposits[0].deposit_reserve",
+        &reserve_key,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "deposits[0].deposited_amount",
+        100,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "deposits[0].market_value_sf",
+        500,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "deposits[0].borrowed_amount_against_this_collateral_in_elevation_group",
+        12,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "lowest_reserve_deposit_liquidation_ltv",
+        77,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "deposited_value_sf",
+        999,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].borrow_reserve",
+        &mint_key,
+    );
+    write_field_bytes(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].cumulative_borrow_rate_bsf.value",
+        &[0u8; 32],
+    );
+    let factor_offset = fixture_offset(
+        &fixture,
+        "obligation",
+        "borrows[0].cumulative_borrow_rate_bsf.value",
+    );
+    for (index, limb) in [11u64, 22, 33, 44].iter().enumerate() {
+        obligation_data[factor_offset + index * 8..factor_offset + index * 8 + 8]
+            .copy_from_slice(&limb.to_le_bytes());
+    }
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].last_borrowed_at_timestamp",
+        1_700_000_100,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].borrowed_amount_sf",
+        9_000,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].market_value_sf",
+        8_800,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].borrow_factor_adjusted_market_value_sf",
+        7_700,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].borrowed_amount_outside_elevation_groups",
+        6_600,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].fixed_term_borrow_rollover_config.auto_rollover_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].fixed_term_borrow_rollover_config.open_term_allowed",
+        1,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].fixed_term_borrow_rollover_config.migration_to_fixed_enabled",
+        1,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].fixed_term_borrow_rollover_config.fixed_term_rollover_window_duration_days",
+        7,
+    );
+    write_field_u32(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].fixed_term_borrow_rollover_config.max_borrow_rate_bps",
+        1_500,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].fixed_term_borrow_rollover_config.min_debt_term_seconds",
+        3_600,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrows[0].borrowed_amount_at_expiration",
+        5_500,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrow_factor_adjusted_debt_value_sf",
+        1_100,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrowed_assets_market_value_sf",
+        2_200,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "allowed_borrow_value_sf",
+        3_300,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "unhealthy_borrow_value_sf",
+        4_400,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "elevation_group",
+        2,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "borrowing_disabled",
+        1,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "autodeleverage_target_ltv_pct",
+        85,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "lowest_reserve_deposit_max_ltv_pct",
+        80,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "ownership_transfer_state",
+        1,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "highest_borrow_factor_pct",
+        125,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "autodeleverage_margin_call_started_timestamp",
+        1_700_000_200,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].condition_threshold_sf",
+        111,
+    );
+    write_field_u128(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].opportunity_parameter_sf",
+        222,
+    );
+    write_field_u16(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].min_execution_bonus_bps",
+        10,
+    );
+    write_field_u16(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].max_execution_bonus_bps",
+        20,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].condition_type",
+        1,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].opportunity_type",
+        2,
+    );
+    write_field_u32(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].max_borrow_rate_bps",
+        1_300,
+    );
+    write_field_u32(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].min_debt_term_seconds",
+        7_200,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].debt_mint_address",
+        &mint_key,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "obligation_orders[0].collateral_mint_address",
+        &reserve_key,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.debt_liquidity_mint",
+        &mint_key,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.remaining_debt_amount",
+        333,
+    );
+    write_field_pk(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.filled_debt_destination",
+        &proposer,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.min_debt_term_seconds",
+        1_800,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.fillable_until_timestamp",
+        1_700_000_300,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.placed_at_timestamp",
+        1_700_000_000,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.last_updated_at_timestamp",
+        1_700_000_010,
+    );
+    write_field_u64(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.requested_debt_amount",
+        444,
+    );
+    write_field_u32(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.max_borrow_rate_bps",
+        1_200,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.active",
+        1,
+    );
+    write_field_u8(
+        &mut obligation_data,
+        &fixture,
+        "obligation",
+        "head_borrow_order.enable_auto_rollover_on_filled_borrows",
+        1,
+    );
+
+    let obligation = decode_obligation(&obligation_data).expect("obligation decode");
+    assert_eq!(obligation.tag, 1);
+    assert_eq!(obligation.deposits.len(), 1);
+    assert_eq!(obligation.deposits[0].reserve, reserve_key.to_string());
+    assert_eq!(obligation.deposits[0].deposited_certificate_atoms, 100);
+    assert_eq!(obligation.deposits[0].market_value_sf, 500);
+    assert_eq!(
+        obligation.deposits[0].borrowed_amount_against_this_collateral_in_elevation_group,
+        12
+    );
+    assert_eq!(obligation.lowest_reserve_deposit_liquidation_ltv, 77);
+    assert_eq!(obligation.deposited_value_sf, 999);
+    assert_eq!(obligation.borrows.len(), 1);
+    let borrow = &obligation.borrows[0];
+    assert_eq!(borrow.reserve, mint_key.to_string());
+    assert_eq!(
+        borrow.cumulative_borrow_rate_sf.value(),
+        WideUint::from_limbs_256([11, 22, 33, 44])
+    );
+    assert_eq!(borrow.last_borrowed_at_timestamp, 1_700_000_100);
+    assert_eq!(borrow.borrowed_amount_sf, 9_000);
+    assert_eq!(borrow.market_value_sf, 8_800);
+    assert_eq!(borrow.borrow_factor_adjusted_market_value_sf, 7_700);
+    assert_eq!(borrow.borrowed_amount_outside_elevation_groups, 6_600);
+    assert!(
+        borrow
+            .fixed_term_borrow_rollover_config
+            .auto_rollover_enabled
+    );
+    assert!(borrow.fixed_term_borrow_rollover_config.open_term_allowed);
+    assert!(
+        borrow
+            .fixed_term_borrow_rollover_config
+            .migration_to_fixed_enabled
+    );
+    assert_eq!(
+        borrow
+            .fixed_term_borrow_rollover_config
+            .fixed_term_rollover_window_duration_days,
+        7
+    );
+    assert_eq!(
+        borrow.fixed_term_borrow_rollover_config.max_borrow_rate_bps,
+        1_500
+    );
+    assert_eq!(
+        borrow
+            .fixed_term_borrow_rollover_config
+            .min_debt_term_seconds,
+        3_600
+    );
+    assert_eq!(borrow.borrowed_amount_at_expiration, 5_500);
+    assert_eq!(obligation.borrow_factor_adjusted_debt_value_sf, 1_100);
+    assert_eq!(obligation.borrowed_assets_market_value_sf, 2_200);
+    assert_eq!(obligation.allowed_borrow_value_sf, 3_300);
+    assert_eq!(obligation.unhealthy_borrow_value_sf, 4_400);
+    assert_eq!(obligation.elevation_group, 2);
+    assert!(obligation.borrowing_disabled);
+    assert_eq!(obligation.autodeleverage_target_ltv_pct, 85);
+    assert_eq!(obligation.lowest_reserve_deposit_max_ltv_pct, 80);
+    assert_eq!(obligation.ownership_transfer_state, 1);
+    assert_eq!(obligation.highest_borrow_factor_pct, 125);
+    assert_eq!(
+        obligation.autodeleverage_margin_call_started_timestamp,
+        1_700_000_200
+    );
+    let order = &obligation.obligation_orders[0];
+    assert_eq!(order.condition_threshold_sf, 111);
+    assert_eq!(order.opportunity_parameter_sf, 222);
+    assert_eq!(order.min_execution_bonus_bps, 10);
+    assert_eq!(order.max_execution_bonus_bps, 20);
+    assert_eq!(order.condition_type, 1);
+    assert_eq!(order.opportunity_type, 2);
+    assert_eq!(order.max_borrow_rate_bps, 1_300);
+    assert_eq!(order.min_debt_term_seconds, 7_200);
+    assert_eq!(
+        order.debt_mint_address.as_deref(),
+        Some(mint_key.to_string().as_str())
+    );
+    assert_eq!(
+        order.collateral_mint_address.as_deref(),
+        Some(reserve_key.to_string().as_str())
+    );
+    let head = &obligation.head_borrow_order;
+    assert_eq!(
+        head.debt_liquidity_mint.as_deref(),
+        Some(mint_key.to_string().as_str())
+    );
+    assert_eq!(head.remaining_debt_amount, 333);
+    assert_eq!(
+        head.filled_debt_destination.as_deref(),
+        Some(proposer.to_string().as_str())
+    );
+    assert_eq!(head.min_debt_term_seconds, 1_800);
+    assert_eq!(head.fillable_until_timestamp, 1_700_000_300);
+    assert_eq!(head.placed_at_timestamp, 1_700_000_000);
+    assert_eq!(head.last_updated_at_timestamp, 1_700_000_010);
+    assert_eq!(head.requested_debt_amount, 444);
+    assert_eq!(head.max_borrow_rate_bps, 1_200);
+    assert!(head.active);
+    assert!(head.enable_auto_rollover_on_filled_borrows);
+    assert_eq!(obligation.pending_owner, permission.to_string());
+}
+
+fn decode_by_account(account: &str, bytes: &[u8]) -> Result<(), DecodeError> {
+    match account {
+        "market" => decode_market(bytes).map(|_| ()),
+        "reserve" => decode_reserve(bytes).map(|_| ()),
+        "obligation" => decode_obligation(bytes).map(|_| ()),
+        other => panic!("unknown fixture account {other}"),
+    }
+}
+
+#[test]
+fn t11a_wrong_version_vectors_reject_independently() {
+    let fixture = layout_fixture();
+    let owner = pk(MARKET_7U3);
+    let market = pk(MARKET_BTU);
+    let reserve = pk(RESERVE_D6Q6);
+    let reserve_second = pk(RESERVE_37JK);
+    let mint = pk(USDC_MINT);
+    let market_data = encode_market_from_fixture(&fixture, &owner);
+    let reserve_data = encode_reserve(&reserve, &market, &mint);
+    let obligation_data = encode_obligation(&owner, &market, &[reserve, reserve_second], &[mint]);
+
+    let vectors = fixture.get("vectors").get("wrong_version").as_arr();
+    assert!(!vectors.is_empty());
+    for vector in vectors {
+        let id = vector.get("id").as_str();
+        let account = vector.get("account").as_str();
+        let mut data = match account {
+            "market" => market_data.clone(),
+            "reserve" => reserve_data.clone(),
+            "obligation" => obligation_data.clone(),
+            other => panic!("unknown account {other}"),
+        };
+        let mutation = vector.get("mutation");
+        let offset = mutation.get("offset").as_usize();
+        let value = mutation.get("value").as_u64();
+        match mutation.get("kind").as_str() {
+            "u64" => data[offset..offset + 8].copy_from_slice(&value.to_le_bytes()),
+            "byte" => data[offset] = u8::try_from(value).unwrap(),
+            other => panic!("unknown mutation kind {other}"),
+        }
+        let error = decode_by_account(account, &data).expect_err(&format!("{id} must be rejected"));
+        match vector.get("expected").as_str() {
+            "UnsupportedLayout" => assert!(
+                matches!(error, DecodeError::UnsupportedLayout { .. }),
+                "{id}: unexpected error {error:?}"
+            ),
+            "InvalidDiscriminator" => assert_eq!(error, DecodeError::InvalidDiscriminator, "{id}"),
+            "InvalidField" => assert!(
+                matches!(error, DecodeError::InvalidField { .. }),
+                "{id}: unexpected error {error:?}"
+            ),
+            other => panic!("unknown expected error {other}"),
+        }
+    }
+}
+
+#[test]
+fn t11a_truncated_vectors_reject_independently() {
+    let fixture = layout_fixture();
+    let owner = pk(MARKET_7U3);
+    let market = pk(MARKET_BTU);
+    let reserve = pk(RESERVE_D6Q6);
+    let reserve_second = pk(RESERVE_37JK);
+    let mint = pk(USDC_MINT);
+    let market_data = encode_market_from_fixture(&fixture, &owner);
+    let reserve_data = encode_reserve(&reserve, &market, &mint);
+    let obligation_data = encode_obligation(&owner, &market, &[reserve, reserve_second], &[mint]);
+
+    let vectors = fixture.get("vectors").get("truncated").as_arr();
+    assert!(!vectors.is_empty());
+    for vector in vectors {
+        let id = vector.get("id").as_str();
+        let account = vector.get("account").as_str();
+        let length = vector.get("length").as_usize();
+        let data = match account {
+            "market" => &market_data[..length],
+            "reserve" => &reserve_data[..length],
+            "obligation" => &obligation_data[..length],
+            other => panic!("unknown account {other}"),
+        };
+        assert_eq!(vector.get("expected_kind").as_str(), "TooShort");
+        let expected = vector.get("expected").as_usize();
+        let error = decode_by_account(account, data).expect_err(&format!("{id} must be rejected"));
+        assert_eq!(
+            error,
+            DecodeError::TooShort {
+                expected,
+                actual: length
+            },
+            "{id}"
+        );
+    }
+}
+
+fn expected_fixed_error(name: &str) -> FixedPointError {
+    match name {
+        "Overflow" => FixedPointError::Overflow,
+        "Underflow" => FixedPointError::Underflow,
+        "DivisionByZero" => FixedPointError::DivisionByZero,
+        other => panic!("unknown fixed error {other}"),
+    }
+}
+
+fn run_overflow_vector(fixture: &Json, vector: &Json) -> Result<(), DecodeErrorOrFixed> {
+    let inputs = vector.get("inputs");
+    let operation = vector.get("operation").as_str();
+    if operation == "layout_reserve_mint_decimals" {
+        let mut reserve_data = vec![0u8; RESERVE_DATA_LEN];
+        reserve_data[..8].copy_from_slice(&RESERVE_DISCRIMINATOR);
+        reserve_data[8..16].copy_from_slice(&1u64.to_le_bytes());
+        reserve_data[32..64].copy_from_slice(pk(MARKET_7U3).as_ref());
+        reserve_data[128..160].copy_from_slice(pk(USDC_MINT).as_ref());
+        let offset = fixture_offset(fixture, "reserve", "mint_decimals");
+        reserve_data[offset..offset + 8]
+            .copy_from_slice(&inputs.get("value").as_u64().to_le_bytes());
+        return decode_reserve(&reserve_data)
+            .map(|_| ())
+            .map_err(DecodeErrorOrFixed::Decode);
+    }
+    let result = match operation {
+        "sf_to_floor_u64" => sf_to_floor_u64(inputs.get("sf").as_u128()).map(|_| ()),
+        "sf_to_ceil_u64" => sf_to_ceil_u64(inputs.get("sf").as_u128()).map(|_| ()),
+        "sf_to_round_u64" => sf_to_round_u64(inputs.get("sf").as_u128()).map(|_| ()),
+        "sf_mul" => sf_mul(inputs.get("a").as_u128(), inputs.get("b").as_u128()).map(|_| ()),
+        "sf_mul_int" => {
+            sf_mul_int(inputs.get("a").as_u128(), inputs.get("factor").as_u128()).map(|_| ())
+        }
+        "sf_div" => sf_div(inputs.get("a").as_u128(), inputs.get("b").as_u128()).map(|_| ()),
+        "sf_div_ceil" => {
+            sf_div_ceil(inputs.get("a").as_u128(), inputs.get("b").as_u128()).map(|_| ())
+        }
+        "mul_div_ceil_u128" => mul_div_ceil_u128(
+            inputs.get("a").as_u128(),
+            inputs.get("b").as_u128(),
+            inputs.get("c").as_u128(),
+        )
+        .map(|_| ()),
+        "liquidity_sf" => liquidity_sf(
+            inputs.get("available").as_u64(),
+            inputs.get("borrowed_sf").as_u128(),
+            inputs.get("protocol_fee_sf").as_u128(),
+            inputs.get("referrer_fee_sf").as_u128(),
+            inputs.get("pending_fee_sf").as_u128(),
+        )
+        .map(|_| ()),
+        "accrue_borrow_sf" => accrue_borrow_sf(
+            inputs.get("stored_borrowed_sf").as_u128(),
+            ScaledFactor::from_u128_sf(inputs.get("account_factor_sf").as_u128()),
+            ScaledFactor::from_u128_sf(inputs.get("reserve_factor_sf").as_u128()),
+        )
+        .map(|_| ()),
+        other => panic!("unknown overflow operation {other}"),
+    };
+    result.map_err(DecodeErrorOrFixed::Fixed)
+}
+
+enum DecodeErrorOrFixed {
+    Decode(DecodeError),
+    Fixed(FixedPointError),
+}
+
+#[test]
+fn t11a_overflow_vectors_reject_independently() {
+    let fixture = layout_fixture();
+    let vectors = fixture.get("vectors").get("overflow").as_arr();
+    assert!(!vectors.is_empty());
+    for vector in vectors {
+        let id = vector.get("id").as_str();
+        let error = run_overflow_vector(&fixture, vector)
+            .expect_err(&format!("{id} must report an overflow-class error"));
+        let expected = vector.get("expected").as_str();
+        match error {
+            DecodeErrorOrFixed::Decode(error) => {
+                assert_eq!(expected, "InvalidField", "{id}");
+                assert!(
+                    matches!(error, DecodeError::InvalidField { .. }),
+                    "{id}: unexpected decode error {error:?}"
+                );
+            }
+            DecodeErrorOrFixed::Fixed(error) => {
+                assert_eq!(error, expected_fixed_error(expected), "{id}");
+            }
+        }
+        assert!(
+            matches!(
+                expected,
+                "Overflow" | "Underflow" | "DivisionByZero" | "InvalidField"
+            ),
+            "{id}: unexpected expectation {expected}"
+        );
+    }
+}
+
+#[test]
+fn t11a_rounding_vectors_match_vendor_integer_rules() {
+    let fixture = layout_fixture();
+    let vectors = fixture.get("vectors").get("rounding").as_arr();
+    assert!(!vectors.is_empty());
+    for vector in vectors {
+        let id = vector.get("id").as_str();
+        let inputs = vector.get("inputs");
+        let operation = vector.get("operation").as_str();
+        let result: u128 = match operation {
+            "bps_to_sf" => bps_to_sf(u32::try_from(inputs.get("bps").as_u64()).unwrap()).unwrap(),
+            "percent_to_sf" => {
+                percent_to_sf(u32::try_from(inputs.get("percent").as_u64()).unwrap()).unwrap()
+            }
+            "sf_to_floor_u64" => u128::from(sf_to_floor_u64(inputs.get("sf").as_u128()).unwrap()),
+            "sf_to_ceil_u64" => u128::from(sf_to_ceil_u64(inputs.get("sf").as_u128()).unwrap()),
+            "sf_to_round_u64" => u128::from(sf_to_round_u64(inputs.get("sf").as_u128()).unwrap()),
+            "sf_mul" => sf_mul(inputs.get("a").as_u128(), inputs.get("b").as_u128()).unwrap(),
+            "sf_div" => sf_div(inputs.get("a").as_u128(), inputs.get("b").as_u128()).unwrap(),
+            "sf_div_ceil" => {
+                sf_div_ceil(inputs.get("a").as_u128(), inputs.get("b").as_u128()).unwrap()
+            }
+            "sf_mul_int_ratio" => sf_mul_int_ratio(
+                inputs.get("a").as_u128(),
+                inputs.get("numerator").as_u128(),
+                inputs.get("denominator").as_u128(),
+            )
+            .unwrap(),
+            "sf_mul_int_ratio_ceil" => sf_mul_int_ratio_ceil(
+                inputs.get("a").as_u128(),
+                inputs.get("numerator").as_u128(),
+                inputs.get("denominator").as_u128(),
+            )
+            .unwrap(),
+            "sf_to_bps_rounded" => {
+                u128::from(sf_to_bps_rounded(inputs.get("sf").as_u128()).unwrap())
+            }
+            "sf_to_percent_rounded" => {
+                u128::from(sf_to_percent_rounded(inputs.get("sf").as_u128()).unwrap())
+            }
+            "mul_div_u128" => mul_div_u128(
+                inputs.get("a").as_u128(),
+                inputs.get("b").as_u128(),
+                inputs.get("c").as_u128(),
+            )
+            .unwrap(),
+            "mul_div_ceil_u128" => mul_div_ceil_u128(
+                inputs.get("a").as_u128(),
+                inputs.get("b").as_u128(),
+                inputs.get("c").as_u128(),
+            )
+            .unwrap(),
+            "collateral_to_liquidity_atoms" => collateral_to_liquidity_atoms(
+                inputs.get("certificate").as_u64(),
+                inputs.get("liquidity_sf").as_u128(),
+                inputs.get("collateral_supply").as_u64(),
+            )
+            .unwrap(),
+            "collateral_to_liquidity_ceil_atoms" => u128::from(
+                collateral_to_liquidity_ceil_atoms(
+                    inputs.get("certificate").as_u64(),
+                    inputs.get("liquidity_sf").as_u128(),
+                    inputs.get("collateral_supply").as_u64(),
+                )
+                .unwrap(),
+            ),
+            other => panic!("unknown rounding operation {other}"),
+        };
+        assert_eq!(result.to_string(), vector.get("expected").as_str(), "{id}");
+    }
+    // Sanity-check the fixture's scale constant against the private constant.
+    assert_eq!(SCALE_SF, 1u128 << 60);
 }

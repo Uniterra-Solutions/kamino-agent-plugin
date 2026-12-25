@@ -1,0 +1,2276 @@
+{
+  "plan_id": "20261225T1140Z-position-management",
+  "task": "T11a versioned layout decode and fixed integer vectors",
+  "vendor": "vendor/klend release/v1.28.1 (program version 1)",
+  "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+  "source": "synthetic",
+  "note": "Offline synthetic layout table and independent vectors. Offsets are little-endian byte offsets into account data including the 8-byte Anchor discriminator. Units: sf-u68f60 = unsigned fixed point U68F60 (1.0 = 2^60), big-sf-u256 = 4 little-endian u64 limbs at scale 2^60, bps = basis points out of 10_000, percent = whole percent out of 100, atoms = smallest token units, market-value-u64 = vendor u64 value in quote-currency base units. No secrets.",
+  "accounts": {
+    "market": {
+      "discriminator": [
+        246,
+        114,
+        50,
+        98,
+        72,
+        157,
+        28,
+        120
+      ],
+      "data_len": 4664,
+      "version_offset": 8,
+      "version_width": 8,
+      "supported_version": 1,
+      "layout": "klend-market-v1.28.1",
+      "fields": [
+        {
+          "name": "version",
+          "offset": 8,
+          "width": 8,
+          "unit": "u64-version",
+          "category": "version",
+          "vendor": "LendingMarket.version"
+        },
+        {
+          "name": "bump_seed",
+          "offset": 16,
+          "width": 8,
+          "unit": "u8-as-u64",
+          "category": "identity",
+          "vendor": "LendingMarket.bump_seed"
+        },
+        {
+          "name": "lending_market_owner",
+          "offset": 24,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "LendingMarket.lending_market_owner"
+        },
+        {
+          "name": "lending_market_owner_cached",
+          "offset": 56,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "LendingMarket.lending_market_owner_cached"
+        },
+        {
+          "name": "quote_currency",
+          "offset": 88,
+          "width": 32,
+          "unit": "text32",
+          "category": "identity",
+          "vendor": "LendingMarket.quote_currency"
+        },
+        {
+          "name": "referral_fee_bps",
+          "offset": 120,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "LendingMarket.referral_fee_bps"
+        },
+        {
+          "name": "emergency_mode",
+          "offset": 122,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.emergency_mode"
+        },
+        {
+          "name": "autodeleverage_enabled",
+          "offset": 123,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.autodeleverage_enabled"
+        },
+        {
+          "name": "borrow_disabled",
+          "offset": 124,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.borrow_disabled"
+        },
+        {
+          "name": "liquidation_max_debt_close_factor_pct",
+          "offset": 126,
+          "width": 1,
+          "unit": "percent",
+          "category": "cap",
+          "vendor": "LendingMarket.liquidation_max_debt_close_factor_pct"
+        },
+        {
+          "name": "insolvency_risk_unhealthy_ltv_pct",
+          "offset": 127,
+          "width": 1,
+          "unit": "percent",
+          "category": "risk",
+          "vendor": "LendingMarket.insolvency_risk_unhealthy_ltv_pct"
+        },
+        {
+          "name": "min_full_liquidation_value_threshold",
+          "offset": 128,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_full_liquidation_value_threshold"
+        },
+        {
+          "name": "max_liquidatable_debt_market_value_at_once",
+          "offset": 136,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.max_liquidatable_debt_market_value_at_once"
+        },
+        {
+          "name": "global_allowed_borrow_value",
+          "offset": 152,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.global_allowed_borrow_value"
+        },
+        {
+          "name": "emergency_council",
+          "offset": 160,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "LendingMarket.emergency_council"
+        },
+        {
+          "name": "elevation_groups[0].max_liquidation_bonus_bps",
+          "offset": 200,
+          "width": 2,
+          "unit": "bps",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].max_liquidation_bonus_bps"
+        },
+        {
+          "name": "elevation_groups[0].id",
+          "offset": 202,
+          "width": 1,
+          "unit": "u8",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].id"
+        },
+        {
+          "name": "elevation_groups[0].ltv_pct",
+          "offset": 203,
+          "width": 1,
+          "unit": "percent",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].ltv_pct"
+        },
+        {
+          "name": "elevation_groups[0].liquidation_threshold_pct",
+          "offset": 204,
+          "width": 1,
+          "unit": "percent",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].liquidation_threshold_pct"
+        },
+        {
+          "name": "elevation_groups[0].allow_new_loans",
+          "offset": 205,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].allow_new_loans"
+        },
+        {
+          "name": "elevation_groups[0].max_reserves_as_collateral",
+          "offset": 206,
+          "width": 1,
+          "unit": "count",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].max_reserves_as_collateral"
+        },
+        {
+          "name": "elevation_groups[0].debt_reserve",
+          "offset": 208,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0].debt_reserve"
+        },
+        {
+          "name": "elevation_groups[0]",
+          "offset": 200,
+          "width": 72,
+          "unit": "struct-72",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups[0]"
+        },
+        {
+          "name": "elevation_groups",
+          "offset": 200,
+          "width": 2304,
+          "unit": "[ElevationGroup;32]",
+          "category": "group",
+          "vendor": "LendingMarket.elevation_groups"
+        },
+        {
+          "name": "min_net_value_in_obligation_sf",
+          "offset": 3224,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "LendingMarket.min_net_value_in_obligation_sf"
+        },
+        {
+          "name": "min_value_skip_liquidation_ltv_checks",
+          "offset": 3240,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_value_skip_liquidation_ltv_checks"
+        },
+        {
+          "name": "name",
+          "offset": 3248,
+          "width": 32,
+          "unit": "text32",
+          "category": "identity",
+          "vendor": "LendingMarket.name"
+        },
+        {
+          "name": "min_value_skip_liquidation_bf_checks",
+          "offset": 3280,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_value_skip_liquidation_bf_checks"
+        },
+        {
+          "name": "individual_autodeleverage_margin_call_period_secs",
+          "offset": 3288,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "LendingMarket.individual_autodeleverage_margin_call_period_secs"
+        },
+        {
+          "name": "min_initial_deposit_amount",
+          "offset": 3296,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "LendingMarket.min_initial_deposit_amount"
+        },
+        {
+          "name": "obligation_order_execution_enabled",
+          "offset": 3304,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.obligation_order_execution_enabled"
+        },
+        {
+          "name": "immutable",
+          "offset": 3305,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.immutable"
+        },
+        {
+          "name": "obligation_order_creation_enabled",
+          "offset": 3306,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.obligation_order_creation_enabled"
+        },
+        {
+          "name": "price_triggered_liquidation_disabled",
+          "offset": 3307,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.price_triggered_liquidation_disabled"
+        },
+        {
+          "name": "mature_reserve_debt_liquidation_enabled",
+          "offset": 3308,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.mature_reserve_debt_liquidation_enabled"
+        },
+        {
+          "name": "obligation_borrow_debt_term_liquidation_enabled",
+          "offset": 3309,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.obligation_borrow_debt_term_liquidation_enabled"
+        },
+        {
+          "name": "borrow_order_creation_enabled",
+          "offset": 3310,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.borrow_order_creation_enabled"
+        },
+        {
+          "name": "borrow_order_execution_enabled",
+          "offset": 3311,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.borrow_order_execution_enabled"
+        },
+        {
+          "name": "proposer_authority",
+          "offset": 3312,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "LendingMarket.proposer_authority"
+        },
+        {
+          "name": "min_borrow_order_fill_value",
+          "offset": 3344,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_borrow_order_fill_value"
+        },
+        {
+          "name": "withdraw_ticket_issuance_enabled",
+          "offset": 3352,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.withdraw_ticket_issuance_enabled"
+        },
+        {
+          "name": "withdraw_ticket_redemption_enabled",
+          "offset": 3353,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.withdraw_ticket_redemption_enabled"
+        },
+        {
+          "name": "obligation_borrow_rollover_configuration_enabled",
+          "offset": 3354,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "term",
+          "vendor": "LendingMarket.obligation_borrow_rollover_configuration_enabled"
+        },
+        {
+          "name": "obligation_borrow_migration_to_fixed_execution_enabled",
+          "offset": 3355,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "term",
+          "vendor": "LendingMarket.obligation_borrow_migration_to_fixed_execution_enabled"
+        },
+        {
+          "name": "withdraw_ticket_cancellation_enabled",
+          "offset": 3356,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.withdraw_ticket_cancellation_enabled"
+        },
+        {
+          "name": "disable_nonce_block",
+          "offset": 3357,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "LendingMarket.disable_nonce_block"
+        },
+        {
+          "name": "reserve_rewards_max_apr_bps",
+          "offset": 3358,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "LendingMarket.reserve_rewards_max_apr_bps"
+        },
+        {
+          "name": "min_withdraw_queued_liquidity_value",
+          "offset": 3360,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_withdraw_queued_liquidity_value"
+        },
+        {
+          "name": "fixed_term_rollover_window_duration_seconds",
+          "offset": 3368,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "LendingMarket.fixed_term_rollover_window_duration_seconds"
+        },
+        {
+          "name": "open_term_rollover_window_duration_seconds",
+          "offset": 3376,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "LendingMarket.open_term_rollover_window_duration_seconds"
+        },
+        {
+          "name": "min_partial_rollover_value",
+          "offset": 3384,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_partial_rollover_value"
+        },
+        {
+          "name": "term_based_full_liquidation_duration_secs",
+          "offset": 3392,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "LendingMarket.term_based_full_liquidation_duration_secs"
+        },
+        {
+          "name": "permissioning_authority",
+          "offset": 3400,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "LendingMarket.permissioning_authority"
+        },
+        {
+          "name": "permissioned_ops",
+          "offset": 3432,
+          "width": 8,
+          "unit": "bitfield-u64",
+          "category": "flags",
+          "vendor": "LendingMarket.permissioned_ops"
+        },
+        {
+          "name": "min_obligation_order_execution_value",
+          "offset": 3440,
+          "width": 8,
+          "unit": "market-value-u64",
+          "category": "cap",
+          "vendor": "LendingMarket.min_obligation_order_execution_value"
+        }
+      ]
+    },
+    "reserve": {
+      "discriminator": [
+        43,
+        242,
+        204,
+        202,
+        26,
+        247,
+        59,
+        127
+      ],
+      "data_len": 8624,
+      "version_offset": 8,
+      "version_width": 8,
+      "supported_version": 1,
+      "layout": "klend-reserve-v1.28.1",
+      "fields": [
+        {
+          "name": "version",
+          "offset": 8,
+          "width": 8,
+          "unit": "u64-version",
+          "category": "version",
+          "vendor": "Reserve.version"
+        },
+        {
+          "name": "last_update.slot",
+          "offset": 16,
+          "width": 8,
+          "unit": "slot",
+          "category": "identity",
+          "vendor": "Reserve.last_update.slot"
+        },
+        {
+          "name": "last_update.stale",
+          "offset": 24,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "identity",
+          "vendor": "Reserve.last_update.stale"
+        },
+        {
+          "name": "last_update.price_status",
+          "offset": 25,
+          "width": 1,
+          "unit": "bitfield-u8",
+          "category": "identity",
+          "vendor": "Reserve.last_update.price_status"
+        },
+        {
+          "name": "last_update.timestamp",
+          "offset": 28,
+          "width": 4,
+          "unit": "unix-seconds",
+          "category": "identity",
+          "vendor": "Reserve.last_update.timestamp"
+        },
+        {
+          "name": "lending_market",
+          "offset": 32,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.lending_market"
+        },
+        {
+          "name": "farm_collateral",
+          "offset": 64,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.farm_collateral"
+        },
+        {
+          "name": "farm_debt",
+          "offset": 96,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.farm_debt"
+        },
+        {
+          "name": "mint",
+          "offset": 128,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.liquidity.mint_pubkey"
+        },
+        {
+          "name": "supply_vault",
+          "offset": 160,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.liquidity.supply_vault"
+        },
+        {
+          "name": "fee_vault",
+          "offset": 192,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.liquidity.fee_vault"
+        },
+        {
+          "name": "total_available_amount",
+          "offset": 224,
+          "width": 8,
+          "unit": "atoms",
+          "category": "liquidity",
+          "vendor": "Reserve.liquidity.total_available_amount"
+        },
+        {
+          "name": "borrowed_amount_sf",
+          "offset": 232,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "cumulative",
+          "vendor": "Reserve.liquidity.borrowed_amount_sf"
+        },
+        {
+          "name": "market_price_sf",
+          "offset": 248,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "oracle",
+          "vendor": "Reserve.liquidity.market_price_sf"
+        },
+        {
+          "name": "market_price_last_updated_ts",
+          "offset": 264,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "oracle",
+          "vendor": "Reserve.liquidity.market_price_last_updated_ts"
+        },
+        {
+          "name": "mint_decimals",
+          "offset": 272,
+          "width": 8,
+          "unit": "decimals",
+          "category": "identity",
+          "vendor": "Reserve.liquidity.mint_decimals"
+        },
+        {
+          "name": "deposit_limit_crossed_timestamp",
+          "offset": 280,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "cap",
+          "vendor": "Reserve.liquidity.deposit_limit_crossed_timestamp"
+        },
+        {
+          "name": "borrow_limit_crossed_timestamp",
+          "offset": 288,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "cap",
+          "vendor": "Reserve.liquidity.borrow_limit_crossed_timestamp"
+        },
+        {
+          "name": "cumulative_borrow_rate_bsf.value",
+          "offset": 296,
+          "width": 32,
+          "unit": "big-sf-u256",
+          "category": "cumulative",
+          "vendor": "Reserve.liquidity.cumulative_borrow_rate_bsf.value"
+        },
+        {
+          "name": "cumulative_borrow_rate_bsf.padding",
+          "offset": 328,
+          "width": 16,
+          "unit": "padding",
+          "category": "cumulative",
+          "vendor": "Reserve.liquidity.cumulative_borrow_rate_bsf.padding"
+        },
+        {
+          "name": "accumulated_protocol_fees_sf",
+          "offset": 344,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "cumulative",
+          "vendor": "Reserve.liquidity.accumulated_protocol_fees_sf"
+        },
+        {
+          "name": "accumulated_referrer_fees_sf",
+          "offset": 360,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "cumulative",
+          "vendor": "Reserve.liquidity.accumulated_referrer_fees_sf"
+        },
+        {
+          "name": "pending_referrer_fees_sf",
+          "offset": 376,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "cumulative",
+          "vendor": "Reserve.liquidity.pending_referrer_fees_sf"
+        },
+        {
+          "name": "absolute_referral_rate_sf",
+          "offset": 392,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "rate",
+          "vendor": "Reserve.liquidity.absolute_referral_rate_sf"
+        },
+        {
+          "name": "token_program",
+          "offset": 408,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.liquidity.token_program"
+        },
+        {
+          "name": "rewards_amount_available",
+          "offset": 440,
+          "width": 8,
+          "unit": "atoms",
+          "category": "rate",
+          "vendor": "Reserve.liquidity.rewards_amount_available"
+        },
+        {
+          "name": "collateral.mint_pubkey",
+          "offset": 2560,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.collateral.mint_pubkey"
+        },
+        {
+          "name": "collateral.mint_total_supply",
+          "offset": 2592,
+          "width": 8,
+          "unit": "atoms",
+          "category": "liquidity",
+          "vendor": "Reserve.collateral.mint_total_supply"
+        },
+        {
+          "name": "collateral.supply_vault",
+          "offset": 2600,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Reserve.collateral.supply_vault"
+        },
+        {
+          "name": "config.status",
+          "offset": 4856,
+          "width": 1,
+          "unit": "enum-u8",
+          "category": "flags",
+          "vendor": "ReserveConfig.status"
+        },
+        {
+          "name": "config.host_fixed_interest_rate_bps",
+          "offset": 4858,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ReserveConfig.host_fixed_interest_rate_bps"
+        },
+        {
+          "name": "config.min_deleveraging_bonus_bps",
+          "offset": 4860,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ReserveConfig.min_deleveraging_bonus_bps"
+        },
+        {
+          "name": "config.block_ctoken_usage",
+          "offset": 4862,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "ReserveConfig.block_ctoken_usage"
+        },
+        {
+          "name": "config.early_repay_remaining_interest_pct",
+          "offset": 4863,
+          "width": 1,
+          "unit": "percent",
+          "category": "rate",
+          "vendor": "ReserveConfig.early_repay_remaining_interest_pct"
+        },
+        {
+          "name": "config.emergency_mode",
+          "offset": 4864,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "ReserveConfig.emergency_mode"
+        },
+        {
+          "name": "config.interest_rate_basis",
+          "offset": 4865,
+          "width": 1,
+          "unit": "enum-u8",
+          "category": "rate",
+          "vendor": "ReserveConfig.interest_rate_basis"
+        },
+        {
+          "name": "config.protocol_order_execution_fee_pct",
+          "offset": 4869,
+          "width": 1,
+          "unit": "percent",
+          "category": "rate",
+          "vendor": "ReserveConfig.protocol_order_execution_fee_pct"
+        },
+        {
+          "name": "config.protocol_take_rate_pct",
+          "offset": 4870,
+          "width": 1,
+          "unit": "percent",
+          "category": "rate",
+          "vendor": "ReserveConfig.protocol_take_rate_pct"
+        },
+        {
+          "name": "config.protocol_liquidation_fee_pct",
+          "offset": 4871,
+          "width": 1,
+          "unit": "percent",
+          "category": "rate",
+          "vendor": "ReserveConfig.protocol_liquidation_fee_pct"
+        },
+        {
+          "name": "config.loan_to_value_pct",
+          "offset": 4872,
+          "width": 1,
+          "unit": "percent",
+          "category": "cap",
+          "vendor": "ReserveConfig.loan_to_value_pct"
+        },
+        {
+          "name": "config.liquidation_threshold_pct",
+          "offset": 4873,
+          "width": 1,
+          "unit": "percent",
+          "category": "risk",
+          "vendor": "ReserveConfig.liquidation_threshold_pct"
+        },
+        {
+          "name": "config.min_liquidation_bonus_bps",
+          "offset": 4874,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ReserveConfig.min_liquidation_bonus_bps"
+        },
+        {
+          "name": "config.max_liquidation_bonus_bps",
+          "offset": 4876,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ReserveConfig.max_liquidation_bonus_bps"
+        },
+        {
+          "name": "config.bad_debt_liquidation_bonus_bps",
+          "offset": 4878,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ReserveConfig.bad_debt_liquidation_bonus_bps"
+        },
+        {
+          "name": "config.deleveraging_margin_call_period_secs",
+          "offset": 4880,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "ReserveConfig.deleveraging_margin_call_period_secs"
+        },
+        {
+          "name": "config.deleveraging_threshold_decrease_bps_per_day",
+          "offset": 4888,
+          "width": 8,
+          "unit": "bps-per-day",
+          "category": "rate",
+          "vendor": "ReserveConfig.deleveraging_threshold_decrease_bps_per_day"
+        },
+        {
+          "name": "config.fees.origination_fee_sf",
+          "offset": 4896,
+          "width": 8,
+          "unit": "sf-u68f60",
+          "category": "rate",
+          "vendor": "ReserveFees.origination_fee_sf"
+        },
+        {
+          "name": "config.fees.flash_loan_fee_sf",
+          "offset": 4904,
+          "width": 8,
+          "unit": "sf-u68f60",
+          "category": "rate",
+          "vendor": "ReserveFees.flash_loan_fee_sf"
+        },
+        {
+          "name": "config.borrow_rate_curve.points",
+          "offset": 4920,
+          "width": 88,
+          "unit": "11x{u32 util_bps,u32 borrow_bps}",
+          "category": "rate",
+          "vendor": "BorrowRateCurve.points"
+        },
+        {
+          "name": "config.borrow_rate_curve.points[0].utilization_rate_bps",
+          "offset": 4920,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "CurvePoint.utilization_rate_bps"
+        },
+        {
+          "name": "config.borrow_rate_curve.points[0].borrow_rate_bps",
+          "offset": 4924,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "CurvePoint.borrow_rate_bps"
+        },
+        {
+          "name": "config.borrow_rate_curve.points[1].utilization_rate_bps",
+          "offset": 4928,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "CurvePoint.utilization_rate_bps"
+        },
+        {
+          "name": "config.borrow_rate_curve.points[1].borrow_rate_bps",
+          "offset": 4932,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "CurvePoint.borrow_rate_bps"
+        },
+        {
+          "name": "config.borrow_rate_curve.points[10].utilization_rate_bps",
+          "offset": 5000,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "CurvePoint.utilization_rate_bps"
+        },
+        {
+          "name": "config.borrow_rate_curve.points[10].borrow_rate_bps",
+          "offset": 5004,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "CurvePoint.borrow_rate_bps"
+        },
+        {
+          "name": "config.borrow_factor_pct",
+          "offset": 5008,
+          "width": 8,
+          "unit": "percent",
+          "category": "rate",
+          "vendor": "ReserveConfig.borrow_factor_pct"
+        },
+        {
+          "name": "config.deposit_limit",
+          "offset": 5016,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "ReserveConfig.deposit_limit"
+        },
+        {
+          "name": "config.borrow_limit",
+          "offset": 5024,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "ReserveConfig.borrow_limit"
+        },
+        {
+          "name": "config.token_info.name",
+          "offset": 5032,
+          "width": 32,
+          "unit": "text32",
+          "category": "identity",
+          "vendor": "TokenInfo.name"
+        },
+        {
+          "name": "config.token_info.heuristic.lower",
+          "offset": 5064,
+          "width": 8,
+          "unit": "sf-u68f60",
+          "category": "oracle",
+          "vendor": "PriceHeuristic.lower"
+        },
+        {
+          "name": "config.token_info.heuristic.upper",
+          "offset": 5072,
+          "width": 8,
+          "unit": "sf-u68f60",
+          "category": "oracle",
+          "vendor": "PriceHeuristic.upper"
+        },
+        {
+          "name": "config.token_info.heuristic.exp",
+          "offset": 5080,
+          "width": 8,
+          "unit": "integer",
+          "category": "oracle",
+          "vendor": "PriceHeuristic.exp"
+        },
+        {
+          "name": "config.token_info.max_twap_divergence_bps",
+          "offset": 5088,
+          "width": 8,
+          "unit": "bps",
+          "category": "oracle",
+          "vendor": "TokenInfo.max_twap_divergence_bps"
+        },
+        {
+          "name": "config.token_info.max_age_price_seconds",
+          "offset": 5096,
+          "width": 8,
+          "unit": "seconds",
+          "category": "oracle",
+          "vendor": "TokenInfo.max_age_price_seconds"
+        },
+        {
+          "name": "config.token_info.max_age_twap_seconds",
+          "offset": 5104,
+          "width": 8,
+          "unit": "seconds",
+          "category": "oracle",
+          "vendor": "TokenInfo.max_age_twap_seconds"
+        },
+        {
+          "name": "config.token_info.scope_configuration.price_feed",
+          "offset": 5112,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "oracle",
+          "vendor": "ScopeConfiguration.price_feed"
+        },
+        {
+          "name": "config.token_info.scope_configuration.price_chain",
+          "offset": 5144,
+          "width": 8,
+          "unit": "[u16;4]",
+          "category": "oracle",
+          "vendor": "ScopeConfiguration.price_chain"
+        },
+        {
+          "name": "config.token_info.scope_configuration.twap_chain",
+          "offset": 5152,
+          "width": 8,
+          "unit": "[u16;4]",
+          "category": "oracle",
+          "vendor": "ScopeConfiguration.twap_chain"
+        },
+        {
+          "name": "config.token_info.switchboard_configuration.price_aggregator",
+          "offset": 5160,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "oracle",
+          "vendor": "SwitchboardConfiguration.price_aggregator"
+        },
+        {
+          "name": "config.token_info.switchboard_configuration.twap_aggregator",
+          "offset": 5192,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "oracle",
+          "vendor": "SwitchboardConfiguration.twap_aggregator"
+        },
+        {
+          "name": "config.token_info.pyth_configuration.price",
+          "offset": 5224,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "oracle",
+          "vendor": "PythConfiguration.price"
+        },
+        {
+          "name": "config.token_info.block_price_usage",
+          "offset": 5256,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "oracle",
+          "vendor": "TokenInfo.block_price_usage"
+        },
+        {
+          "name": "config.deposit_withdrawal_cap.config_capacity",
+          "offset": 5416,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "WithdrawalCaps.config_capacity"
+        },
+        {
+          "name": "config.deposit_withdrawal_cap.current_total",
+          "offset": 5424,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "WithdrawalCaps.current_total"
+        },
+        {
+          "name": "config.deposit_withdrawal_cap.last_interval_start_timestamp",
+          "offset": 5432,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "WithdrawalCaps.last_interval_start_timestamp"
+        },
+        {
+          "name": "config.deposit_withdrawal_cap.config_interval_length_seconds",
+          "offset": 5440,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "WithdrawalCaps.config_interval_length_seconds"
+        },
+        {
+          "name": "config.debt_withdrawal_cap.config_capacity",
+          "offset": 5448,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "WithdrawalCaps.config_capacity"
+        },
+        {
+          "name": "config.debt_withdrawal_cap.current_total",
+          "offset": 5456,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "WithdrawalCaps.current_total"
+        },
+        {
+          "name": "config.debt_withdrawal_cap.last_interval_start_timestamp",
+          "offset": 5464,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "WithdrawalCaps.last_interval_start_timestamp"
+        },
+        {
+          "name": "config.debt_withdrawal_cap.config_interval_length_seconds",
+          "offset": 5472,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "WithdrawalCaps.config_interval_length_seconds"
+        },
+        {
+          "name": "config.elevation_groups",
+          "offset": 5480,
+          "width": 20,
+          "unit": "[u8;20]",
+          "category": "group",
+          "vendor": "ReserveConfig.elevation_groups"
+        },
+        {
+          "name": "config.disable_usage_as_coll_outside_emode",
+          "offset": 5500,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "group",
+          "vendor": "ReserveConfig.disable_usage_as_coll_outside_emode"
+        },
+        {
+          "name": "config.utilization_limit_block_borrowing_above_pct",
+          "offset": 5501,
+          "width": 1,
+          "unit": "percent",
+          "category": "cap",
+          "vendor": "ReserveConfig.utilization_limit_block_borrowing_above_pct"
+        },
+        {
+          "name": "config.autodeleverage_enabled",
+          "offset": 5502,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "ReserveConfig.autodeleverage_enabled"
+        },
+        {
+          "name": "config.proposer_authority_locked",
+          "offset": 5503,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "ReserveConfig.proposer_authority_locked"
+        },
+        {
+          "name": "config.borrow_limit_outside_elevation_group",
+          "offset": 5504,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "ReserveConfig.borrow_limit_outside_elevation_group"
+        },
+        {
+          "name": "config.borrow_limit_against_this_collateral_in_elevation_group",
+          "offset": 5512,
+          "width": 256,
+          "unit": "[u64;32]",
+          "category": "cap",
+          "vendor": "ReserveConfig.borrow_limit_against_this_collateral_in_elevation_group"
+        },
+        {
+          "name": "config.borrow_limit_against_this_collateral_in_elevation_group[0]",
+          "offset": 5512,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "ReserveConfig.borrow_limit_against_this_collateral_in_elevation_group[0]"
+        },
+        {
+          "name": "config.deleveraging_bonus_increase_bps_per_day",
+          "offset": 5768,
+          "width": 8,
+          "unit": "bps-per-day",
+          "category": "rate",
+          "vendor": "ReserveConfig.deleveraging_bonus_increase_bps_per_day"
+        },
+        {
+          "name": "config.debt_maturity_timestamp",
+          "offset": 5776,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "ReserveConfig.debt_maturity_timestamp"
+        },
+        {
+          "name": "config.debt_term_seconds",
+          "offset": 5784,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "ReserveConfig.debt_term_seconds"
+        },
+        {
+          "name": "config.rewards_amount_per_accrual_unit",
+          "offset": 5792,
+          "width": 8,
+          "unit": "atoms-per-accrual-unit",
+          "category": "rate",
+          "vendor": "ReserveConfig.rewards_amount_per_accrual_unit"
+        },
+        {
+          "name": "config.permissioned_ops",
+          "offset": 5800,
+          "width": 8,
+          "unit": "bitfield-u64",
+          "category": "flags",
+          "vendor": "ReserveConfig.permissioned_ops"
+        },
+        {
+          "name": "borrowed_amount_outside_elevation_group",
+          "offset": 6704,
+          "width": 8,
+          "unit": "atoms",
+          "category": "group",
+          "vendor": "Reserve.borrowed_amount_outside_elevation_group"
+        },
+        {
+          "name": "borrowed_amounts_against_this_reserve_in_elevation_groups",
+          "offset": 6712,
+          "width": 256,
+          "unit": "[u64;32]",
+          "category": "group",
+          "vendor": "Reserve.borrowed_amounts_against_this_reserve_in_elevation_groups"
+        },
+        {
+          "name": "borrowed_amounts_against_this_reserve_in_elevation_groups[0]",
+          "offset": 6712,
+          "width": 8,
+          "unit": "atoms",
+          "category": "group",
+          "vendor": "Reserve.borrowed_amounts_against_this_reserve_in_elevation_groups[0]"
+        },
+        {
+          "name": "withdraw_queue.queued_collateral_amount",
+          "offset": 6968,
+          "width": 8,
+          "unit": "atoms",
+          "category": "cap",
+          "vendor": "WithdrawQueue.queued_collateral_amount"
+        },
+        {
+          "name": "withdraw_queue.next_issued_ticket_sequence_number",
+          "offset": 6976,
+          "width": 8,
+          "unit": "sequence",
+          "category": "cap",
+          "vendor": "WithdrawQueue.next_issued_ticket_sequence_number"
+        },
+        {
+          "name": "withdraw_queue.next_withdrawable_ticket_sequence_number",
+          "offset": 6984,
+          "width": 8,
+          "unit": "sequence",
+          "category": "cap",
+          "vendor": "WithdrawQueue.next_withdrawable_ticket_sequence_number"
+        }
+      ]
+    },
+    "obligation": {
+      "discriminator": [
+        168,
+        206,
+        141,
+        106,
+        88,
+        76,
+        172,
+        167
+      ],
+      "data_len": 3344,
+      "version_offset": 8,
+      "version_width": 8,
+      "supported_version": "single-byte-tag",
+      "layout": "klend-obligation-v1.28.1",
+      "fields": [
+        {
+          "name": "tag",
+          "offset": 8,
+          "width": 8,
+          "unit": "u64-tag",
+          "category": "version",
+          "vendor": "Obligation.tag"
+        },
+        {
+          "name": "last_update.slot",
+          "offset": 16,
+          "width": 8,
+          "unit": "slot",
+          "category": "identity",
+          "vendor": "Obligation.last_update.slot"
+        },
+        {
+          "name": "last_update.stale",
+          "offset": 24,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "identity",
+          "vendor": "Obligation.last_update.stale"
+        },
+        {
+          "name": "last_update.price_status",
+          "offset": 25,
+          "width": 1,
+          "unit": "bitfield-u8",
+          "category": "identity",
+          "vendor": "Obligation.last_update.price_status"
+        },
+        {
+          "name": "last_update.timestamp",
+          "offset": 28,
+          "width": 4,
+          "unit": "unix-seconds",
+          "category": "identity",
+          "vendor": "Obligation.last_update.timestamp"
+        },
+        {
+          "name": "lending_market",
+          "offset": 32,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Obligation.lending_market"
+        },
+        {
+          "name": "owner",
+          "offset": 64,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Obligation.owner"
+        },
+        {
+          "name": "deposits[0].deposit_reserve",
+          "offset": 96,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "ObligationCollateral.deposit_reserve"
+        },
+        {
+          "name": "deposits[0].deposited_amount",
+          "offset": 128,
+          "width": 8,
+          "unit": "atoms",
+          "category": "liquidity",
+          "vendor": "ObligationCollateral.deposited_amount"
+        },
+        {
+          "name": "deposits[0].market_value_sf",
+          "offset": 136,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "ObligationCollateral.market_value_sf"
+        },
+        {
+          "name": "deposits[0].borrowed_amount_against_this_collateral_in_elevation_group",
+          "offset": 152,
+          "width": 8,
+          "unit": "atoms",
+          "category": "group",
+          "vendor": "ObligationCollateral.borrowed_amount_against_this_collateral_in_elevation_group"
+        },
+        {
+          "name": "lowest_reserve_deposit_liquidation_ltv",
+          "offset": 1184,
+          "width": 8,
+          "unit": "percent",
+          "category": "risk",
+          "vendor": "Obligation.lowest_reserve_deposit_liquidation_ltv"
+        },
+        {
+          "name": "deposited_value_sf",
+          "offset": 1192,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "Obligation.deposited_value_sf"
+        },
+        {
+          "name": "borrows[0].borrow_reserve",
+          "offset": 1208,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "ObligationLiquidity.borrow_reserve"
+        },
+        {
+          "name": "borrows[0].cumulative_borrow_rate_bsf.value",
+          "offset": 1240,
+          "width": 32,
+          "unit": "big-sf-u256",
+          "category": "cumulative",
+          "vendor": "ObligationLiquidity.cumulative_borrow_rate_bsf.value"
+        },
+        {
+          "name": "borrows[0].cumulative_borrow_rate_bsf.padding",
+          "offset": 1272,
+          "width": 16,
+          "unit": "padding",
+          "category": "cumulative",
+          "vendor": "ObligationLiquidity.cumulative_borrow_rate_bsf.padding"
+        },
+        {
+          "name": "borrows[0].last_borrowed_at_timestamp",
+          "offset": 1288,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "ObligationLiquidity.last_borrowed_at_timestamp"
+        },
+        {
+          "name": "borrows[0].borrowed_amount_sf",
+          "offset": 1296,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "cumulative",
+          "vendor": "ObligationLiquidity.borrowed_amount_sf"
+        },
+        {
+          "name": "borrows[0].market_value_sf",
+          "offset": 1312,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "ObligationLiquidity.market_value_sf"
+        },
+        {
+          "name": "borrows[0].borrow_factor_adjusted_market_value_sf",
+          "offset": 1328,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "ObligationLiquidity.borrow_factor_adjusted_market_value_sf"
+        },
+        {
+          "name": "borrows[0].borrowed_amount_outside_elevation_groups",
+          "offset": 1344,
+          "width": 8,
+          "unit": "atoms",
+          "category": "group",
+          "vendor": "ObligationLiquidity.borrowed_amount_outside_elevation_groups"
+        },
+        {
+          "name": "borrows[0].fixed_term_borrow_rollover_config.auto_rollover_enabled",
+          "offset": 1352,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "term",
+          "vendor": "FixedTermBorrowRolloverConfig.auto_rollover_enabled"
+        },
+        {
+          "name": "borrows[0].fixed_term_borrow_rollover_config.open_term_allowed",
+          "offset": 1353,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "term",
+          "vendor": "FixedTermBorrowRolloverConfig.open_term_allowed"
+        },
+        {
+          "name": "borrows[0].fixed_term_borrow_rollover_config.migration_to_fixed_enabled",
+          "offset": 1354,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "term",
+          "vendor": "FixedTermBorrowRolloverConfig.migration_to_fixed_enabled"
+        },
+        {
+          "name": "borrows[0].fixed_term_borrow_rollover_config.fixed_term_rollover_window_duration_days",
+          "offset": 1355,
+          "width": 1,
+          "unit": "days",
+          "category": "term",
+          "vendor": "FixedTermBorrowRolloverConfig.fixed_term_rollover_window_duration_days"
+        },
+        {
+          "name": "borrows[0].fixed_term_borrow_rollover_config.max_borrow_rate_bps",
+          "offset": 1356,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "FixedTermBorrowRolloverConfig.max_borrow_rate_bps"
+        },
+        {
+          "name": "borrows[0].fixed_term_borrow_rollover_config.min_debt_term_seconds",
+          "offset": 1360,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "FixedTermBorrowRolloverConfig.min_debt_term_seconds"
+        },
+        {
+          "name": "borrows[0].borrowed_amount_at_expiration",
+          "offset": 1368,
+          "width": 8,
+          "unit": "atoms",
+          "category": "term",
+          "vendor": "ObligationLiquidity.borrowed_amount_at_expiration"
+        },
+        {
+          "name": "borrow_factor_adjusted_debt_value_sf",
+          "offset": 2208,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "Obligation.borrow_factor_adjusted_debt_value_sf"
+        },
+        {
+          "name": "borrowed_assets_market_value_sf",
+          "offset": 2224,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "Obligation.borrowed_assets_market_value_sf"
+        },
+        {
+          "name": "allowed_borrow_value_sf",
+          "offset": 2240,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "cap",
+          "vendor": "Obligation.allowed_borrow_value_sf"
+        },
+        {
+          "name": "unhealthy_borrow_value_sf",
+          "offset": 2256,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "risk",
+          "vendor": "Obligation.unhealthy_borrow_value_sf"
+        },
+        {
+          "name": "elevation_group",
+          "offset": 2285,
+          "width": 1,
+          "unit": "u8",
+          "category": "group",
+          "vendor": "Obligation.elevation_group"
+        },
+        {
+          "name": "num_of_obsolete_deposit_reserves",
+          "offset": 2286,
+          "width": 1,
+          "unit": "count",
+          "category": "identity",
+          "vendor": "Obligation.num_of_obsolete_deposit_reserves"
+        },
+        {
+          "name": "has_debt",
+          "offset": 2287,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "Obligation.has_debt"
+        },
+        {
+          "name": "referrer",
+          "offset": 2288,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Obligation.referrer"
+        },
+        {
+          "name": "borrowing_disabled",
+          "offset": 2320,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "Obligation.borrowing_disabled"
+        },
+        {
+          "name": "autodeleverage_target_ltv_pct",
+          "offset": 2321,
+          "width": 1,
+          "unit": "percent",
+          "category": "risk",
+          "vendor": "Obligation.autodeleverage_target_ltv_pct"
+        },
+        {
+          "name": "lowest_reserve_deposit_max_ltv_pct",
+          "offset": 2322,
+          "width": 1,
+          "unit": "percent",
+          "category": "risk",
+          "vendor": "Obligation.lowest_reserve_deposit_max_ltv_pct"
+        },
+        {
+          "name": "num_of_obsolete_borrow_reserves",
+          "offset": 2323,
+          "width": 1,
+          "unit": "count",
+          "category": "identity",
+          "vendor": "Obligation.num_of_obsolete_borrow_reserves"
+        },
+        {
+          "name": "ownership_transfer_state",
+          "offset": 2324,
+          "width": 1,
+          "unit": "enum-u8",
+          "category": "flags",
+          "vendor": "Obligation.ownership_transfer_state"
+        },
+        {
+          "name": "highest_borrow_factor_pct",
+          "offset": 2328,
+          "width": 8,
+          "unit": "percent",
+          "category": "rate",
+          "vendor": "Obligation.highest_borrow_factor_pct"
+        },
+        {
+          "name": "autodeleverage_margin_call_started_timestamp",
+          "offset": 2336,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "Obligation.autodeleverage_margin_call_started_timestamp"
+        },
+        {
+          "name": "obligation_orders[0].condition_threshold_sf",
+          "offset": 2344,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "term",
+          "vendor": "ObligationOrder.condition_threshold_sf"
+        },
+        {
+          "name": "obligation_orders[0].opportunity_parameter_sf",
+          "offset": 2360,
+          "width": 16,
+          "unit": "sf-u68f60",
+          "category": "term",
+          "vendor": "ObligationOrder.opportunity_parameter_sf"
+        },
+        {
+          "name": "obligation_orders[0].min_execution_bonus_bps",
+          "offset": 2376,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ObligationOrder.min_execution_bonus_bps"
+        },
+        {
+          "name": "obligation_orders[0].max_execution_bonus_bps",
+          "offset": 2378,
+          "width": 2,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ObligationOrder.max_execution_bonus_bps"
+        },
+        {
+          "name": "obligation_orders[0].condition_type",
+          "offset": 2380,
+          "width": 1,
+          "unit": "enum-u8",
+          "category": "term",
+          "vendor": "ObligationOrder.condition_type"
+        },
+        {
+          "name": "obligation_orders[0].opportunity_type",
+          "offset": 2381,
+          "width": 1,
+          "unit": "enum-u8",
+          "category": "term",
+          "vendor": "ObligationOrder.opportunity_type"
+        },
+        {
+          "name": "obligation_orders[0].max_borrow_rate_bps",
+          "offset": 2384,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "ObligationOrder.max_borrow_rate_bps"
+        },
+        {
+          "name": "obligation_orders[0].min_debt_term_seconds",
+          "offset": 2388,
+          "width": 4,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "ObligationOrder.min_debt_term_seconds"
+        },
+        {
+          "name": "obligation_orders[0].debt_mint_address",
+          "offset": 2392,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "ObligationOrder.debt_mint_address"
+        },
+        {
+          "name": "obligation_orders[0].collateral_mint_address",
+          "offset": 2424,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "ObligationOrder.collateral_mint_address"
+        },
+        {
+          "name": "head_borrow_order.debt_liquidity_mint",
+          "offset": 2600,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "term",
+          "vendor": "BorrowOrder.debt_liquidity_mint"
+        },
+        {
+          "name": "head_borrow_order.remaining_debt_amount",
+          "offset": 2632,
+          "width": 8,
+          "unit": "atoms",
+          "category": "term",
+          "vendor": "BorrowOrder.remaining_debt_amount"
+        },
+        {
+          "name": "head_borrow_order.filled_debt_destination",
+          "offset": 2640,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "BorrowOrder.filled_debt_destination"
+        },
+        {
+          "name": "head_borrow_order.min_debt_term_seconds",
+          "offset": 2672,
+          "width": 8,
+          "unit": "seconds",
+          "category": "term",
+          "vendor": "BorrowOrder.min_debt_term_seconds"
+        },
+        {
+          "name": "head_borrow_order.fillable_until_timestamp",
+          "offset": 2680,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "BorrowOrder.fillable_until_timestamp"
+        },
+        {
+          "name": "head_borrow_order.placed_at_timestamp",
+          "offset": 2688,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "BorrowOrder.placed_at_timestamp"
+        },
+        {
+          "name": "head_borrow_order.last_updated_at_timestamp",
+          "offset": 2696,
+          "width": 8,
+          "unit": "unix-seconds",
+          "category": "term",
+          "vendor": "BorrowOrder.last_updated_at_timestamp"
+        },
+        {
+          "name": "head_borrow_order.requested_debt_amount",
+          "offset": 2704,
+          "width": 8,
+          "unit": "atoms",
+          "category": "term",
+          "vendor": "BorrowOrder.requested_debt_amount"
+        },
+        {
+          "name": "head_borrow_order.max_borrow_rate_bps",
+          "offset": 2712,
+          "width": 4,
+          "unit": "bps",
+          "category": "rate",
+          "vendor": "BorrowOrder.max_borrow_rate_bps"
+        },
+        {
+          "name": "head_borrow_order.active",
+          "offset": 2716,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "flags",
+          "vendor": "BorrowOrder.active"
+        },
+        {
+          "name": "head_borrow_order.enable_auto_rollover_on_filled_borrows",
+          "offset": 2717,
+          "width": 1,
+          "unit": "flag-u8",
+          "category": "term",
+          "vendor": "BorrowOrder.enable_auto_rollover_on_filled_borrows"
+        },
+        {
+          "name": "pending_owner",
+          "offset": 2760,
+          "width": 32,
+          "unit": "pubkey",
+          "category": "identity",
+          "vendor": "Obligation.pending_owner"
+        }
+      ]
+    }
+  },
+  "vectors": {
+    "wrong_version": [
+      {
+        "id": "market-version-0",
+        "account": "market",
+        "mutation": {
+          "kind": "u64",
+          "offset": 8,
+          "value": "0"
+        },
+        "expected": "UnsupportedLayout"
+      },
+      {
+        "id": "market-version-2",
+        "account": "market",
+        "mutation": {
+          "kind": "u64",
+          "offset": 8,
+          "value": "2"
+        },
+        "expected": "UnsupportedLayout"
+      },
+      {
+        "id": "reserve-version-0",
+        "account": "reserve",
+        "mutation": {
+          "kind": "u64",
+          "offset": 8,
+          "value": "0"
+        },
+        "expected": "UnsupportedLayout"
+      },
+      {
+        "id": "reserve-version-2",
+        "account": "reserve",
+        "mutation": {
+          "kind": "u64",
+          "offset": 8,
+          "value": "2"
+        },
+        "expected": "UnsupportedLayout"
+      },
+      {
+        "id": "obligation-tag-256",
+        "account": "obligation",
+        "mutation": {
+          "kind": "u64",
+          "offset": 8,
+          "value": "256"
+        },
+        "expected": "UnsupportedLayout"
+      },
+      {
+        "id": "market-bad-discriminator",
+        "account": "market",
+        "mutation": {
+          "kind": "byte",
+          "offset": 0,
+          "value": "0"
+        },
+        "expected": "InvalidDiscriminator"
+      },
+      {
+        "id": "reserve-bad-discriminator",
+        "account": "reserve",
+        "mutation": {
+          "kind": "byte",
+          "offset": 0,
+          "value": "0"
+        },
+        "expected": "InvalidDiscriminator"
+      },
+      {
+        "id": "obligation-bad-discriminator",
+        "account": "obligation",
+        "mutation": {
+          "kind": "byte",
+          "offset": 0,
+          "value": "0"
+        },
+        "expected": "InvalidDiscriminator"
+      }
+    ],
+    "truncated": [
+      {
+        "id": "market-empty",
+        "account": "market",
+        "length": 0,
+        "expected_kind": "TooShort",
+        "expected": 4664
+      },
+      {
+        "id": "market-discriminator-only",
+        "account": "market",
+        "length": 8,
+        "expected_kind": "TooShort",
+        "expected": 4664
+      },
+      {
+        "id": "market-one-byte-short",
+        "account": "market",
+        "length": 4663,
+        "expected_kind": "TooShort",
+        "expected": 4664
+      },
+      {
+        "id": "reserve-empty",
+        "account": "reserve",
+        "length": 0,
+        "expected_kind": "TooShort",
+        "expected": 8624
+      },
+      {
+        "id": "reserve-discriminator-only",
+        "account": "reserve",
+        "length": 8,
+        "expected_kind": "TooShort",
+        "expected": 8624
+      },
+      {
+        "id": "reserve-one-byte-short",
+        "account": "reserve",
+        "length": 8623,
+        "expected_kind": "TooShort",
+        "expected": 8624
+      },
+      {
+        "id": "obligation-empty",
+        "account": "obligation",
+        "length": 0,
+        "expected_kind": "TooShort",
+        "expected": 3344
+      },
+      {
+        "id": "obligation-discriminator-only",
+        "account": "obligation",
+        "length": 8,
+        "expected_kind": "TooShort",
+        "expected": 3344
+      },
+      {
+        "id": "obligation-one-byte-short",
+        "account": "obligation",
+        "length": 3343,
+        "expected_kind": "TooShort",
+        "expected": 3344
+      }
+    ],
+    "overflow": [
+      {
+        "id": "sf-to-floor-u64-overflow",
+        "operation": "sf_to_floor_u64",
+        "inputs": {
+          "sf": "21267647932558653966460912964485513216"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "sf-to-ceil-u64-overflow",
+        "operation": "sf_to_ceil_u64",
+        "inputs": {
+          "sf": "21267647932558653965307991459878666241"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "sf-to-round-u64-overflow",
+        "operation": "sf_to_round_u64",
+        "inputs": {
+          "sf": "21267647932558653965884452212182089728"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "sf-mul-overflow",
+        "operation": "sf_mul",
+        "inputs": {
+          "a": "340282366920938463463374607431768211455",
+          "b": "340282366920938463463374607431768211455"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "sf-mul-int-overflow",
+        "operation": "sf_mul_int",
+        "inputs": {
+          "a": "340282366920938463463374607431768211455",
+          "factor": "2"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "sf-div-zero",
+        "operation": "sf_div",
+        "inputs": {
+          "a": "1152921504606846976",
+          "b": "0"
+        },
+        "expected": "DivisionByZero"
+      },
+      {
+        "id": "sf-div-ceil-zero",
+        "operation": "sf_div_ceil",
+        "inputs": {
+          "a": "1152921504606846976",
+          "b": "0"
+        },
+        "expected": "DivisionByZero"
+      },
+      {
+        "id": "mul-div-ceil-zero",
+        "operation": "mul_div_ceil_u128",
+        "inputs": {
+          "a": "1",
+          "b": "1",
+          "c": "0"
+        },
+        "expected": "DivisionByZero"
+      },
+      {
+        "id": "mul-div-ceil-overflow",
+        "operation": "mul_div_ceil_u128",
+        "inputs": {
+          "a": "340282366920938463463374607431768211455",
+          "b": "340282366920938463463374607431768211455",
+          "c": "1"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "liquidity-sf-overflow",
+        "operation": "liquidity_sf",
+        "inputs": {
+          "available": "18446744073709551615",
+          "borrowed_sf": "340282366920938463463374607431768211455",
+          "protocol_fee_sf": "0",
+          "referrer_fee_sf": "0",
+          "pending_fee_sf": "0"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "accrue-borrow-overflow",
+        "operation": "accrue_borrow_sf",
+        "inputs": {
+          "stored_borrowed_sf": "340282366920938463463374607431768211455",
+          "account_factor_sf": "1152921504606846976",
+          "reserve_factor_sf": "2305843009213693952"
+        },
+        "expected": "Overflow"
+      },
+      {
+        "id": "reserve-mint-decimals-overflow",
+        "operation": "layout_reserve_mint_decimals",
+        "inputs": {
+          "value": "256"
+        },
+        "expected": "InvalidField"
+      }
+    ],
+    "rounding": [
+      {
+        "id": "bps-5000",
+        "operation": "bps_to_sf",
+        "inputs": {
+          "bps": "5000"
+        },
+        "expected": "576460752303423488"
+      },
+      {
+        "id": "bps-1-floor",
+        "operation": "bps_to_sf",
+        "inputs": {
+          "bps": "1"
+        },
+        "expected": "115292150460684"
+      },
+      {
+        "id": "percent-80-floor",
+        "operation": "percent_to_sf",
+        "inputs": {
+          "percent": "80"
+        },
+        "expected": "922337203685477580"
+      },
+      {
+        "id": "percent-100-exact",
+        "operation": "percent_to_sf",
+        "inputs": {
+          "percent": "100"
+        },
+        "expected": "1152921504606846976"
+      },
+      {
+        "id": "floor-1.5",
+        "operation": "sf_to_floor_u64",
+        "inputs": {
+          "sf": "1729382256910270464"
+        },
+        "expected": "1"
+      },
+      {
+        "id": "ceil-1.25",
+        "operation": "sf_to_ceil_u64",
+        "inputs": {
+          "sf": "1441151880758558720"
+        },
+        "expected": "2"
+      },
+      {
+        "id": "round-1.5-tie-up",
+        "operation": "sf_to_round_u64",
+        "inputs": {
+          "sf": "1729382256910270464"
+        },
+        "expected": "2"
+      },
+      {
+        "id": "round-just-below-half",
+        "operation": "sf_to_round_u64",
+        "inputs": {
+          "sf": "1729382256910270463"
+        },
+        "expected": "1"
+      },
+      {
+        "id": "round-1.25-down",
+        "operation": "sf_to_round_u64",
+        "inputs": {
+          "sf": "1441151880758558720"
+        },
+        "expected": "1"
+      },
+      {
+        "id": "mul-1.5x1.5",
+        "operation": "sf_mul",
+        "inputs": {
+          "a": "1729382256910270464",
+          "b": "1729382256910270464"
+        },
+        "expected": "2594073385365405696"
+      },
+      {
+        "id": "mul-truncation",
+        "operation": "sf_mul",
+        "inputs": {
+          "a": "384307168202282325",
+          "b": "1152921504606846976"
+        },
+        "expected": "384307168202282325"
+      },
+      {
+        "id": "div-one-third-floor",
+        "operation": "sf_div",
+        "inputs": {
+          "a": "1152921504606846976",
+          "b": "3458764513820540928"
+        },
+        "expected": "384307168202282325"
+      },
+      {
+        "id": "div-one-third-ceil",
+        "operation": "sf_div_ceil",
+        "inputs": {
+          "a": "1152921504606846976",
+          "b": "3458764513820540928"
+        },
+        "expected": "384307168202282326"
+      },
+      {
+        "id": "mul-int-ratio-floor",
+        "operation": "sf_mul_int_ratio",
+        "inputs": {
+          "a": "2882303761517117440",
+          "numerator": "2",
+          "denominator": "3"
+        },
+        "expected": "1921535841011411626"
+      },
+      {
+        "id": "mul-int-ratio-ceil",
+        "operation": "sf_mul_int_ratio_ceil",
+        "inputs": {
+          "a": "2882303761517117440",
+          "numerator": "2",
+          "denominator": "3"
+        },
+        "expected": "1921535841011411627"
+      },
+      {
+        "id": "sf-to-bps-rounded",
+        "operation": "sf_to_bps_rounded",
+        "inputs": {
+          "sf": "17293822569102704"
+        },
+        "expected": "150"
+      },
+      {
+        "id": "sf-to-percent-rounded",
+        "operation": "sf_to_percent_rounded",
+        "inputs": {
+          "sf": "922337203685477580"
+        },
+        "expected": "80"
+      },
+      {
+        "id": "mul-div-floor",
+        "operation": "mul_div_u128",
+        "inputs": {
+          "a": "10",
+          "b": "3",
+          "c": "4"
+        },
+        "expected": "7"
+      },
+      {
+        "id": "mul-div-ceil",
+        "operation": "mul_div_ceil_u128",
+        "inputs": {
+          "a": "10",
+          "b": "3",
+          "c": "4"
+        },
+        "expected": "8"
+      },
+      {
+        "id": "collateral-floor",
+        "operation": "collateral_to_liquidity_atoms",
+        "inputs": {
+          "certificate": "1",
+          "liquidity_sf": "1152921504606846976",
+          "collateral_supply": "3"
+        },
+        "expected": "0"
+      },
+      {
+        "id": "collateral-to-atoms-floor",
+        "operation": "collateral_to_liquidity_atoms",
+        "inputs": {
+          "certificate": "3",
+          "liquidity_sf": "1152921504606846976",
+          "collateral_supply": "2"
+        },
+        "expected": "1"
+      },
+      {
+        "id": "collateral-ceil",
+        "operation": "collateral_to_liquidity_ceil_atoms",
+        "inputs": {
+          "certificate": "1",
+          "liquidity_sf": "1152921504606846976",
+          "collateral_supply": "2"
+        },
+        "expected": "1"
+      }
+    ]
+  }
+}
