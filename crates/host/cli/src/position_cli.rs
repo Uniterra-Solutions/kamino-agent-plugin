@@ -1,10 +1,11 @@
 //! Formal argv -> Host entry for the four v2 position-management commands.
 //!
-//! The module owns only CLI wiring: T04 grammar/endpoint parsing, construction
-//! of the frozen T12 `HostPositionSession` with one immutable endpoint and its
-//! isolated read/transaction transports, one invocation identity, output mode
-//! and exit code. It performs no business decision, never opens a signer
-//! socket, and never prompts for confirmation.
+//! The module owns only CLI wiring: T04 grammar/endpoint parsing, the
+//! execute-only `--signer-socket` selector, construction of the frozen T12
+//! `HostPositionSession` with one immutable endpoint and its isolated
+//! read/transaction transports, one invocation identity, output mode and exit
+//! code. It performs no business decision, never prompts for confirmation and
+//! never opens a signer socket outside the reviewed execution port.
 #![allow(dead_code)]
 
 use std::process::ExitCode;
@@ -17,6 +18,7 @@ use kamino_agent_component_task_contract::contracts::{
 use kamino_agent_data::contracts::{OutputMode, ProcessResult};
 use kamino_agent_data::position::{PositionError, PositionPlan, PositionRequest, PositionSnapshot};
 use kamino_agent_data::shapes::{RequestId, SafeError, SafeErrorCode};
+use kamino_agent_data::write::SignerSocketPath;
 use kamino_agent_host::{
     HostClock, HostIo, HostPositionSession, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
     PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
@@ -28,8 +30,8 @@ use kamino_agent_plugin_rpc::{
 };
 use kamino_agent_plugin_store::LocalStore;
 use kamino_agent_plugin_terminal::{
-    PositionParseOutcome, StdioTerminal, parse_position_argv, position_help_text,
-    position_report_exit_code,
+    ParsedPositionCommand, PositionParseOutcome, StdioTerminal, parse_position_argv,
+    position_help_text, position_report_exit_code,
 };
 use kamino_agent_plugin_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
@@ -82,55 +84,258 @@ pub(super) struct HostDependencies<'a> {
     pub(super) request_id: RequestId,
 }
 
-/// Shared argv -> Host entry used by the binary and the offline CLI tests.
+/// All isolated dependencies for one production-shaped position CLI
+/// invocation. The single selected endpoint and execute-only signer socket
+/// are chosen by the shared argv parser before the reviewed production runner
+/// is constructed.
+pub(super) struct ProductionHostDependencies<'a> {
+    pub(super) clock: &'a dyn HostClock,
+    pub(super) io: &'a mut dyn HostIo,
+    pub(super) read_transport: Box<dyn RpcTransport>,
+    pub(super) tx_transport: Box<dyn SolanaRpcTransport>,
+    pub(super) execution_write_transport: Box<dyn SolanaRpcTransport>,
+    pub(super) retry_policy: HostRetryPolicy,
+    pub(super) sleeper: Box<dyn HostSleeper>,
+    pub(super) store: LocalStore,
+    pub(super) planner: &'a mut dyn PositionPlannerPort,
+    pub(super) nonce: &'a mut dyn PositionNonceSource,
+    pub(super) request_id: RequestId,
+}
+
+enum ParsedCli {
+    Help,
+    Syntax(&'static str),
+    Ready {
+        parsed: ParsedPositionCommand,
+        endpoint: PositionReadEndpoint,
+        signer_socket: Option<SignerSocketPath>,
+    },
+}
+
+const SIGNER_SOCKET_HELP: &str = "  --signer-socket <path>          execute-only Unix signer socket (overrides KAMINO_SIGNER_SOCKET)";
+
+fn position_help_output() -> String {
+    let mut text = position_help_text().trim_end().to_string();
+    text.push('\n');
+    text.push_str(SIGNER_SOCKET_HELP);
+    text.push('\n');
+    text
+}
+
+fn option_takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--market"
+            | "--reserve"
+            | "--obligation"
+            | "--wallet"
+            | "--liquidity-base-units"
+            | "--collateral-base-units"
+            | "--confirm-digest"
+            | "--rpc-url"
+            | "--config"
+            | "--network"
+    )
+}
+
+fn parse_invocation(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+    env_signer_socket: Option<&str>,
+) -> ParsedCli {
+    if argv.first().is_some_and(|arg| arg == "help")
+        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
+    {
+        return ParsedCli::Help;
+    }
+
+    let mut residual = Vec::with_capacity(argv.len());
+    let mut flag_socket: Option<SignerSocketPath> = None;
+    let mut index = 0usize;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if arg == "--signer-socket" {
+            if flag_socket.is_some() {
+                return ParsedCli::Syntax("duplicate option");
+            }
+            let Some(value) = argv.get(index + 1) else {
+                return ParsedCli::Syntax("missing signer socket path");
+            };
+            match SignerSocketPath::parse(value) {
+                Ok(socket) => flag_socket = Some(socket),
+                Err(_) => return ParsedCli::Syntax("invalid signer socket path"),
+            }
+            index += 2;
+            continue;
+        }
+        residual.push(arg.clone());
+        index += 1;
+        if option_takes_value(arg) && index < argv.len() {
+            residual.push(argv[index].clone());
+            index += 1;
+        }
+    }
+
+    let parsed = match parse_position_argv(&residual, env_rpc_url) {
+        PositionParseOutcome::Help => return ParsedCli::Help,
+        PositionParseOutcome::Syntax(error) => return ParsedCli::Syntax(error.message()),
+        PositionParseOutcome::Parsed(parsed) => parsed,
+    };
+    let endpoint = match PositionReadEndpoint::parse(parsed.rpc_url()) {
+        Ok(endpoint) => endpoint,
+        Err(_) => return ParsedCli::Syntax("invalid mainnet RPC endpoint"),
+    };
+    let signer_socket = if parsed.request().mode().is_execute() {
+        match flag_socket {
+            Some(socket) => Some(socket),
+            None => match env_signer_socket
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(text) => match SignerSocketPath::parse(text) {
+                    Ok(socket) => Some(socket),
+                    Err(_) => return ParsedCli::Syntax("invalid signer socket path"),
+                },
+                None => None,
+            },
+        }
+    } else {
+        // Simulate/default never resolves or opens a signer socket, even when
+        // the flag or KAMINO_SIGNER_SOCKET is set.
+        None
+    };
+    ParsedCli::Ready {
+        parsed,
+        endpoint,
+        signer_socket,
+    }
+}
+
+fn run_ready(
+    parsed: ParsedPositionCommand,
+    endpoint: PositionReadEndpoint,
+    deps: HostDependencies<'_>,
+) -> CliTerminal {
+    let request = parsed.request().clone();
+    let output_mode = parsed.output_mode();
+    let mut session = HostPositionSession::new(
+        deps.tasks,
+        deps.clock,
+        deps.io,
+        endpoint,
+        deps.read_transport,
+        deps.tx_transport,
+        deps.retry_policy,
+        deps.sleeper,
+        deps.store,
+        deps.planner,
+        deps.nonce,
+    );
+    let outcome = session.run(PositionHostRequest {
+        request,
+        request_id: deps.request_id,
+        output_mode,
+    });
+    CliTerminal::Hosted(outcome)
+}
+
+/// Shared argv -> Host entry used by the offline CLI tests with an injected
+/// task runner. The signer socket environment candidate is absent.
 pub(super) fn run_with(
     argv: &[String],
     env_rpc_url: Option<&str>,
     deps: HostDependencies<'_>,
 ) -> CliTerminal {
-    match parse_position_argv(argv, env_rpc_url) {
-        PositionParseOutcome::Help => CliTerminal::Exit {
+    run_with_env(argv, env_rpc_url, None, deps)
+}
+
+/// Shared argv -> Host entry with an explicit signer-socket environment
+/// candidate, used by offline grammar and isolation tests.
+pub(super) fn run_with_env(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+    env_signer_socket: Option<&str>,
+    deps: HostDependencies<'_>,
+) -> CliTerminal {
+    match parse_invocation(argv, env_rpc_url, env_signer_socket) {
+        ParsedCli::Help => CliTerminal::Exit {
             code: 0,
-            stdout: position_help_text().to_string(),
+            stdout: position_help_output(),
             stderr: String::new(),
         },
-        PositionParseOutcome::Syntax(error) => CliTerminal::Exit {
-            code: error.exit_code(),
+        ParsedCli::Syntax(message) => CliTerminal::Exit {
+            code: 2,
             stdout: String::new(),
-            stderr: error.message().to_string(),
+            stderr: message.to_string(),
         },
-        PositionParseOutcome::Parsed(parsed) => {
-            let endpoint = match PositionReadEndpoint::parse(parsed.rpc_url()) {
-                Ok(endpoint) => endpoint,
-                Err(_) => {
-                    return CliTerminal::Exit {
-                        code: 2,
-                        stdout: String::new(),
-                        stderr: "invalid mainnet RPC endpoint".to_string(),
-                    };
-                }
-            };
-            let request = parsed.request().clone();
-            let output_mode = parsed.output_mode();
-            let mut session = HostPositionSession::new(
-                deps.tasks,
-                deps.clock,
-                deps.io,
-                endpoint,
-                deps.read_transport,
-                deps.tx_transport,
-                deps.retry_policy,
-                deps.sleeper,
-                deps.store,
-                deps.planner,
-                deps.nonce,
+        ParsedCli::Ready {
+            parsed, endpoint, ..
+        } => run_ready(parsed, endpoint, deps),
+    }
+}
+
+/// Production-shaped argv -> Host entry. The same reviewed production
+/// `RealTaskRunner` constructor enables D1 B execution with the one selected
+/// endpoint, the same store, a write transport bound to that endpoint and the
+/// execute-only signer socket (never set for simulate/default).
+pub(super) fn run_production_with(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+    env_signer_socket: Option<&str>,
+    deps: ProductionHostDependencies<'_>,
+) -> CliTerminal {
+    match parse_invocation(argv, env_rpc_url, env_signer_socket) {
+        ParsedCli::Help => CliTerminal::Exit {
+            code: 0,
+            stdout: position_help_output(),
+            stderr: String::new(),
+        },
+        ParsedCli::Syntax(message) => CliTerminal::Exit {
+            code: 2,
+            stdout: String::new(),
+            stderr: message.to_string(),
+        },
+        ParsedCli::Ready {
+            parsed,
+            endpoint,
+            signer_socket,
+        } => {
+            let ProductionHostDependencies {
+                clock,
+                io,
+                read_transport,
+                tx_transport,
+                execution_write_transport,
+                retry_policy,
+                sleeper,
+                store,
+                planner,
+                nonce,
+                request_id,
+            } = deps;
+            let mut tasks = RealTaskRunner::production_d1_b(
+                store.clone(),
+                endpoint.clone(),
+                execution_write_transport,
+                signer_socket,
             );
-            let outcome = session.run(PositionHostRequest {
-                request,
-                request_id: deps.request_id,
-                output_mode,
-            });
-            CliTerminal::Hosted(outcome)
+            run_ready(
+                parsed,
+                endpoint,
+                HostDependencies {
+                    tasks: &mut tasks,
+                    clock,
+                    io,
+                    read_transport,
+                    tx_transport,
+                    retry_policy,
+                    sleeper,
+                    store,
+                    planner,
+                    nonce,
+                    request_id,
+                },
+            )
         }
     }
 }
@@ -288,6 +493,7 @@ impl SolanaRpcTransport for UreqTxTransport {
 pub(super) fn run_from_env() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let env_rpc = std::env::var("KAMINO_RPC_URL").ok();
+    let env_signer_socket = std::env::var("KAMINO_SIGNER_SOCKET").ok();
     let clock = SystemClock;
     let store = match LocalStore::at_default_location() {
         Ok(store) => store,
@@ -296,21 +502,21 @@ pub(super) fn run_from_env() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut tasks = RealTaskRunner::offline(store.clone());
     let mut io = TerminalHostIo::new(StdioTerminal);
     let mut planner = KlendPlannerAdapter;
     let mut nonce = ProductionNonce::new();
     let timeout = Duration::from_secs(10);
     let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
-    let terminal = run_with(
+    let terminal = run_production_with(
         &argv,
         env_rpc.as_deref(),
-        HostDependencies {
-            tasks: &mut tasks,
+        env_signer_socket.as_deref(),
+        ProductionHostDependencies {
             clock: &clock,
             io: &mut io,
             read_transport: Box::new(UreqReadTransport::new(timeout)),
             tx_transport: Box::new(UreqTxTransport::new(timeout)),
+            execution_write_transport: Box::new(UreqTxTransport::new(timeout)),
             retry_policy: HostRetryPolicy::standard(),
             sleeper: Box::new(ProductionSleeper),
             store,

@@ -43,6 +43,15 @@ impl FormalExecutionWiring {
         Self::ReviewedD1B
     }
 
+    /// Reviewed production D1 B wiring constructor. This is the single
+    /// explicit production source path that selects `ReviewedD1B`; it is used
+    /// by the reviewed production `RealTaskRunner::production_d1_b`
+    /// constructor and never reads URLs, environment values, `HostConfig`
+    /// fields or test cfg switches.
+    pub(super) const fn production_d1_b() -> Self {
+        Self::ReviewedD1B
+    }
+
     pub(super) const fn is_closed(self) -> bool {
         matches!(self, Self::Closed)
     }

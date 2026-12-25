@@ -363,6 +363,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         ("host/tasks.rs", "pub fn live_with("),
         ("host/tasks.rs", "pub fn live_with_sources("),
+        ("host/tasks.rs", "pub fn production_d1_b("),
         ("host/tasks.rs", "pub fn new("),
         (
             "host/tasks.rs",

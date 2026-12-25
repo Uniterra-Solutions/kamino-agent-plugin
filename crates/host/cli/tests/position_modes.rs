@@ -33,7 +33,7 @@ use kamino_agent_host::{
 use kamino_agent_plugin_rpc::PositionReadEndpoint;
 use serde_json::{Value, json};
 
-use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with};
+use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with, run_with_env};
 use position_support::*;
 
 const ENDPOINT: &str = "https://rpc.position-harness.invalid/rpc";
@@ -447,6 +447,39 @@ fn syntax_errors_and_endpoint_errors_exit_2_without_stdout_or_rpc() {
             "--rpc-url".to_string(),
             "http://[".to_string(),
         ],
+        vec![
+            "repay".to_string(),
+            "--market".to_string(),
+            plan.market().as_str().to_string(),
+            "--reserve".to_string(),
+            plan.reserve().as_str().to_string(),
+            "--liquidity-base-units".to_string(),
+            "40".to_string(),
+            "--execute".to_string(),
+        ],
+        vec![
+            "repay".to_string(),
+            "--market".to_string(),
+            plan.market().as_str().to_string(),
+            "--reserve".to_string(),
+            plan.reserve().as_str().to_string(),
+            "--liquidity-base-units".to_string(),
+            "40".to_string(),
+            "--confirm-digest".to_string(),
+            "ab".repeat(32),
+        ],
+        vec![
+            "repay".to_string(),
+            "--market".to_string(),
+            plan.market().as_str().to_string(),
+            "--reserve".to_string(),
+            plan.reserve().as_str().to_string(),
+            "--liquidity-base-units".to_string(),
+            "40".to_string(),
+            "--simulate-only".to_string(),
+            "--confirm-digest".to_string(),
+            "ab".repeat(32),
+        ],
     ];
     for argv in cases {
         let terminal = run_with(
@@ -532,6 +565,10 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
         );
         root_help.assert_no_sensitive_output();
     }
+    assert!(
+        help.stdout.contains("--signer-socket <path>"),
+        "root help must list the position signer socket option"
+    );
     let position_help = harness.run(&["repay", "--help"]);
     position_help.assert_exit(0);
     assert_ne!(position_help.stdout, help.stdout);
@@ -540,6 +577,11 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
             .stdout
             .contains("usage: kamino-agent <deposit-collateral|withdraw-collateral|repay|borrow>"),
         "position command help must use position help: {}",
+        position_help.stdout
+    );
+    assert!(
+        position_help.stdout.contains("--signer-socket <path>"),
+        "position command help must list --signer-socket: {}",
         position_help.stdout
     );
     position_help.assert_no_sensitive_output();
@@ -663,6 +705,92 @@ fn bare_deposit_and_withdraw_route_to_the_v2_entry_and_simulate_only_is_equivale
             !position_cli::is_position_invocation(&argv),
             "root/read help must stay on root parser: {argv:?}"
         );
+    }
+}
+
+#[test]
+fn signer_socket_option_grammar_errors_exit_2_and_only_execute_reads_env() {
+    let plan = compilable_plan();
+    let root = TempRoot::new("modes-signer-grammar");
+    let digest = ConfirmationDigest::from_bytes([0x5a; 32]);
+
+    let mut missing_value = argv_for(&plan, PositionMode::Simulate, true);
+    missing_value.push("--signer-socket".to_string());
+
+    let mut invalid_flag = argv_for(&plan, PositionMode::Simulate, true);
+    invalid_flag.extend([
+        "--signer-socket".to_string(),
+        "relative-signer.sock".to_string(),
+    ]);
+
+    let mut duplicate_flag = argv_for(&plan, PositionMode::Simulate, true);
+    duplicate_flag.extend([
+        "--signer-socket".to_string(),
+        "/tmp/first-signer.sock".to_string(),
+        "--signer-socket".to_string(),
+        "/tmp/second-signer.sock".to_string(),
+    ]);
+
+    let mut execute_invalid_flag = argv_for(&plan, PositionMode::Execute(digest), true);
+    execute_invalid_flag.extend([
+        "--signer-socket".to_string(),
+        "relative-signer.sock".to_string(),
+    ]);
+
+    let execute_env = argv_for(&plan, PositionMode::Execute(digest), true);
+
+    let cases: Vec<(Vec<String>, Option<&str>, &str)> = vec![
+        (missing_value, None, "missing signer socket path"),
+        (invalid_flag, None, "invalid signer socket path"),
+        (duplicate_flag, None, "duplicate option"),
+        (execute_invalid_flag, None, "invalid signer socket path"),
+        (
+            execute_env,
+            Some("relative-env-signer.sock"),
+            "invalid signer socket path",
+        ),
+    ];
+
+    for (argv, env_signer, expected) in cases {
+        let rpc = ScriptedRpc::empty(ENDPOINT);
+        let mut tasks = RealTaskRunner::offline(root.store());
+        let clock = TestClock::standard();
+        let mut io = ScriptedHostIo::new();
+        let mut planner = ScriptedPlanner::new(plan.clone());
+        let mut nonce = FixedNonce::new();
+        let terminal = run_with_env(
+            &argv,
+            None,
+            env_signer,
+            HostDependencies {
+                tasks: &mut tasks,
+                clock: &clock,
+                io: &mut io,
+                read_transport: Box::new(rpc.read_transport()),
+                tx_transport: Box::new(rpc.tx_transport()),
+                retry_policy: HostRetryPolicy::standard(),
+                sleeper: Box::new(RecordingSleeper::new()),
+                store: root.store(),
+                planner: &mut planner,
+                nonce: &mut nonce,
+                request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+            },
+        );
+        match terminal {
+            CliTerminal::Exit {
+                code,
+                stdout,
+                stderr,
+            } => {
+                assert_eq!(code, 2, "argv {argv:?}");
+                assert!(stdout.is_empty(), "syntax error must not write stdout");
+                assert_eq!(stderr, expected, "argv {argv:?}");
+                assert!(!stderr.contains("signer.sock"));
+            }
+            CliTerminal::Hosted(_) => panic!("expected syntax exit for {argv:?}"),
+        }
+        rpc.assert_no_calls();
+        io.assert_no_prompts();
     }
 }
 
