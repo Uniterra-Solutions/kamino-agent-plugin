@@ -81,7 +81,25 @@
 //! }
 //! ```
 
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::position_input::parse_position_argv;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::position_output::render_position_json;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_terminal::ParsedPositionCommand;
+//!
+//! fn build(request: kamino_agent_data::position::PositionRequest, rpc_url: String) {
+//!     let _ = ParsedPositionCommand { request, rpc_url, output_mode: unreachable!() };
+//! }
+//! ```
+
 mod input;
+mod position_input;
+mod position_output;
 mod render;
 
 /// Terminal task state machines and answer classes.
@@ -90,6 +108,11 @@ pub mod task;
 pub use input::{
     AddressInputTask, ConfirmationInputTask, StdioTerminal, TerminalIo, WriteConfirmationInputTask,
 };
+pub use position_input::{
+    ParsedPositionCommand, PositionParseOutcome, PositionSyntaxError, parse_position_argv,
+    position_help_text,
+};
+pub use position_output::{PositionReportProjectionTask, position_report_exit_code};
 pub use render::{OutputProjectionTask, WritePreviewProjectionTask, WriteReportProjectionTask};
 pub use task::{
     AddressInputOutcome, ConfirmationInputOutcome, OutputProjectionOutcome, OutputWriteOutcome,
