@@ -24,7 +24,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         .map(str::trim)
         .filter(|line| line.starts_with("pub mod "))
         .collect();
-    assert_eq!(public_modules, vec!["pub mod write_task;"]);
+    assert_eq!(
+        public_modules,
+        vec!["pub mod position_task;", "pub mod write_task;"]
+    );
 
     // Every public item in src must be one of the frozen task/session items.
     let mut files = Vec::new();
@@ -50,8 +53,21 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
     public_lines.sort();
     for required in [
+        "lib.rs: pub mod position_task;",
         "lib.rs: pub mod write_task;",
         "lib.rs: pub use write_task::{",
+        "position_task.rs: pub use crate::position_policy::{",
+        "position_task.rs: pub use crate::position_execution::position_execution_flow;",
+        "position_task.rs: pub position_confirmation_flow {",
+        "position_policy.rs: pub position_policy_flow {",
+        "position_execution.rs: pub position_execution_flow {",
+        "position_task.rs: pub enum PositionTaskRequirement {",
+        "position_task.rs: pub enum PositionTaskStep {",
+        "position_task.rs: pub struct PositionPreview {",
+        "position_task.rs: pub struct PositionTask {",
+        "position_policy.rs: pub enum PositionExecutionAuthority {",
+        "position_policy.rs: pub enum PositionPolicyDecision {",
+        "position_policy.rs: pub struct PositionPolicySession {",
         "write_task.rs: pub use crate::intent::write_intent_flow;",
         "write_task.rs: pub use crate::execute::write_execution_flow;",
         "write_task.rs: pub enum ConfirmationEvent {",
@@ -72,11 +88,17 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub mod digest;",
         "pub mod intent;",
         "pub mod execute;",
+        "pub mod position_digest;",
+        "pub mod position_policy;",
+        "pub mod position_execution;",
         "pub fn compute_confirmation_digest",
         "pub fn validate_intent",
         "pub fn validate_quote",
         "pub fn preview_warnings",
         "pub fn instruction_summary",
+        "pub fn digest_from_payload",
+        "pub fn validate_plan(",
+        "pub fn valid_execution_self_transition",
     ];
     for file in &files {
         let text = fs::read_to_string(file).expect("read source");
@@ -117,6 +139,14 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             "kamino_agent_host",
             "LocalStore",
             "StdioTerminal",
+            "std::time",
+            "std::fs",
+            "std::net",
+            "std::process",
+            "std::env",
+            "SystemTime",
+            "UnixStream",
+            "TcpStream",
         ] {
             assert!(
                 !text.contains(token),
