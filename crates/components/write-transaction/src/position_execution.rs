@@ -18,7 +18,7 @@ kamino_agent_kernel::machine! {
             Execute, LoadOriginal, ValidateOriginal, Replan, Resimulate, ReadyToSign, Claimed, SignedVerified, Frozen, Submitted
         }
         terminal {
-            Confirmed, Failed, Rejected, Unknown, NeedsPreview, SimulationFailed
+            Confirmed, Failed, Rejected, Unknown, NeedsPreview, SimulationFailed, Refused
         }
         events {
             StartOriginalLoad,
@@ -152,7 +152,7 @@ kamino_agent_kernel::machine! {
                 OriginalValid => Replan,
                 OriginalRejected => Replan,
                 Replanned => Resimulate,
-                PlanRejected => Rejected,
+                PlanRejected => Refused,
                 Resimulated => Replan,
                 SimulationRejected => Replan,
                 LimitsRejected => NeedsPreview,
@@ -183,7 +183,7 @@ kamino_agent_kernel::machine! {
                 OriginalValid => Resimulate,
                 OriginalRejected => Resimulate,
                 Replanned => Resimulate,
-                PlanRejected => Resimulate,
+                PlanRejected => Refused,
                 Resimulated => ReadyToSign,
                 SimulationRejected => SimulationFailed,
                 LimitsRejected => NeedsPreview,
