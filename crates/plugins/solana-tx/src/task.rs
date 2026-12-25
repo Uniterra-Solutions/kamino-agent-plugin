@@ -7,9 +7,10 @@
 
 use base64::Engine as _;
 use kamino_agent_component_task_contract::contracts::{
-    CompileTransactionTask, TaskContract, TaskKind,
+    CompilePositionPlanTask, CompileTransactionTask, TaskContract, TaskKind,
 };
 use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_data::position::{PositionExecution, PositionPlan};
 use kamino_agent_data::shapes::{AccountId, SafeError, SafeErrorCode};
 use kamino_agent_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey, TransactionPlan,
@@ -21,7 +22,8 @@ use sha2::{Digest, Sha256};
 use crate::codec::encode_message;
 use crate::compile::{check_signed_size, compile_prepared, validate_request};
 use crate::decode::{decode_message_bytes, decode_transaction_bytes};
-use crate::sign::assemble_signed;
+use crate::position::compile_position_plan;
+use crate::sign::{assemble_position_signed, assemble_signed};
 
 machine! {
     /// Transaction compilation task: accepted -> validate -> compile keys ->
@@ -355,6 +357,95 @@ impl TransactionCompiler {
     }
 }
 
+/// Outcome of one v2 position-plan compilation task invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionCompileOutcome {
+    pub terminal: compile_flow::State,
+    pub result_class: CompileResultClass,
+    pub execution: Option<PositionExecution>,
+    pub error: Option<TransactionError>,
+}
+
+impl PositionCompileOutcome {
+    pub fn into_result(self) -> Result<PositionExecution, TransactionError> {
+        match (self.execution, self.error) {
+            (Some(execution), _) => Ok(execution),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TransactionError::MalformedMessage),
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<PositionExecution> {
+        match (self.execution, self.error) {
+            (Some(execution), _) => ProcessResult::Completed(execution),
+            (None, Some(error)) => ProcessResult::Failed(error.to_safe_error()),
+            (None, None) => {
+                ProcessResult::Failed(TransactionError::MalformedMessage.to_safe_error())
+            }
+        }
+    }
+}
+
+/// Pure v2 position planner compiler: one `PositionPlan` plus a fresh
+/// blockhash becomes a checked v0 unsigned message, its digest and an
+/// unsigned `PositionExecution`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PositionTransactionCompiler;
+
+impl PositionTransactionCompiler {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// The T03 task-contract kind implemented by this compiler.
+    pub fn task_kind(&self) -> TaskKind {
+        <CompilePositionPlanTask as TaskContract>::KIND
+    }
+
+    pub fn compile(&self, plan: &PositionPlan, recent_blockhash: &str) -> PositionCompileOutcome {
+        let mut state = step_compile(compile_flow::State::Accepted, compile_flow::Event::Accept);
+        let execution =
+            match compile_position_plan(plan, recent_blockhash).and_then(|(message, digest)| {
+                PositionExecution::new(message, digest, None, None)
+                    .map_err(|_| TransactionError::MalformedMessage)
+            }) {
+                Ok(execution) => execution,
+                Err(error) => return position_compile_error(state, error),
+            };
+        state = step_compile(state, compile_flow::Event::ValidateOk);
+        state = step_compile(state, compile_flow::Event::CompileOk);
+        state = step_compile(state, compile_flow::Event::EncodeOk);
+        state = step_compile(state, compile_flow::Event::ReachCompiled);
+        debug_assert_eq!(state, CompileResultClass::Compiled.terminal_state());
+        PositionCompileOutcome {
+            terminal: state,
+            result_class: CompileResultClass::Compiled,
+            execution: Some(execution),
+            error: None,
+        }
+    }
+
+    /// Task-contract shaped entry point for the declared `(PositionPlan, String)`
+    /// input and `ProcessResult<PositionExecution>` output.
+    pub fn compile_task(&self, input: (PositionPlan, String)) -> ProcessResult<PositionExecution> {
+        let (plan, recent_blockhash) = input;
+        self.compile(&plan, &recent_blockhash).into_process_result()
+    }
+}
+
+fn position_compile_error(
+    state: compile_flow::State,
+    error: TransactionError,
+) -> PositionCompileOutcome {
+    let outcome = compile_error(state, error);
+    PositionCompileOutcome {
+        terminal: outcome.terminal,
+        result_class: outcome.result_class,
+        execution: None,
+        error: outcome.error,
+    }
+}
+
 fn step_compile(state: compile_flow::State, event: compile_flow::Event) -> compile_flow::State {
     state
         .step(event)
@@ -462,49 +553,69 @@ impl TransactionAssembler {
     }
 
     pub fn assemble(&self, request: &AssembleRequest) -> AssembleOutcome {
-        let mut state = step_assemble(assemble_flow::State::Accepted, assemble_flow::Event::Accept);
-        match assemble_signed(request) {
-            Ok(transaction) => {
-                state = step_assemble(state, assemble_flow::Event::Assembled);
-                state = step_assemble(state, assemble_flow::Event::ReachSigned);
-                debug_assert_eq!(state, AssembleResultClass::Signed.terminal_state());
-                AssembleOutcome {
-                    terminal: state,
-                    result_class: AssembleResultClass::Signed,
-                    signed_transaction: Some(transaction),
-                    error: None,
-                }
+        let state = step_assemble(assemble_flow::State::Accepted, assemble_flow::Event::Accept);
+        finish_assemble(state, assemble_signed(request))
+    }
+
+    /// Assemble and locally verify one v2 position signature against the exact
+    /// v0 message bytes and the message's unique payer/signer. The caller only
+    /// supplies the unsigned message and signature; the expected signer key is
+    /// derived from the message itself.
+    pub fn assemble_position(
+        &self,
+        unsigned_message: &UnsignedMessage,
+        signature: SignatureBytes,
+    ) -> AssembleOutcome {
+        let state = step_assemble(assemble_flow::State::Accepted, assemble_flow::Event::Accept);
+        finish_assemble(state, assemble_position_signed(unsigned_message, signature))
+    }
+}
+
+fn finish_assemble(
+    mut state: assemble_flow::State,
+    result: Result<SignedTransaction, TransactionError>,
+) -> AssembleOutcome {
+    match result {
+        Ok(transaction) => {
+            state = step_assemble(state, assemble_flow::Event::Assembled);
+            state = step_assemble(state, assemble_flow::Event::ReachSigned);
+            debug_assert_eq!(state, AssembleResultClass::Signed.terminal_state());
+            AssembleOutcome {
+                terminal: state,
+                result_class: AssembleResultClass::Signed,
+                signed_transaction: Some(transaction),
+                error: None,
             }
-            Err(error) => {
-                let too_large = error.is_too_large();
-                state = step_assemble(
-                    state,
-                    if too_large {
-                        assemble_flow::Event::TooLarge
-                    } else {
-                        assemble_flow::Event::Reject
-                    },
-                );
-                state = step_assemble(
-                    state,
-                    if too_large {
-                        assemble_flow::Event::ReachTooLarge
-                    } else {
-                        assemble_flow::Event::ReachRejected
-                    },
-                );
-                let result_class = if too_large {
-                    AssembleResultClass::TooLarge
+        }
+        Err(error) => {
+            let too_large = error.is_too_large();
+            state = step_assemble(
+                state,
+                if too_large {
+                    assemble_flow::Event::TooLarge
                 } else {
-                    AssembleResultClass::Rejected
-                };
-                debug_assert_eq!(state, result_class.terminal_state());
-                AssembleOutcome {
-                    terminal: state,
-                    result_class,
-                    signed_transaction: None,
-                    error: Some(error),
-                }
+                    assemble_flow::Event::Reject
+                },
+            );
+            state = step_assemble(
+                state,
+                if too_large {
+                    assemble_flow::Event::ReachTooLarge
+                } else {
+                    assemble_flow::Event::ReachRejected
+                },
+            );
+            let result_class = if too_large {
+                AssembleResultClass::TooLarge
+            } else {
+                AssembleResultClass::Rejected
+            };
+            debug_assert_eq!(state, result_class.terminal_state());
+            AssembleOutcome {
+                terminal: state,
+                result_class,
+                signed_transaction: None,
+                error: Some(error),
             }
         }
     }
