@@ -85,7 +85,7 @@ enum RegisteredOperation {
 /// committing an operation flips exactly one arm in the staged C1–C4 series.
 fn registered(action: PositionAction) -> Option<RegisteredOperation> {
     match action {
-        PositionAction::Deposit(_) => None,
+        PositionAction::Deposit(_) => Some(RegisteredOperation::Deposit),
         PositionAction::Withdraw(_) => None,
         PositionAction::Repay(_) => None,
         PositionAction::Borrow(_) => None,
