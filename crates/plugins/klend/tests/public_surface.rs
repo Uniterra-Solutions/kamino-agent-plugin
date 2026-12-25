@@ -211,6 +211,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("collateral.rs", "pub wallet_sol_balance: Option<u64>,"),
         ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use collateral::{"),
+        ("lib.rs", "pub use position::PositionPlannerTask;"),
         ("lib.rs", "pub use read::KlendTask;"),
         (
             "lib.rs",
@@ -220,6 +221,8 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "lib.rs",
             "pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};",
         ),
+        ("position.rs", "pub fn plan("),
+        ("position.rs", "pub struct PositionPlannerTask;"),
         (
             "read.rs",
             "pub fn new(source: &'a mut dyn KlendAccountSource) -> Self {",
@@ -283,5 +286,112 @@ fn layer_dependencies_are_allowlisted() {
                 .any(|allowed| line.starts_with(&format!("{allowed}.workspace"))),
             "forbidden dependency edge: {line}"
         );
+    }
+}
+
+fn minimal_registry_inputs(
+    action: kamino_agent_data::position::PositionAction,
+) -> (
+    kamino_agent_data::position::PositionRequest,
+    kamino_agent_data::position::PositionSnapshot,
+) {
+    use kamino_agent_data::position::{
+        PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence, PositionMode,
+        PositionRequest, PositionSnapshot,
+    };
+    use kamino_agent_data::shapes::{AccountId, Network, Scope, Slot, Timestamp, WalletAddress};
+    use solana_pubkey::Pubkey;
+
+    fn account_id(bytes: [u8; 32]) -> AccountId {
+        AccountId::new(Pubkey::new_from_array(bytes).to_string())
+    }
+
+    let wallet = WalletAddress::from_bytes([
+        177, 8, 89, 43, 100, 74, 150, 249, 107, 82, 238, 79, 154, 125, 164, 227, 243, 102, 174, 74,
+        220, 55, 246, 73, 218, 17, 156, 144, 77, 241, 161, 161,
+    ]);
+    let market = account_id([
+        102, 122, 232, 212, 88, 85, 169, 117, 80, 83, 73, 44, 128, 74, 30, 112, 209, 0, 88, 25,
+        168, 58, 43, 226, 118, 155, 25, 13, 13, 45, 225, 18,
+    ]);
+    let obligation = account_id([
+        215, 137, 228, 15, 177, 22, 124, 247, 93, 61, 95, 107, 5, 94, 170, 247, 45, 44, 176, 55,
+        28, 118, 23, 88, 105, 199, 253, 110, 128, 204, 199, 34,
+    ]);
+    let reserve = account_id([
+        1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        25, 26, 27, 28, 29, 30, 31,
+    ]);
+    let klend_program = account_id([
+        4, 178, 172, 177, 18, 88, 204, 227, 104, 44, 65, 139, 168, 114, 255, 61, 249, 17, 2, 113,
+        47, 21, 175, 18, 182, 190, 105, 179, 67, 91, 0, 8,
+    ]);
+    let genesis_hash = account_id([
+        69, 41, 105, 152, 166, 248, 226, 167, 132, 219, 93, 159, 149, 225, 143, 194, 63, 112, 68,
+        26, 16, 57, 68, 104, 1, 8, 152, 121, 176, 140, 126, 240,
+    ]);
+    let scope = Scope::new("default", Network::MainnetBeta);
+    let request = PositionRequest::new(
+        scope.clone(),
+        Some(wallet.clone()),
+        market.clone(),
+        Some(obligation.clone()),
+        reserve.clone(),
+        action,
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    let chain = PositionChainContext::new(
+        Network::MainnetBeta,
+        genesis_hash,
+        Slot(1),
+        None,
+        None,
+        Timestamp::from_millis(1_700_000_000_000),
+    )
+    .unwrap();
+    let evidence =
+        PositionCompletenessEvidence::new(klend_program.clone(), Slot(1), 1, 2, true, true)
+            .unwrap();
+    let reserve_account =
+        PositionAccountSnapshot::new(reserve.clone(), klend_program.clone(), 1, vec![0u8; 1])
+            .unwrap();
+    let obligation_account =
+        PositionAccountSnapshot::new(obligation.clone(), klend_program.clone(), 1, vec![0u8; 1])
+            .unwrap();
+    let snapshot = PositionSnapshot::new(
+        scope,
+        chain,
+        evidence,
+        wallet,
+        market,
+        Some(obligation),
+        reserve,
+        vec![reserve_account, obligation_account],
+    )
+    .unwrap();
+    (request, snapshot)
+}
+
+#[test]
+fn all_four_position_actions_are_registered_and_never_return_unsupported_operation() {
+    use kamino_agent_data::position::PositionAction;
+    use kamino_agent_plugin_klend::PositionPlannerTask;
+
+    for action in [
+        PositionAction::deposit(40).unwrap(),
+        PositionAction::withdraw_collateral(40).unwrap(),
+        PositionAction::repay(40).unwrap(),
+        PositionAction::borrow(40).unwrap(),
+    ] {
+        let (request, snapshot) = minimal_registry_inputs(action);
+        match PositionPlannerTask.plan(&request, &snapshot) {
+            Ok(_) => {}
+            Err(error) => assert_ne!(
+                error.code(),
+                "UnsupportedOperation",
+                "registered action {action:?} must not be refused as unsupported"
+            ),
+        }
     }
 }

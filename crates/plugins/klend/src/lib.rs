@@ -87,6 +87,15 @@
 mod collateral;
 mod fixed;
 mod layout;
+mod position;
+#[path = "position_borrow.rs"]
+mod position_borrow;
+#[path = "position_deposit.rs"]
+mod position_deposit;
+#[path = "position_repay.rs"]
+mod position_repay;
+#[path = "position_withdraw.rs"]
+mod position_withdraw;
 mod read;
 mod rpc;
 
@@ -101,6 +110,7 @@ pub use collateral::{
     ObligationDiscoveryRequest, ObligationTargetRequest, ReserveTargetRequest, SimulationFailure,
     WithdrawPlanRequest,
 };
+pub use position::PositionPlannerTask;
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};
