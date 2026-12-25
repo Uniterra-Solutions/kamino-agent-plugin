@@ -14,9 +14,9 @@
 
 use kamino_agent_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
 use kamino_agent_data::position::{
-    PositionAction, PositionFeeBreakdown, PositionQuote, PositionReport, PositionRisk,
-    PositionRiskValues, PositionStatus, PositionTargetView, RiskRatioReason, SimulationReceipt,
-    WithdrawAmount,
+    PositionAction, PositionAmount, PositionFeeBreakdown, PositionQuote, PositionReport,
+    PositionRisk, PositionRiskValues, PositionStatus, PositionTargetView, RiskRatioReason,
+    SimulationReceipt, WithdrawAmount,
 };
 use kamino_agent_data::shapes::{ExactDecimal, SafeError, SafeErrorCode, Timestamp};
 use kamino_agent_data::write::{QuoteBounds, RentEstimate, SimulationOutcome};
@@ -148,26 +148,24 @@ fn action_text(action: PositionAction) -> String {
     }
 }
 
-fn amount_json(report: &PositionReport) -> Value {
-    let amount = report.amount();
-    let unit = match amount.unit() {
+fn amount_unit_label(amount: &PositionAmount) -> &'static str {
+    match amount.unit() {
         kamino_agent_data::position::PositionUnit::LiquidityBaseUnits => "liquidity-base-units",
         kamino_agent_data::position::PositionUnit::CollateralBaseUnits => "collateral-base-units",
         kamino_agent_data::position::PositionUnit::AllCollateral => "all-collateral",
-    };
+    }
+}
+
+fn amount_json(amount: &PositionAmount) -> Value {
+    let unit = amount_unit_label(amount);
     json!({
         "unit": unit,
         "value": amount.base_units().map(|value| value.to_string()),
     })
 }
 
-fn amount_text(report: &PositionReport) -> String {
-    let amount = report.amount();
-    let unit = match amount.unit() {
-        kamino_agent_data::position::PositionUnit::LiquidityBaseUnits => "liquidity-base-units",
-        kamino_agent_data::position::PositionUnit::CollateralBaseUnits => "collateral-base-units",
-        kamino_agent_data::position::PositionUnit::AllCollateral => "all-collateral",
-    };
+fn amount_text(amount: &PositionAmount) -> String {
+    let unit = amount_unit_label(amount);
     match amount.base_units() {
         Some(value) => format!("unit={unit} value={value}"),
         None => format!("unit={unit} value=null"),
@@ -534,14 +532,14 @@ fn render_position_json(report: &PositionReport) -> Value {
         "submitted": report.submitted(),
         "signature": report.signature().map(|signature| signature.to_base58()),
         "network": report.network().as_str(),
-        "wallet": report.wallet().as_str(),
-        "expectedSigner": report.expected_signer().as_str(),
-        "market": report.market().as_str(),
+        "wallet": report.wallet_opt().map(|wallet| wallet.as_str()),
+        "expectedSigner": report.expected_signer_opt().map(|wallet| wallet.as_str()),
+        "market": report.market_opt().map(|market| market.as_str()),
         "obligation": report.obligation().map(|obligation| obligation.as_str()),
-        "action": action_json(report.action()),
-        "reserve": report.reserve().as_str(),
-        "mint": report.mint().0,
-        "amount": amount_json(report),
+        "action": report.action_opt().map(action_json),
+        "reserve": report.reserve_opt().map(|reserve| reserve.as_str()),
+        "mint": report.mint_opt().map(|mint| mint.0.as_str()),
+        "amount": report.amount_opt().map(|amount| amount_json(&amount)),
         "accounts": report.accounts().iter().map(account_json).collect::<Vec<_>>(),
         "quote": report.quote().map(quote_json),
         "fees": report.fees().map(|fees| fees_json(&fees)),
@@ -596,12 +594,36 @@ fn render_position_text(report: &PositionReport) -> String {
         )
     ));
     push(format!("Network: {}", report.network().as_str()));
-    push(format!("Wallet: {}", report.wallet().as_str()));
+    push(format!(
+        "Wallet: {}",
+        optional_text(
+            report,
+            "wallet",
+            report
+                .wallet_opt()
+                .map(|wallet| wallet.as_str().to_string())
+        )
+    ));
     push(format!(
         "Expected signer: {}",
-        report.expected_signer().as_str()
+        optional_text(
+            report,
+            "expectedSigner",
+            report
+                .expected_signer_opt()
+                .map(|signer| signer.as_str().to_string())
+        )
     ));
-    push(format!("Market: {}", report.market().as_str()));
+    push(format!(
+        "Market: {}",
+        optional_text(
+            report,
+            "market",
+            report
+                .market_opt()
+                .map(|market| market.as_str().to_string())
+        )
+    ));
     push(format!(
         "Obligation: {}",
         optional_text(
@@ -612,10 +634,36 @@ fn render_position_text(report: &PositionReport) -> String {
                 .map(|obligation| obligation.as_str().to_string())
         )
     ));
-    push(format!("Action: {}", action_text(report.action())));
-    push(format!("Reserve: {}", report.reserve().as_str()));
-    push(format!("Mint: {}", report.mint().0));
-    push(format!("Amount: {}", amount_text(report)));
+    push(format!(
+        "Action: {}",
+        optional_text(report, "action", report.action_opt().map(action_text))
+    ));
+    push(format!(
+        "Reserve: {}",
+        optional_text(
+            report,
+            "reserve",
+            report
+                .reserve_opt()
+                .map(|reserve| reserve.as_str().to_string())
+        )
+    ));
+    push(format!(
+        "Mint: {}",
+        optional_text(
+            report,
+            "mint",
+            report.mint_opt().map(|mint| mint.0.to_string())
+        )
+    ));
+    push(format!(
+        "Amount: {}",
+        optional_text(
+            report,
+            "amount",
+            report.amount_opt().map(|amount| amount_text(&amount))
+        )
+    ));
 
     if report.accounts().is_empty() {
         push(format!(
@@ -644,7 +692,10 @@ fn render_position_text(report: &PositionReport) -> String {
     ));
 
     if report.rent().is_empty() {
-        push("Rent: none".to_string());
+        push(match missing_reason(report, "rent") {
+            Some(reason) => format!("Rent: none ({reason})"),
+            None => "Rent: none".to_string(),
+        });
     } else {
         push(format!("Rent: {}", report.rent().len()));
         for rent in report.rent() {
@@ -733,9 +784,14 @@ fn contains_sensitive_material(content: &str) -> bool {
         "kamino_signer_socket",
         "kamino_rpc_url",
         "authorization:",
+        "authorization=",
+        "bearer ",
         "api-key=",
+        "api_key=",
         "apikey=",
         "secret=",
+        "secret_key",
+        "private_key",
         "http://",
         "https://",
     ];
