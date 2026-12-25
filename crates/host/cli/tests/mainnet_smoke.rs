@@ -28,8 +28,8 @@ use kamino_agent_component_task_contract::contracts::{
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::write::{
-    AmountSpec, FeeBound, ObligationResolution, PolicyVersion, QuoteBounds, RentBound, WriteIntent,
-    WriteOperation,
+    AmountSpec, FeeBound, ObligationResolution, PolicyVersion, QuoteBounds, RentBound,
+    SimulationOutcome, WriteIntent, WriteOperation,
 };
 use kamino_agent_host::{
     DEFAULT_CONFIG_ID, DEFAULT_MAINNET_RPC_URL, Host, HostCommand, HostConfig, HostIo, HostRequest,
@@ -315,6 +315,19 @@ impl RecordingSimulationTransport {
     }
 }
 
+/// Explicit observation labels so manual smoke output cannot confuse an early
+/// fail-closed refusal, a program simulation error and a passed simulation.
+fn print_incomplete_simulation(stage: &str, reason: &str) {
+    println!(
+        "mainnet simulation smoke observation: status=incomplete_simulation stage={stage} reason={reason} (no signature, no send)"
+    );
+}
+
+fn print_simulation_failed(error: &str, units_consumed: Option<u64>) {
+    println!(
+        "mainnet simulation smoke observation: status=simulation_failed stage=simulate program_error={error} units_consumed={units_consumed:?} (no signature, no send)"
+    );
+}
 impl SolanaRpcTransport for RecordingSimulationTransport {
     fn post(&self, request: &SolRpcRequest) -> Result<SolRpcResponse, SolTransportError> {
         let method = serde_json::from_str::<serde_json::Value>(&request.body)
@@ -445,17 +458,12 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
     ) {
         Ok(resolution) => resolution,
         Err(code) => {
-            println!(
-                "mainnet simulation smoke observation: stage=discover_obligations refused={} (no signature, no send)",
-                code.as_str()
-            );
+            print_incomplete_simulation("discover_obligations", code.as_str());
             return;
         }
     };
     let ObligationResolution::UseExisting { address } = &resolution else {
-        println!(
-            "mainnet simulation smoke observation: stage=discover_obligations unexpected_create_new (no signature, no send)"
-        );
+        print_incomplete_simulation("discover_obligations", "unexpected_create_new");
         return;
     };
     assert_eq!(address, &obligation);
@@ -469,10 +477,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
             obligation: obligation.clone(),
         },
     ) {
-        println!(
-            "mainnet simulation smoke observation: stage=read_obligation_target refused={} (no signature, no send)",
-            code.as_str()
-        );
+        print_incomplete_simulation("read_obligation_target", code.as_str());
         return;
     }
 
@@ -486,10 +491,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
     ) {
         Ok(snapshot) => snapshot,
         Err(code) => {
-            println!(
-                "mainnet simulation smoke observation: stage=read_reserve_target refused={} (no signature, no send)",
-                code.as_str()
-            );
+            print_incomplete_simulation("read_reserve_target", code.as_str());
             return;
         }
     };
@@ -498,10 +500,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
         match runner.read_rent_exemption(165, reserve_snapshot.slot()) {
             Ok(rent) => Some(rent),
             Err(code) => {
-                println!(
-                    "mainnet simulation smoke observation: stage=read_ata_rent refused={} (no signature, no send)",
-                    code.as_str()
-                );
+                print_incomplete_simulation("read_ata_rent", code.as_str());
                 return;
             }
         }
@@ -562,7 +561,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
         Ok(plan) => plan,
         Err(code) => {
             println!(
-                "mainnet simulation smoke observation: stage=plan refused={} wallet={} market={} obligation={} reserve={} (no signature, no send)",
+                "mainnet simulation smoke observation: status=incomplete_simulation stage=plan reason={} wallet={} market={} obligation={} reserve={} (no signature, no send)",
                 code.as_str(),
                 wallet.as_str(),
                 market.as_str(),
@@ -581,10 +580,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
     let blockhash = match runner.latest_blockhash() {
         Ok(blockhash) => blockhash,
         Err(code) => {
-            println!(
-                "mainnet simulation smoke observation: stage=get_latest_blockhash refused={} (no signature, no send)",
-                code.as_str()
-            );
+            print_incomplete_simulation("get_latest_blockhash", code.as_str());
             return;
         }
     };
@@ -599,26 +595,26 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
     ) {
         Ok(compiled) => compiled,
         Err(code) => {
-            println!(
-                "mainnet simulation smoke observation: stage=compile refused={} (no signature, no send)",
-                code.as_str()
-            );
+            print_incomplete_simulation("compile", code.as_str());
             return;
         }
     };
 
-    let simulation = match runner
-        .simulate_transaction(SimulateTransactionTask::descriptor(), &message)
-    {
-        Ok(simulation) => simulation,
-        Err(code) => {
-            println!(
-                "mainnet simulation smoke observation: stage=simulate refused={} (no signature, no send)",
-                code.as_str()
-            );
-            return;
-        }
-    };
+    let simulation =
+        match runner.simulate_transaction(SimulateTransactionTask::descriptor(), &message) {
+            Ok(simulation @ SimulationOutcome::Passed { .. }) => simulation,
+            Ok(SimulationOutcome::Failed {
+                error,
+                units_consumed,
+            }) => {
+                print_simulation_failed(error.as_str(), units_consumed);
+                return;
+            }
+            Err(code) => {
+                print_incomplete_simulation("simulate", code.as_str());
+                return;
+            }
+        };
 
     let methods = methods.borrow();
     assert!(
@@ -641,7 +637,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
     );
 
     println!(
-        "mainnet simulation smoke ok: wallet={} market={} obligation={} reserve={} operation={:?} instructions={instruction_kinds:?} message_bytes={} digest={} outcome={simulation:?} rpc_methods={methods:?}",
+        "mainnet simulation smoke observation: status=passed wallet={} market={} obligation={} reserve={} operation={:?} instructions={instruction_kinds:?} message_bytes={} digest={} outcome={simulation:?} rpc_methods={methods:?}",
         wallet.as_str(),
         market.as_str(),
         obligation.as_str(),
@@ -650,4 +646,5 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
         message.len(),
         digest.to_hex()
     );
+    println!("mainnet simulation smoke ok: unsigned simulation passed (no signature, no send)");
 }

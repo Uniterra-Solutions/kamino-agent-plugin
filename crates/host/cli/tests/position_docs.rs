@@ -1,0 +1,963 @@
+//! T19 documentation, CLI and smoke-test consistency checks.
+//!
+//! Counterexamples come first: stale P0/no-write statements and removed
+//! TTY/single-digest authorization must be absent from docs and rejected by the
+//! real position-management argv parser. Positive checks then compare the
+//! documented commands, flags, approval posture (D1 B/D2 A/D3 A/D4 A), public
+//! RPC privacy, socket selection, confirmation digest and 300000 ms TTL,
+//! signature lookup, v1 migration and exit codes against the actual CLI
+//! grammar, schema, fixture, constants and projection helpers. The manual
+//! mainnet smoke source is also checked to stay ignored/opt-in and
+//! simulation-only without running any ignored network test.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kamino_agent_data::position::{
+    MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, POSITION_CONFIRMATION_DOMAIN,
+    POSITION_OUTPUT_SCHEMA_VERSION, POSITION_POLICY_VERSION, PREVIEW_TTL_MILLIS, PositionAction,
+    PositionError, PositionMode, PositionReport, PositionStatus, SimulationReceipt,
+};
+use kamino_agent_data::shapes::{AccountId, MintId, Slot, Timestamp, WalletAddress};
+use kamino_agent_data::write::{
+    AccountMetaPlan, ConfirmationDigest, MessageDigest, PolicyVersion, SignatureBytes,
+    SimulationOutcome, UnsignedMessage, WriteErrorCode,
+};
+use kamino_agent_plugin_terminal::{
+    PositionParseOutcome, parse_position_argv, position_help_text, position_report_exit_code,
+};
+use serde_json::Value;
+
+const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
+const OBLIGATION: &str = "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh";
+const RESERVE: &str = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
+const DEFAULT_RPC: &str = "https://api.mainnet-beta.solana.com";
+const DIGEST_LOWER: &str = "abababababababababababababababababababababababababababababababab";
+const DIGEST_UPPER: &str = "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB";
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn read_repo(relative: &str) -> String {
+    let path = workspace_root().join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
+
+fn read_json(relative: &str) -> Value {
+    serde_json::from_str(&read_repo(relative)).expect("repo JSON")
+}
+
+fn docs_bundle() -> String {
+    [
+        read_repo("README.md"),
+        read_repo("docs/signing/README.md"),
+        read_repo("docs/signing/limits.md"),
+        read_repo("docs/signing/signer-host.md"),
+    ]
+    .join("\n")
+}
+
+fn base_argv(command: &str) -> Vec<String> {
+    match command {
+        "deposit-collateral" | "repay" | "borrow" => vec![
+            command.to_string(),
+            "--market".to_string(),
+            MARKET.to_string(),
+            "--reserve".to_string(),
+            RESERVE.to_string(),
+            "--liquidity-base-units".to_string(),
+            "40".to_string(),
+        ],
+        "withdraw-collateral" => vec![
+            "withdraw-collateral".to_string(),
+            "--market".to_string(),
+            MARKET.to_string(),
+            "--reserve".to_string(),
+            RESERVE.to_string(),
+            "--collateral-base-units".to_string(),
+            "50".to_string(),
+        ],
+        other => panic!("unknown command {other}"),
+    }
+}
+
+fn with_extra(command: &str, extra: &[&str]) -> Vec<String> {
+    let mut argv = base_argv(command);
+    argv.extend(extra.iter().map(|value| (*value).to_string()));
+    argv
+}
+
+fn parse(argv: &[String], env_rpc_url: Option<&str>) -> PositionParseOutcome {
+    parse_position_argv(argv, env_rpc_url)
+}
+
+fn parsed(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+) -> kamino_agent_plugin_terminal::ParsedPositionCommand {
+    match parse(argv, env_rpc_url) {
+        PositionParseOutcome::Parsed(parsed) => parsed,
+        other => panic!("expected parsed command for {argv:?}, got {other:?}"),
+    }
+}
+
+fn assert_syntax(argv: &[String], env_rpc_url: Option<&str>) {
+    match parse(argv, env_rpc_url) {
+        PositionParseOutcome::Syntax(error) => {
+            assert_eq!(error.exit_code(), 2, "syntax error must exit 2");
+            assert_eq!(error.exit_code(), 2);
+            assert_eq!(parse(argv, env_rpc_url).exit_code(), 2);
+        }
+        other => panic!("expected syntax rejection for {argv:?}, got {other:?}"),
+    }
+}
+
+#[test]
+fn stale_p0_statements_and_legacy_authorization_are_absent_or_rejected() {
+    let readme = read_repo("README.md");
+    let signing_readme = read_repo("docs/signing/README.md");
+    let limits = read_repo("docs/signing/limits.md");
+    let signer_host = read_repo("docs/signing/signer-host.md");
+    let all_docs = docs_bundle();
+
+    // Counterexamples first: removed P0/TTY/single-digest statements must not
+    // survive anywhere in the currently maintained CLI/signing docs.
+    for stale in [
+        "P0 不提供真主網送出流程",
+        "P0 **不提供真實主網寫入流程或測試**",
+        "P0 無真主網寫入",
+        "P0 不提供真主網送出流程或測試",
+        "TTY 文字模式須輸入完整 digest 才繼續",
+        "第一階段（或 TTY 文字模式）讀取公開 signer identity",
+        "報告為 `tx-output/v1`",
+        "舊 `--confirm-digest <hex>` 重建相同意圖",
+    ] {
+        assert!(
+            !all_docs.contains(stale),
+            "stale or contradictory documentation survived: {stale:?}"
+        );
+    }
+    // No sensitive material or real key shapes in any maintained doc.
+    for forbidden in [
+        "BEGIN PRIVATE KEY",
+        "BEGIN OPENSSH PRIVATE KEY",
+        "BEGIN ENCRYPTED PRIVATE KEY",
+        "seed phrase:",
+        "api-key=topsecret",
+    ] {
+        assert!(
+            !all_docs.contains(forbidden),
+            "documentation contains sensitive material marker {forbidden:?}"
+        );
+    }
+    for doc in [&readme, &signing_readme, &limits, &signer_host] {
+        assert!(
+            !doc.to_ascii_lowercase().contains("private key"),
+            "docs must not contain private-key material examples"
+        );
+    }
+
+    // Removed authorization flows are rejected by the real parser at exit 2.
+    for argv in [
+        // Old single-digest flow (without the mandatory --execute pair).
+        with_extra("repay", &["--confirm-digest", DIGEST_LOWER]),
+        // --execute alone, or confirmed digest without execute.
+        with_extra("repay", &["--execute"]),
+        // Mixed simulate-only and execute/confirm-digest.
+        with_extra(
+            "repay",
+            &[
+                "--simulate-only",
+                "--execute",
+                "--confirm-digest",
+                DIGEST_LOWER,
+            ],
+        ),
+        with_extra(
+            "repay",
+            &["--simulate-only", "--confirm-digest", DIGEST_LOWER],
+        ),
+        // Old TTY/yes confirmation flag.
+        with_extra("repay", &["--yes"]),
+        with_extra("repay", &["-y"]),
+        // D4 A: repay --all is not supported; D3 A still forbids borrow --all.
+        with_extra("repay", &["--all"]),
+        with_extra("borrow", &["--all"]),
+        // Old v1 write-only flags are gone.
+        with_extra("repay", &["--obligation-id", "1"]),
+        with_extra("repay", &["--obligation-tag", "0"]),
+        // Only mainnet-beta is accepted.
+        with_extra("repay", &["--network", "devnet"]),
+        with_extra("repay", &["--network", "testnet"]),
+    ] {
+        assert_syntax(&argv, None);
+    }
+
+    // First non-blank invalid RPC candidate fails and never falls back to env
+    // or the default endpoint.
+    assert_syntax(
+        &with_extra("repay", &["--rpc-url", "not-a-url"]),
+        Some("https://env.example/rpc"),
+    );
+    assert_syntax(
+        &base_argv("repay"),
+        Some("https://env.example/rpc#fragment"),
+    );
+    assert_syntax(
+        &with_extra("repay", &["--rpc-url", "https://user:pass@rpc.example/rpc"]),
+        Some("https://env.example/rpc"),
+    );
+
+    // Positive controls: blank candidates are skipped and old v1 digest text
+    // does not parse as a v1 preview document; v2 docs state the migration.
+    let from_env = parsed(
+        &with_extra("repay", &["--rpc-url", " \t "]),
+        Some("  https://env.example/rpc  "),
+    );
+    assert_eq!(from_env.rpc_url(), "https://env.example/rpc");
+    let defaulted = parsed(&base_argv("repay"), Some("   "));
+    assert_eq!(defaulted.rpc_url(), DEFAULT_RPC);
+    assert!(all_docs.contains("tx-preview/v1"));
+    assert!(all_docs.contains("tx-output/v2"));
+    assert!(all_docs.contains("舊 digest"));
+}
+
+#[test]
+fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_contracts() {
+    let readme = read_repo("README.md");
+    let signing_readme = read_repo("docs/signing/README.md");
+    let limits = read_repo("docs/signing/limits.md");
+    let signer_host = read_repo("docs/signing/signer-host.md");
+    let all_docs = docs_bundle();
+
+    // Actual constants and docs must agree.
+    assert_eq!(PREVIEW_TTL_MILLIS, 300_000);
+    assert_eq!(POSITION_CONFIRMATION_DOMAIN, "kamino-write-confirmation/v2");
+    assert_eq!(POSITION_POLICY_VERSION, 2);
+    assert_eq!(POSITION_OUTPUT_SCHEMA_VERSION, "tx-output/v2");
+    assert_eq!(MAX_NETWORK_FEE_LAMPORTS, 5_000);
+    assert_eq!(MAX_RENT_LAMPORTS, 10_000_000);
+
+    for (label, text) in [
+        ("README", &readme),
+        ("docs/signing/README", &signing_readme),
+        ("docs/signing/limits", &limits),
+        ("docs/signing/signer-host", &signer_host),
+    ] {
+        // Every maintained doc states the D1 B approval posture and the
+        // rejected legacy authorization.
+        assert!(
+            text.contains("D1 B"),
+            "{label} missing D1 B approval status"
+        );
+        assert!(
+            text.contains("--execute --confirm-digest <64 hex>"),
+            "{label} missing explicit execute syntax"
+        );
+        assert!(
+            text.contains("--simulate-only"),
+            "{label} missing simulate-only mode"
+        );
+        assert!(
+            text.contains("D2 A") || text.contains("舊式 TTY"),
+            "{label} missing D2 A legacy invalidation"
+        );
+        assert!(
+            text.contains("不簽名") && text.contains("不送出"),
+            "{label} missing default simulate no-sign/no-send statement"
+        );
+        assert!(
+            text.contains("300000 ms") && text.contains("300 秒") && text.contains("expiresAt"),
+            "{label} missing 300000 ms TTL/expiry"
+        );
+        assert!(
+            text.contains("倒時") || text.contains("時鐘倒退"),
+            "{label} missing clock regression rejection"
+        );
+        assert!(
+            text.contains("getSignatureStatuses"),
+            "{label} missing signature status lookup"
+        );
+        assert!(
+            text.contains("confirmed") && text.contains("finalized") && text.contains("err=null"),
+            "{label} missing confirmed/finalized err=null truth rule"
+        );
+        assert!(
+            text.contains("unknown") && text.contains("submitted=null"),
+            "{label} missing unknown signature retention semantics"
+        );
+    }
+
+    // Approval posture and D1-D4 semantics are explicit in the docs.
+    for required in [
+        "D1 B",
+        "D2 A",
+        "D3 A",
+        "D4 A",
+        "首借新 reserve",
+        "首借",
+        "定額",
+        "不支援 `repay --all`",
+        "舊式 TTY 確認與單一 `--confirm-digest`",
+        "舊 v1 digest",
+        "公開錢包地址",
+        "交易意圖",
+        "不開啟 signer socket",
+        "--simulate-only",
+    ] {
+        assert!(all_docs.contains(required), "docs missing {required:?}");
+    }
+
+    // Public RPC privacy and precedence.
+    for required in [
+        "https://api.mainnet-beta.solana.com",
+        "--rpc-url",
+        "KAMINO_RPC_URL",
+        "trim",
+        "空白候選跳過",
+        "首個非空候選若無效",
+        "不降級",
+        "只供查詢",
+        "KAMINO_PORTFOLIO_URL",
+        "KAMINO_METRICS_URL",
+        "--portfolio-url",
+        "--metrics-url",
+        "同一不可變端點",
+    ] {
+        assert!(
+            all_docs.contains(required),
+            "docs missing RPC rule {required:?}"
+        );
+    }
+
+    // Socket precedence, execute-only behavior and control socket separation.
+    for required in [
+        "--signer-socket",
+        "KAMINO_SIGNER_SOCKET",
+        "優先於",
+        "execute-only",
+        "control socket",
+        "sign socket",
+        "不連 control socket",
+        "不接收金鑰",
+        "GetIdentity",
+        "SignMessage",
+    ] {
+        assert!(
+            all_docs.contains(required),
+            "docs missing signer socket rule {required:?}"
+        );
+    }
+
+    // Four commands, syntax, help and amount/unit boundaries.
+    for required in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+        "--market",
+        "--reserve",
+        "--liquidity-base-units",
+        "--collateral-base-units",
+        "--obligation",
+        "--wallet",
+        "--json",
+        "--network",
+        "--config",
+        "--help",
+        "-h",
+        "18446744073709551614",
+        "只支援 `mainnet-beta`",
+    ] {
+        assert!(
+            all_docs.contains(required),
+            "docs missing command/syntax rule {required:?}"
+        );
+    }
+
+    // Digest binding, TTL, expiry and countdown warnings.
+    for required in [
+        "kamino-write-confirmation/v2",
+        "SHA-256",
+        "政策版本 `2`",
+        "300000 ms",
+        "300 秒",
+        "issuedAt + 300000 ms",
+        "expiresAt",
+        "倒時",
+        "時鐘倒退",
+        "PreviewExpiresIn300Seconds",
+        "不重設 TTL",
+    ] {
+        assert!(
+            all_docs.contains(required),
+            "docs missing digest/TTL rule {required:?}"
+        );
+    }
+
+    // Signature lookup, non-claiming rules and migration.
+    for required in [
+        "getSignatureStatuses",
+        "searchTransactionHistory",
+        "confirmed",
+        "finalized",
+        "err=null",
+        "processed",
+        "submitted=null",
+        "保留本地 signature",
+        "不得自動重簽",
+        "tx-preview/v1",
+        "tx-output/v2",
+        "只有 `status=confirmed` 可入帳",
+        "unknown` 先以報告 `signature`",
+    ] {
+        assert!(
+            all_docs.contains(required),
+            "docs missing status/migration rule {required:?}"
+        );
+    }
+
+    // Actual help text matches documented commands, modes and privacy notes.
+    let help = position_help_text();
+    for required in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+        "--market",
+        "--reserve",
+        "--obligation",
+        "--wallet",
+        "--json",
+        "--network <mainnet-beta>",
+        "--config",
+        "--rpc-url",
+        "--simulate-only",
+        "--execute --confirm-digest <64 hex>",
+        "--help, -h",
+        "never signs or sends",
+        "RPC endpoint sees your",
+        "public wallet address and transaction intent",
+        "https://api.mainnet-beta.solana.com",
+        "KAMINO_RPC_URL",
+        "only mainnet-beta is supported",
+        "--yes",
+    ] {
+        assert!(help.contains(required), "help missing {required:?}");
+    }
+    let cli_source = read_repo("crates/host/cli/src/position_cli.rs");
+    assert!(cli_source.contains("--signer-socket"));
+    assert!(cli_source.contains("KAMINO_SIGNER_SOCKET"));
+    assert!(cli_source.contains("execute-only Unix signer socket"));
+
+    // Real parser accepts all four documented commands and both documented
+    // simulate forms; explicit execute requires the exact pair with 64 hex.
+    for command in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+    ] {
+        let default = parsed(&base_argv(command), None);
+        let simulate = parsed(&with_extra(command, &["--simulate-only"]), None);
+        assert_eq!(default, simulate);
+        assert_eq!(default.request().mode(), PositionMode::Simulate);
+        assert_eq!(default.rpc_url(), DEFAULT_RPC);
+        assert_eq!(default.request().scope().network.as_str(), "mainnet-beta");
+    }
+    let withdraw_all = parsed(
+        &[
+            "withdraw-collateral".to_string(),
+            "--market".to_string(),
+            MARKET.to_string(),
+            "--reserve".to_string(),
+            RESERVE.to_string(),
+            "--all".to_string(),
+        ],
+        None,
+    );
+    assert!(withdraw_all.request().action().is_withdraw_all());
+
+    let execute = parsed(
+        &with_extra(
+            "repay",
+            &[
+                "--wallet",
+                WALLET,
+                "--obligation",
+                OBLIGATION,
+                "--execute",
+                "--confirm-digest",
+                DIGEST_UPPER,
+                "--json",
+            ],
+        ),
+        None,
+    );
+    assert_eq!(
+        execute.request().mode(),
+        PositionMode::Execute(ConfirmationDigest::parse_hex(DIGEST_UPPER).unwrap())
+    );
+    assert_eq!(
+        execute.output_mode(),
+        kamino_agent_data::contracts::OutputMode::Json
+    );
+    assert_eq!(execute.request().wallet().unwrap().as_str(), WALLET);
+    assert_eq!(execute.request().obligation().unwrap().as_str(), OBLIGATION);
+
+    let upper_argv = vec![
+        "borrow".to_string(),
+        "--market".to_string(),
+        MARKET.to_string(),
+        "--reserve".to_string(),
+        RESERVE.to_string(),
+        "--liquidity-base-units".to_string(),
+        "18446744073709551614".to_string(),
+    ];
+    let upper = parsed(&upper_argv, None);
+    assert_eq!(
+        upper.request().action().liquidity_base_units(),
+        Some(18_446_744_073_709_551_614)
+    );
+    let mut too_high = upper_argv.clone();
+    let amount_index = too_high
+        .iter()
+        .position(|arg| arg == "--liquidity-base-units")
+        .unwrap()
+        + 1;
+    too_high[amount_index] = "18446744073709551615".to_string();
+    assert_syntax(&too_high, None);
+    let mut zero = upper_argv;
+    zero[amount_index] = "0".to_string();
+    assert_syntax(&zero, None);
+    let mut leading_zero = too_high;
+    leading_zero[amount_index] = "01".to_string();
+    assert_syntax(&leading_zero, None);
+
+    // Endpoint precedence matches docs: flag > env > default; trim; blank
+    // skipped; first non-empty invalid fails without fallback.
+    let flag = parsed(
+        &with_extra("repay", &["--rpc-url", "  https://flag.example/rpc  "]),
+        Some("https://env.example/rpc"),
+    );
+    assert_eq!(flag.rpc_url(), "https://flag.example/rpc");
+    let env = parsed(
+        &with_extra("repay", &["--rpc-url", "   "]),
+        Some("  https://env.example/rpc  "),
+    );
+    assert_eq!(env.rpc_url(), "https://env.example/rpc");
+    let default = parsed(&base_argv("repay"), None);
+    assert_eq!(default.rpc_url(), DEFAULT_RPC);
+}
+
+#[test]
+fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
+    let readme = read_repo("README.md");
+    let schema = read_json("contracts/position/tx-output-v2.schema.json");
+    let fixture = read_json("fixtures/transactions/position-output.json");
+    let digest_fixture = read_json("fixtures/transactions/position-digest.json");
+
+    assert_eq!(
+        schema["properties"]["schemaVersion"]["const"],
+        "tx-output/v2"
+    );
+    assert_eq!(
+        schema["properties"]["status"]["enum"],
+        serde_json::json!([
+            "simulated",
+            "confirmed",
+            "refused",
+            "simulation_failed",
+            "needs_preview",
+            "failed",
+            "rejected",
+            "unknown"
+        ])
+    );
+    assert_eq!(
+        schema["properties"]["command"]["enum"],
+        serde_json::json!([
+            "deposit-collateral",
+            "withdraw-collateral",
+            "repay",
+            "borrow"
+        ])
+    );
+    assert_eq!(
+        schema["properties"]["mode"]["enum"],
+        serde_json::json!(["simulate", "execute"])
+    );
+
+    // Every required v2 field documented in the README exists in the schema
+    // and is listed in the report fixture.
+    let required = schema["required"].as_array().expect("required fields");
+    for field in required {
+        let field = field.as_str().expect("required field string");
+        assert!(
+            readme.contains(field),
+            "README must document tx-output/v2 field {field:?}"
+        );
+        assert!(
+            fixture.get(field).is_some(),
+            "fixture missing required field {field:?}"
+        );
+    }
+    for field in [
+        "schemaVersion",
+        "policyVersion",
+        "command",
+        "mode",
+        "status",
+        "submitted",
+        "signature",
+        "network",
+        "wallet",
+        "expectedSigner",
+        "market",
+        "obligation",
+        "action",
+        "reserve",
+        "mint",
+        "amount",
+        "accounts",
+        "quote",
+        "fees",
+        "rent",
+        "totalRentLamports",
+        "risk",
+        "simulation",
+        "warnings",
+        "confirmationDigest",
+        "expiresAt",
+        "error",
+        "nextAction",
+        "missingReasons",
+    ] {
+        assert!(
+            required.iter().any(|entry| entry == field),
+            "schema missing {field}"
+        );
+    }
+
+    // Migration fixture is the v2 simulated document; docs contain the old
+    // tx-preview/v1 marker and new tx-output/v2 semantics.
+    assert_eq!(fixture["schemaVersion"], "tx-output/v2");
+    assert_eq!(fixture["mode"], "simulate");
+    assert_eq!(fixture["status"], "simulated");
+    assert_eq!(fixture["submitted"], false);
+    assert_eq!(fixture["signature"], Value::Null);
+    assert_eq!(fixture["command"], "repay");
+    assert_eq!(fixture["amount"]["unit"], "liquidity-base-units");
+    assert_eq!(fixture["amount"]["value"], "40");
+    assert_eq!(fixture["quote"]["kind"], "repay");
+    assert_eq!(fixture["quote"]["settledDebt"], "40");
+    assert_eq!(fixture["quote"]["actualDebit"], "40");
+    assert!(fixture["confirmationDigest"].is_string());
+    assert!(fixture["expiresAt"].is_string());
+    assert!(fixture["missingReasons"].is_array());
+    assert!(readme.contains("tx-preview/v1"));
+    assert!(readme.contains("tx-output/v2"));
+    assert!(readme.contains("\"status\":\"simulated\""));
+    assert!(readme.contains("\"status\":\"confirmed\""));
+    assert_eq!(digest_fixture["domain"], "kamino-write-confirmation/v2");
+    let vector = &digest_fixture["vectors"][0];
+    let issued_at = vector["issuedAtMillis"].as_i64().expect("issuedAtMillis");
+    let expires_at = vector["expiresAtMillis"].as_i64().expect("expiresAtMillis");
+    assert_eq!(expires_at - issued_at, PREVIEW_TTL_MILLIS);
+    assert!(readme.contains("300000 ms"));
+
+    // Exit codes for all eight statuses match the documented truth table.
+    let wallet = WalletAddress::parse(WALLET).unwrap();
+    let market = AccountId::new(MARKET);
+    let obligation = Some(AccountId::new(OBLIGATION));
+    let reserve = AccountId::new(RESERVE);
+    let mint = MintId("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string());
+    let action = PositionAction::repay(40).unwrap();
+    let digest = ConfirmationDigest::from_bytes([0xab; 32]);
+    let expires_at = Timestamp::from_millis(1_700_000_300_000);
+    let signature = SignatureBytes::from_bytes([7u8; 64]);
+    let simulation = || {
+        SimulationReceipt::new(
+            UnsignedMessage::new(vec![0x80, 1, 2, 3, 4]).unwrap(),
+            MessageDigest::from_bytes([1u8; 32]),
+            Slot(42),
+            SimulationOutcome::passed(Some(120_000)),
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let build_report = |mode: PositionMode,
+                        status: PositionStatus,
+                        submitted: Option<bool>,
+                        signature: Option<SignatureBytes>,
+                        simulation: Option<SimulationReceipt>,
+                        error: Option<PositionError>|
+     -> PositionReport {
+        PositionReport::new(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            mode,
+            status,
+            submitted,
+            signature,
+            wallet.clone(),
+            wallet.clone(),
+            market.clone(),
+            obligation.clone(),
+            action,
+            reserve.clone(),
+            mint.clone(),
+            vec![AccountMetaPlan::new(AccountId::new(WALLET), true, true).unwrap()],
+            None,
+            None,
+            Vec::new(),
+            None,
+            simulation,
+            Vec::new(),
+            Some(digest),
+            Some(expires_at),
+            error,
+            Some("Inspect the report next action.".to_string()),
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let cases = [
+        (
+            PositionStatus::Simulated,
+            build_report(
+                PositionMode::Simulate,
+                PositionStatus::Simulated,
+                Some(false),
+                None,
+                Some(simulation()),
+                None,
+            ),
+            0,
+        ),
+        (
+            PositionStatus::Confirmed,
+            build_report(
+                PositionMode::Execute(digest),
+                PositionStatus::Confirmed,
+                Some(true),
+                Some(signature),
+                Some(simulation()),
+                None,
+            ),
+            0,
+        ),
+        (
+            PositionStatus::Refused,
+            build_report(
+                PositionMode::Simulate,
+                PositionStatus::Refused,
+                Some(false),
+                None,
+                None,
+                Some(PositionError::NoDebt),
+            ),
+            1,
+        ),
+        (
+            PositionStatus::SimulationFailed,
+            build_report(
+                PositionMode::Simulate,
+                PositionStatus::SimulationFailed,
+                Some(false),
+                None,
+                None,
+                Some(PositionError::from_write(WriteErrorCode::SimulationFailed)),
+            ),
+            1,
+        ),
+        (
+            PositionStatus::NeedsPreview,
+            build_report(
+                PositionMode::Simulate,
+                PositionStatus::NeedsPreview,
+                Some(false),
+                None,
+                None,
+                Some(PositionError::PreviewUnavailable),
+            ),
+            1,
+        ),
+        (
+            PositionStatus::Failed,
+            build_report(
+                PositionMode::Execute(digest),
+                PositionStatus::Failed,
+                Some(true),
+                Some(signature),
+                None,
+                Some(PositionError::from_write(WriteErrorCode::SubmitRejected)),
+            ),
+            1,
+        ),
+        (
+            PositionStatus::Rejected,
+            build_report(
+                PositionMode::Execute(digest),
+                PositionStatus::Rejected,
+                Some(false),
+                None,
+                None,
+                Some(PositionError::from_write(WriteErrorCode::SubmitRejected)),
+            ),
+            1,
+        ),
+        (
+            PositionStatus::Unknown,
+            build_report(
+                PositionMode::Execute(digest),
+                PositionStatus::Unknown,
+                None,
+                Some(signature),
+                None,
+                Some(PositionError::from_write(WriteErrorCode::SubmitUnknown)),
+            ),
+            1,
+        ),
+    ];
+    for (status, report, expected_exit) in cases {
+        assert_eq!(
+            report.status(),
+            status,
+            "report status must remain {}",
+            status.as_str()
+        );
+        assert_eq!(
+            position_report_exit_code(&report),
+            expected_exit,
+            "documented exit code mismatch for {}",
+            status.as_str()
+        );
+    }
+    // Syntax/help input boundary exit codes.
+    assert_eq!(parse(&["help".to_string()], None).exit_code(), 0);
+    assert_eq!(parse(&base_argv("repay"), None).exit_code(), 0);
+    assert_eq!(parse(&[], None).exit_code(), 2);
+    for required in ["exit 0", "exit 1", "exit 2"] {
+        assert!(readme.contains(required), "README must document {required}");
+    }
+    // Docs state exact status -> exit mapping.
+    for required in [
+        "`simulated` 與 `confirmed` 為 `0`",
+        "`refused`、`simulation_failed`、`needs_preview`、`failed`、`rejected`、`unknown` 為 `1`",
+        "語法錯誤為 `2`",
+    ] {
+        assert!(readme.contains(required), "README missing {required}");
+    }
+}
+
+#[test]
+fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
+    let source = read_repo("crates/host/cli/tests/mainnet_smoke.rs");
+    let docs = docs_bundle();
+
+    // Both tests are ignored and gated by the manual env opt-in.
+    assert_eq!(
+        source
+            .matches("#[ignore = \"requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1\"]")
+            .count(),
+        2,
+        "read-only and simulation smoke must both be #[ignore]"
+    );
+    assert!(
+        source.contains("fn mainnet_smoke_query_returns_parsed_report_without_stub_failures()")
+    );
+    assert!(
+        source.contains(
+            "fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing()"
+        )
+    );
+    assert_eq!(
+        source
+            .matches("std::env::var(\"KAMINO_RUN_MAINNET_SMOKE\")")
+            .count(),
+        2,
+        "both ignored tests must gate on KAMINO_RUN_MAINNET_SMOKE=1"
+    );
+    assert!(source.contains(".as_deref() != Some(\"1\")"));
+
+    // Simulation smoke never signs, sends or polls status; it only carries
+    // the simulation observation labels.
+    for forbidden_call in [
+        ".send_transaction(",
+        ".get_signature_statuses(",
+        "position_broadcast",
+        "position_sign_message",
+        "position_signer_identity",
+        "position_record_signature",
+        "KAMINO_SIGNER_SOCKET",
+    ] {
+        assert!(
+            !source.contains(forbidden_call),
+            "mainnet smoke must not wire signer/send/status: {forbidden_call}"
+        );
+    }
+    for required in [
+        "status=incomplete_simulation",
+        "status=simulation_failed",
+        "status=passed",
+        "SimulationOutcome::Passed",
+        "sendTransaction",
+        "getSignatureStatuses",
+    ] {
+        assert!(
+            source.contains(required),
+            "mainnet smoke missing observation marker {required:?}"
+        );
+    }
+    // Only the passed branch prints the success line.
+    let passed_position = source
+        .find("SimulationOutcome::Passed")
+        .expect("passed branch");
+    let success_position = source
+        .find("mainnet simulation smoke ok:")
+        .expect("success line");
+    assert!(
+        success_position > passed_position,
+        "success marker must appear only after the passed branch"
+    );
+    assert!(
+        source.matches("mainnet simulation smoke ok:").count() == 1,
+        "exactly one success line is allowed"
+    );
+
+    // Documentation states the smoke is manual-only, not CI/release gate, and
+    // defines the observation labels.
+    for required in [
+        "KAMINO_RUN_MAINNET_SMOKE=1",
+        "不得納入 CI 或發布門檻",
+        "status=incomplete_simulation",
+        "status=simulation_failed",
+        "只有 `SimulationOutcome::Passed`",
+        "不讀金鑰、不連 signer、不簽名、不送出",
+    ] {
+        assert!(
+            docs.contains(required),
+            "docs missing smoke rule {required:?}"
+        );
+    }
+    // Injected manual-smoke observation vector check (pure offline labels).
+    let labels = [
+        "status=incomplete_simulation",
+        "status=simulation_failed",
+        "status=passed",
+    ];
+    let mut seen = 0;
+    for label in labels {
+        assert!(source.contains(label));
+        assert!(docs.contains(label));
+        seen += 1;
+    }
+    assert_eq!(seen, 3);
+}

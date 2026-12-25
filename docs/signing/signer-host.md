@@ -7,6 +7,14 @@
 - `lock`：經 control socket 明確鎖定並清除快取。
 - `status`：經 control socket 查詢目前為 `locked` 或 `unlocked`。
 
+## 與 CLI 持倉管理執行流程的接線（D1 B 已批准）
+
+- 2026-12-25 董事長批准 **D1 B**：主網可明示 `--execute --confirm-digest <64 hex>` 真送出；**預設與 `--simulate-only` 只模擬，不簽名、不送出、不解析或開啟 signer socket（即使已設定 `--signer-socket` 或 `KAMINO_SIGNER_SOCKET`）**。**D2 A** 舊式 TTY 確認與單一 `--confirm-digest`（舊 digest）失效；**D3 A** 允許已有抵押的既有 obligation 首次借入新 reserve；**D4 A** 只支援定額還款，不支援 `repay --all`。
+- **Socket 優先序與分離**：execute 模式以 `--signer-socket` 優先於 `KAMINO_SIGNER_SOCKET`；路徑必須是絕對路徑、長度 ≤107、無空白／NUL。CLI 只連 sign socket（`GetIdentity`／`SignMessage`），**不連 control socket**（`Unlock`／`Lock`／`Status` 只由 `kamino-signer` 子命令使用）；sign socket 與 control socket 不得是同一路徑。
+- **執行前重驗**：`kamino-agent` 先取回本機 preview 紀錄（`position-previews/v2/<digest>.json`，目錄 0700、檔 0600、跨程序鎖與 CAS）並核對原 digest、payload bytes、狀態 `Available`、未過期且未倒時（TTL 固定 300000 ms＝300 秒，`expiresAt = issuedAt + 300000 ms`，滿 300 秒即過期，重跑不重設 TTL），重新掃描與重建計劃、以新 blockhash 重估費租並**每次 execute 都重模擬**，才呼叫 sign socket。
+- **身分與簽名**：`GetIdentity` 須回 protocol v1、`provider=openssl`、`network_supported` 含 `mainnet-beta`、`state=unlocked` 且 Ed25519 公鑰等於 wallet；在 CAS claim 成功後只呼叫一次 `SignMessage`，內容是最後一次模擬的精確未簽 message bytes（≤1,232 bytes，剔除占位簽名）及其 SHA-256 digest。CLI 本機嚴格驗簽並核對公鑰，再凍結 signed bytes、送出一次 `sendTransaction`（`skipPreflight=false`、`preflightCommitment=confirmed`、`maxRetries=0`），只可明示重送同一凍結 bytes 最多兩次；禁止重簽、換交易或改用其他 blockhash。
+- **結果查核與隱私**：送出後以本地 signature 呼叫 `getSignatureStatuses`（`searchTransactionHistory: true`）核查，**只有 `confirmed` 或 `finalized` 且 `err=null` 才算 `confirmed`（exit 0）**；`processed` 永不當成交；鏈上明確錯誤為 `failed`（`submitted=true`）；送出前明確拒絕為 `rejected`（`submitted=false`、無 signature）；逾時、矛盾、查無或耗盡為 `unknown`（`submitted=null`、保留本地 signature），先查同一 signature 再決定，不得自動重簽。預設 RPC 是公開 mainnet 端點 `https://api.mainnet-beta.solana.com`（`--rpc-url` > `KAMINO_RPC_URL` > 預設，首個非空無效不降級），只模擬也會把公開錢包地址與交易意圖送給該 RPC；Portfolio／Metrics URL 只供查詢。完整 CLI 用法與 `tx-output/v2`／`tx-preview/v1` 遷移見根目錄 [README.md](../../README.md)。
+
 ## 啟動 Signer Host（`serve`）
 
 ```sh
