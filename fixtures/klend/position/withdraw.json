@@ -1,0 +1,706 @@
+{
+  "plan_id": "20261225T1140Z-position-management",
+  "task": "T14 KLend collateral withdraw planning",
+  "vendor": "vendor/klend release/v1.28.1 (program version 1)",
+  "program_id": "\u004b\u004c\u0065\u006e\u0064\u0032\u0067\u0033\u0063\u0050\u0038\u0037\u0066\u0066\u0066\u006f\u0079\u0038\u0071\u0031\u006d\u0051\u0071\u0047\u004b\u006a\u0072\u0078\u006a\u0043\u0038\u0062\u006f\u0053\u0079\u0041\u0059\u0061\u0076\u0067\u006d\u006a\u0044",
+  "source": "synthetic",
+  "base_fixture": "common.json",
+  "note": "Offline synthetic T14 withdraw fixture layered over the T11 common synthetic accounts. Independent reject vectors precede accept vectors; expected amounts, risk decimals and error codes come from vendor release/v1.28.1 formulas, not from planner output. No secrets and no network.",
+  "target_role": "reserve_dep1",
+  "token_program": "\u0054\u006f\u006b\u0065\u006e\u006b\u0065\u0067\u0051\u0066\u0065\u005a\u0079\u0069\u004e\u0077\u0041\u004a\u0062\u004e\u0062\u0047\u004b\u0050\u0046\u0058\u0043\u0057\u0075\u0042\u0076\u0066\u0039\u0053\u0073\u0036\u0032\u0033\u0056\u0051\u0035\u0044\u0041",
+  "market_authority": "\u0039\u0044\u0072\u0076\u005a\u0076\u0079\u0057\u0068\u0031\u0048\u0075\u0041\u006f\u005a\u0078\u0076\u0059\u0057\u004d\u0076\u006b\u0066\u0032\u0058\u0043\u007a\u0072\u0079\u0043\u0070\u0047\u0067\u0048\u0071\u0072\u004d\u006a\u0079\u0044\u0057\u0070\u006d\u006f",
+  "destination_ata": "\u0033\u0037\u0038\u0058\u0064\u0055\u0044\u0066\u0041\u004d\u0072\u0047\u0046\u0051\u004d\u0033\u0053\u005a\u0072\u0035\u004b\u004b\u0039\u0031\u0062\u0057\u0062\u0031\u0073\u0070\u006f\u0062\u0037\u0038\u0048\u0045\u0077\u0041\u0039\u0066\u0047\u0067\u0039\u0048",
+  "other_market": "\u0042\u0074\u0075\u0038\u0038\u0033\u0035\u0051\u0044\u0059\u0067\u0064\u0054\u006e\u004d\u004a\u004a\u0042\u0053\u0069\u0064\u0062\u0066\u0051\u0068\u0072\u005a\u007a\u0072\u0079\u005a\u0062\u004d\u0068\u0043\u0070\u0074\u0079\u0036\u0068\u0036\u0058\u0064\u006b",
+  "other_wallet": "\u0039\u0078\u0051\u0065\u0057\u0076\u0047\u0038\u0031\u0036\u0062\u0055\u0078\u0039\u0045\u0050\u006a\u0048\u006d\u0061\u0054\u0032\u0033\u0079\u0076\u0056\u004d\u0032\u005a\u0057\u0062\u0072\u0072\u0070\u005a\u0062\u0039\u0050\u0075\u0073\u0056\u0046\u0069\u006e",
+  "oracle": {
+    "kind": "pyth",
+    "value": "1",
+    "exponent": 0,
+    "confidence": "0",
+    "available": true
+  },
+  "rent": {
+    "lamports": "2039280",
+    "bytes": 165,
+    "slot": 483058428,
+    "wallet_sol_balance": "10000000"
+  },
+  "policy": {
+    "fee_bound_lamports": "5000",
+    "rent_bound_lamports": "10000000"
+  },
+  "discriminators": {
+    "withdraw_v2_hex": "eb34779895c51407",
+    "refresh_reserve_hex": "02da8aeb4fc91966",
+    "refresh_obligation_hex": "218493e497c04859"
+  },
+  "reject": [
+    {
+      "id": "explicit_exceeds_deposited",
+      "action": {
+        "kind": "collateral",
+        "value": "4000000001"
+      },
+      "expected": "InsufficientAmount"
+    },
+    {
+      "id": "zero_output_rounding",
+      "action": {
+        "kind": "collateral",
+        "value": "1"
+      },
+      "mutations": [
+        {
+          "kind": "set_reserve_available",
+          "role": "reserve_dep1",
+          "value": "1"
+        }
+      ],
+      "expected": "InsufficientAmount"
+    },
+    {
+      "id": "target_deposit_empty",
+      "action": {
+        "kind": "collateral",
+        "value": "1"
+      },
+      "mutations": [
+        {
+          "kind": "zero_target_deposit_amount"
+        }
+      ],
+      "expected": "ObligationCollateralEmpty"
+    },
+    {
+      "id": "target_reserve_not_in_deposits",
+      "action": {
+        "kind": "collateral",
+        "value": "1"
+      },
+      "mutations": [
+        {
+          "kind": "remove_target_deposit"
+        }
+      ],
+      "expected": "ObligationCollateralEmpty"
+    },
+    {
+      "id": "missing_ata_without_rent",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "missing"
+      },
+      "rent": {
+        "present": false
+      },
+      "expected": "RentEstimateUnavailable"
+    },
+    {
+      "id": "missing_ata_wrong_rent_size",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "missing"
+      },
+      "rent": {
+        "present": true,
+        "lamports": "2039280",
+        "bytes": 166
+      },
+      "expected": "RentEstimateUnavailable"
+    },
+    {
+      "id": "missing_ata_rent_above_policy_bound",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "missing"
+      },
+      "rent": {
+        "present": true,
+        "lamports": "10000001",
+        "bytes": 165
+      },
+      "expected": "BoundsExceeded"
+    },
+    {
+      "id": "missing_ata_insufficient_wallet_balance",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "missing"
+      },
+      "rent": {
+        "present": true,
+        "lamports": "2039280",
+        "bytes": 165
+      },
+      "wallet_sol_balance": "2039279",
+      "expected": "InsufficientRentBalance"
+    },
+    {
+      "id": "existing_ata_wrong_mint",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "wrong_mint",
+        "amount": "1000"
+      },
+      "expected": "DestinationTokenAccountUnavailable"
+    },
+    {
+      "id": "existing_ata_wrong_owner",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "wrong_owner",
+        "amount": "1000"
+      },
+      "expected": "DestinationTokenAccountUnavailable"
+    },
+    {
+      "id": "existing_ata_frozen",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "frozen",
+        "amount": "1000"
+      },
+      "expected": "DestinationTokenAccountUnavailable"
+    },
+    {
+      "id": "existing_ata_uninitialized",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "uninitialized",
+        "amount": "1000"
+      },
+      "expected": "DestinationTokenAccountUnavailable"
+    },
+    {
+      "id": "existing_ata_unsupported_extension_length",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "longer",
+        "amount": "1000"
+      },
+      "expected": "DestinationTokenAccountUnavailable"
+    },
+    {
+      "id": "existing_ata_wrong_address",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "wrong_address",
+        "amount": "1000"
+      },
+      "expected": "DestinationTokenAccountUnavailable"
+    },
+    {
+      "id": "existing_ata_slot_mismatch",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "slot_mismatch",
+        "amount": "1000"
+      },
+      "expected": "ContractViolation"
+    },
+    {
+      "id": "liquidity_insufficient",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "mutations": [
+        {
+          "kind": "set_reserve_available",
+          "role": "reserve_dep1",
+          "value": "500000000"
+        },
+        {
+          "kind": "set_reserve_borrowed_sf",
+          "role": "reserve_dep1",
+          "value": "1152345043854543552512000000000"
+        }
+      ],
+      "expected": "InsufficientLiquidity"
+    },
+    {
+      "id": "withdraw_queue_required",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "mutations": [
+        {
+          "kind": "set_reserve_available",
+          "role": "reserve_dep1",
+          "value": "500000000"
+        },
+        {
+          "kind": "set_reserve_borrowed_sf",
+          "role": "reserve_dep1",
+          "value": "1152345043854543552512000000000"
+        },
+        {
+          "kind": "set_reserve_queued",
+          "role": "reserve_dep1",
+          "value": "500000000"
+        }
+      ],
+      "expected": "WithdrawQueueRequired"
+    },
+    {
+      "id": "withdrawal_cap_reached",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "mutations": [
+        {
+          "kind": "set_deposit_withdrawal_cap",
+          "role": "reserve_dep1",
+          "capacity": "999999999",
+          "current_total": "0",
+          "last_interval_start": "1700000000",
+          "interval_seconds": "3600"
+        }
+      ],
+      "expected": "WithdrawalCapReached"
+    },
+    {
+      "id": "all_with_debt_is_rejected_not_shrunk",
+      "action": {
+        "kind": "all"
+      },
+      "expected": "WithdrawWouldViolateHealth"
+    },
+    {
+      "id": "max_withdraw_boundary_exceeded",
+      "action": {
+        "kind": "collateral",
+        "value": "2250000000"
+      },
+      "expected": "WithdrawWouldViolateHealth"
+    },
+    {
+      "id": "post_withdraw_ltv_not_below_liquidation_ltv",
+      "action": {
+        "kind": "collateral",
+        "value": "2000000000"
+      },
+      "mutations": [
+        {
+          "kind": "set_reserve_liquidation_threshold",
+          "role": "reserve_dep1",
+          "value": 50
+        }
+      ],
+      "expected": "WorseLtvThanUnhealthyLtv"
+    },
+    {
+      "id": "net_value_remaining_too_small",
+      "action": {
+        "kind": "collateral",
+        "value": "3999999900"
+      },
+      "mutations": [
+        {
+          "kind": "zero_second_deposit"
+        },
+        {
+          "kind": "clear_borrows"
+        },
+        {
+          "kind": "set_market_min_net",
+          "value": "576460752303423488000"
+        }
+      ],
+      "expected": "NetValueRemainingTooSmall"
+    },
+    {
+      "id": "stale_oracle_price",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "observation_timestamp_offset": -61,
+      "expected": "SimulationFailed"
+    },
+    {
+      "id": "missing_oracle_observation",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "observations": "empty",
+      "expected": "SimulationFailed"
+    },
+    {
+      "id": "wallet_mismatch",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "request_wallet": "other_wallet",
+      "expected": "ObligationOwnerMismatch"
+    },
+    {
+      "id": "market_mismatch",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "request_market": "other_market",
+      "expected": "ObligationMarketMismatch"
+    },
+    {
+      "id": "reserve_mismatch",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "request_reserve_role": "reserve_dep2",
+      "expected": "ReserveNotFound"
+    },
+    {
+      "id": "obsolete_reserve_counter",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "mutations": [
+        {
+          "kind": "set_obligation_obsolete_deposit",
+          "value": 1
+        }
+      ],
+      "expected": "ObligationInObsoleteReserve"
+    }
+  ],
+  "accept": [
+    {
+      "id": "partial_existing_ata",
+      "action": {
+        "kind": "collateral",
+        "value": "1500000000"
+      },
+      "destination": {
+        "kind": "existing",
+        "amount": "1000"
+      },
+      "expected": {
+        "actual_collateral": "1500000000",
+        "expected_liquidity": "1500000000",
+        "bounds_min": "1500000000",
+        "bounds_max": "1500000000",
+        "collateral_before": "4000000000",
+        "collateral_after": "2500000000",
+        "debt_before": "0",
+        "debt_after": "0",
+        "wallet_before": "1000",
+        "wallet_after": "1500001000",
+        "closes_obligation": false,
+        "requires_ata_creation": false,
+        "rent_lamports": "0",
+        "rent_entries": 0,
+        "liquidity_decimals": 6,
+        "collateral_decimals": 6,
+        "risk_before": {
+          "total_deposit_value": "6000",
+          "unweighted_debt": "3000",
+          "weighted_debt": "3000",
+          "allowed_borrow_value": "4799.999999",
+          "liquidation_threshold": "5399.999999",
+          "borrowable_value": "1799.999999",
+          "ltv": "0.5",
+          "ltv_reason": null,
+          "raw_ltv": "0.5",
+          "health": "1.799999",
+          "health_reason": null
+        },
+        "risk_after": {
+          "total_deposit_value": "4500",
+          "unweighted_debt": "3000",
+          "weighted_debt": "3000",
+          "allowed_borrow_value": "3599.999999",
+          "liquidation_threshold": "4049.999999",
+          "borrowable_value": "599.999999",
+          "ltv": "0.666666",
+          "ltv_reason": null,
+          "raw_ltv": "0.666666",
+          "health": "1.349999",
+          "health_reason": null
+        }
+      }
+    },
+    {
+      "id": "max_withdraw_boundary_equality",
+      "action": {
+        "kind": "collateral",
+        "value": "2249999999"
+      },
+      "destination": {
+        "kind": "existing",
+        "amount": "1000"
+      },
+      "expected": {
+        "actual_collateral": "2249999999",
+        "expected_liquidity": "2249999999",
+        "bounds_min": "2249999999",
+        "bounds_max": "2249999999",
+        "collateral_before": "4000000000",
+        "collateral_after": "1750000001",
+        "debt_before": "0",
+        "debt_after": "0",
+        "wallet_before": "1000",
+        "wallet_after": "2250000999",
+        "closes_obligation": false,
+        "requires_ata_creation": false,
+        "rent_lamports": "0",
+        "rent_entries": 0,
+        "liquidity_decimals": 6,
+        "collateral_decimals": 6,
+        "risk_before": {
+          "total_deposit_value": "6000",
+          "unweighted_debt": "3000",
+          "weighted_debt": "3000",
+          "allowed_borrow_value": "4799.999999",
+          "liquidation_threshold": "5399.999999",
+          "borrowable_value": "1799.999999",
+          "ltv": "0.5",
+          "ltv_reason": null,
+          "raw_ltv": "0.5",
+          "health": "1.799999",
+          "health_reason": null
+        },
+        "risk_after": {
+          "total_deposit_value": "3750.000001",
+          "unweighted_debt": "3000",
+          "weighted_debt": "3000",
+          "allowed_borrow_value": "3000",
+          "liquidation_threshold": "3375",
+          "borrowable_value": "0",
+          "ltv": "0.799999",
+          "ltv_reason": null,
+          "raw_ltv": "0.799999",
+          "health": "1.125",
+          "health_reason": null
+        }
+      }
+    },
+    {
+      "id": "missing_ata_creates_account_with_rent",
+      "action": {
+        "kind": "collateral",
+        "value": "1000000000"
+      },
+      "destination": {
+        "kind": "missing"
+      },
+      "rent": {
+        "present": true,
+        "lamports": "2039280",
+        "bytes": 165
+      },
+      "expected": {
+        "actual_collateral": "1000000000",
+        "expected_liquidity": "1000000000",
+        "bounds_min": "1000000000",
+        "bounds_max": "1000000000",
+        "collateral_before": "4000000000",
+        "collateral_after": "3000000000",
+        "debt_before": "0",
+        "debt_after": "0",
+        "wallet_before": "0",
+        "wallet_after": "1000000000",
+        "closes_obligation": false,
+        "requires_ata_creation": true,
+        "rent_lamports": "2039280",
+        "rent_entries": 1,
+        "liquidity_decimals": 6,
+        "collateral_decimals": 6,
+        "risk_before": {
+          "total_deposit_value": "6000",
+          "unweighted_debt": "3000",
+          "weighted_debt": "3000",
+          "allowed_borrow_value": "4799.999999",
+          "liquidation_threshold": "5399.999999",
+          "borrowable_value": "1799.999999",
+          "ltv": "0.5",
+          "ltv_reason": null,
+          "raw_ltv": "0.5",
+          "health": "1.799999",
+          "health_reason": null
+        },
+        "risk_after": {
+          "total_deposit_value": "5000",
+          "unweighted_debt": "3000",
+          "weighted_debt": "3000",
+          "allowed_borrow_value": "3999.999999",
+          "liquidation_threshold": "4499.999999",
+          "borrowable_value": "999.999999",
+          "ltv": "0.6",
+          "ltv_reason": null,
+          "raw_ltv": "0.6",
+          "health": "1.499999",
+          "health_reason": null
+        }
+      }
+    },
+    {
+      "id": "all_no_debt_closes_obligation",
+      "action": {
+        "kind": "all"
+      },
+      "destination": {
+        "kind": "existing",
+        "amount": "1000"
+      },
+      "mutations": [
+        {
+          "kind": "zero_second_deposit"
+        },
+        {
+          "kind": "clear_borrows"
+        }
+      ],
+      "expected": {
+        "actual_collateral": "4000000000",
+        "expected_liquidity": "4000000000",
+        "bounds_min": "4000000000",
+        "bounds_max": "4000000000",
+        "collateral_before": "4000000000",
+        "collateral_after": "0",
+        "debt_before": "0",
+        "debt_after": "0",
+        "wallet_before": "1000",
+        "wallet_after": "4000001000",
+        "closes_obligation": true,
+        "requires_ata_creation": false,
+        "rent_lamports": "0",
+        "rent_entries": 0,
+        "liquidity_decimals": 6,
+        "collateral_decimals": 6,
+        "risk_before": {
+          "total_deposit_value": "4000",
+          "unweighted_debt": "0",
+          "weighted_debt": "0",
+          "allowed_borrow_value": "3199.999999",
+          "liquidation_threshold": "3599.999999",
+          "borrowable_value": "3199.999999",
+          "ltv": "0",
+          "ltv_reason": null,
+          "raw_ltv": "0",
+          "health": null,
+          "health_reason": "no_debt"
+        },
+        "risk_after": {
+          "total_deposit_value": "0",
+          "unweighted_debt": "0",
+          "weighted_debt": "0",
+          "allowed_borrow_value": "0",
+          "liquidation_threshold": "0",
+          "borrowable_value": "0",
+          "ltv": null,
+          "ltv_reason": "empty_collateral",
+          "raw_ltv": null,
+          "health": null,
+          "health_reason": "no_debt"
+        }
+      }
+    },
+    {
+      "id": "all_with_debt_other_collateral_safe",
+      "action": {
+        "kind": "all"
+      },
+      "destination": {
+        "kind": "existing",
+        "amount": "1000"
+      },
+      "mutations": [
+        {
+          "kind": "set_borrow_amount_sf",
+          "slot": 0,
+          "value": "576460752303423488000000000"
+        },
+        {
+          "kind": "set_borrow_amount_sf",
+          "slot": 1,
+          "value": "576460752303423488000000000"
+        }
+      ],
+      "expected": {
+        "actual_collateral": "4000000000",
+        "expected_liquidity": "4000000000",
+        "bounds_min": "4000000000",
+        "bounds_max": "4000000000",
+        "collateral_before": "4000000000",
+        "collateral_after": "0",
+        "debt_before": "0",
+        "debt_after": "0",
+        "wallet_before": "1000",
+        "wallet_after": "4000001000",
+        "closes_obligation": false,
+        "requires_ata_creation": false,
+        "rent_lamports": "0",
+        "rent_entries": 0,
+        "liquidity_decimals": 6,
+        "collateral_decimals": 6,
+        "risk_before": {
+          "total_deposit_value": "6000",
+          "unweighted_debt": "1000",
+          "weighted_debt": "1000",
+          "allowed_borrow_value": "4799.999999",
+          "liquidation_threshold": "5399.999999",
+          "borrowable_value": "3799.999999",
+          "ltv": "0.166666",
+          "ltv_reason": null,
+          "raw_ltv": "0.166666",
+          "health": "5.399999",
+          "health_reason": null
+        },
+        "risk_after": {
+          "total_deposit_value": "2000",
+          "unweighted_debt": "1000",
+          "weighted_debt": "1000",
+          "allowed_borrow_value": "1599.999999",
+          "liquidation_threshold": "1799.999999",
+          "borrowable_value": "599.999999",
+          "ltv": "0.5",
+          "ltv_reason": null,
+          "raw_ltv": "0.5",
+          "health": "1.799999",
+          "health_reason": null
+        }
+      }
+    }
+  ]
+}
