@@ -71,7 +71,7 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
             "rpc.rs must not expose raw pub declarations: {trimmed}"
         );
     }
-    for file in ["lib.rs", "task.rs", "rpc.rs"] {
+    for file in ["lib.rs", "task.rs", "rpc.rs", "position.rs"] {
         let source = fs::read_to_string(root.join(file)).expect("read source");
         for forbidden in [
             "thread::sleep",
@@ -86,6 +86,23 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
             );
         }
     }
+    let position = fs::read_to_string(root.join("position.rs")).expect("read position.rs");
+    for raw_helper in [
+        "pub(crate) fn unsigned_transaction_bytes",
+        "pub(crate) fn simulate_params",
+        "pub(crate) fn parse_simulation",
+    ] {
+        assert!(
+            !position.contains(raw_helper),
+            "position.rs must not expose raw wire helpers: {raw_helper}"
+        );
+    }
+    assert!(
+        !fs::read_to_string(root.join("lib.rs"))
+            .unwrap()
+            .contains("pub mod position"),
+        "position module must stay private; only declared boundary items are re-exported"
+    );
     let mut files = Vec::new();
     rust_sources(&root, &mut files);
     assert!(files.iter().any(|file| file.ends_with("src/lib.rs")));
