@@ -1,0 +1,1016 @@
+//! Host-exclusive local v2 position preview record store.
+//!
+//! Records live in their own namespace under the `LocalStore` root at
+//! `position-previews/v2/<digest>.json`, separate from wallet bindings. The
+//! managed directories are private (`0700`), records and lock files are
+//! owner-only (`0600`), and every mutation runs under a cross-process lock with
+//! revision-checked CAS and atomic replacement. Only the public preview record
+//! fields, its state and queryable signature are stored; no key material or
+//! complete signed transaction is accepted by the shape.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kamino_agent_data::contracts::ProcessResult;
+use kamino_agent_data::position::{
+    MAX_PREVIEW_PAYLOAD_BYTES, POSITION_PREVIEW_SCHEMA_VERSION, PreviewRecord, PreviewState,
+};
+use kamino_agent_data::shapes::{Revision, SafeError, SafeErrorCode, Slot, Timestamp};
+use kamino_agent_data::write::{ConfirmationDigest, SignatureBytes};
+
+use crate::LocalStore;
+
+const PREVIEW_NAMESPACE: &str = "position-previews";
+const PREVIEW_VERSION_NAMESPACE: &str = "v2";
+const PREVIEW_LOCK_FILE: &str = ".lock";
+const MAX_PREVIEW_FILE_BYTES: usize = 512 * 1024;
+
+const PREVIEW_UNAVAILABLE: &str = "position preview is unavailable";
+const PREVIEW_UNREADABLE: &str = "position preview could not be read";
+const PREVIEW_CORRUPT: &str = "position preview is corrupt";
+const PREVIEW_INVALID_VERSION: &str = "position preview version is not supported";
+const PREVIEW_INSECURE: &str = "position preview failed integrity checks";
+const PREVIEW_CONFLICT: &str = "position preview revision conflict";
+const PREVIEW_EXISTS: &str = "position preview already exists";
+const PREVIEW_NOT_PERSISTED: &str = "position preview was not persisted";
+const PREVIEW_UNCERTAIN: &str = "position preview write could not be verified";
+const PREVIEW_EXPIRED: &str = "position preview has expired";
+const PREVIEW_BACKWARDS: &str = "position preview clock is before its issue time";
+const PREVIEW_CLOCK_ORDER: &str = "position preview clock moved backwards";
+const PREVIEW_INVALID_RECORD: &str = "position preview record is invalid";
+const PREVIEW_INVALID_TRANSITION: &str = "position preview state transition is not allowed";
+
+static PREVIEW_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Signature-bearing progress step for a claimed preview record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewSignatureStage {
+    SignedVerified,
+    Frozen,
+    Submitted,
+}
+
+/// Terminal outcome recorded for a claimed preview record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewOutcome {
+    Confirmed { slot: Slot },
+    Failed,
+    Unknown,
+}
+
+/// Host-exclusive preview record task: create, load, claim, record a verified
+/// signature progress state and record the terminal outcome.
+pub struct PreviewStoreTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> PreviewStoreTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Apply a proposed record with CAS. The proposed state selects create
+    /// (`Available` with no existing file), claim, signature progress or
+    /// terminal outcome; the Host-injected time must match every new state
+    /// timestamp and gates claim expiry.
+    pub fn run(
+        &self,
+        record: PreviewRecord,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> ProcessResult<PreviewRecord> {
+        let digest = record.digest();
+        let proposed = record;
+        self.apply_proposed(digest, expected_revision, now, move |_| Ok(proposed))
+    }
+
+    /// Create a new available preview record. The file is created exclusively
+    /// in the private namespace and must not already exist.
+    pub fn create(
+        &self,
+        record: &PreviewRecord,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> ProcessResult<PreviewRecord> {
+        let proposed = record.clone();
+        self.apply_proposed(record.digest(), expected_revision, now, move |_| {
+            Ok(proposed)
+        })
+    }
+
+    /// Load a record by digest using the Host-injected time. Missing, corrupt,
+    /// insecure, unknown-version or expired records are rejected; an unknown
+    /// outcome is still readable after expiry so its signature remains
+    /// queryable. Expired non-unknown records are reclaimed.
+    pub fn load(&self, digest: ConfirmationDigest, now: Timestamp) -> ProcessResult<PreviewRecord> {
+        let dir = match self.existing_namespace() {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return unavailable(PREVIEW_UNAVAILABLE),
+            Err(fault) => return process_fault(fault),
+        };
+        let _lock = match acquire_preview_lock(&dir) {
+            Ok(lock) => lock,
+            Err(fault) => return process_fault(fault),
+        };
+        let record = match read_record(&dir, digest) {
+            Ok(Some(record)) => record,
+            Ok(None) => return unavailable(PREVIEW_UNAVAILABLE),
+            Err(fault) => return process_fault(fault),
+        };
+        if now < record.issued_at() {
+            return refused(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS);
+        }
+        if now >= record.expires_at() {
+            if matches!(record.state(), PreviewState::Unknown { .. }) {
+                return ProcessResult::Completed(record);
+            }
+            let path = preview_file_path(&digest, &dir);
+            let _ = fs::remove_file(path);
+            let _ = sync_directory(&dir);
+            return refused(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED);
+        }
+        ProcessResult::Completed(record)
+    }
+
+    /// CAS-transition an available record to claimed at the Host-injected
+    /// time. Only one cross-process caller can succeed; the lock is held while
+    /// the expiry and revision are rechecked.
+    pub fn claim(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> ProcessResult<PreviewRecord> {
+        self.apply_proposed(digest, expected_revision, now, |current| {
+            let Some(current) = current else {
+                return Err(SafeError::new(
+                    SafeErrorCode::SettingUnreadable,
+                    PREVIEW_UNAVAILABLE,
+                ));
+            };
+            let next_revision = next_revision(current.revision())?;
+            PreviewRecord::new(
+                current.digest(),
+                current.canonical_payload().to_vec(),
+                current.nonce().to_string(),
+                current.issued_at(),
+                current.expires_at(),
+                next_revision,
+                PreviewState::Claimed { claimed_at: now },
+            )
+            .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
+        })
+    }
+
+    /// CAS-record a verified signature progress state. A signature is first
+    /// recorded only after the local verification step; later states must
+    /// preserve the same signature bytes.
+    pub fn record_signature(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        signature: SignatureBytes,
+        stage: PreviewSignatureStage,
+        now: Timestamp,
+    ) -> ProcessResult<PreviewRecord> {
+        self.apply_proposed(digest, expected_revision, now, |current| {
+            let Some(current) = current else {
+                return Err(SafeError::new(
+                    SafeErrorCode::SettingUnreadable,
+                    PREVIEW_UNAVAILABLE,
+                ));
+            };
+            let next_revision = next_revision(current.revision())?;
+            let state = match stage {
+                PreviewSignatureStage::SignedVerified => PreviewState::SignedVerified {
+                    signature,
+                    signed_at: now,
+                },
+                PreviewSignatureStage::Frozen => PreviewState::Frozen {
+                    signature,
+                    frozen_at: now,
+                },
+                PreviewSignatureStage::Submitted => PreviewState::Submitted {
+                    signature,
+                    submitted_at: now,
+                },
+            };
+            PreviewRecord::new(
+                current.digest(),
+                current.canonical_payload().to_vec(),
+                current.nonce().to_string(),
+                current.issued_at(),
+                current.expires_at(),
+                next_revision,
+                state,
+            )
+            .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
+        })
+    }
+
+    /// CAS-record a terminal outcome. Unknown and failed outcomes inherit the
+    /// current queryable signature when one exists; confirmation requires a
+    /// previously submitted signature.
+    pub fn outcome(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        outcome: PreviewOutcome,
+        now: Timestamp,
+    ) -> ProcessResult<PreviewRecord> {
+        self.apply_proposed(digest, expected_revision, now, |current| {
+            let Some(current) = current else {
+                return Err(SafeError::new(
+                    SafeErrorCode::SettingUnreadable,
+                    PREVIEW_UNAVAILABLE,
+                ));
+            };
+            let next_revision = next_revision(current.revision())?;
+            let existing_signature = state_signature(current.state());
+            let state = match outcome {
+                PreviewOutcome::Confirmed { slot } => {
+                    let Some(signature) = existing_signature else {
+                        return Err(SafeError::new(
+                            SafeErrorCode::ContractViolation,
+                            PREVIEW_INVALID_TRANSITION,
+                        ));
+                    };
+                    PreviewState::Confirmed {
+                        signature,
+                        slot,
+                        confirmed_at: now,
+                    }
+                }
+                PreviewOutcome::Failed => PreviewState::Failed {
+                    signature: existing_signature,
+                    failed_at: now,
+                },
+                PreviewOutcome::Unknown => PreviewState::Unknown {
+                    signature: existing_signature,
+                    observed_at: now,
+                },
+            };
+            PreviewRecord::new(
+                current.digest(),
+                current.canonical_payload().to_vec(),
+                current.nonce().to_string(),
+                current.issued_at(),
+                current.expires_at(),
+                next_revision,
+                state,
+            )
+            .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
+        })
+    }
+
+    fn apply_proposed<F>(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+        prepare: F,
+    ) -> ProcessResult<PreviewRecord>
+    where
+        F: FnOnce(Option<&PreviewRecord>) -> Result<PreviewRecord, SafeError>,
+    {
+        let dir = match ensure_preview_namespace(self.store) {
+            Ok(dir) => dir,
+            Err(fault) => return process_write_setup_fault(fault),
+        };
+        let _lock = match acquire_preview_lock(&dir) {
+            Ok(lock) => lock,
+            Err(fault) => return process_write_setup_fault(fault),
+        };
+        let current = match read_record(&dir, digest) {
+            Ok(current) => current,
+            Err(fault) => return process_fault(fault),
+        };
+        let proposed = match prepare(current.as_ref()) {
+            Ok(proposed) => proposed,
+            Err(error) if error.code == SafeErrorCode::SettingUnreadable => {
+                return ProcessResult::Unavailable(error);
+            }
+            Err(error) => return ProcessResult::Refused(error),
+        };
+        let next = match validate_change(current.as_ref(), proposed, digest, expected_revision, now)
+        {
+            Ok(next) => next,
+            Err(error) => return ProcessResult::Refused(error),
+        };
+        let bytes = match encode_preview_record(&next) {
+            Ok(bytes) => bytes,
+            Err(error) => return ProcessResult::Refused(error),
+        };
+        let create_only = current.is_none();
+        match write_record_atomic(&dir, digest, &bytes, create_only) {
+            Ok(()) => ProcessResult::Completed(next),
+            Err(WriteFault::Exists) => refused(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
+            Err(WriteFault::NotPersisted) => ProcessResult::Failed(SafeError::new(
+                SafeErrorCode::WriteNotSubmitted,
+                PREVIEW_NOT_PERSISTED,
+            )),
+            Err(WriteFault::Uncertain) => ProcessResult::Unavailable(SafeError::new(
+                SafeErrorCode::WriteUncertain,
+                PREVIEW_UNCERTAIN,
+            )),
+        }
+    }
+
+    fn existing_namespace(&self) -> Result<Option<PathBuf>, FileFault> {
+        let preview_root = self.store.root.join(PREVIEW_NAMESPACE);
+        match fs::symlink_metadata(&preview_root) {
+            Ok(meta) => validate_private_dir(&meta)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(FileFault::Unreadable),
+        }
+        let version_root = preview_root.join(PREVIEW_VERSION_NAMESPACE);
+        match fs::symlink_metadata(&version_root) {
+            Ok(meta) => validate_private_dir(&meta)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(FileFault::Unreadable),
+        }
+        Ok(Some(version_root))
+    }
+}
+
+fn unavailable(message: &'static str) -> ProcessResult<PreviewRecord> {
+    ProcessResult::Unavailable(SafeError::new(SafeErrorCode::SettingUnreadable, message))
+}
+
+fn refused(code: SafeErrorCode, message: &'static str) -> ProcessResult<PreviewRecord> {
+    ProcessResult::Refused(SafeError::new(code, message))
+}
+
+fn next_revision(current: Revision) -> Result<Revision, SafeError> {
+    if current.get() == u64::MAX {
+        return Err(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            PREVIEW_INVALID_RECORD,
+        ));
+    }
+    Ok(current.next())
+}
+
+fn encode_preview_record(record: &PreviewRecord) -> Result<Vec<u8>, SafeError> {
+    let mut bytes = serde_json::to_vec(record)
+        .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_PREVIEW_FILE_BYTES {
+        return Err(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            PREVIEW_INVALID_RECORD,
+        ));
+    }
+    Ok(bytes)
+}
+
+fn validate_change(
+    current: Option<&PreviewRecord>,
+    proposed: PreviewRecord,
+    digest: ConfirmationDigest,
+    expected_revision: Revision,
+    now: Timestamp,
+) -> Result<PreviewRecord, SafeError> {
+    if proposed.digest() != digest {
+        return Err(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            PREVIEW_INVALID_RECORD,
+        ));
+    }
+    match current {
+        None => {
+            if expected_revision != Revision::INITIAL || proposed.revision() != Revision::INITIAL {
+                return Err(SafeError::new(
+                    SafeErrorCode::WriteConflict,
+                    PREVIEW_CONFLICT,
+                ));
+            }
+            if !matches!(proposed.state(), PreviewState::Available) {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_INVALID_RECORD,
+                ));
+            }
+            if now < proposed.issued_at() {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_BACKWARDS,
+                ));
+            }
+            if now >= proposed.expires_at() {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_EXPIRED,
+                ));
+            }
+            Ok(proposed)
+        }
+        Some(current) => {
+            if expected_revision != current.revision() {
+                return Err(SafeError::new(
+                    SafeErrorCode::WriteConflict,
+                    PREVIEW_CONFLICT,
+                ));
+            }
+            if matches!(proposed.state(), PreviewState::Available) {
+                return Err(SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS));
+            }
+            let expected_next = next_revision(current.revision())?;
+            if proposed.revision() != expected_next {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_INVALID_RECORD,
+                ));
+            }
+            if proposed.canonical_payload() != current.canonical_payload()
+                || proposed.nonce() != current.nonce()
+                || proposed.issued_at() != current.issued_at()
+                || proposed.expires_at() != current.expires_at()
+                || proposed.schema_version() != current.schema_version()
+            {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_INVALID_RECORD,
+                ));
+            }
+            if now < current.issued_at() {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_BACKWARDS,
+                ));
+            }
+            if let Some(previous_timestamp) = state_timestamp(current.state()) {
+                if now < previous_timestamp {
+                    return Err(SafeError::new(
+                        SafeErrorCode::ContractViolation,
+                        PREVIEW_CLOCK_ORDER,
+                    ));
+                }
+            }
+            if matches!(current.state(), PreviewState::Available)
+                && matches!(proposed.state(), PreviewState::Claimed { .. })
+                && now >= current.expires_at()
+            {
+                return Err(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_EXPIRED,
+                ));
+            }
+            validate_transition(current, &proposed, now)?;
+            Ok(proposed)
+        }
+    }
+}
+
+fn validate_transition(
+    current: &PreviewRecord,
+    proposed: &PreviewRecord,
+    now: Timestamp,
+) -> Result<(), SafeError> {
+    let invalid = || SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_TRANSITION);
+    let current_signature = state_signature(current.state());
+    match (current.state(), proposed.state()) {
+        (PreviewState::Available, PreviewState::Claimed { claimed_at }) => {
+            if *claimed_at != now || now >= current.expires_at() {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (
+            PreviewState::Claimed { .. },
+            PreviewState::SignedVerified {
+                signature: _,
+                signed_at,
+            },
+        ) => {
+            if *signed_at != now {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (
+            PreviewState::SignedVerified { signature, .. },
+            PreviewState::Frozen {
+                signature: next_signature,
+                frozen_at,
+            },
+        ) => {
+            if *frozen_at != now || next_signature != signature {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (
+            PreviewState::Frozen { signature, .. },
+            PreviewState::Submitted {
+                signature: next_signature,
+                submitted_at,
+            },
+        ) => {
+            if *submitted_at != now || next_signature != signature {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (
+            PreviewState::Submitted { signature, .. },
+            PreviewState::Confirmed {
+                signature: next_signature,
+                slot: _,
+                confirmed_at,
+            },
+        ) => {
+            if *confirmed_at != now || next_signature != signature {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (
+            PreviewState::Claimed { .. }
+            | PreviewState::SignedVerified { .. }
+            | PreviewState::Frozen { .. }
+            | PreviewState::Submitted { .. },
+            PreviewState::Failed {
+                signature,
+                failed_at,
+            },
+        ) => {
+            if *failed_at != now || *signature != current_signature {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (
+            PreviewState::Claimed { .. }
+            | PreviewState::SignedVerified { .. }
+            | PreviewState::Frozen { .. }
+            | PreviewState::Submitted { .. },
+            PreviewState::Unknown {
+                signature,
+                observed_at,
+            },
+        ) => {
+            if *observed_at != now || *signature != current_signature {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn state_signature(state: &PreviewState) -> Option<SignatureBytes> {
+    match state {
+        PreviewState::Available | PreviewState::Claimed { .. } => None,
+        PreviewState::SignedVerified { signature, .. }
+        | PreviewState::Frozen { signature, .. }
+        | PreviewState::Submitted { signature, .. }
+        | PreviewState::Confirmed { signature, .. } => Some(*signature),
+        PreviewState::Failed { signature, .. } | PreviewState::Unknown { signature, .. } => {
+            *signature
+        }
+    }
+}
+
+fn state_timestamp(state: &PreviewState) -> Option<Timestamp> {
+    match state {
+        PreviewState::Available => None,
+        PreviewState::Claimed { claimed_at } => Some(*claimed_at),
+        PreviewState::SignedVerified { signed_at, .. } => Some(*signed_at),
+        PreviewState::Frozen { frozen_at, .. } => Some(*frozen_at),
+        PreviewState::Submitted { submitted_at, .. } => Some(*submitted_at),
+        PreviewState::Confirmed { confirmed_at, .. } => Some(*confirmed_at),
+        PreviewState::Failed { failed_at, .. } => Some(*failed_at),
+        PreviewState::Unknown { observed_at, .. } => Some(*observed_at),
+    }
+}
+
+fn preview_file_path(digest: &ConfirmationDigest, dir: &Path) -> PathBuf {
+    dir.join(format!("{}.json", digest.to_hex()))
+}
+
+fn ensure_preview_namespace(store: &LocalStore) -> Result<PathBuf, FileFault> {
+    let root = &store.root;
+    match fs::symlink_metadata(root) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return Err(FileFault::Unreadable);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(root).map_err(|_| FileFault::Unreadable)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(root, fs::Permissions::from_mode(0o700))
+                    .map_err(|_| FileFault::Unreadable)?;
+            }
+        }
+        Err(_) => return Err(FileFault::Unreadable),
+    }
+    let preview_root = root.join(PREVIEW_NAMESPACE);
+    ensure_private_dir(&preview_root)?;
+    let version_root = preview_root.join(PREVIEW_VERSION_NAMESPACE);
+    ensure_private_dir(&version_root)?;
+    Ok(version_root)
+}
+
+fn ensure_private_dir(path: &Path) -> Result<(), FileFault> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => validate_private_dir(&meta),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(path) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                            .map_err(|_| FileFault::Unreadable)?;
+                    }
+                    let meta = fs::symlink_metadata(path).map_err(|_| FileFault::Unreadable)?;
+                    validate_private_dir(&meta)
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let meta = fs::symlink_metadata(path).map_err(|_| FileFault::Unreadable)?;
+                    validate_private_dir(&meta)
+                }
+                Err(_) => Err(FileFault::Unreadable),
+            }
+        }
+        Err(_) => Err(FileFault::Unreadable),
+    }
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = if cfg!(target_os = "macos") {
+    0x0100
+} else {
+    0o400000
+};
+
+#[cfg(unix)]
+const LOCK_EX: i32 = 2;
+#[cfg(unix)]
+const LOCK_UN: i32 = 8;
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+    fn geteuid() -> u32;
+}
+
+#[cfg(unix)]
+fn current_euid() -> u32 {
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
+fn owner_matches(meta: &fs::Metadata, expected_uid: u32) -> bool {
+    meta.uid() == expected_uid
+}
+
+fn validate_private_dir(meta: &fs::Metadata) -> Result<(), FileFault> {
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(FileFault::Insecure);
+    }
+    #[cfg(unix)]
+    {
+        if !owner_matches(meta, current_euid()) || (meta.mode() & 0o777) != 0o700 {
+            return Err(FileFault::Insecure);
+        }
+    }
+    Ok(())
+}
+
+fn validate_private_file(meta: &fs::Metadata) -> Result<(), FileFault> {
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(FileFault::Insecure);
+    }
+    if meta.len() > MAX_PREVIEW_FILE_BYTES as u64 {
+        return Err(FileFault::Insecure);
+    }
+    #[cfg(unix)]
+    {
+        if !owner_matches(meta, current_euid()) || (meta.mode() & 0o777) != 0o600 {
+            return Err(FileFault::Insecure);
+        }
+    }
+    Ok(())
+}
+
+fn validate_lock_file(meta: &fs::Metadata) -> Result<(), FileFault> {
+    validate_private_file(meta)?;
+    if meta.len() > 4096 {
+        return Err(FileFault::Insecure);
+    }
+    Ok(())
+}
+
+struct PreviewLock {
+    file: File,
+}
+
+impl Drop for PreviewLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            flock(self.file.as_raw_fd(), LOCK_UN);
+        }
+        let _ = &self.file;
+    }
+}
+
+fn acquire_preview_lock(dir: &Path) -> Result<PreviewLock, FileFault> {
+    let path = dir.join(PREVIEW_LOCK_FILE);
+    for _ in 0..2 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => validate_lock_file(&meta)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut options = OpenOptions::new();
+                options.create_new(true).read(true).write(true);
+                #[cfg(unix)]
+                {
+                    options.mode(0o600);
+                    options.custom_flags(O_NOFOLLOW);
+                }
+                match options.open(&path) {
+                    Ok(file) => {
+                        #[cfg(unix)]
+                        file.set_permissions(fs::Permissions::from_mode(0o600))
+                            .map_err(|_| FileFault::Unreadable)?;
+                        let meta = file.metadata().map_err(|_| FileFault::Unreadable)?;
+                        validate_lock_file(&meta)?;
+                        lock_exclusive(&file)?;
+                        return Ok(PreviewLock { file });
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(_) => return Err(FileFault::Unreadable),
+                }
+            }
+            Err(_) => return Err(FileFault::Unreadable),
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(unix)]
+        options.custom_flags(O_NOFOLLOW);
+        let file = options.open(&path).map_err(|_| FileFault::Insecure)?;
+        let meta = file.metadata().map_err(|_| FileFault::Unreadable)?;
+        validate_lock_file(&meta)?;
+        lock_exclusive(&file)?;
+        return Ok(PreviewLock { file });
+    }
+    Err(FileFault::Unreadable)
+}
+
+#[cfg(unix)]
+fn lock_exclusive(file: &File) -> Result<(), FileFault> {
+    loop {
+        let result = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(FileFault::Unreadable);
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_exclusive(_file: &File) -> Result<(), FileFault> {
+    Ok(())
+}
+
+enum FileFault {
+    Unreadable,
+    Corrupt,
+    InvalidVersion,
+    Insecure,
+}
+
+fn process_fault(fault: FileFault) -> ProcessResult<PreviewRecord> {
+    match fault {
+        FileFault::Unreadable => unavailable(PREVIEW_UNREADABLE),
+        FileFault::Corrupt => refused(SafeErrorCode::SettingCorrupt, PREVIEW_CORRUPT),
+        FileFault::InvalidVersion => refused(
+            SafeErrorCode::SettingInvalidVersion,
+            PREVIEW_INVALID_VERSION,
+        ),
+        FileFault::Insecure => refused(SafeErrorCode::SettingCorrupt, PREVIEW_INSECURE),
+    }
+}
+
+fn process_write_setup_fault(fault: FileFault) -> ProcessResult<PreviewRecord> {
+    match fault {
+        FileFault::Corrupt | FileFault::InvalidVersion | FileFault::Insecure => {
+            process_fault(fault)
+        }
+        FileFault::Unreadable => ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::WriteNotSubmitted,
+            PREVIEW_NOT_PERSISTED,
+        )),
+    }
+}
+
+fn read_record(dir: &Path, digest: ConfirmationDigest) -> Result<Option<PreviewRecord>, FileFault> {
+    let path = preview_file_path(&digest, dir);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(FileFault::Unreadable),
+    };
+    validate_private_file(&meta)?;
+    let bytes = read_private_file(&path)?;
+    let record = decode_preview_record(digest, &bytes)?;
+    Ok(Some(record))
+}
+
+fn read_private_file(path: &Path) -> Result<Vec<u8>, FileFault> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(O_NOFOLLOW);
+    let file = options.open(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            FileFault::Unreadable
+        } else {
+            FileFault::Insecure
+        }
+    })?;
+    let meta = file.metadata().map_err(|_| FileFault::Unreadable)?;
+    validate_private_file(&meta)?;
+    let mut limited = file.take((MAX_PREVIEW_FILE_BYTES as u64) + 1);
+    let mut bytes = Vec::new();
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|_| FileFault::Unreadable)?;
+    if bytes.len() > MAX_PREVIEW_FILE_BYTES {
+        return Err(FileFault::Insecure);
+    }
+    Ok(bytes)
+}
+
+fn decode_preview_record(
+    digest: ConfirmationDigest,
+    bytes: &[u8],
+) -> Result<PreviewRecord, FileFault> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| FileFault::Corrupt)?;
+    let version = value
+        .get("schemaVersion")
+        .and_then(|value| value.as_str())
+        .ok_or(FileFault::Corrupt)?;
+    if version != POSITION_PREVIEW_SCHEMA_VERSION {
+        return Err(FileFault::InvalidVersion);
+    }
+    let digest_text = value
+        .get("digest")
+        .and_then(|value| value.as_str())
+        .ok_or(FileFault::Corrupt)?;
+    if digest_text != digest.to_hex() {
+        return Err(FileFault::Corrupt);
+    }
+    let record: PreviewRecord = serde_json::from_value(value).map_err(|_| FileFault::Corrupt)?;
+    if record.schema_version().as_str() != POSITION_PREVIEW_SCHEMA_VERSION {
+        return Err(FileFault::InvalidVersion);
+    }
+    if record.digest() != digest {
+        return Err(FileFault::Corrupt);
+    }
+    if record.canonical_payload().is_empty()
+        || record.canonical_payload().len() > MAX_PREVIEW_PAYLOAD_BYTES
+    {
+        return Err(FileFault::Corrupt);
+    }
+    if let Some(timestamp) = state_timestamp(record.state()) {
+        if timestamp < record.issued_at() {
+            return Err(FileFault::Corrupt);
+        }
+    }
+    Ok(record)
+}
+
+enum WriteFault {
+    Exists,
+    NotPersisted,
+    Uncertain,
+}
+
+fn write_record_atomic(
+    dir: &Path,
+    digest: ConfirmationDigest,
+    bytes: &[u8],
+    create_only: bool,
+) -> Result<(), WriteFault> {
+    let target = preview_file_path(&digest, dir);
+    let temp_name = format!(
+        ".{}.tmp-{}-{}",
+        digest.to_hex(),
+        std::process::id(),
+        PREVIEW_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let temp_path = dir.join(temp_name);
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+        options.custom_flags(O_NOFOLLOW);
+    }
+    let mut file = match options.open(&temp_path) {
+        Ok(file) => file,
+        Err(_) => return Err(WriteFault::NotPersisted),
+    };
+    if file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .is_err()
+    {
+        let _ = fs::remove_file(&temp_path);
+        return Err(WriteFault::NotPersisted);
+    }
+    if file.write_all(bytes).is_err() {
+        let _ = fs::remove_file(&temp_path);
+        return Err(WriteFault::NotPersisted);
+    }
+    if file.sync_all().is_err() {
+        let _ = fs::remove_file(&temp_path);
+        return Err(WriteFault::NotPersisted);
+    }
+    drop(file);
+    if create_only {
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(WriteFault::Exists);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(WriteFault::NotPersisted);
+            }
+        }
+    }
+    if fs::rename(&temp_path, &target).is_err() {
+        let _ = fs::remove_file(&temp_path);
+        return Err(WriteFault::NotPersisted);
+    }
+    if sync_directory(dir).is_err() {
+        return Err(WriteFault::Uncertain);
+    }
+    match read_private_file(&target) {
+        Ok(actual) if actual == bytes => Ok(()),
+        _ => Err(WriteFault::Uncertain),
+    }
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_check_rejects_mismatched_owner_uid() {
+        let path = std::env::temp_dir().join(format!(
+            "kamino-preview-owner-{}-{}",
+            std::process::id(),
+            PREVIEW_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&path, b"x").unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        let expected = current_euid();
+        assert!(owner_matches(&meta, expected));
+        assert!(!owner_matches(&meta, expected.wrapping_add(1)));
+        let _ = fs::remove_file(&path);
+    }
+}
