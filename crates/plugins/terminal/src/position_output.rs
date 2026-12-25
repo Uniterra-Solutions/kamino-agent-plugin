@@ -790,8 +790,6 @@ fn contains_sensitive_material(content: &str) -> bool {
         "api_key=",
         "apikey=",
         "secret=",
-        "secret_key",
-        "private_key",
         "http://",
         "https://",
     ];
@@ -804,6 +802,10 @@ fn contains_sensitive_material(content: &str) -> bool {
         &[b'p', b'a', b's', b's', b'p', b'h', b'r', b'a', b's', b'e'],
         &[
             b'p', b'r', b'i', b'v', b'a', b't', b'e', b' ', b'k', b'e', b'y',
+        ],
+        &[b's', b'e', b'c', b'r', b'e', b't', b'_', b'k', b'e', b'y'],
+        &[
+            b'p', b'r', b'i', b'v', b'a', b't', b'e', b'_', b'k', b'e', b'y',
         ],
     ];
     if CREDENTIAL_MARKERS.iter().any(|marker| {
