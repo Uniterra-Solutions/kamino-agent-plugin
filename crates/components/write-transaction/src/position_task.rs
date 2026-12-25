@@ -87,7 +87,7 @@ kamino_agent_kernel::machine! {
             }
             Permitted {
                 PolicyPermitted => Permitted,
-                PolicyRefused => Permitted,
+                PolicyRefused => Refused,
                 SimulationAccepted => PreviewReady,
                 SimulationRejected => SimulationFailed,
                 PreviewStored => Permitted,
@@ -155,9 +155,9 @@ kamino_agent_kernel::machine! {
             }
             OriginalValidated {
                 PolicyPermitted => OriginalValidated,
-                PolicyRefused => OriginalValidated,
+                PolicyRefused => Refused,
                 SimulationAccepted => OriginalValidated,
-                SimulationRejected => OriginalValidated,
+                SimulationRejected => SimulationFailed,
                 PreviewStored => OriginalValidated,
                 PreviewStoreUnavailable => OriginalValidated,
                 SimulateFinished => OriginalValidated,
@@ -326,7 +326,7 @@ pub struct PositionTask {
     request: PositionRequest,
     policy: PositionPolicySession,
     policy_decision: Option<PositionPolicyDecision>,
-    denied_execute: bool,
+    policy_error: Option<PositionError>,
     started: bool,
     terminated: bool,
     confirmation: position_confirmation_flow::State,
@@ -343,36 +343,33 @@ pub struct PositionTask {
     resend_attempts: u32,
     clock: Option<Timestamp>,
     last_error: Option<PositionError>,
+    last_failure: Option<PositionFailure>,
     contract_errors: Vec<PositionError>,
 }
 
 impl PositionTask {
-    /// Start one position decision session for a resolved request. The Host
-    /// must resolve `--wallet`/binding before handing the request over; a
-    /// request without a concrete wallet cannot produce a valid terminal report
-    /// and is refused before any effect.
+    /// Admit one parsed request into the decision task. The wallet may still
+    /// be unresolved (`None`): policy or wallet resolution failures are
+    /// converged by `start` into one early-refusal terminal report without
+    /// requesting any chain read. Policy evaluation happens here so the
+    /// session state is observable, but a refusal is never returned as a bare
+    /// error that would bypass the single terminal report.
     pub fn new(
         request: PositionRequest,
         authority: PositionExecutionAuthority,
     ) -> Result<Self, PositionError> {
-        if request.wallet().is_none() {
-            return Err(contract_violation());
-        }
         let mut policy = PositionPolicySession::new();
         let mut policy_decision = None;
-        let mut denied_execute = false;
+        let mut policy_error = None;
         match policy.decide(&request, authority) {
             Ok(decision) => policy_decision = Some(decision),
-            Err(PositionError::ExecutionDisabled) if request.mode().is_execute() => {
-                denied_execute = true;
-            }
-            Err(error) => return Err(error),
+            Err(error) => policy_error = Some(error),
         }
         Ok(Self {
             request,
             policy,
             policy_decision,
-            denied_execute,
+            policy_error,
             started: false,
             terminated: false,
             confirmation: position_confirmation_flow::State::Draft,
@@ -389,6 +386,7 @@ impl PositionTask {
             resend_attempts: 0,
             clock: None,
             last_error: None,
+            last_failure: None,
             contract_errors: Vec::new(),
         })
     }
@@ -407,6 +405,17 @@ impl PositionTask {
 
     pub fn last_error(&self) -> Option<PositionError> {
         self.last_error
+    }
+
+    /// Typed failure (fixed code, stage and retry flag) of the last effect or
+    /// terminal outcome. Never reconstructed from display text.
+    pub fn last_failure(&self) -> Option<PositionFailure> {
+        self.last_failure
+    }
+
+    fn set_last_failure(&mut self, failure: PositionFailure) {
+        self.last_error = Some(failure.error());
+        self.last_failure = Some(failure);
     }
 
     pub fn contract_errors(&self) -> &[PositionError] {
@@ -578,26 +587,126 @@ impl PositionTask {
     }
 
     fn finish(&mut self, parts: ReportParts) -> Result<PositionTaskStep, PositionError> {
+        if self.terminated {
+            return Err(self.record_contract_error());
+        }
+        if let Some(error) = parts.error {
+            self.set_last_failure(PositionFailure::new(error));
+        }
         let report = self.build_report(parts)?;
         self.terminated = true;
         Ok(PositionTaskStep::Terminal(report))
     }
 
-    /// Start the task and emit the first requirement. Simulate requests ask
-    /// for a plan. Authorized execute requests load the original preview first.
-    /// An unauthorized execute request still obtains a plan only so its
-    /// terminal refusal report can carry a real mint and action; it never
-    /// reaches compile, simulate, signer, broadcast or status requirements.
+    fn early_refusal_reasons(&self) -> Result<Vec<PositionFieldReason>, PositionError> {
+        let mut reasons = Vec::new();
+        let mut push = |field: &str, reason: &str| -> Result<(), PositionError> {
+            reasons
+                .push(PositionFieldReason::new(field, reason).map_err(|_| contract_violation())?);
+            Ok(())
+        };
+        if self.request.wallet().is_none() {
+            push("wallet", "wallet was not resolved")?;
+            push("expectedSigner", "expected signer was not resolved")?;
+        }
+        if self.request.obligation().is_none() {
+            push("obligation", "no obligation selected before planning")?;
+        }
+        push("mint", "mint is not available before planning")?;
+        for (field, reason) in [
+            ("accounts", "no plan accounts before planning"),
+            ("quote", "refused before planning"),
+            ("fees", "refused before planning"),
+            ("rent", "refused before planning"),
+            ("risk", "refused before planning"),
+            ("simulation", "refused before simulation"),
+            ("signature", "refused before signing"),
+            ("confirmationDigest", "refused before preview"),
+            ("expiresAt", "refused before preview"),
+        ] {
+            push(field, reason)?;
+        }
+        Ok(reasons)
+    }
+
+    /// Seal one early refusal before any plan exists. The report keeps the
+    /// parsed command identity, leaves wallet/mint/plan fields null and gives
+    /// every null field a unique reason.
+    fn finish_early(
+        &mut self,
+        error: PositionError,
+        warnings: Vec<String>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        if self.terminated || self.plan.is_some() {
+            return Err(self.record_contract_error());
+        }
+        let reasons = self.early_refusal_reasons()?;
+        let report = PositionReport::early_refusal(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            self.request.action().command(),
+            self.request.mode(),
+            self.request.wallet().cloned(),
+            self.request.wallet().cloned(),
+            Some(self.request.market().clone()),
+            self.request.obligation().cloned(),
+            Some(self.request.action()),
+            Some(self.request.reserve().clone()),
+            None,
+            warnings,
+            error,
+            Some(error.next_action().to_string()),
+            reasons,
+        )
+        .map_err(|_| contract_violation())?;
+        self.set_last_failure(PositionFailure::new(error));
+        self.terminated = true;
+        Ok(PositionTaskStep::Terminal(report))
+    }
+
+    fn finish_failure(
+        &mut self,
+        status: PositionStatus,
+        error: PositionError,
+        warnings: Vec<String>,
+        mint_override: Option<MintId>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.finish(ReportParts {
+            status,
+            submitted: Some(false),
+            signature: None,
+            error: Some(error),
+            next_action: Some(error.next_action().to_string()),
+            warnings,
+            digest: None,
+            expires_at: None,
+            mint_override,
+        })
+    }
+
+    /// Start the task and emit the first requirement. Policy and wallet
+    /// refusals seal one early terminal report without requesting any chain
+    /// read. Authorized execute requests load the original preview first;
+    /// simulate requests and replanning ask for a plan.
     pub fn start(&mut self) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if self.started {
             return Err(self.record_contract_error());
         }
         self.started = true;
-        if self.denied_execute {
-            return Ok(PositionTaskStep::NextTask(
-                PositionTaskRequirement::PlanPosition,
-            ));
+        if let Some(error) = self.policy_error {
+            self.advance_confirmation(
+                position_confirmation_flow::Event::PolicyRefused,
+                Some(error),
+            )?;
+            return self.finish_early(error, Vec::new());
+        }
+        if self.request.wallet().is_none() {
+            let error = PositionError::UnsupportedConfiguration;
+            self.advance_confirmation(
+                position_confirmation_flow::Event::PolicyRefused,
+                Some(error),
+            )?;
+            return self.finish_early(error, Vec::new());
         }
         self.advance_confirmation(position_confirmation_flow::Event::PolicyPermitted, None)?;
         match self.policy_decision {
@@ -616,33 +725,12 @@ impl PositionTask {
 
     /// Accept one frozen plan. It is validated against the request, action
     /// amounts, quote variant, policy version and inclusive fee/rent limits.
+    /// Any pre-simulation plan failure is refused, never `simulation_failed`
+    /// or `rejected`.
     pub fn plan_ready(&mut self, plan: PositionPlan) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if !self.started || self.plan_accepted {
+        if !self.started || self.plan_accepted || self.plan.is_some() {
             return Err(self.record_contract_error());
-        }
-        if self.denied_execute {
-            let validation = validate_plan(&self.request, &plan);
-            let error = match validation {
-                Ok(()) => PositionError::ExecutionDisabled,
-                Err(error) => error,
-            };
-            self.plan = Some(plan);
-            self.advance_confirmation(
-                position_confirmation_flow::Event::ExecutionDisabled,
-                Some(error),
-            )?;
-            return self.finish(ReportParts {
-                status: PositionStatus::Refused,
-                submitted: Some(false),
-                signature: None,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: None,
-                expires_at: None,
-                mint_override: None,
-            });
         }
         match self.policy_decision {
             Some(PositionPolicyDecision::Simulate) => {
@@ -652,20 +740,10 @@ impl PositionTask {
                 if let Err(error) = validate_plan(&self.request, &plan) {
                     self.plan = Some(plan);
                     self.advance_confirmation(
-                        position_confirmation_flow::Event::SimulationRejected,
+                        position_confirmation_flow::Event::PolicyRefused,
                         Some(error),
                     )?;
-                    return self.finish(ReportParts {
-                        status: PositionStatus::SimulationFailed,
-                        submitted: Some(false),
-                        signature: None,
-                        error: Some(error),
-                        next_action: Some(error.next_action().to_string()),
-                        warnings: Vec::new(),
-                        digest: None,
-                        expires_at: None,
-                        mint_override: None,
-                    });
+                    return self.finish_failure(PositionStatus::Refused, error, Vec::new(), None);
                 }
                 self.plan = Some(plan);
                 self.plan_accepted = true;
@@ -685,17 +763,11 @@ impl PositionTask {
                         position_execution_flow::Event::PlanRejected,
                         Some(error),
                     )?;
-                    return self.finish(ReportParts {
-                        status: PositionStatus::Rejected,
-                        submitted: Some(false),
-                        signature: None,
-                        error: Some(error),
-                        next_action: Some(error.next_action().to_string()),
-                        warnings: Vec::new(),
-                        digest: None,
-                        expires_at: None,
-                        mint_override: None,
-                    });
+                    self.advance_confirmation(
+                        position_confirmation_flow::Event::PolicyRefused,
+                        Some(error),
+                    )?;
+                    return self.finish_failure(PositionStatus::Refused, error, Vec::new(), None);
                 }
                 self.plan = Some(plan);
                 self.plan_accepted = true;
@@ -706,6 +778,149 @@ impl PositionTask {
             }
             None => Err(self.record_contract_error()),
         }
+    }
+
+    /// Apply the typed T21 planner result directly. `Failed` carries a fixed
+    /// code and stage and converges into one early refusal without any plan.
+    pub fn plan_result(
+        &mut self,
+        result: PositionTaskResult<PositionPlan>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(plan) => self.plan_ready(plan),
+            PositionTaskResult::Failed(failure) => self.plan_failed(failure),
+        }
+    }
+
+    fn is_plan_phase(&self) -> bool {
+        match self.policy_decision {
+            Some(PositionPolicyDecision::Simulate) => {
+                self.confirmation == position_confirmation_flow::State::Permitted
+            }
+            Some(PositionPolicyDecision::Execute(_)) => {
+                self.execution == position_execution_flow::State::Replan
+                    && self.confirmation == position_confirmation_flow::State::OriginalValidated
+            }
+            None => false,
+        }
+    }
+
+    fn refuse_before_plan(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.ensure_active()?;
+        if !self.started
+            || !self.is_plan_phase()
+            || self.plan.is_some()
+            || self.plan_accepted
+            || self.compiled
+        {
+            return Err(self.record_contract_error());
+        }
+        let error = failure.error();
+        self.set_last_failure(failure);
+        if self.request.mode().is_execute() {
+            self.advance_execution(position_execution_flow::Event::PlanRejected, Some(error))?;
+            self.advance_confirmation(
+                position_confirmation_flow::Event::PolicyRefused,
+                Some(error),
+            )?;
+        } else {
+            self.advance_confirmation(
+                position_confirmation_flow::Event::PolicyRefused,
+                Some(error),
+            )?;
+        }
+        self.finish_early(error, Vec::new())
+    }
+
+    /// Typed snapshot/read failure before a plan exists: seal one early
+    /// refusal and emit no chain read or later effect.
+    pub fn read_failed(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.refuse_before_plan(failure)
+    }
+
+    /// Typed planner failure before a plan exists: seal one early refusal.
+    pub fn plan_failed(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.refuse_before_plan(failure)
+    }
+
+    fn refuse_after_plan(
+        &mut self,
+        failure: PositionFailure,
+        require_compiled: bool,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.ensure_active()?;
+        if !self.started
+            || !self.plan_accepted
+            || self.receipt.is_some()
+            || (require_compiled && !self.compiled)
+            || (!require_compiled && self.compiled)
+        {
+            return Err(self.record_contract_error());
+        }
+        let error = failure.error();
+        self.set_last_failure(failure);
+        match self.policy_decision {
+            Some(PositionPolicyDecision::Simulate)
+                if self.confirmation == position_confirmation_flow::State::Permitted =>
+            {
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::PolicyRefused,
+                    Some(error),
+                )?;
+            }
+            Some(PositionPolicyDecision::Execute(_))
+                if self.execution == position_execution_flow::State::Resimulate
+                    && self.confirmation
+                        == position_confirmation_flow::State::OriginalValidated =>
+            {
+                self.advance_execution(position_execution_flow::Event::PlanRejected, Some(error))?;
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::PolicyRefused,
+                    Some(error),
+                )?;
+            }
+            _ => return Err(self.record_contract_error()),
+        }
+        self.finish_failure(PositionStatus::Refused, error, Vec::new(), None)
+    }
+
+    /// Typed compile failure before simulation: plan identity is kept and the
+    /// terminal status is `refused`.
+    pub fn compile_failed(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.refuse_after_plan(failure, false)
+    }
+
+    /// Typed replacement for `compiled`: accept the compiled execution answer
+    /// or converge a typed failure to one refused terminal.
+    pub fn compiled_result(
+        &mut self,
+        result: PositionTaskResult<PositionExecution>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(_) => self.compiled(),
+            PositionTaskResult::Failed(failure) => self.compile_failed(failure),
+        }
+    }
+
+    /// Typed pre-simulation failure (fee quote or rent quote). Plan already
+    /// exists so the terminal report keeps its identity but maps to `refused`.
+    pub fn pre_simulation_failed(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.refuse_after_plan(failure, true)
     }
 
     /// Acknowledge that the plan compiled successfully; the next requirement
@@ -769,17 +984,7 @@ impl PositionTask {
                 position_confirmation_flow::Event::SimulationRejected,
                 Some(error),
             )?;
-            return self.finish(ReportParts {
-                status: PositionStatus::SimulationFailed,
-                submitted: Some(false),
-                signature: None,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: None,
-                expires_at: None,
-                mint_override: None,
-            });
+            return self.finish_failure(PositionStatus::SimulationFailed, error, Vec::new(), None);
         }
         let expires_at = issued_at
             .as_millis()
@@ -794,17 +999,12 @@ impl PositionTask {
                     position_confirmation_flow::Event::SimulationRejected,
                     Some(error),
                 )?;
-                return self.finish(ReportParts {
-                    status: PositionStatus::SimulationFailed,
-                    submitted: Some(false),
-                    signature: None,
-                    error: Some(error),
-                    next_action: Some(error.next_action().to_string()),
-                    warnings: Vec::new(),
-                    digest: None,
-                    expires_at: None,
-                    mint_override: None,
-                });
+                return self.finish_failure(
+                    PositionStatus::SimulationFailed,
+                    error,
+                    Vec::new(),
+                    None,
+                );
             }
         };
         let record = match preview.record(Revision::INITIAL, PreviewState::Available) {
@@ -815,17 +1015,12 @@ impl PositionTask {
                     position_confirmation_flow::Event::SimulationRejected,
                     Some(error),
                 )?;
-                return self.finish(ReportParts {
-                    status: PositionStatus::SimulationFailed,
-                    submitted: Some(false),
-                    signature: None,
-                    error: Some(error),
-                    next_action: Some(error.next_action().to_string()),
-                    warnings: Vec::new(),
-                    digest: None,
-                    expires_at: None,
-                    mint_override: None,
-                });
+                return self.finish_failure(
+                    PositionStatus::SimulationFailed,
+                    error,
+                    Vec::new(),
+                    None,
+                );
             }
         };
         self.receipt = Some(receipt);
@@ -834,6 +1029,67 @@ impl PositionTask {
         Ok(PositionTaskStep::NextTask(
             PositionTaskRequirement::StorePreview { record },
         ))
+    }
+
+    /// Apply the typed K-verified simulation task answer for a simulate
+    /// request. The completed receipt is reused as-is; a typed failure maps
+    /// directly to `simulation_failed` without text parsing.
+    pub fn simulation_result(
+        &mut self,
+        result: PositionTaskResult<SimulationReceipt>,
+        nonce: &str,
+        issued_at: Timestamp,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(receipt) => {
+                self.simulation_ready(receipt, nonce, issued_at)
+            }
+            PositionTaskResult::Failed(failure) => self.simulation_failed(failure),
+        }
+    }
+
+    /// Typed simulation task failure after a plan was compiled: unique
+    /// `simulation_failed` terminal with no preview or signing effects.
+    pub fn simulation_failed(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.ensure_active()?;
+        if self.receipt.is_some() {
+            return Err(self.record_contract_error());
+        }
+        let error = failure.error();
+        self.set_last_failure(failure);
+        match self.policy_decision {
+            Some(PositionPolicyDecision::Simulate)
+                if self.confirmation == position_confirmation_flow::State::Permitted
+                    && self.plan_accepted
+                    && self.compiled =>
+            {
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::SimulationRejected,
+                    Some(error),
+                )?;
+            }
+            Some(PositionPolicyDecision::Execute(_))
+                if self.execution == position_execution_flow::State::Resimulate
+                    && self.confirmation
+                        == position_confirmation_flow::State::OriginalValidated
+                    && self.plan_accepted
+                    && self.compiled =>
+            {
+                self.advance_execution(
+                    position_execution_flow::Event::SimulationRejected,
+                    Some(error),
+                )?;
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::SimulationRejected,
+                    Some(error),
+                )?;
+            }
+            _ => return Err(self.record_contract_error()),
+        }
+        self.finish_failure(PositionStatus::SimulationFailed, error, Vec::new(), None)
     }
 
     /// Preview persistence succeeded: report the simulated outcome with its
@@ -874,9 +1130,11 @@ impl PositionTask {
             return Err(self.record_contract_error());
         }
         self.clock = Some(now);
+        let failure = PositionFailure::new(PositionError::PreviewUnavailable);
+        self.set_last_failure(failure);
         self.advance_confirmation(
             position_confirmation_flow::Event::PreviewStoreUnavailable,
-            Some(PositionError::PreviewUnavailable),
+            Some(failure.error()),
         )?;
         let mut warnings = self.plan_warnings();
         warnings.push("PreviewUnavailable".to_string());
@@ -1005,27 +1263,20 @@ impl PositionTask {
         self.advance_execution(position_execution_flow::Event::OriginalLoaded, None)?;
         let mint = extract_liquidity_mint(record.canonical_payload());
         if let Some((error, confirmation_event)) = self.original_record_error(&record, now) {
-            self.last_error = Some(error);
             self.advance_execution(
                 position_execution_flow::Event::OriginalRejected,
                 Some(error),
             )?;
             self.advance_confirmation(confirmation_event, Some(error))?;
-            let Some(mint) = mint else {
-                self.terminated = true;
-                return Err(error);
+            return match mint {
+                Some(mint) => {
+                    self.finish_failure(PositionStatus::NeedsPreview, error, Vec::new(), Some(mint))
+                }
+                // A damaged preview without an extractable mint cannot carry a
+                // fabricated plan identity; seal the unique early refusal with
+                // null wallet/mint reasons and no PlanPosition request.
+                None => self.finish_early(error, Vec::new()),
             };
-            return self.finish(ReportParts {
-                status: PositionStatus::NeedsPreview,
-                submitted: Some(false),
-                signature: None,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: None,
-                expires_at: None,
-                mint_override: Some(mint),
-            });
         }
         self.original_record = Some(record.clone());
         self.advance_execution(position_execution_flow::Event::OriginalValid, None)?;
@@ -1033,6 +1284,48 @@ impl PositionTask {
         Ok(PositionTaskStep::NextTask(
             PositionTaskRequirement::PlanPosition,
         ))
+    }
+
+    /// Apply the typed original-preview load answer. A failed load (missing,
+    /// damaged or unreadable record) converges to one early terminal without
+    /// any plan, mint or chain read.
+    pub fn load_original_result(
+        &mut self,
+        result: PositionTaskResult<PreviewRecord>,
+        now: Timestamp,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(record) => self.load_original(record, now),
+            PositionTaskResult::Failed(failure) => self.load_original_failed(now, failure),
+        }
+    }
+
+    pub fn load_original_failed(
+        &mut self,
+        now: Timestamp,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.ensure_active()?;
+        if !self.request.mode().is_execute()
+            || self.execution != position_execution_flow::State::LoadOriginal
+            || self.confirmation != position_confirmation_flow::State::Permitted
+        {
+            return Err(self.record_contract_error());
+        }
+        self.clock = Some(now);
+        let error = failure.error();
+        self.set_last_failure(failure);
+        self.advance_confirmation(position_confirmation_flow::Event::OriginalPresented, None)?;
+        self.advance_execution(position_execution_flow::Event::OriginalLoaded, None)?;
+        self.advance_execution(
+            position_execution_flow::Event::OriginalRejected,
+            Some(error),
+        )?;
+        self.advance_confirmation(
+            position_confirmation_flow::Event::OriginalInvalid,
+            Some(error),
+        )?;
+        self.finish_early(error, Vec::new())
     }
 
     /// Feed the replanned plan's fresh simulation receipt. The canonical
@@ -1048,6 +1341,8 @@ impl PositionTask {
         if !self.request.mode().is_execute()
             || self.execution != position_execution_flow::State::Resimulate
             || self.confirmation != position_confirmation_flow::State::OriginalValidated
+            || !self.plan_accepted
+            || !self.compiled
             || self.receipt.is_some()
         {
             return Err(self.record_contract_error());
@@ -1062,45 +1357,23 @@ impl PositionTask {
         self.receipt = Some(receipt.clone());
 
         if let Err(error) = validate_plan(&self.request, &plan) {
-            self.last_error = Some(error);
-            self.advance_execution(position_execution_flow::Event::LimitsRejected, Some(error))?;
+            self.advance_execution(position_execution_flow::Event::PlanRejected, Some(error))?;
             self.advance_confirmation(
-                position_confirmation_flow::Event::ConfirmMismatch,
+                position_confirmation_flow::Event::PolicyRefused,
                 Some(error),
             )?;
-            return self.finish(ReportParts {
-                status: PositionStatus::NeedsPreview,
-                submitted: Some(false),
-                signature: None,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: None,
-                expires_at: None,
-                mint_override: None,
-            });
+            return self.finish_failure(PositionStatus::Refused, error, Vec::new(), None);
         }
         if let Err(error) = self.validate_receipt(&plan, &receipt) {
-            self.last_error = Some(error);
             self.advance_execution(
                 position_execution_flow::Event::SimulationRejected,
                 Some(error),
             )?;
             self.advance_confirmation(
-                position_confirmation_flow::Event::ConfirmMismatch,
+                position_confirmation_flow::Event::SimulationRejected,
                 Some(error),
             )?;
-            return self.finish(ReportParts {
-                status: PositionStatus::SimulationFailed,
-                submitted: Some(false),
-                signature: None,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: None,
-                expires_at: None,
-                mint_override: None,
-            });
+            return self.finish_failure(PositionStatus::SimulationFailed, error, Vec::new(), None);
         }
         let expected_expiry = record
             .issued_at()
@@ -1190,6 +1463,39 @@ impl PositionTask {
         ))
     }
 
+    /// Apply the typed K-verified resimulation answer for an execute request.
+    pub fn resimulation_result(
+        &mut self,
+        result: PositionTaskResult<SimulationReceipt>,
+        now: Timestamp,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(receipt) => self.resimulation_ready(receipt, now),
+            PositionTaskResult::Failed(failure) => {
+                self.ensure_active()?;
+                if self.execution != position_execution_flow::State::Resimulate
+                    || self.confirmation != position_confirmation_flow::State::OriginalValidated
+                    || !self.plan_accepted
+                    || !self.compiled
+                    || self.receipt.is_some()
+                {
+                    return Err(self.record_contract_error());
+                }
+                let error = failure.error();
+                self.set_last_failure(failure);
+                self.advance_execution(
+                    position_execution_flow::Event::SimulationRejected,
+                    Some(error),
+                )?;
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::SimulationRejected,
+                    Some(error),
+                )?;
+                self.finish_failure(PositionStatus::SimulationFailed, error, Vec::new(), None)
+            }
+        }
+    }
+
     fn clock_window_error(&self, now: Timestamp) -> Option<PositionError> {
         let record = self.original_record.as_ref()?;
         if now.as_millis() < record.issued_at().as_millis()
@@ -1264,6 +1570,46 @@ impl PositionTask {
         ))
     }
 
+    /// Apply the typed signer identity answer. A failed identity lookup or a
+    /// denied signer is a refusal to sign: terminal `rejected` with no
+    /// signature and no broadcast.
+    pub fn signer_identity_result(
+        &mut self,
+        now: Timestamp,
+        result: PositionTaskResult<SignerPublicKey>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(key) => self.signer_identity(now, key),
+            PositionTaskResult::Failed(failure) => {
+                self.ensure_active()?;
+                if self.execution != position_execution_flow::State::ReadyToSign {
+                    return Err(self.record_contract_error());
+                }
+                self.clock = Some(now);
+                if let Some(error) = self.clock_window_error(now) {
+                    self.set_last_failure(PositionFailure::new(error));
+                    self.advance_execution(
+                        position_execution_flow::Event::ClaimRejected,
+                        Some(error),
+                    )?;
+                    return self.finish_failure(
+                        PositionStatus::NeedsPreview,
+                        error,
+                        Vec::new(),
+                        None,
+                    );
+                }
+                let error = failure.error();
+                self.set_last_failure(failure);
+                self.advance_execution(
+                    position_execution_flow::Event::SignerRejected,
+                    Some(error),
+                )?;
+                self.finish_failure(PositionStatus::Rejected, error, Vec::new(), None)
+            }
+        }
+    }
+
     /// A new blockhash/height arrived before signing. The only allowed edge
     /// returns to `Replan`, forcing a fresh compile, fee/rent check and
     /// resimulation; repeated rebuilds are bounded.
@@ -1292,6 +1638,7 @@ impl PositionTask {
         }
         self.pre_sign_rebuilds += 1;
         self.identity_checked = false;
+        self.plan = None;
         self.plan_accepted = false;
         self.compiled = false;
         self.receipt = None;
@@ -1354,6 +1701,27 @@ impl PositionTask {
         ))
     }
 
+    /// Typed preview claim failure: unique `needs_preview` terminal with no
+    /// signature, broadcast or re-plan.
+    pub fn claim_failed(
+        &mut self,
+        now: Timestamp,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.ensure_active()?;
+        if self.execution != position_execution_flow::State::ReadyToSign || !self.identity_checked {
+            return Err(self.record_contract_error());
+        }
+        self.clock = Some(now);
+        let error = self
+            .clock_window_error(now)
+            .unwrap_or_else(|| failure.error());
+        let failure = PositionFailure::new(error);
+        self.set_last_failure(failure);
+        self.advance_execution(position_execution_flow::Event::ClaimRejected, Some(error))?;
+        self.finish_failure(PositionStatus::NeedsPreview, error, Vec::new(), None)
+    }
+
     /// Accept one locally verified signature answer for the exact message.
     /// Only the expected wallet signer and a verified signature are accepted.
     pub fn signature_verified(
@@ -1409,6 +1777,23 @@ impl PositionTask {
         Ok(PositionTaskStep::NextTask(
             PositionTaskRequirement::PersistFrozenSignature { signature },
         ))
+    }
+
+    /// Typed signing failure (signer unavailable/locked/denied or local
+    /// verification refused) after a preview claim: terminal `rejected` with
+    /// zero broadcast and no retained signature.
+    pub fn signing_failed(
+        &mut self,
+        failure: PositionFailure,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.ensure_active()?;
+        if self.execution != position_execution_flow::State::Claimed || self.signature.is_some() {
+            return Err(self.record_contract_error());
+        }
+        let error = failure.error();
+        self.set_last_failure(failure);
+        self.advance_execution(position_execution_flow::Event::SignerRejected, Some(error))?;
+        self.finish_failure(PositionStatus::Rejected, error, Vec::new(), None)
     }
 
     /// Signature persistence failed after signing. There is no re-sign edge:

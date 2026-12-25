@@ -1158,8 +1158,10 @@ fn limits_accept_equality_and_reject_one_unit_over() {
     task.start().unwrap();
     match task.plan_ready(over.clone()).unwrap() {
         PositionTaskStep::Terminal(report) => {
-            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(report.status(), PositionStatus::Refused);
             assert_eq!(report.error(), Some(PositionError::FeeExceeded));
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
         }
         other => panic!("expected fee refusal, got {other:?}"),
     }
@@ -1380,6 +1382,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         position_execution_flow::State::Unknown,
         position_execution_flow::State::NeedsPreview,
         position_execution_flow::State::SimulationFailed,
+        position_execution_flow::State::Refused,
     ] {
         for event in position_execution_flow::Event::ALL {
             assert_eq!(terminal.step(*event), None);
@@ -1586,23 +1589,24 @@ fn unauthorized_execute_is_refused_with_zero_signer_or_send() {
     let fx = fixture();
     let request = request_for(&fx.plan, PositionMode::Execute(fx.digest));
     let mut task = PositionTask::new(request, PositionExecutionAuthority::Disabled).unwrap();
-    let mut requirements = Vec::new();
-    match task.start().unwrap() {
-        PositionTaskStep::NextTask(requirement) => requirements.push(requirement),
-        other => panic!("unexpected {other:?}"),
-    }
-    let report = match task.plan_ready(fx.plan.clone()).unwrap() {
+    // Policy refusal seals the single early terminal immediately: it never
+    // asks for PlanPosition, so no chain read is possible and no mint is
+    // fabricated.
+    let report = match task.start().unwrap() {
         PositionTaskStep::Terminal(report) => report,
-        other => panic!("expected refusal, got {other:?}"),
+        other => panic!("expected early refusal, got {other:?}"),
     };
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(report.error(), Some(PositionError::ExecutionDisabled));
     assert_eq!(report.submitted(), Some(false));
     assert_eq!(report.signature(), None);
-    for requirement in &requirements {
-        assert!(matches!(requirement, PositionTaskRequirement::PlanPosition));
-    }
-    // Any further effect call is rejected as a contract violation.
+    assert_eq!(report.mint_opt(), None);
+    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+    assert_eq!(report.confirmation_digest(), None);
+    assert_eq!(report.expires_at(), None);
+    // Any further effect call is rejected as a contract violation and cannot
+    // replace the first terminal.
+    assert!(task.plan_ready(fx.plan.clone()).is_err());
     assert!(task.load_original(record_for(&fx), fx.issued_at).is_err());
     assert!(!task.contract_errors().is_empty());
 }
@@ -2164,4 +2168,756 @@ fn original_record_tampering_and_replan_changes_require_new_preview() {
         task.execution_state(),
         position_execution_flow::State::ReadyToSign
     );
+}
+
+// ---------------------------------------------------------------------------
+// T25 single decision terminal, typed effect failures and early refusal
+// ---------------------------------------------------------------------------
+
+fn no_effect_after_terminal(task: &mut PositionTask, plan: &PositionPlan, fx: &Fixture) {
+    let before = task.contract_errors().len();
+    assert!(task.start().is_err());
+    assert!(task.plan_ready(plan.clone()).is_err());
+    assert!(task.load_original(record_for(fx), fx.valid_now).is_err());
+    assert!(
+        task.simulation_ready(receipt_for(plan), &fx.nonce, fx.issued_at)
+            .is_err()
+    );
+    assert!(task.claim(fx.valid_now, true).is_err());
+    assert!(
+        task.signature_verified(
+            SignatureBytes::from_bytes([0x55; 64]),
+            signer_key(plan),
+            true
+        )
+        .is_err()
+    );
+    assert!(task.broadcast_ambiguous(fx.valid_now).is_err());
+    assert!(task.contract_errors().len() > before);
+}
+
+fn simulate_plan_only(fx: &Fixture) -> PositionTask {
+    let mut task = PositionTask::new(
+        request_for(&fx.plan, PositionMode::Simulate),
+        PositionExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    assert_eq!(
+        task.start().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
+    );
+    assert_eq!(
+        task.plan_ready(fx.plan.clone()).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
+    );
+    task
+}
+
+fn simulate_compiled(fx: &Fixture) -> PositionTask {
+    let mut task = simulate_plan_only(fx);
+    assert_eq!(
+        task.compiled().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::SimulatePositionTransaction)
+    );
+    task
+}
+
+fn execute_after_original(fx: &Fixture) -> PositionTask {
+    let request = request_for(&fx.plan, PositionMode::Execute(fx.digest));
+    let mut task =
+        PositionTask::new(request, PositionExecutionAuthority::ExplicitlyAuthorized).unwrap();
+    assert_eq!(
+        task.start().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::LoadOriginalPreview {
+            digest: fx.digest
+        })
+    );
+    assert_eq!(
+        task.load_original(record_for(fx), fx.valid_now).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
+    );
+    task
+}
+
+fn execute_compiled(fx: &Fixture) -> PositionTask {
+    let mut task = execute_after_original(fx);
+    assert_eq!(
+        task.plan_ready(fx.plan.clone()).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
+    );
+    assert_eq!(
+        task.compiled().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::SimulatePositionTransaction)
+    );
+    task
+}
+
+#[test]
+fn parsed_request_without_wallet_enters_task_and_seals_early_refusal() {
+    // Counterexample: a request without a resolved wallet must not be
+    // rejected at construction (no bare error) and must not request a plan or
+    // any chain read. The negative check comes before the positive report
+    // coverage.
+    let fx = fixture();
+    let request = PositionRequest::new(
+        fx.plan.scope().clone(),
+        None,
+        fx.plan.market().clone(),
+        fx.plan.obligation().cloned(),
+        fx.plan.reserve().clone(),
+        fx.plan.action(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    let mut task = PositionTask::new(request, PositionExecutionAuthority::Disabled).unwrap();
+    let report = match task.start().unwrap() {
+        PositionTaskStep::Terminal(report) => report,
+        other => panic!("missing wallet must seal a terminal, got {other:?}"),
+    };
+    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+    assert!(!report.has_plan());
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(PositionError::UnsupportedConfiguration)
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert_eq!(report.signature(), None);
+    assert_eq!(report.confirmation_digest(), None);
+    assert_eq!(report.expires_at(), None);
+    assert!(report.wallet_opt().is_none());
+    assert!(report.expected_signer_opt().is_none());
+    assert!(report.mint_opt().is_none());
+    assert_eq!(
+        task.last_failure().unwrap().code(),
+        "UnsupportedConfiguration"
+    );
+    assert_eq!(task.last_failure().unwrap().stage(), PositionStage::Read);
+
+    // Every nullable plan field has one unique reason; duplicate or missing
+    // reasons would have failed the checked constructor.
+    let fields: Vec<&str> = report
+        .missing_reasons()
+        .iter()
+        .map(|reason| reason.field())
+        .collect();
+    for required in [
+        "wallet",
+        "expectedSigner",
+        "mint",
+        "accounts",
+        "quote",
+        "fees",
+        "rent",
+        "risk",
+        "simulation",
+        "signature",
+        "confirmationDigest",
+        "expiresAt",
+    ] {
+        assert!(fields.contains(&required), "missing reason for {required}");
+    }
+    let mut unique = fields.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), fields.len());
+
+    no_effect_after_terminal(&mut task, &fx.plan, &fx);
+
+    // Authorized execute without a resolved wallet is also an early refusal
+    // with no LoadOriginalPreview or PlanPosition requirement.
+    let execute_request = PositionRequest::new(
+        fx.plan.scope().clone(),
+        None,
+        fx.plan.market().clone(),
+        fx.plan.obligation().cloned(),
+        fx.plan.reserve().clone(),
+        fx.plan.action(),
+        PositionMode::Execute(fx.digest),
+    )
+    .unwrap();
+    let mut execute = PositionTask::new(
+        execute_request,
+        PositionExecutionAuthority::ExplicitlyAuthorized,
+    )
+    .unwrap();
+    match execute.start().unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(
+                report.error(),
+                Some(PositionError::UnsupportedConfiguration)
+            );
+            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+            assert!(report.mint_opt().is_none());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn typed_effect_failures_converge_to_one_terminal_without_later_effects() {
+    let fx = fixture();
+
+    // Read failure on the plan requirement: early refusal, no plan/mint, no
+    // later effect can replace it.
+    let mut read_failed = PositionTask::new(
+        request_for(&fx.plan, PositionMode::Simulate),
+        PositionExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    read_failed.start().unwrap();
+    let failure = PositionFailure::new(PositionError::SnapshotIncomplete);
+    match read_failed.read_failed(failure).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(PositionError::SnapshotIncomplete));
+            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+            assert!(report.mint_opt().is_none());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(read_failed.last_failure().unwrap(), failure);
+    no_effect_after_terminal(&mut read_failed, &fx.plan, &fx);
+
+    // Planner typed failure: same unique early refusal path.
+    let mut plan_failed = PositionTask::new(
+        request_for(&fx.plan, PositionMode::Simulate),
+        PositionExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    plan_failed.start().unwrap();
+    let failure = PositionFailure::new(PositionError::NoDebt);
+    match plan_failed
+        .plan_result(PositionTaskResult::Failed(failure))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(PositionError::NoDebt));
+            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+            assert_eq!(report.submitted(), Some(false));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        plan_failed.last_failure().unwrap().stage(),
+        PositionStage::Plan
+    );
+    no_effect_after_terminal(&mut plan_failed, &fx.plan, &fx);
+
+    // Compile failure keeps plan identity but maps to refused.
+    let mut compile_failed = simulate_plan_only(&fx);
+    let failure = PositionFailure::from_write(WriteErrorCode::TransactionTooLarge);
+    match compile_failed
+        .compiled_result(PositionTaskResult::Failed(failure))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(failure.error()));
+            assert!(report.mint_opt().is_some());
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.confirmation_digest(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        compile_failed.last_failure().unwrap().stage(),
+        PositionStage::Compile
+    );
+    no_effect_after_terminal(&mut compile_failed, &fx.plan, &fx);
+
+    // Pre-simulation fee/rent failure maps to refused even after compile.
+    let mut fee_failed = simulate_compiled(&fx);
+    let failure = PositionFailure::new(PositionError::FeeExceeded);
+    match fee_failed.pre_simulation_failed(failure).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(PositionError::FeeExceeded));
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        fee_failed.last_failure().unwrap().stage(),
+        PositionStage::Simulate
+    );
+    no_effect_after_terminal(&mut fee_failed, &fx.plan, &fx);
+
+    // Actual simulation failure maps to simulation_failed.
+    let mut sim_failed = simulate_compiled(&fx);
+    let failure = PositionFailure::from_write(WriteErrorCode::SimulationFailed);
+    match sim_failed
+        .simulation_result(PositionTaskResult::Failed(failure), &fx.nonce, fx.issued_at)
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(report.error(), Some(failure.error()));
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
+            assert_eq!(report.confirmation_digest(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        sim_failed.last_failure().unwrap().code(),
+        "SimulationFailed"
+    );
+    no_effect_after_terminal(&mut sim_failed, &fx.plan, &fx);
+
+    // Simulate receipt failure through the K-verified completed answer.
+    let mut receipt_failed = simulate_compiled(&fx);
+    let mut bad_receipt = receipt_for(&fx.plan);
+    let message = bad_receipt.message().clone();
+    let digest = bad_receipt.message_digest();
+    let diff = bad_receipt.account_diffs().to_vec();
+    bad_receipt = SimulationReceipt::new(
+        message,
+        digest,
+        Slot(42),
+        SimulationOutcome::failed(WriteErrorCode::InsufficientLiquidity, Some(100)),
+        diff,
+    )
+    .unwrap();
+    match receipt_failed
+        .simulation_result(
+            PositionTaskResult::Completed(bad_receipt),
+            &fx.nonce,
+            fx.issued_at,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(
+                report.error(),
+                Some(PositionError::Write {
+                    code: WriteErrorCode::InsufficientLiquidity
+                })
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    no_effect_after_terminal(&mut receipt_failed, &fx.plan, &fx);
+
+    // Execute path: compile failure and pre-simulation fee failure map to
+    // refused with the plan identity; simulation failure maps to
+    // simulation_failed.
+    let mut exec_compile = execute_after_original(&fx);
+    assert_eq!(
+        exec_compile.plan_ready(fx.plan.clone()).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
+    );
+    let failure = PositionFailure::from_write(WriteErrorCode::TransactionTooLarge);
+    match exec_compile.compile_failed(failure).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(failure.error()));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        exec_compile.execution_state(),
+        position_execution_flow::State::Refused
+    );
+    assert_eq!(
+        exec_compile.confirmation_state(),
+        position_confirmation_flow::State::Refused
+    );
+    no_effect_after_terminal(&mut exec_compile, &fx.plan, &fx);
+
+    // Execute read/plan failure before replan: early refusal without mint and
+    // with no later effect.
+    let mut exec_read = execute_after_original(&fx);
+    match exec_read
+        .read_failed(PositionFailure::new(PositionError::SnapshotIncomplete))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(PositionError::SnapshotIncomplete));
+            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+            assert!(report.mint_opt().is_none());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        exec_read.execution_state(),
+        position_execution_flow::State::Refused
+    );
+    no_effect_after_terminal(&mut exec_read, &fx.plan, &fx);
+
+    // Preview store failure still reports simulated with no usable digest and
+    // one unique terminal.
+    let mut store_failed = simulate_compiled(&fx);
+    store_failed
+        .simulation_ready(receipt_for(&fx.plan), &fx.nonce, fx.issued_at)
+        .unwrap();
+    match store_failed.preview_unavailable(fx.issued_at).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Simulated);
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.confirmation_digest(), None);
+            assert_eq!(report.expires_at(), None);
+            assert!(
+                report
+                    .warnings()
+                    .iter()
+                    .any(|warning| warning == "PreviewUnavailable")
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        store_failed.last_failure().unwrap().code(),
+        "PreviewUnavailable"
+    );
+    no_effect_after_terminal(&mut store_failed, &fx.plan, &fx);
+
+    let mut exec_fee = execute_compiled(&fx);
+    match exec_fee
+        .pre_simulation_failed(PositionFailure::new(PositionError::FeeUnavailable))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(report.error(), Some(PositionError::FeeUnavailable));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        exec_fee.execution_state(),
+        position_execution_flow::State::Refused
+    );
+    no_effect_after_terminal(&mut exec_fee, &fx.plan, &fx);
+
+    let mut exec_sim = execute_compiled(&fx);
+    match exec_sim
+        .resimulation_result(
+            PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: WriteErrorCode::SimulationFailed,
+            })),
+            fx.valid_now,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(
+                report.error(),
+                Some(PositionError::Write {
+                    code: WriteErrorCode::SimulationFailed
+                })
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    no_effect_after_terminal(&mut exec_sim, &fx.plan, &fx);
+}
+
+#[test]
+fn corrupted_preview_without_mint_seals_unique_early_terminal() {
+    let fx = fixture();
+    // A damaged record without any extractable mint cannot carry a fabricated
+    // plan identity and must not force a PlanPosition request. It seals one
+    // early terminal preserving the fixed error code.
+    let payload = br#"{"schemaVersion":"position-plan/v2","damaged":true}"#.to_vec();
+    let digest = ConfirmationDigest::from_bytes(Sha256::digest(&payload).into());
+    let record = PreviewRecord::new(
+        digest,
+        payload,
+        fx.nonce.clone(),
+        fx.issued_at,
+        fx.expires_at,
+        Revision::INITIAL,
+        PreviewState::Available,
+    )
+    .unwrap();
+    let request = PositionRequest::new(
+        fx.plan.scope().clone(),
+        Some(fx.plan.wallet().clone()),
+        fx.plan.market().clone(),
+        fx.plan.obligation().cloned(),
+        fx.plan.reserve().clone(),
+        fx.plan.action(),
+        PositionMode::Execute(digest),
+    )
+    .unwrap();
+    let mut task = PositionTask::new(
+        request.clone(),
+        PositionExecutionAuthority::ExplicitlyAuthorized,
+    )
+    .unwrap();
+    assert_eq!(
+        task.start().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::LoadOriginalPreview { digest })
+    );
+    let report = match task.load_original(record, fx.valid_now).unwrap() {
+        PositionTaskStep::Terminal(report) => report,
+        other => panic!("expected terminal for mint-less damaged preview, got {other:?}"),
+    };
+    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::PreviewUnavailable));
+    assert_eq!(report.submitted(), Some(false));
+    assert_eq!(report.signature(), None);
+    assert_eq!(report.confirmation_digest(), None);
+    assert!(report.mint_opt().is_none());
+    assert!(
+        report
+            .missing_reasons()
+            .iter()
+            .any(|reason| reason.field() == "mint")
+    );
+    assert_eq!(task.last_failure().unwrap().stage(), PositionStage::Preview);
+    no_effect_after_terminal(&mut task, &fx.plan, &fx);
+
+    // Store load failure through the typed result has the same unique
+    // terminal shape and never requests a plan.
+    let failure = PositionFailure::new(PositionError::PreviewUnavailable);
+    let mut load_failed =
+        PositionTask::new(request, PositionExecutionAuthority::ExplicitlyAuthorized).unwrap();
+    load_failed.start().unwrap();
+    match load_failed
+        .load_original_result(PositionTaskResult::Failed(failure), fx.valid_now)
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+            assert_eq!(report.error(), Some(PositionError::PreviewUnavailable));
+            assert_eq!(report.submitted(), Some(false));
+            assert!(report.mint_opt().is_none());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(load_failed.last_failure().unwrap(), failure);
+    no_effect_after_terminal(&mut load_failed, &fx.plan, &fx);
+}
+
+#[test]
+fn requirement_failures_map_to_exact_statuses_and_never_downgrade_unknown() {
+    let fx = fixture();
+    let signer = signer_key(&fx.plan);
+    let signature = SignatureBytes::from_bytes([0x55; 64]);
+
+    // Signer identity typed failure -> rejected, no signature, no broadcast.
+    let (mut signer_failed, _receipt, _record) = authorized_execute_to_ready(&fx);
+    let failure = PositionFailure::from_write(WriteErrorCode::SignerUnavailable);
+    match signer_failed
+        .signer_identity_result(fx.valid_now, PositionTaskResult::Failed(failure))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Rejected);
+            assert_eq!(report.error(), Some(failure.error()));
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
+            assert_eq!(report.confirmation_digest(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        signer_failed.last_failure().unwrap().stage(),
+        PositionStage::Sign
+    );
+    no_effect_after_terminal(&mut signer_failed, &fx.plan, &fx);
+
+    // Claim failure -> needs_preview.
+    let (mut claim_failed, _receipt, _record) = authorized_execute_to_ready(&fx);
+    claim_failed
+        .signer_identity(fx.valid_now, signer.clone())
+        .unwrap();
+    let failure = PositionFailure::new(PositionError::PreviewConsumed);
+    match claim_failed.claim_failed(fx.valid_now, failure).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::NeedsPreview);
+            assert_eq!(report.error(), Some(PositionError::PreviewConsumed));
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        claim_failed.last_failure().unwrap().stage(),
+        PositionStage::Preview
+    );
+
+    // Signing failure after claim -> rejected, zero send.
+    let (mut signing_failed, _receipt, _record) = authorized_execute_to_ready(&fx);
+    signing_failed
+        .signer_identity(fx.valid_now, signer.clone())
+        .unwrap();
+    signing_failed.claim(fx.valid_now, true).unwrap();
+    let failure = PositionFailure::new(PositionError::InvalidSignature);
+    match signing_failed.signing_failed(failure).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Rejected);
+            assert_eq!(report.error(), Some(PositionError::InvalidSignature));
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    no_effect_after_terminal(&mut signing_failed, &fx.plan, &fx);
+
+    // Broadcast accepted with signature mismatch -> unknown with signature
+    // retained and submitted=null (never downgraded to unsent).
+    let mut prepared = {
+        let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
+        task.signer_identity(fx.valid_now, signer.clone()).unwrap();
+        task.claim(fx.valid_now, true).unwrap();
+        task.signature_verified(signature, signer.clone(), true)
+            .unwrap();
+        task.frozen(fx.valid_now, 100, 100).unwrap();
+        task
+    };
+    match prepared
+        .broadcast_accepted(SignatureBytes::from_bytes([0x66; 64]), fx.valid_now)
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Unknown);
+            assert_eq!(report.submitted(), None);
+            assert_eq!(report.signature(), Some(signature));
+            assert_eq!(
+                report.error(),
+                Some(PositionError::Write {
+                    code: WriteErrorCode::SubmitUnknown
+                })
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    no_effect_after_terminal(&mut prepared, &fx.plan, &fx);
+
+    // Ambiguous broadcast followed by an explicit on-chain failure is failed
+    // with submitted=true and signature; unresolved remains unknown/null.
+    let mut ambiguous = {
+        let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
+        task.signer_identity(fx.valid_now, signer.clone()).unwrap();
+        task.claim(fx.valid_now, true).unwrap();
+        task.signature_verified(signature, signer.clone(), true)
+            .unwrap();
+        task.frozen(fx.valid_now, 100, 100).unwrap();
+        task.broadcast_ambiguous(fx.valid_now).unwrap();
+        task
+    };
+    // A later pre-send rejection method is out of stage after broadcast and
+    // cannot downgrade the ambiguous broadcast to unsent.
+    assert!(
+        ambiguous
+            .broadcast_rejected(
+                PositionError::Write {
+                    code: WriteErrorCode::SubmitRejected
+                },
+                fx.valid_now
+            )
+            .is_err()
+    );
+    assert!(ambiguous.contract_errors().len() >= 1);
+    let mut ambiguous_for_unknown = ambiguous.clone();
+    match ambiguous
+        .status_failed(
+            PositionError::Write {
+                code: WriteErrorCode::SimulationFailed,
+            },
+            fx.valid_now,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Failed);
+            assert_eq!(report.submitted(), Some(true));
+            assert_eq!(report.signature(), Some(signature));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    match ambiguous_for_unknown
+        .status_unresolved(
+            PositionError::Write {
+                code: WriteErrorCode::SubmitUnknown,
+            },
+            fx.valid_now,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Unknown);
+            assert_eq!(report.submitted(), None);
+            assert_eq!(report.signature(), Some(signature));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Freeze failure keeps signature and is unknown, never not-sent.
+    let mut freeze = {
+        let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
+        task.signer_identity(fx.valid_now, signer.clone()).unwrap();
+        task.claim(fx.valid_now, true).unwrap();
+        task.signature_verified(signature, signer.clone(), true)
+            .unwrap();
+        task
+    };
+    match freeze.freeze_failed(fx.valid_now).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Unknown);
+            assert_ne!(report.submitted(), Some(false));
+            assert_eq!(report.submitted(), None);
+            assert_eq!(report.signature(), Some(signature));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    no_effect_after_terminal(&mut freeze, &fx.plan, &fx);
+}
+
+#[test]
+fn simulation_result_reuses_typed_k_answer_and_preserves_fixed_failure_code() {
+    let fx = fixture();
+    // Negative pass: a typed failure must not be re-parsed from an error
+    // string; its fixed code, stage and retry flag survive unchanged.
+    let failure = PositionFailure::new(PositionError::FeeUnavailable);
+    assert_eq!(failure.stage(), PositionStage::Simulate);
+    assert!(failure.retryable());
+    let mut task = simulate_compiled(&fx);
+    match task
+        .simulation_result(PositionTaskResult::Failed(failure), &fx.nonce, fx.issued_at)
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(report.error(), Some(failure.error()));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(task.last_failure(), Some(failure));
+
+    // Positive pass: a completed K-verified receipt is reused as-is and asks
+    // only to persist the preview.
+    let mut task = simulate_compiled(&fx);
+    let receipt = receipt_for(&fx.plan);
+    match task
+        .simulation_result(
+            PositionTaskResult::Completed(receipt),
+            &fx.nonce,
+            fx.issued_at,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::NextTask(PositionTaskRequirement::StorePreview { record }) => {
+            assert_eq!(record.digest(), fx.digest);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    // Still exactly one terminal after persistence.
+    match task.preview_stored(fx.issued_at).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Simulated);
+            assert_eq!(report.submitted(), Some(false));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    no_effect_after_terminal(&mut task, &fx.plan, &fx);
 }
