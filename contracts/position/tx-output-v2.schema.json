@@ -1,0 +1,865 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kamino-agent.local/contracts/position/tx-output-v2.schema.json",
+  "title": "Kamino agent position management tx-output/v2",
+  "description": "Single text/JSON output contract for the four v2 position-management commands. Amounts, bounds, fees, rent, slots, timestamps, rates and big integers are exact decimal strings; unknown optional fields are null with a reason in missingReasons; error carries a fixed code and nextAction carries an actionable fixed next step.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "policyVersion",
+    "command",
+    "mode",
+    "status",
+    "submitted",
+    "signature",
+    "network",
+    "wallet",
+    "expectedSigner",
+    "market",
+    "obligation",
+    "action",
+    "reserve",
+    "mint",
+    "amount",
+    "accounts",
+    "quote",
+    "fees",
+    "rent",
+    "totalRentLamports",
+    "risk",
+    "simulation",
+    "warnings",
+    "confirmationDigest",
+    "expiresAt",
+    "error",
+    "nextAction",
+    "missingReasons"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "tx-output/v2"
+    },
+    "policyVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "command": {
+      "enum": [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "simulate",
+        "execute"
+      ]
+    },
+    "status": {
+      "enum": [
+        "simulated",
+        "confirmed",
+        "refused",
+        "simulation_failed",
+        "needs_preview",
+        "failed",
+        "rejected",
+        "unknown"
+      ]
+    },
+    "submitted": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "signature": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "network": {
+      "const": "mainnet-beta"
+    },
+    "wallet": {
+      "type": "string"
+    },
+    "expectedSigner": {
+      "type": "string"
+    },
+    "market": {
+      "type": "string"
+    },
+    "obligation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "action": {
+      "$ref": "#/$defs/action"
+    },
+    "reserve": {
+      "type": "string"
+    },
+    "mint": {
+      "type": "string"
+    },
+    "amount": {
+      "$ref": "#/$defs/amount"
+    },
+    "accounts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/account"
+      }
+    },
+    "quote": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/quote"
+        }
+      ]
+    },
+    "fees": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/fees"
+        }
+      ]
+    },
+    "rent": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rent"
+      }
+    },
+    "totalRentLamports": {
+      "type": "string"
+    },
+    "risk": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/risk"
+        }
+      ]
+    },
+    "simulation": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/simulation"
+        }
+      ]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "confirmationDigest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiresAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nextAction": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "missingReasons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/missingReason"
+      }
+    }
+  },
+  "$defs": {
+    "action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deposit"
+          ],
+          "properties": {
+            "deposit": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "withdraw"
+          ],
+          "properties": {
+            "withdraw": {
+              "oneOf": [
+                {
+                  "const": "all"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "collateral"
+                  ],
+                  "properties": {
+                    "collateral": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repay"
+          ],
+          "properties": {
+            "repay": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "borrow"
+          ],
+          "properties": {
+            "borrow": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "amount": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "value"
+          ],
+          "properties": {
+            "unit": {
+              "const": "liquidity-base-units"
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "value"
+          ],
+          "properties": {
+            "unit": {
+              "const": "collateral-base-units"
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "value"
+          ],
+          "properties": {
+            "unit": {
+              "const": "all-collateral"
+            },
+            "value": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "isSigner",
+        "isWritable"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "isSigner": {
+          "type": "boolean"
+        },
+        "isWritable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "collateral",
+        "debt",
+        "walletLiquidity"
+      ],
+      "properties": {
+        "collateral": {
+          "type": "string"
+        },
+        "debt": {
+          "type": "string"
+        },
+        "walletLiquidity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minLiquidity",
+        "maxLiquidity"
+      ],
+      "properties": {
+        "minLiquidity": {
+          "type": "string"
+        },
+        "maxLiquidity": {
+          "type": "string"
+        }
+      }
+    },
+    "fees": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "networkFeeLamports",
+        "rentLamports",
+        "originationFeeLiquidity",
+        "protocolFeeLiquidity",
+        "referralFeeLiquidity",
+        "repaymentPenaltyLiquidity"
+      ],
+      "properties": {
+        "networkFeeLamports": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rentLamports": {
+          "type": "string"
+        },
+        "originationFeeLiquidity": {
+          "type": "string"
+        },
+        "protocolFeeLiquidity": {
+          "type": "string"
+        },
+        "referralFeeLiquidity": {
+          "type": "string"
+        },
+        "repaymentPenaltyLiquidity": {
+          "type": "string"
+        }
+      }
+    },
+    "quote": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestedLiquidity",
+            "actualLiquidity",
+            "mintedCollateral",
+            "liquidityDecimals",
+            "collateralDecimals",
+            "bounds",
+            "before",
+            "after",
+            "fees"
+          ],
+          "properties": {
+            "kind": {
+              "const": "deposit"
+            },
+            "requestedLiquidity": {
+              "type": "string"
+            },
+            "actualLiquidity": {
+              "type": "string"
+            },
+            "mintedCollateral": {
+              "type": "string"
+            },
+            "liquidityDecimals": {
+              "type": "integer"
+            },
+            "collateralDecimals": {
+              "type": "integer"
+            },
+            "bounds": {
+              "$ref": "#/$defs/bounds"
+            },
+            "before": {
+              "$ref": "#/$defs/target"
+            },
+            "after": {
+              "$ref": "#/$defs/target"
+            },
+            "fees": {
+              "$ref": "#/$defs/fees"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requested",
+            "actualCollateral",
+            "expectedLiquidity",
+            "liquidityDecimals",
+            "collateralDecimals",
+            "bounds",
+            "before",
+            "after",
+            "fees",
+            "closesObligation"
+          ],
+          "properties": {
+            "kind": {
+              "const": "withdraw"
+            },
+            "requested": {
+              "oneOf": [
+                {
+                  "const": "all"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "collateral"
+                  ],
+                  "properties": {
+                    "collateral": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "actualCollateral": {
+              "type": "string"
+            },
+            "expectedLiquidity": {
+              "type": "string"
+            },
+            "liquidityDecimals": {
+              "type": "integer"
+            },
+            "collateralDecimals": {
+              "type": "integer"
+            },
+            "bounds": {
+              "$ref": "#/$defs/bounds"
+            },
+            "before": {
+              "$ref": "#/$defs/target"
+            },
+            "after": {
+              "$ref": "#/$defs/target"
+            },
+            "fees": {
+              "$ref": "#/$defs/fees"
+            },
+            "closesObligation": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestedCap",
+            "settledDebt",
+            "actualDebit",
+            "penaltyLiquidity",
+            "bounds",
+            "before",
+            "after",
+            "fees"
+          ],
+          "properties": {
+            "kind": {
+              "const": "repay"
+            },
+            "requestedCap": {
+              "type": "string"
+            },
+            "settledDebt": {
+              "type": "string"
+            },
+            "actualDebit": {
+              "type": "string"
+            },
+            "penaltyLiquidity": {
+              "type": "string"
+            },
+            "bounds": {
+              "$ref": "#/$defs/bounds"
+            },
+            "before": {
+              "$ref": "#/$defs/target"
+            },
+            "after": {
+              "$ref": "#/$defs/target"
+            },
+            "fees": {
+              "$ref": "#/$defs/fees"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "requestedNetLiquidity",
+            "grossLiquidity",
+            "bounds",
+            "before",
+            "after",
+            "fees"
+          ],
+          "properties": {
+            "kind": {
+              "const": "borrow"
+            },
+            "requestedNetLiquidity": {
+              "type": "string"
+            },
+            "grossLiquidity": {
+              "type": "string"
+            },
+            "bounds": {
+              "$ref": "#/$defs/bounds"
+            },
+            "before": {
+              "$ref": "#/$defs/target"
+            },
+            "after": {
+              "$ref": "#/$defs/target"
+            },
+            "fees": {
+              "$ref": "#/$defs/fees"
+            }
+          }
+        }
+      ]
+    },
+    "rent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lamports",
+        "bytes",
+        "slot"
+      ],
+      "properties": {
+        "lamports": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer"
+        },
+        "slot": {
+          "type": "string"
+        }
+      }
+    },
+    "riskValues": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "totalDepositValue",
+        "unweightedDebt",
+        "weightedDebt",
+        "allowedBorrowValue",
+        "liquidationThreshold",
+        "borrowableValue",
+        "ltv",
+        "ltvReason",
+        "rawLtv",
+        "health",
+        "healthReason"
+      ],
+      "properties": {
+        "totalDepositValue": {
+          "type": "string"
+        },
+        "unweightedDebt": {
+          "type": "string"
+        },
+        "weightedDebt": {
+          "type": "string"
+        },
+        "allowedBorrowValue": {
+          "type": "string"
+        },
+        "liquidationThreshold": {
+          "type": "string"
+        },
+        "borrowableValue": {
+          "type": "string"
+        },
+        "ltv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ltvReason": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "no_debt",
+                "empty_collateral"
+              ]
+            }
+          ]
+        },
+        "rawLtv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "health": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "healthReason": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "no_debt",
+                "empty_collateral"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "risk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ],
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/riskValues"
+        },
+        "after": {
+          "$ref": "#/$defs/riskValues"
+        }
+      }
+    },
+    "simulationOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "error",
+            "unitsConsumed"
+          ],
+          "properties": {
+            "kind": {
+              "const": "passed"
+            },
+            "error": {
+              "type": "null"
+            },
+            "unitsConsumed": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "error",
+            "unitsConsumed"
+          ],
+          "properties": {
+            "kind": {
+              "const": "failed"
+            },
+            "error": {
+              "type": "string"
+            },
+            "unitsConsumed": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "accountDiff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "owner",
+        "lamportsBefore",
+        "lamportsAfter",
+        "dataBefore",
+        "dataAfter"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "lamportsBefore": {
+          "type": "string"
+        },
+        "lamportsAfter": {
+          "type": "string"
+        },
+        "dataBefore": {
+          "type": "string"
+        },
+        "dataAfter": {
+          "type": "string"
+        }
+      }
+    },
+    "simulation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageDigest",
+        "slot",
+        "outcome",
+        "accountDiffs"
+      ],
+      "properties": {
+        "messageDigest": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/simulationOutcome"
+        },
+        "accountDiffs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/accountDiff"
+          }
+        }
+      }
+    },
+    "missingReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "reason"
+      ],
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
