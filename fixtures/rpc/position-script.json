@@ -165,5 +165,55 @@
         }
       }
     ]
-  }
+  },
+  "positionReadScenarios": [
+    {
+      "name": "batch_same_slot_500_to_500",
+      "scanPageSlots": [
+        500
+      ],
+      "callerFloor": null,
+      "batchSlot": 500,
+      "expectedError": null,
+      "expectedScanSlot": 500,
+      "expectedFloor": 500,
+      "expectedBatchSlot": 500
+    },
+    {
+      "name": "batch_advances_500_to_501",
+      "scanPageSlots": [
+        500
+      ],
+      "callerFloor": null,
+      "batchSlot": 501,
+      "expectedError": null,
+      "expectedScanSlot": 500,
+      "expectedFloor": 500,
+      "expectedBatchSlot": 501
+    },
+    {
+      "name": "batch_advances_485888222_to_485888225",
+      "scanPageSlots": [
+        485888222
+      ],
+      "callerFloor": null,
+      "batchSlot": 485888225,
+      "expectedError": null,
+      "expectedScanSlot": 485888222,
+      "expectedFloor": 485888222,
+      "expectedBatchSlot": 485888225
+    },
+    {
+      "name": "batch_slot_499_below_floor",
+      "scanPageSlots": [
+        500
+      ],
+      "callerFloor": null,
+      "batchSlot": 499,
+      "expectedError": "SlotBelowFloor",
+      "expectedScanSlot": 500,
+      "expectedFloor": null,
+      "expectedBatchSlot": null
+    }
+  ]
 }

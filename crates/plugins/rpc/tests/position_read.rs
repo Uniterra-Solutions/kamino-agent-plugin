@@ -524,12 +524,8 @@ fn batch_context_slot_shape_and_account_validation_reject_inconsistent_batches()
             PositionReadError::SlotMissing,
         ),
         (
-            batch_body_with_slot(Some(501), vec![Value::Null, Value::Null]),
-            PositionReadError::SlotMismatch,
-        ),
-        (
             batch_body_with_slot(Some(499), vec![Value::Null, Value::Null]),
-            PositionReadError::SlotMismatch,
+            PositionReadError::SlotBelowFloor,
         ),
         (
             batch_body_with_slot(Some(500), vec![Value::Null]),
@@ -878,5 +874,425 @@ fn read_machine_is_valid_and_every_result_class_maps_to_its_terminal() {
         position_read_flow::State::Finalizing,
     ] {
         assert_eq!(PositionReadResultClass::from_terminal(open), None);
+    }
+}
+
+// ------------------------- T22 slot, absence and packet evidence -------------------------
+
+#[test]
+fn batch_slot_may_equal_or_advance_past_scan_slot_and_preserves_real_s_f_b() {
+    let data = obligation_data(MARKET, OWNER);
+    let batch_data = vec![4, 5, 6];
+    let cases = [
+        (500u64, None, 500u64, 500u64),
+        (500u64, Some(450u64), 501u64, 500u64),
+        (485_888_222u64, None, 485_888_225u64, 485_888_222u64),
+    ];
+    for (scan_slot, caller_floor, batch_slot, expected_floor) in cases {
+        let transport = ScriptedTransport::ok_bodies([
+            genesis_body(),
+            scan_body(
+                scan_slot,
+                vec![account_json(ACCOUNT_A, KLEND_PROGRAM, 11, &data)],
+                Some("page-2"),
+            ),
+            scan_body(
+                scan_slot,
+                vec![account_json(ACCOUNT_B, KLEND_PROGRAM, 22, &data)],
+                None,
+            ),
+            batch_body_with_slot(
+                Some(batch_slot),
+                vec![
+                    batch_account_json(KLEND_PROGRAM, 33, &batch_data),
+                    Value::Null,
+                ],
+            ),
+        ]);
+        let request = request_with(
+            Network::MainnetBeta,
+            vec![AccountId::new(RESERVE), AccountId::new(MINT)],
+            caller_floor.map(Slot),
+        );
+        let outcome = PositionReadTask::new(&transport).run(&request);
+        assert_eq!(
+            outcome.result_class,
+            PositionReadResultClass::Complete,
+            "scan={scan_slot} batch={batch_slot} floor={caller_floor:?} error={:?}",
+            outcome.error
+        );
+        // Real B, F and S are retained separately:
+        // B on outcome.context_slot and batch entries, F on min_context_slot,
+        // S on scanned entries and page evidence.
+        assert_eq!(outcome.context_slot, Some(Slot(batch_slot)));
+        assert_eq!(outcome.min_context_slot, Some(Slot(expected_floor)));
+        assert_eq!(outcome.scan_pages, 2);
+        assert_eq!(outcome.scanned_accounts.len(), 2);
+        assert!(
+            outcome
+                .scanned_accounts
+                .iter()
+                .all(|account| account.slot == Some(Slot(scan_slot)))
+        );
+        let reserve = outcome.batch_accounts[0].account.as_ref().unwrap();
+        assert_eq!(reserve.slot, Some(Slot(batch_slot)));
+        assert_eq!(reserve.data, batch_data);
+        assert!(outcome.batch_accounts[1].account.is_none());
+
+        let calls = transport.calls();
+        assert!(calls.iter().all(|call| call.url == MAINNET_URL));
+        for page in [&calls[1], &calls[2]] {
+            let body = response_body(page);
+            assert_eq!(body["method"], "getProgramAccounts");
+            assert_eq!(body["params"][1]["commitment"], "confirmed");
+            if let Some(floor) = caller_floor {
+                assert_eq!(body["params"][1]["minContextSlot"], floor);
+            } else {
+                assert!(body["params"][1].get("minContextSlot").is_none());
+            }
+        }
+        let batch = response_body(&calls[3]);
+        assert_eq!(batch["method"], "getMultipleAccounts");
+        assert_eq!(batch["params"][1]["commitment"], "confirmed");
+        assert_eq!(batch["params"][1]["minContextSlot"], expected_floor);
+    }
+}
+
+#[test]
+fn cross_page_scan_slot_change_is_still_rejected_before_batch() {
+    let transport = ScriptedTransport::ok_bodies([
+        genesis_body(),
+        scan_body(500, vec![], Some("page-2")),
+        scan_body(501, vec![], None),
+    ]);
+    let outcome = PositionReadTask::new(&transport).run(&request());
+    assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
+    assert_eq!(outcome.error, Some(PositionReadError::SlotMismatch));
+    assert_eq!(transport.calls().len(), 3, "batch must not be requested");
+}
+
+#[test]
+fn batch_slot_below_floor_and_scan_slot_below_caller_floor_are_rejected() {
+    let batch_low = run_bodies(
+        [
+            genesis_body(),
+            scan_body(500, vec![], None),
+            batch_body_with_slot(Some(499), vec![Value::Null, Value::Null]),
+        ],
+        &request(),
+    );
+    assert_eq!(batch_low.result_class, PositionReadResultClass::Failed);
+    assert_eq!(batch_low.error, Some(PositionReadError::SlotBelowFloor));
+    assert_eq!(batch_low.context_slot, Some(Slot(499)));
+    assert_eq!(batch_low.stop_reason, Some(StopReason::SourceFailed));
+
+    let batch_low_with_floor = run_bodies(
+        [
+            genesis_body(),
+            scan_body(500, vec![], None),
+            batch_body_with_slot(Some(550), vec![Value::Null, Value::Null]),
+        ],
+        &request_with(
+            Network::MainnetBeta,
+            vec![AccountId::new(RESERVE), AccountId::new(MINT)],
+            Some(Slot(551)),
+        ),
+    );
+    // Scan page 500 itself is below the caller floor 551, so it stops there.
+    assert_eq!(
+        batch_low_with_floor.error,
+        Some(PositionReadError::SlotBelowFloor)
+    );
+    assert_eq!(batch_low_with_floor.context_slot, Some(Slot(500)));
+
+    // Scan slot satisfies caller floor 450 but batch 499 is below max(450, 500).
+    let transport = ScriptedTransport::ok_bodies([
+        genesis_body(),
+        scan_body(500, vec![], None),
+        batch_body_with_slot(Some(499), vec![Value::Null, Value::Null]),
+    ]);
+    let request = request_with(
+        Network::MainnetBeta,
+        vec![AccountId::new(RESERVE), AccountId::new(MINT)],
+        Some(Slot(450)),
+    );
+    let outcome = PositionReadTask::new(&transport).run(&request);
+    assert_eq!(outcome.error, Some(PositionReadError::SlotBelowFloor));
+    assert_eq!(
+        response_body(&transport.calls()[2])["params"][1]["minContextSlot"],
+        500
+    );
+}
+
+#[test]
+fn batch_length_mismatch_is_locatable_and_never_merged() {
+    for values in [
+        vec![Value::Null],
+        vec![Value::Null, Value::Null, Value::Null],
+        vec![],
+    ] {
+        let transport = ScriptedTransport::ok_bodies([
+            genesis_body(),
+            scan_body(500, vec![], None),
+            batch_body_with_slot(Some(500), values),
+        ]);
+        let outcome = PositionReadTask::new(&transport).run(&request());
+        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
+        assert_eq!(outcome.error, Some(PositionReadError::AccountMismatch));
+        assert_eq!(outcome.context_slot, Some(Slot(500)));
+        assert!(outcome.batch_accounts.is_empty());
+    }
+}
+
+#[test]
+fn all_null_batch_is_complete_explicit_absence_and_distinct_from_no_response() {
+    // Every requested address explicitly null at slot B is a complete read with
+    // explicit absence entries, not an unread or failed response.
+    let transport = ScriptedTransport::ok_bodies([
+        genesis_body(),
+        scan_body(500, vec![], None),
+        batch_body_with_slot(Some(500), vec![Value::Null, Value::Null]),
+    ]);
+    let outcome = PositionReadTask::new(&transport).run(&request());
+    assert_eq!(outcome.result_class, PositionReadResultClass::Complete);
+    assert_eq!(outcome.context_slot, Some(Slot(500)));
+    assert_eq!(outcome.batch_accounts.len(), 2);
+    assert!(
+        outcome
+            .batch_accounts
+            .iter()
+            .all(|entry| entry.account.is_none())
+    );
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.stop_reason, None);
+
+    // Missing/empty/null responses are failures and cannot look like all-null.
+    let missing_cases = [
+        r#"{"jsonrpc":"2.0","id":1}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"result":null}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":500}}}"#.to_string(),
+        String::new(),
+    ];
+    for body in missing_cases {
+        let outcome = run_bodies(
+            [genesis_body(), scan_body(500, vec![], None), body.clone()],
+            &request(),
+        );
+        assert_eq!(
+            outcome.result_class,
+            PositionReadResultClass::Failed,
+            "{body:?}"
+        );
+        assert_eq!(
+            outcome.error,
+            Some(PositionReadError::MalformedResponse),
+            "{body:?}"
+        );
+        assert!(outcome.batch_accounts.is_empty());
+    }
+
+    // No response at transport level is a temporary unavailability class,
+    // distinct from both all-null completion and malformed responses.
+    let timeout = run(
+        [
+            http(200, &genesis_body()),
+            http(200, &scan_body(500, vec![], None)),
+            Err(RpcTransportError::Timeout),
+        ],
+        &request(),
+    );
+    assert_eq!(
+        timeout.result_class,
+        PositionReadResultClass::UnavailableTimeout
+    );
+    assert_eq!(timeout.error, Some(PositionReadError::TransportTimeout));
+    assert_ne!(timeout.result_class, outcome.result_class);
+}
+
+#[test]
+fn result_classes_distinguish_unavailable_incomplete_and_unsupported_configuration() {
+    // Temporary unavailability.
+    let unavailable = run([Err(RpcTransportError::Timeout)], &request());
+    assert_eq!(
+        unavailable.result_class,
+        PositionReadResultClass::UnavailableTimeout
+    );
+    assert_eq!(unavailable.error, Some(PositionReadError::TransportTimeout));
+    assert_eq!(unavailable.stop_reason, Some(StopReason::Timeout));
+
+    // Integrity insufficiency: partial/corrupt observations never claim complete.
+    let truncated = run_bodies([genesis_body(), TRUNCATED_BODY.to_string()], &request());
+    assert_eq!(
+        truncated.result_class,
+        PositionReadResultClass::StoppedByBudget
+    );
+    assert_eq!(truncated.error, Some(PositionReadError::PageLimitReached));
+    let duplicate = run_bodies(
+        [
+            genesis_body(),
+            scan_body(500, vec![], Some("page-2")),
+            scan_body(500, vec![], Some("page-2")),
+        ],
+        &request(),
+    );
+    assert_eq!(
+        duplicate.result_class,
+        PositionReadResultClass::StoppedDuplicateCursor
+    );
+    assert_eq!(duplicate.error, Some(PositionReadError::DuplicateCursor));
+    let below = run_bodies(
+        [genesis_body(), scan_body(499, vec![], None)],
+        &request_with(
+            Network::MainnetBeta,
+            vec![AccountId::new(RESERVE), AccountId::new(MINT)],
+            Some(Slot(500)),
+        ),
+    );
+    assert_eq!(below.result_class, PositionReadResultClass::Failed);
+    assert_eq!(below.error, Some(PositionReadError::SlotBelowFloor));
+
+    // Unsupported configuration: network/genesis/method are Unsupported, not
+    // temporary availability or incomplete snapshot failures.
+    let unsupported_method = run_bodies(
+        [
+            genesis_body(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#
+                .to_string(),
+        ],
+        &request(),
+    );
+    assert_eq!(
+        unsupported_method.result_class,
+        PositionReadResultClass::Unsupported
+    );
+    assert_eq!(
+        unsupported_method.error,
+        Some(PositionReadError::UnsupportedMethod)
+    );
+    let wrong_genesis = run_bodies(
+        [json!({"jsonrpc": "2.0", "id": 1, "result": OWNER}).to_string()],
+        &request(),
+    );
+    assert_eq!(
+        wrong_genesis.result_class,
+        PositionReadResultClass::Unsupported
+    );
+    assert_eq!(
+        wrong_genesis.error,
+        Some(PositionReadError::NetworkMismatch)
+    );
+    let devnet_request = request_with(Network::Devnet, vec![AccountId::new(RESERVE)], None);
+    let devnet = PositionReadTask::new(&PanicTransport).run(&devnet_request);
+    assert_eq!(devnet.result_class, PositionReadResultClass::Unsupported);
+    assert_eq!(devnet.error, Some(PositionReadError::UnsupportedNetwork));
+
+    for outcome in [&truncated, &duplicate, &below] {
+        assert_ne!(
+            outcome.result_class,
+            PositionReadResultClass::UnavailableTimeout
+        );
+        assert_ne!(outcome.result_class, PositionReadResultClass::Unsupported);
+    }
+}
+
+#[test]
+fn fixture_scenarios_cover_equal_advanced_and_below_floor_batch_slots() {
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../fixtures/rpc/position-script.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let endpoint = PositionReadEndpoint::parse(fixture["endpoint"].as_str().unwrap()).unwrap();
+    let genesis = fixture["genesisHash"].as_str().unwrap();
+    let scenarios = fixture["positionReadScenarios"].as_array().unwrap();
+    assert_eq!(scenarios.len(), 4);
+    let data = obligation_data(MARKET, OWNER);
+    for scenario in scenarios {
+        let name = scenario["name"].as_str().unwrap();
+        let scan_slots: Vec<u64> = scenario["scanPageSlots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|slot| slot.as_u64().unwrap())
+            .collect();
+        let caller_floor = scenario["callerFloor"].as_u64();
+        let batch_slot = scenario["batchSlot"].as_u64();
+        let mut bodies = vec![json!({"jsonrpc":"2.0","id":1,"result":genesis}).to_string()];
+        for (index, slot) in scan_slots.iter().enumerate() {
+            let accounts = if index == 0 {
+                vec![account_json(ACCOUNT_A, KLEND_PROGRAM, 1, &data)]
+            } else {
+                vec![]
+            };
+            let cursor = if index + 1 < scan_slots.len() {
+                Some(format!("page-{}", index + 2))
+            } else {
+                None
+            };
+            bodies.push(scan_body(*slot, accounts, cursor.as_deref()));
+        }
+        if let Some(batch_slot) = batch_slot {
+            bodies.push(batch_body_with_slot(Some(batch_slot), vec![Value::Null]));
+        }
+        let transport = ScriptedTransport::ok_bodies(bodies);
+        let request = PositionReadRequest::new(
+            endpoint.clone(),
+            Network::MainnetBeta,
+            WalletAddress::parse(OWNER).unwrap(),
+            AccountId::new(MARKET),
+            vec![AccountId::new(RESERVE)],
+            caller_floor.map(Slot),
+        )
+        .unwrap();
+        let outcome = PositionReadTask::new(&transport).run(&request);
+        assert!(
+            transport
+                .calls()
+                .iter()
+                .all(|call| call.url == endpoint.as_str()),
+            "{name}: endpoint mismatch"
+        );
+        let expected_error = scenario["expectedError"].as_str();
+        match expected_error {
+            None => {
+                assert_eq!(
+                    outcome.result_class,
+                    PositionReadResultClass::Complete,
+                    "{name}: {:?}",
+                    outcome.error
+                );
+                assert_eq!(
+                    outcome.context_slot,
+                    scenario["expectedBatchSlot"].as_u64().map(Slot),
+                    "{name}"
+                );
+                assert_eq!(
+                    outcome.min_context_slot,
+                    scenario["expectedFloor"].as_u64().map(Slot),
+                    "{name}"
+                );
+                assert_eq!(
+                    outcome.scanned_accounts[0].slot,
+                    scenario["expectedScanSlot"].as_u64().map(Slot),
+                    "{name}"
+                );
+            }
+            Some("SlotBelowFloor") => {
+                assert_eq!(
+                    outcome.result_class,
+                    PositionReadResultClass::Failed,
+                    "{name}"
+                );
+                assert_eq!(
+                    outcome.error,
+                    Some(PositionReadError::SlotBelowFloor),
+                    "{name}"
+                );
+            }
+            Some(other) => panic!("{name}: unknown expected fixture error {other}"),
+        }
     }
 }

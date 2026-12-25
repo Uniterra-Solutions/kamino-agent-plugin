@@ -12,6 +12,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use kamino_agent_data::contracts::StopReason;
+use kamino_agent_data::position::{
+    AccountDemand, ObservedAccount, ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot,
+    PositionError, PositionFailure, PositionStage, PositionTaskResult, ScanEvidence,
+};
 use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
 use serde_json::{Map, Value, json};
 
@@ -205,8 +209,7 @@ pub struct PositionReadRequest {
     network: Network,
     owner: WalletAddress,
     market: AccountId,
-    batch_addresses: Vec<AccountId>,
-    min_context_slot: Option<Slot>,
+    demand: AccountDemand,
 }
 
 impl PositionReadRequest {
@@ -221,22 +224,17 @@ impl PositionReadRequest {
         batch_addresses: Vec<AccountId>,
         min_context_slot: Option<Slot>,
     ) -> Result<Self, PositionReadError> {
-        if WalletAddress::parse(market.as_str()).is_err() || batch_addresses.is_empty() {
+        if WalletAddress::parse(market.as_str()).is_err() {
             return Err(PositionReadError::InvalidRequest);
         }
-        let mut seen = BTreeSet::new();
-        for address in &batch_addresses {
-            if WalletAddress::parse(address.as_str()).is_err() || !seen.insert(address.clone()) {
-                return Err(PositionReadError::InvalidRequest);
-            }
-        }
+        let demand = AccountDemand::new(min_context_slot, batch_addresses)
+            .map_err(|_| PositionReadError::InvalidRequest)?;
         Ok(Self {
             endpoint,
             network,
             owner,
             market,
-            batch_addresses,
-            min_context_slot,
+            demand,
         })
     }
 
@@ -257,11 +255,11 @@ impl PositionReadRequest {
     }
 
     pub fn batch_addresses(&self) -> &[AccountId] {
-        &self.batch_addresses
+        self.demand.addresses()
     }
 
     pub fn min_context_slot(&self) -> Option<Slot> {
-        self.min_context_slot
+        self.demand.caller_floor()
     }
 }
 
@@ -372,7 +370,8 @@ impl<'a> PositionReadTask<'a> {
                 return finish(state, failure_outcome_from(failure, Some(genesis)));
             }
         };
-        let batch = match self.batch(request, scan.slot) {
+        let scan_slot = scan.evidence.scan_slot();
+        let batch = match self.batch(request, &scan) {
             Ok(batch) => {
                 state = step(state, position_read_flow::Event::BatchComplete);
                 batch
@@ -380,7 +379,9 @@ impl<'a> PositionReadTask<'a> {
             Err(failure) => {
                 state = step(state, position_read_flow::Event::BatchStopped);
                 let mut failure = failure;
-                failure.context_slot = Some(scan.slot);
+                if failure.context_slot.is_none() {
+                    failure.context_slot = Some(scan_slot);
+                }
                 return finish(state, failure_outcome_from(failure, Some(genesis)));
             }
         };
@@ -388,12 +389,12 @@ impl<'a> PositionReadTask<'a> {
         let outcome = PositionReadOutcome {
             terminal: position_read_flow::State::Finalizing,
             result_class: PositionReadResultClass::Complete,
-            context_slot: Some(scan.slot),
-            min_context_slot: Some(scan.slot),
+            context_slot: Some(batch.1.slot()),
+            min_context_slot: Some(batch.1.min_context_slot()),
             genesis_hash: Some(genesis),
-            scan_pages: scan.pages,
+            scan_pages: scan.evidence.scan_pages(),
             scanned_accounts: scan.accounts,
-            batch_accounts: batch,
+            batch_accounts: batch.0,
             stop_reason: None,
             error: None,
         };
@@ -463,6 +464,7 @@ impl<'a> PositionReadTask<'a> {
         let mut seen_cursors = BTreeSet::new();
         let mut cursor: Option<String> = None;
         let mut scan_slot: Option<Slot> = None;
+        let mut page_slots = Vec::new();
         let mut pages = 0u32;
 
         loop {
@@ -537,6 +539,7 @@ impl<'a> PositionReadTask<'a> {
                 }
                 Some(_) => {}
             }
+            page_slots.push(slot);
             let entries = result_object
                 .get("value")
                 .and_then(Value::as_array)
@@ -602,24 +605,46 @@ impl<'a> PositionReadTask<'a> {
                 PositionReadError::SlotMissing,
             )
         })?;
-        Ok(ScanResult {
-            slot,
-            pages,
-            accounts,
-        })
+        let members: Vec<AccountId> = accounts
+            .iter()
+            .map(|account| account.address.clone())
+            .collect();
+        let evidence = match PositionTaskResult::from_result(
+            ScanEvidence::new(
+                AccountId::new(KLEND_PROGRAM_ID),
+                slot,
+                page_slots,
+                members,
+                Vec::new(),
+                true,
+                true,
+            )
+            .map_err(|_| PositionError::SnapshotIncomplete),
+        ) {
+            PositionTaskResult::Completed(evidence) => evidence,
+            PositionTaskResult::Failed(failure) => {
+                return Err(CallFailure::from_position(
+                    PositionReadResultClass::Failed,
+                    PositionReadError::MalformedResponse,
+                    failure,
+                    Some(slot),
+                ));
+            }
+        };
+        Ok(ScanResult { accounts, evidence })
     }
 
     fn batch(
         &self,
         request: &PositionReadRequest,
-        scan_slot: Slot,
-    ) -> Result<Vec<PositionReadBatchEntry>, CallFailure> {
-        let effective_min = match request.min_context_slot() {
-            Some(floor) => floor.max(scan_slot),
-            None => scan_slot,
-        };
+        scan: &ScanResult,
+    ) -> Result<(Vec<PositionReadBatchEntry>, ObservedBatch), CallFailure> {
+        let scan_slot = scan.evidence.scan_slot();
+        let caller_floor = request.demand.caller_floor().map_or(0, Slot::get);
+        let floor = Slot(caller_floor.max(scan_slot.get()));
         let addresses: Vec<&str> = request
-            .batch_addresses()
+            .demand
+            .addresses()
             .iter()
             .map(AccountId::as_str)
             .collect();
@@ -631,36 +656,30 @@ impl<'a> PositionReadTask<'a> {
                 {
                     "encoding": "base64",
                     "commitment": "confirmed",
-                    "minContextSlot": effective_min.get(),
+                    "minContextSlot": floor.get(),
                 }
             ]),
         )?;
         let result_object = reply.result.as_object().ok_or_else(malformed)?;
-        let slot = extract_context_slot(&reply.result)?
-            .map(|slot| {
-                if slot != scan_slot {
-                    Err(CallFailure::new_with_slot(
-                        PositionReadResultClass::Failed,
-                        PositionReadError::SlotMismatch,
-                        Some(slot),
-                    ))
-                } else {
-                    Ok(slot)
-                }
-            })
-            .transpose()?
-            .ok_or_else(|| {
-                CallFailure::new_with_slot(
-                    PositionReadResultClass::Failed,
-                    PositionReadError::SlotMissing,
-                    Some(scan_slot),
-                )
-            })?;
+        let slot = extract_context_slot(&reply.result)?.ok_or_else(|| {
+            CallFailure::new_with_slot(
+                PositionReadResultClass::Failed,
+                PositionReadError::SlotMissing,
+                Some(scan_slot),
+            )
+        })?;
+        if slot < floor {
+            return Err(CallFailure::new_with_slot(
+                PositionReadResultClass::Failed,
+                PositionReadError::SlotBelowFloor,
+                Some(slot),
+            ));
+        }
         let values = result_object
             .get("value")
             .and_then(Value::as_array)
             .ok_or_else(malformed)?;
-        if values.len() != request.batch_addresses().len() {
+        if values.len() != request.demand.addresses().len() {
             return Err(CallFailure::new_with_slot(
                 PositionReadResultClass::Failed,
                 PositionReadError::AccountMismatch,
@@ -668,8 +687,17 @@ impl<'a> PositionReadTask<'a> {
             ));
         }
         let mut entries = Vec::with_capacity(values.len());
-        for (address, value) in request.batch_addresses().iter().zip(values) {
+        let mut observed = Vec::with_capacity(values.len());
+        for (address, value) in request.demand.addresses().iter().zip(values) {
             if value.is_null() {
+                let observation = ObservedAccountEntry::absent(address.clone()).map_err(|_| {
+                    CallFailure::new_with_slot(
+                        PositionReadResultClass::Failed,
+                        PositionReadError::MalformedResponse,
+                        Some(slot),
+                    )
+                })?;
+                observed.push(observation);
                 entries.push(PositionReadBatchEntry {
                     address: address.clone(),
                     account: None,
@@ -677,12 +705,55 @@ impl<'a> PositionReadTask<'a> {
                 continue;
             }
             let account = decode_account_object(value, address.clone(), Some(slot))?;
+            let snapshot = PositionAccountSnapshot::new(
+                account.address.clone(),
+                account.owner.clone(),
+                account.lamports,
+                account.data.clone(),
+            )
+            .map_err(|_| {
+                CallFailure::new_with_slot(
+                    PositionReadResultClass::Failed,
+                    PositionReadError::MalformedResponse,
+                    Some(slot),
+                )
+            })?;
+            let observation =
+                ObservedAccountEntry::new(address.clone(), ObservedAccount::Present(snapshot))
+                    .map_err(|_| {
+                        CallFailure::new_with_slot(
+                            PositionReadResultClass::Failed,
+                            PositionReadError::MalformedResponse,
+                            Some(slot),
+                        )
+                    })?;
+            observed.push(observation);
             entries.push(PositionReadBatchEntry {
                 address: address.clone(),
                 account: Some(account),
             });
         }
-        Ok(entries)
+        let draft = ObservedBatch::new(
+            request.demand.clone(),
+            scan_slot,
+            None,
+            slot,
+            floor,
+            observed,
+        )
+        .map_err(|_| PositionError::SnapshotIncomplete);
+        let batch = match PositionTaskResult::from_result(draft) {
+            PositionTaskResult::Completed(batch) => batch,
+            PositionTaskResult::Failed(failure) => {
+                return Err(CallFailure::from_position(
+                    PositionReadResultClass::Failed,
+                    PositionReadError::MalformedResponse,
+                    failure,
+                    Some(slot),
+                ));
+            }
+        };
+        Ok((entries, batch))
     }
 
     fn call(&self, endpoint: &str, method: &str, params: Value) -> Result<RpcReply, CallFailure> {
@@ -721,9 +792,8 @@ impl<'a> PositionReadTask<'a> {
 }
 
 struct ScanResult {
-    slot: Slot,
-    pages: u32,
     accounts: Vec<PositionReadAccount>,
+    evidence: ScanEvidence,
 }
 
 struct RpcReply {
@@ -735,15 +805,12 @@ struct CallFailure {
     class: PositionReadResultClass,
     error: PositionReadError,
     context_slot: Option<Slot>,
+    position: PositionFailure,
 }
 
 impl CallFailure {
     fn new(class: PositionReadResultClass, error: PositionReadError) -> Self {
-        Self {
-            class,
-            error,
-            context_slot: None,
-        }
+        Self::new_with_slot(class, error, None)
     }
 
     fn new_with_slot(
@@ -751,10 +818,41 @@ impl CallFailure {
         error: PositionReadError,
         context_slot: Option<Slot>,
     ) -> Self {
+        Self::from_position(
+            class,
+            error,
+            PositionFailure::new(position_error_for(class, error)),
+            context_slot,
+        )
+    }
+
+    fn from_position(
+        class: PositionReadResultClass,
+        error: PositionReadError,
+        position: PositionFailure,
+        context_slot: Option<Slot>,
+    ) -> Self {
         Self {
             class,
             error,
             context_slot,
+            position,
+        }
+    }
+}
+
+fn position_error_for(class: PositionReadResultClass, error: PositionReadError) -> PositionError {
+    match error {
+        PositionReadError::InvalidRpcUrl => PositionError::InvalidRpcUrl,
+        PositionReadError::UnsupportedNetwork
+        | PositionReadError::NetworkMismatch
+        | PositionReadError::UnsupportedMethod => PositionError::UnsupportedConfiguration,
+        _ => {
+            if class == PositionReadResultClass::Unsupported {
+                PositionError::UnsupportedConfiguration
+            } else {
+                PositionError::SnapshotIncomplete
+            }
         }
     }
 }
@@ -1223,6 +1321,12 @@ fn failure_outcome_from(
     failure: CallFailure,
     genesis_hash: Option<AccountId>,
 ) -> PositionReadOutcome {
+    let task_result: PositionTaskResult<()> = PositionTaskResult::Failed(failure.position);
+    let position = match task_result {
+        PositionTaskResult::Failed(position) => position,
+        PositionTaskResult::Completed(()) => unreachable!("failed read cannot complete"),
+    };
+    debug_assert_eq!(position.stage(), PositionStage::Read);
     failure_outcome(
         failure.class,
         failure.error,
