@@ -24,7 +24,12 @@ mod repay;
 #[path = "position_cases/borrow.rs"]
 mod borrow;
 
+#[path = "position_cases/mainnet.rs"]
+mod mainnet;
+
 use std::time::Duration;
+
+use base64::Engine as _;
 
 use kamino_agent_component_task_contract::contracts::TaskContract;
 use kamino_agent_data::contracts::{AddressCandidate, ProcessResult, RenderedOutput};
@@ -37,11 +42,12 @@ use kamino_agent_data::shapes::{
 use kamino_agent_host::{
     HostIo, HostRetryPolicy, HostStatus, PositionHostOutcome, PositionNonceSource, RealTaskRunner,
 };
+use kamino_agent_plugin_rpc::PositionReadEndpoint;
 use kamino_agent_plugin_terminal::parse_position_argv;
 use serde_json::{Value, json};
 
 use position_cli::{
-    CliTerminal, HostDependencies, KlendPlannerAdapter, hosted_exit_code, run_with,
+    CliTerminal, HostDependencies, KlendPlannerAdapter, hosted_exit_code, run_with, run_with_env,
 };
 use position_support::rpc::{
     fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
@@ -935,6 +941,458 @@ fn syntax_errors_exit_2_on_stderr_before_store_or_rpc() {
     }
     rpc.assert_no_calls();
     io.assert_no_prompts();
+}
+
+// ---------------------------------------------------------------------------
+// T28 public mainnet real-vector replay and complete feasible-vector evidence.
+// ---------------------------------------------------------------------------
+
+struct RecordedRun {
+    outcome: PositionHostOutcome,
+    io: ScriptedHostIo,
+    replay: mainnet::ReplayHandle,
+    signer_stats: SignerStats,
+}
+
+fn run_recorded_case(
+    root: &TempRoot,
+    case: &mainnet::RecordedCase,
+    exchanges: Vec<mainnet::RecordedExchange>,
+    simulate_only: bool,
+) -> RecordedRun {
+    let replay = mainnet::ReplayHandle::new(case.source_endpoint.clone(), exchanges);
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let socket_text = signer
+        .path()
+        .to_str()
+        .expect("utf8 fake signer socket path")
+        .to_string();
+    let endpoint = PositionReadEndpoint::parse(&case.source_endpoint)
+        .expect("recorded source endpoint is a valid mainnet endpoint");
+    let mut tasks = RealTaskRunner::production_d1_b(
+        root.store(),
+        endpoint,
+        Box::new(replay.tx_transport()),
+        Some(signer.socket_path()),
+    );
+    let clock = TestClock::standard();
+    let mut io = ScriptedHostIo::new();
+    let mut planner = KlendPlannerAdapter;
+    let mut nonce = FixedNonce::new();
+    let mut argv = case.argv.clone();
+    if simulate_only {
+        argv.push("--simulate-only".to_string());
+    }
+    argv.push("--rpc-url".to_string());
+    argv.push(case.source_endpoint.clone());
+    let terminal = run_with_env(
+        &argv,
+        None,
+        Some(&socket_text),
+        HostDependencies {
+            tasks: &mut tasks,
+            clock: &clock,
+            io: &mut io,
+            read_transport: Box::new(replay.read_transport()),
+            tx_transport: Box::new(replay.tx_transport()),
+            retry_policy: HostRetryPolicy::standard(),
+            sleeper: Box::new(RecordingSleeper::new()),
+            store: root.store(),
+            planner: &mut planner,
+            nonce: &mut nonce,
+            request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+        },
+    );
+    let outcome = match terminal {
+        CliTerminal::Hosted(outcome) => outcome,
+        CliTerminal::Exit {
+            code,
+            stdout,
+            stderr,
+        } => {
+            panic!("expected hosted recorded run, got exit {code} stdout={stdout} stderr={stderr}")
+        }
+    };
+    let signer_stats = signer.stats();
+    assert_eq!(signer_stats.connections, 0);
+    assert_eq!(signer_stats.identity_calls, 0);
+    assert_eq!(signer_stats.sign_calls, 0);
+    assert!(signer.requests().is_empty());
+    RecordedRun {
+        outcome,
+        io,
+        replay,
+        signer_stats,
+    }
+}
+
+#[test]
+fn mainnet_vector_manifest_preserves_real_recordings_and_expected_decisions() {
+    mainnet::validate_manifest_shape();
+    let manifest = mainnet::load_manifest();
+    assert_eq!(
+        manifest["sourceEndpoint"],
+        "https://api.mainnet-beta.solana.com"
+    );
+    assert_eq!(manifest["secretMaterial"], false);
+    let vector = &manifest["publicVector"];
+    assert_eq!(vector["wallet"], COMMON_WALLET);
+    assert_eq!(vector["market"], MARKET);
+    assert_eq!(vector["obligation"], OBLIGATION);
+    assert_eq!(vector["reserve"], DEPOSIT_RESERVE);
+    let cases = mainnet::load_all_cases();
+    for case in &cases {
+        assert_eq!(case.public_vector, *vector);
+        assert!(case.argv.contains(&"--json".to_string()));
+        assert!(case.argv.contains(&case.command));
+        assert_eq!(
+            case.expected["incompleteSimulation"],
+            Value::Bool(true),
+            "{}",
+            case.id
+        );
+        assert_eq!(case.expected["lastRpcMethod"], "getAccountInfo");
+        assert_eq!(case.expected["exitCode"], 1);
+        assert_eq!(case.expected["stderr"], "");
+        assert_eq!(case.expected_output["schemaVersion"], "tx-output/v2");
+        assert_eq!(case.expected_output["status"], "refused");
+        assert_eq!(case.expected_output["submitted"], false);
+        assert!(case.expected_output["signature"].is_null());
+        assert!(case.expected_output["simulation"].is_null());
+        assert!(!case.address_order.is_empty());
+        assert!(case.recorded_slots["getSlot"].as_u64().is_some());
+        assert!(
+            case.recorded_slots["blockTimeUnixSeconds"]
+                .as_i64()
+                .is_some()
+        );
+        assert!(case.recorded_slots["scanSlot"].as_u64().is_some());
+    }
+    let complete = manifest["completeFeasibleVectors"]
+        .as_array()
+        .expect("four complete feasible vectors");
+    assert_eq!(complete.len(), 4);
+    let operations: std::collections::BTreeSet<&str> = complete
+        .iter()
+        .map(|entry| entry["operation"].as_str().expect("operation"))
+        .collect();
+    assert_eq!(
+        operations,
+        ["deposit", "borrow", "repay", "withdraw"]
+            .into_iter()
+            .collect()
+    );
+}
+
+#[test]
+fn recorded_mainnet_four_commands_replay_named_refusal_zero_effects_and_exact_output() {
+    let cases = mainnet::load_all_cases();
+    assert_eq!(cases.len(), 4);
+    for case in &cases {
+        for simulate_only in [false, true] {
+            let root = TempRoot::new("t28-mainnet");
+            let run = run_recorded_case(&root, case, case.exchanges.clone(), simulate_only);
+            assert_eq!(run.outcome.status, HostStatus::Reported);
+            assert!(run.outcome.output_written);
+            assert_eq!(run.io.outputs.len(), 1, "exactly one stdout report");
+            run.io.assert_no_prompts();
+            assert_eq!(hosted_exit_code(&run.outcome), 1, "{}", case.id);
+            assert_eq!(
+                run.outcome.acquired_resources.len(),
+                run.outcome.released_resources.len(),
+                "all resources released"
+            );
+            let report = run.outcome.report.as_ref().expect("sealed report");
+            assert_eq!(report.status(), PositionStatus::Refused);
+            assert_eq!(
+                report.error().map(|error| error.code()),
+                Some("UnsupportedConfiguration")
+            );
+            assert_eq!(report.submitted(), Some(false));
+            assert!(report.signature().is_none());
+            assert!(report.simulation().is_none());
+            let actual: Value = serde_json::from_str(&run.io.outputs[0].content)
+                .expect("recorded refusal stdout is JSON");
+            assert_eq!(
+                actual, case.expected_output,
+                "replayed output must match recorded expected output for {}",
+                case.id
+            );
+            let methods = run.replay.methods();
+            let recorded_methods: Vec<String> = case
+                .exchanges
+                .iter()
+                .map(|exchange| exchange.method.clone())
+                .collect();
+            assert_eq!(methods, recorded_methods, "{}", case.id);
+            assert_eq!(
+                run.replay.remaining_exchanges(),
+                0,
+                "all recorded exchanges consumed"
+            );
+            let trace = run.replay.trace();
+            let last = trace.last().expect("last recorded RPC");
+            assert_eq!(
+                last.method,
+                case.expected["lastRpcMethod"]
+                    .as_str()
+                    .expect("last method")
+            );
+            assert_eq!(
+                last.params[0].as_str(),
+                Some(
+                    case.expected["lastRpcAddress"]
+                        .as_str()
+                        .expect("last address")
+                )
+            );
+            assert!(
+                !methods.iter().any(|method| matches!(
+                    method.as_str(),
+                    "simulateTransaction" | "sendTransaction" | "getSignatureStatuses"
+                )),
+                "refusal must have zero simulate/send/status calls"
+            );
+            assert_eq!(run.replay.tx_calls(), Vec::<String>::new());
+            assert_eq!(run.replay.sent_transaction_count(), 0);
+            assert_eq!(run.signer_stats.connections, 0);
+            assert_eq!(run.signer_stats.identity_calls, 0);
+            assert_eq!(run.signer_stats.sign_calls, 0);
+            assert_eq!(run.signer_stats.unknown_frames, 0);
+            assert!(
+                root.snapshot_files()
+                    .iter()
+                    .all(|file| !file.relative_path.contains("position-previews")),
+                "refusal before simulation must not store previews"
+            );
+            println!(
+                "t28 mainnet replay case={} simulate_only={} stdout_exit={} decision={} simulation=incomplete_simulation last_rpc={} last_address={} rpc_calls={} simulate_calls=0 signer_contacts=0 send_calls=0 status_calls=0",
+                case.id,
+                simulate_only,
+                1,
+                "UnsupportedConfiguration",
+                last.method,
+                last.params[0].as_str().unwrap_or(""),
+                methods.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn recorded_mainnet_local_counterexamples_missing_field_bad_slot_wrong_bytes_and_error_refuse() {
+    let case = mainnet::load_case("deposit_1000");
+    assert!(!case.exchanges.is_empty());
+
+    let mutate_last_account =
+        |label: &'static str, mutator: &dyn Fn(&mut Value), expected_code: &str| {
+            let mut exchanges = case.exchanges.clone();
+            let last_index = exchanges
+                .iter()
+                .rposition(|exchange| exchange.method == "getAccountInfo")
+                .expect("last getAccountInfo");
+            mutator(&mut exchanges[last_index].response);
+            let root = TempRoot::new("t28-counter");
+            let run = run_recorded_case(&root, &case, exchanges, true);
+            assert_eq!(run.outcome.status, HostStatus::Reported, "{label}");
+            assert!(run.outcome.output_written, "{label}");
+            assert_eq!(run.io.outputs.len(), 1, "{label}: exactly one report");
+            run.io.assert_no_prompts();
+            assert_eq!(hosted_exit_code(&run.outcome), 1, "{label}");
+            let report = run.outcome.report.as_ref().expect("counterexample report");
+            assert_eq!(report.status(), PositionStatus::Refused, "{label}");
+            assert_eq!(
+                report.error().map(|error| error.code()),
+                Some(expected_code),
+                "{label}: named decision code"
+            );
+            assert_eq!(report.submitted(), Some(false), "{label}");
+            assert!(report.signature().is_none(), "{label}");
+            assert!(report.simulation().is_none(), "{label}");
+            assert_eq!(run.replay.tx_calls(), Vec::<String>::new(), "{label}");
+            assert_eq!(run.replay.sent_transaction_count(), 0, "{label}");
+            assert_eq!(run.signer_stats.connections, 0, "{label}");
+            assert_eq!(run.signer_stats.identity_calls, 0, "{label}");
+            assert_eq!(run.signer_stats.sign_calls, 0, "{label}");
+            let methods = run.replay.methods();
+            assert!(
+                !methods.iter().any(|method| matches!(
+                    method.as_str(),
+                    "simulateTransaction" | "sendTransaction" | "getSignatureStatuses"
+                )),
+                "{label}: zero tx/send/status calls"
+            );
+            let output: Value = serde_json::from_str(&run.io.outputs[0].content)
+                .expect("counterexample stdout JSON");
+            assert_eq!(output["status"], "refused", "{label}");
+            assert_eq!(output["submitted"], false, "{label}");
+            assert!(output["signature"].is_null(), "{label}");
+        };
+
+    // Missing field in a recorded public account response.
+    mutate_last_account(
+        "missing_field",
+        &|response| {
+            response["result"]["value"]
+                .as_object_mut()
+                .expect("recorded account value object")
+                .remove("data");
+        },
+        "SnapshotIncomplete",
+    );
+    // Bad/non-numeric RPC context slot for a recorded public account.
+    mutate_last_account(
+        "bad_slot",
+        &|response| {
+            response["result"]["context"]["slot"] = json!("not-a-slot");
+        },
+        "SnapshotIncomplete",
+    );
+
+    // Wrong public account bytes: corrupt the recorded market discriminator.
+    let mut wrong_bytes = case.exchanges.clone();
+    let market_index = 4usize;
+    assert_eq!(wrong_bytes[market_index].method, "getAccountInfo");
+    let encoded = wrong_bytes[market_index].response["result"]["value"]["data"][0]
+        .as_str()
+        .expect("recorded market base64")
+        .to_string();
+    let mut data = base64::engine::general_purpose::STANDARD
+        .decode(&encoded)
+        .expect("market base64 decode");
+    data[0] ^= 0xff;
+    wrong_bytes[market_index].response["result"]["value"]["data"][0] =
+        json!(base64::engine::general_purpose::STANDARD.encode(&data));
+    let root = TempRoot::new("t28-counter-bytes");
+    let run = run_recorded_case(&root, &case, wrong_bytes, false);
+    assert_eq!(run.outcome.status, HostStatus::Reported);
+    assert_eq!(hosted_exit_code(&run.outcome), 1);
+    let report = run.outcome.report.as_ref().expect("wrong bytes report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error().map(|error| error.code()),
+        Some("ReserveMarketMismatch")
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.simulation().is_none());
+    assert_eq!(run.replay.tx_calls(), Vec::<String>::new());
+    assert_eq!(run.replay.sent_transaction_count(), 0);
+    assert_eq!(run.signer_stats.connections, 0);
+    assert!(!run.replay.methods().iter().any(|method| matches!(
+        method.as_str(),
+        "simulateTransaction" | "sendTransaction" | "getSignatureStatuses"
+    )));
+
+    // Recorded account source returns an RPC refusal/error body.
+    mutate_last_account(
+        "rpc_refusal",
+        &|response| {
+            *response = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": 429, "message": "Connection rate limits exceeded"}
+            });
+        },
+        "SnapshotIncomplete",
+    );
+}
+
+#[test]
+fn four_complete_feasible_vectors_prove_simulate_transaction_and_zero_signer_send_status() {
+    for action in [
+        ActionFixture::Deposit,
+        ActionFixture::Withdraw,
+        ActionFixture::Repay,
+        ActionFixture::Borrow,
+    ] {
+        let root = TempRoot::new("t28-feasible");
+        let mut argv = base_argv(action, Some(COMMON_WALLET), true);
+        argv.push("--rpc-url".to_string());
+        argv.push(ENDPOINT.to_string());
+        let (rpc, plan) = prepare_rpc_for_action(action, &argv, COMMON_WALLET, 5_000, None);
+        assert!(!plan.instructions().is_empty());
+        let key = RuntimeKey::generate();
+        let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+        let socket_text = signer
+            .path()
+            .to_str()
+            .expect("utf8 fake signer socket path")
+            .to_string();
+        let endpoint = PositionReadEndpoint::parse(ENDPOINT).expect("test endpoint");
+        let mut tasks = RealTaskRunner::production_d1_b(
+            root.store(),
+            endpoint,
+            Box::new(rpc.tx_transport()),
+            Some(signer.socket_path()),
+        );
+        let clock = TestClock::standard();
+        let mut io = ScriptedHostIo::new();
+        let mut planner = KlendPlannerAdapter;
+        let mut nonce = FixedNonce::new();
+        let terminal = run_with_env(
+            &argv,
+            None,
+            Some(&socket_text),
+            HostDependencies {
+                tasks: &mut tasks,
+                clock: &clock,
+                io: &mut io,
+                read_transport: Box::new(rpc.read_transport()),
+                tx_transport: Box::new(rpc.tx_transport()),
+                retry_policy: HostRetryPolicy::standard(),
+                sleeper: Box::new(RecordingSleeper::new()),
+                store: root.store(),
+                planner: &mut planner,
+                nonce: &mut nonce,
+                request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+            },
+        );
+        let outcome = match terminal {
+            CliTerminal::Hosted(outcome) => outcome,
+            CliTerminal::Exit {
+                code,
+                stdout,
+                stderr,
+            } => panic!(
+                "expected hosted complete vector, got exit {code} stdout={stdout} stderr={stderr}"
+            ),
+        };
+        let capture = CliCapture {
+            outcome,
+            io,
+            rpc,
+            nonce,
+        };
+        assert_simulated_report(&capture, true, false);
+        signer.assert_zero_contact();
+        let methods = capture.rpc.methods();
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| method.as_str() == "simulateTransaction")
+                .count(),
+            1,
+            "complete feasible vector needs exactly one simulateTransaction"
+        );
+        assert!(
+            methods.iter().any(|method| method == "getLatestBlockhash"),
+            "complete feasible vector must obtain blockhash"
+        );
+        assert!(!methods.iter().any(|method| method == "sendTransaction"));
+        assert!(
+            !methods
+                .iter()
+                .any(|method| method == "getSignatureStatuses")
+        );
+        assert!(capture.rpc.sent_transaction_bytes().is_empty());
+        let signer_stats = signer.stats();
+        assert_eq!(signer_stats.connections, 0);
+        assert_eq!(signer_stats.identity_calls, 0);
+        assert_eq!(signer_stats.sign_calls, 0);
+        assert_eq!(signer_stats.unknown_frames, 0);
+    }
 }
 
 #[allow(dead_code)]

@@ -20,32 +20,26 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kamino_agent_component_task_contract::contracts::{
-    CompileTransactionTask, DiscoverKlendObligationsTask, PlanKlendDepositCollateralTask,
-    PlanKlendWithdrawCollateralTask, ReadObligationTargetTask, SimulateTransactionTask,
-    TaskContract,
-};
 use kamino_agent_data::contracts::*;
+use kamino_agent_data::position::PositionStatus;
 use kamino_agent_data::shapes::*;
-use kamino_agent_data::write::{
-    AmountSpec, FeeBound, ObligationResolution, PolicyVersion, QuoteBounds, RentBound,
-    SimulationOutcome, WriteIntent, WriteOperation,
-};
+use kamino_agent_data::write::SimulationOutcome;
 use kamino_agent_host::{
     DEFAULT_CONFIG_ID, DEFAULT_MAINNET_RPC_URL, Host, HostCommand, HostConfig, HostIo, HostRequest,
-    HostRetryPolicy, HostStatus, HostTasks, KLEND_PROGRAM_ID, RealTaskRunner, SystemClock,
+    HostRetryPolicy, HostSleeper, HostStatus, RealTaskRunner, SystemClock,
 };
-use kamino_agent_plugin_klend::{
-    CollateralPlanContext, DepositPlanRequest, ObligationDiscoveryRequest, ObligationTargetRequest,
-    ReserveTargetRequest, WithdrawPlanRequest,
-};
-use kamino_agent_plugin_solana_tx::CompileRequest;
+use kamino_agent_plugin_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
 use kamino_agent_plugin_store::LocalStore;
 use kamino_agent_plugin_tx_submit::{
     RpcHttpRequest as SolRpcRequest, RpcHttpResponse as SolRpcResponse,
     RpcTransportError as SolTransportError, SolanaRpcTransport,
 };
 use solana_pubkey::Pubkey;
+
+#[path = "../src/position_cli.rs"]
+mod position_cli;
+
+use position_cli::{CliTerminal, ProductionHostDependencies, run_production_with};
 
 const DEFAULT_SMOKE_WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 
@@ -263,19 +257,20 @@ fn mainnet_smoke_query_returns_parsed_report_without_stub_failures() {
 // ---------------------------------------------------------------------------
 // Opt-in mainnet SIMULATION smoke (separate from the read-only query smoke).
 //
-// This test never reads a key, never calls the signer, never signs and never
-// broadcasts a transaction. It only discovers real mainnet accounts, builds the
-// canonical unsigned transaction message and calls `simulateTransaction` with
-// `sigVerify=false` / `replaceRecentBlockhash=false`. The outcome is printed as
-// an observation and is not a release gate or a price/latency parity check.
+// This test never reads a key, never contacts a signer, never signs, never
+// executes and never broadcasts a transaction. It drives the formal T27
+// Host position entry over real read-only mainnet RPC calls and, when a full
+// observed snapshot can be planned, an unsigned `simulateTransaction` request
+// with `sigVerify=false` / `replaceRecentBlockhash=false`. It never calls
+// `sendTransaction` or `getSignatureStatuses`. The outcome is printed as an
+// observation and is not a release gate or a price/latency parity check.
 //
 // Default public example: wallet Cv4Yf4... (market 7u3He... / obligation
 // FWNcAv... / reserve D6q6...). Override with KAMINO_SMOKE_WALLET,
-// KAMINO_SMOKE_MARKET, KAMINO_SMOKE_OBLIGATION and KAMINO_SMOKE_RESERVE.
-// Optional: KAMINO_SMOKE_OPERATION=deposit|withdraw (default deposit),
-// KAMINO_SMOKE_LIQUIDITY_BASE_UNITS (default 1000000) for deposit,
-// KAMINO_SMOKE_COLLATERAL_BASE_UNITS or KAMINO_SMOKE_ALL=1 for withdraw, and
-// KAMINO_RPC_URL for a public mainnet RPC endpoint override.
+// KAMINO_SMOKE_MARKET, KAMINO_SMOKE_OBLIGATION, KAMINO_SMOKE_RESERVE and
+// KAMINO_RPC_URL. Optional: KAMINO_SMOKE_OPERATION=deposit|withdraw|repay|borrow
+// (default all four), KAMINO_SMOKE_LIQUIDITY_BASE_UNITS (default 1000),
+// KAMINO_SMOKE_COLLATERAL_BASE_UNITS (default 1000) or KAMINO_SMOKE_ALL=1.
 // ---------------------------------------------------------------------------
 
 const DEFAULT_SMOKE_MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -295,26 +290,6 @@ fn parse_public_account(key: &str, default: &str) -> AccountId {
     AccountId::new(text)
 }
 
-/// Forwards JSON-RPC to the real mainnet endpoint while asserting that the
-/// simulation smoke only ever issues read/simulation methods and never
-/// `sendTransaction` or signature-status calls.
-struct RecordingSimulationTransport {
-    agent: ureq::Agent,
-    methods: Rc<RefCell<Vec<String>>>,
-}
-
-impl RecordingSimulationTransport {
-    fn new(timeout: Duration, methods: Rc<RefCell<Vec<String>>>) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(timeout)
-            .timeout_read(timeout)
-            .timeout_write(timeout)
-            .timeout(timeout)
-            .build();
-        Self { agent, methods }
-    }
-}
-
 /// Explicit observation labels so manual smoke output cannot confuse an early
 /// fail-closed refusal, a program simulation error and a passed simulation.
 fn print_incomplete_simulation(stage: &str, reason: &str) {
@@ -328,54 +303,195 @@ fn print_simulation_failed(error: &str, units_consumed: Option<u64>) {
         "mainnet simulation smoke observation: status=simulation_failed stage=simulate program_error={error} units_consumed={units_consumed:?} (no signature, no send)"
     );
 }
-impl SolanaRpcTransport for RecordingSimulationTransport {
-    fn post(&self, request: &SolRpcRequest) -> Result<SolRpcResponse, SolTransportError> {
-        let method = serde_json::from_str::<serde_json::Value>(&request.body)
-            .ok()
-            .and_then(|root| root["method"].as_str().map(str::to_string))
-            .unwrap_or_default();
+
+#[derive(Clone)]
+struct SmokeTransportInner {
+    agent: ureq::Agent,
+    methods: Rc<RefCell<Vec<String>>>,
+}
+
+impl SmokeTransportInner {
+    fn new(timeout: Duration, methods: Rc<RefCell<Vec<String>>>) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(timeout)
+            .timeout_read(timeout)
+            .timeout_write(timeout)
+            .timeout(timeout)
+            .build();
+        Self { agent, methods }
+    }
+
+    fn post_json(&self, url: &str, body: &str) -> Result<(u16, String), &'static str> {
+        let parsed: serde_json::Value =
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let method = parsed["method"].as_str().unwrap_or("").to_string();
+        assert_ne!(
+            method, "sendTransaction",
+            "mainnet simulation smoke must never call sendTransaction"
+        );
+        assert_ne!(
+            method, "getSignatureStatuses",
+            "mainnet simulation smoke must never call getSignatureStatuses"
+        );
         assert!(
             matches!(
                 method.as_str(),
-                "getLatestBlockhash"
-                    | "simulateTransaction"
+                "getGenesisHash"
+                    | "getSlot"
+                    | "getBlockTime"
+                    | "getProgramAccounts"
+                    | "getAccountInfo"
+                    | "getLatestBlockhash"
                     | "getFeeForMessage"
                     | "getMinimumBalanceForRentExemption"
                     | "getBalance"
+                    | "simulateTransaction"
             ),
-            "simulation smoke must not call write RPC method {method:?}"
-        );
-        assert_ne!(
-            method, "sendTransaction",
-            "simulation smoke must never send a transaction"
+            "mainnet simulation smoke must only issue read/simulation RPC methods, got {method:?}"
         );
         self.methods.borrow_mut().push(method);
         match self
             .agent
-            .post(&request.url)
+            .post(url)
             .set("Content-Type", "application/json")
-            .send_string(&request.body)
+            .send_string(body)
         {
             Ok(response) => {
                 let status = response.status();
                 response
                     .into_string()
-                    .map(|body| SolRpcResponse { status, body })
-                    .map_err(|_| SolTransportError::ConnectionFailed)
+                    .map(|body| (status, body))
+                    .map_err(|_| "connection_failed")
             }
             Err(ureq::Error::Status(status, response)) => response
                 .into_string()
-                .map(|body| SolRpcResponse { status, body })
-                .map_err(|_| SolTransportError::ConnectionFailed),
+                .map(|body| (status, body))
+                .map_err(|_| "connection_failed"),
             Err(ureq::Error::Transport(transport)) => {
                 let message = transport.to_string().to_ascii_lowercase();
                 if message.contains("timed out") || message.contains("timeout") {
-                    Err(SolTransportError::Timeout)
+                    Err("timeout")
                 } else {
-                    Err(SolTransportError::ConnectionFailed)
+                    Err("connection_failed")
                 }
             }
         }
+    }
+}
+
+struct SmokeReadTransport(SmokeTransportInner);
+
+impl RpcTransport for SmokeReadTransport {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        match self.0.post_json(&request.url, &request.body) {
+            Ok((status, body)) => Ok(RpcHttpResponse { status, body }),
+            Err("timeout") => Err(RpcTransportError::Timeout),
+            Err(_) => Err(RpcTransportError::ConnectionFailed),
+        }
+    }
+}
+
+struct SmokeTxTransport(SmokeTransportInner);
+
+impl SolanaRpcTransport for SmokeTxTransport {
+    fn post(&self, request: &SolRpcRequest) -> Result<SolRpcResponse, SolTransportError> {
+        match self.0.post_json(&request.url, &request.body) {
+            Ok((status, body)) => Ok(SolRpcResponse { status, body }),
+            Err("timeout") => Err(SolTransportError::Timeout),
+            Err(_) => Err(SolTransportError::ConnectionFailed),
+        }
+    }
+}
+
+struct SmokeSleeper;
+
+impl HostSleeper for SmokeSleeper {
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+fn smoke_argv(
+    operation: &str,
+    wallet: &str,
+    market: &AccountId,
+    obligation: &AccountId,
+    reserve: &AccountId,
+    rpc_url: &str,
+) -> Vec<String> {
+    let command = match operation {
+        "deposit" => "deposit-collateral",
+        "withdraw" => "withdraw-collateral",
+        "repay" => "repay",
+        "borrow" => "borrow",
+        other => panic!("unsupported KAMINO_SMOKE_OPERATION {other:?}"),
+    };
+    let mut argv = vec![
+        command.to_string(),
+        "--market".to_string(),
+        market.as_str().to_string(),
+        "--reserve".to_string(),
+        reserve.as_str().to_string(),
+        "--obligation".to_string(),
+        obligation.as_str().to_string(),
+        "--wallet".to_string(),
+        wallet.to_string(),
+        "--rpc-url".to_string(),
+        rpc_url.to_string(),
+        "--json".to_string(),
+    ];
+    match operation {
+        "deposit" | "repay" | "borrow" => {
+            let text =
+                env_text("KAMINO_SMOKE_LIQUIDITY_BASE_UNITS").unwrap_or_else(|| "1000".to_string());
+            text.parse::<u64>()
+                .expect("KAMINO_SMOKE_LIQUIDITY_BASE_UNITS must be a u64");
+            argv.push("--liquidity-base-units".to_string());
+            argv.push(text);
+        }
+        "withdraw" => {
+            if std::env::var("KAMINO_SMOKE_ALL").ok().as_deref() == Some("1") {
+                argv.push("--all".to_string());
+            } else {
+                let text = env_text("KAMINO_SMOKE_COLLATERAL_BASE_UNITS")
+                    .unwrap_or_else(|| "1000".to_string());
+                text.parse::<u64>()
+                    .expect("KAMINO_SMOKE_COLLATERAL_BASE_UNITS must be a u64");
+                argv.push("--collateral-base-units".to_string());
+                argv.push(text);
+            }
+        }
+        _ => unreachable!(),
+    }
+    argv
+}
+
+fn smoke_operations() -> Vec<String> {
+    match env_text("KAMINO_SMOKE_OPERATION") {
+        None => vec![
+            "deposit".to_string(),
+            "withdraw".to_string(),
+            "repay".to_string(),
+            "borrow".to_string(),
+        ],
+        Some(selected) if selected == "all" => vec![
+            "deposit".to_string(),
+            "withdraw".to_string(),
+            "repay".to_string(),
+            "borrow".to_string(),
+        ],
+        Some(selected)
+            if matches!(
+                selected.as_str(),
+                "deposit" | "withdraw" | "repay" | "borrow"
+            ) =>
+        {
+            vec![selected]
+        }
+        Some(other) => panic!(
+            "KAMINO_SMOKE_OPERATION must be deposit, withdraw, repay, borrow or all, got {other:?}"
+        ),
     }
 }
 
@@ -396,255 +512,124 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
     let market = parse_public_account("KAMINO_SMOKE_MARKET", DEFAULT_SMOKE_MARKET);
     let obligation = parse_public_account("KAMINO_SMOKE_OBLIGATION", DEFAULT_SMOKE_OBLIGATION);
     let reserve = parse_public_account("KAMINO_SMOKE_RESERVE", DEFAULT_SMOKE_RESERVE);
-    let operation = match env_text("KAMINO_SMOKE_OPERATION")
-        .unwrap_or_else(|| "deposit".to_string())
-        .as_str()
-    {
-        "deposit" => WriteOperation::DepositCollateral,
-        "withdraw" => WriteOperation::WithdrawCollateral,
-        other => panic!("KAMINO_SMOKE_OPERATION must be deposit or withdraw, got {other:?}"),
-    };
-    let amount = match operation {
-        WriteOperation::DepositCollateral => {
-            let text = env_text("KAMINO_SMOKE_LIQUIDITY_BASE_UNITS")
-                .unwrap_or_else(|| "1000000".to_string());
-            AmountSpec::LiquidityBaseUnits(
-                text.parse::<u64>()
-                    .expect("KAMINO_SMOKE_LIQUIDITY_BASE_UNITS must be a u64"),
-            )
-        }
-        WriteOperation::WithdrawCollateral => {
-            if std::env::var("KAMINO_SMOKE_ALL").ok().as_deref() == Some("1") {
-                AmountSpec::AllCollateral
-            } else {
-                let text = env_text("KAMINO_SMOKE_COLLATERAL_BASE_UNITS")
-                    .expect("withdraw smoke requires KAMINO_SMOKE_COLLATERAL_BASE_UNITS or KAMINO_SMOKE_ALL=1");
-                AmountSpec::CollateralBaseUnits(
-                    text.parse::<u64>()
-                        .expect("KAMINO_SMOKE_COLLATERAL_BASE_UNITS must be a u64"),
-                )
-            }
-        }
-    };
-
-    let temp = TempSmokeDir::new();
-    let store = LocalStore::new(&temp.path);
     let rpc_url = env_text("KAMINO_RPC_URL").unwrap_or_else(|| DEFAULT_MAINNET_RPC_URL.to_string());
     let rpc_timeout = Duration::from_secs(10);
-    let config = HostConfig::standard()
-        .with_rpc_url(rpc_url.clone())
-        .with_rpc_timeout(rpc_timeout)
-        .with_retry_policy(HostRetryPolicy::new(
-            1,
-            Duration::from_millis(50),
-            Duration::from_millis(50),
-        ));
-    let methods = Rc::new(RefCell::new(Vec::<String>::new()));
-    let transport = RecordingSimulationTransport::new(rpc_timeout, Rc::clone(&methods));
-    let mut runner = RealTaskRunner::live(store, &config)
-        .with_write_transport(Box::new(transport))
-        .with_write_rpc_url(rpc_url);
 
-    let program_id = AccountId::new(KLEND_PROGRAM_ID);
-    let resolution = match runner.discover_klend_obligations(
-        DiscoverKlendObligationsTask::descriptor(),
-        ObligationDiscoveryRequest {
-            program_id: program_id.clone(),
-            wallet: wallet.clone(),
-            market: market.clone(),
+    for operation in smoke_operations() {
+        let temp = TempSmokeDir::new();
+        let store = LocalStore::new(&temp.path);
+        let methods = Rc::new(RefCell::new(Vec::<String>::new()));
+        let shared = SmokeTransportInner::new(rpc_timeout, Rc::clone(&methods));
+        let argv = smoke_argv(
+            &operation,
+            wallet.as_str(),
+            &market,
+            &obligation,
+            &reserve,
+            &rpc_url,
+        );
+        let clock = SystemClock;
+        let mut io = SmokeIo::new(None);
+        let terminal = run_production_with(
+            &argv,
+            None,
+            None,
+            ProductionHostDependencies {
+                clock: &clock,
+                io: &mut io,
+                read_transport: Box::new(SmokeReadTransport(shared.clone())),
+                tx_transport: Box::new(SmokeTxTransport(shared.clone())),
+                execution_write_transport: Box::new(SmokeTxTransport(shared.clone())),
+                retry_policy: HostRetryPolicy::new(
+                    1,
+                    Duration::from_millis(50),
+                    Duration::from_millis(50),
+                ),
+                sleeper: Box::new(SmokeSleeper),
+                store,
+            },
+        );
+        let called: Vec<String> = methods.borrow().clone();
+        assert!(
+            !called.iter().any(|method| method == "sendTransaction"),
+            "simulation smoke must never call sendTransaction"
+        );
+        assert!(
+            !called.iter().any(|method| method == "getSignatureStatuses"),
+            "simulation smoke must never call getSignatureStatuses"
+        );
+        match terminal {
+            CliTerminal::Exit {
+                code,
+                stdout: _,
+                stderr: _,
+            } => {
+                print_incomplete_simulation("parse", &format!("syntax_or_help_exit_{code}"));
+            }
+            CliTerminal::Hosted(outcome) => match (outcome.status, outcome.report.as_ref()) {
+                (HostStatus::Reported, Some(report)) => match report.status() {
+                    PositionStatus::Simulated => {
+                        let passed = matches!(
+                            report.simulation().map(|receipt| receipt.outcome()),
+                            Some(SimulationOutcome::Passed { .. })
+                        );
+                        if passed {
+                            assert!(
+                                called.iter().any(|method| method == "simulateTransaction"),
+                                "passed simulation smoke must have called simulateTransaction"
+                            );
+                            println!(
+                                "mainnet simulation smoke ok: operation={} wallet={} market={} obligation={} reserve={} status=passed rpc_methods={called:?} (no signature, no send)",
+                                operation,
+                                wallet.as_str(),
+                                market.as_str(),
+                                obligation.as_str(),
+                                reserve.as_str()
+                            );
+                        } else {
+                            print_simulation_failed("missing_passed_receipt", None);
+                        }
+                    }
+                    PositionStatus::SimulationFailed => {
+                        if let Some(SimulationOutcome::Failed {
+                            error,
+                            units_consumed,
+                        }) = report.simulation().map(|receipt| receipt.outcome())
+                        {
+                            print_simulation_failed(error.as_str(), *units_consumed);
+                        } else {
+                            print_simulation_failed(
+                                report
+                                    .error()
+                                    .map(|error| error.code())
+                                    .unwrap_or("SimulationFailed"),
+                                None,
+                            );
+                        }
+                    }
+                    other => {
+                        print_incomplete_simulation(
+                            "host_decision",
+                            &format!(
+                                "status={} error={}",
+                                other.as_str(),
+                                report.error().map(|error| error.code()).unwrap_or("none")
+                            ),
+                        );
+                    }
+                },
+                _ => {
+                    print_incomplete_simulation("host_outcome", "output_or_contract_failure");
+                }
+            },
+        }
+        println!(
+            "mainnet simulation smoke observation summary: operation={} rpc_methods={called:?} simulate_calls={} signer_contacts=0 send_calls=0 status_calls=0",
             operation,
-            requested_obligation: Some(obligation.clone()),
-        },
-    ) {
-        Ok(resolution) => resolution,
-        Err(code) => {
-            print_incomplete_simulation("discover_obligations", code.as_str());
-            return;
-        }
-    };
-    let ObligationResolution::UseExisting { address } = &resolution else {
-        print_incomplete_simulation("discover_obligations", "unexpected_create_new");
-        return;
-    };
-    assert_eq!(address, &obligation);
-
-    if let Err(code) = runner.read_obligation_target(
-        ReadObligationTargetTask::descriptor(),
-        ObligationTargetRequest {
-            program_id: program_id.clone(),
-            wallet: wallet.clone(),
-            market: market.clone(),
-            obligation: obligation.clone(),
-        },
-    ) {
-        print_incomplete_simulation("read_obligation_target", code.as_str());
-        return;
+            called
+                .iter()
+                .filter(|method| method.as_str() == "simulateTransaction")
+                .count()
+        );
     }
-
-    let reserve_snapshot = match runner.read_reserve_target(
-        ReadObligationTargetTask::descriptor(),
-        ReserveTargetRequest {
-            program_id: program_id.clone(),
-            market: market.clone(),
-            reserve: reserve.clone(),
-        },
-    ) {
-        Ok(snapshot) => snapshot,
-        Err(code) => {
-            print_incomplete_simulation("read_reserve_target", code.as_str());
-            return;
-        }
-    };
-    let wallet_sol_balance = runner.read_wallet_balance(&wallet);
-    let ata_rent = if operation == WriteOperation::WithdrawCollateral {
-        match runner.read_rent_exemption(165, reserve_snapshot.slot()) {
-            Ok(rent) => Some(rent),
-            Err(code) => {
-                print_incomplete_simulation("read_ata_rent", code.as_str());
-                return;
-            }
-        }
-    } else {
-        None
-    };
-
-    let provisional_intent = WriteIntent::new(
-        operation,
-        Network::MainnetBeta,
-        wallet.clone(),
-        market.clone(),
-        obligation.clone(),
-        ObligationResolution::UseExisting {
-            address: obligation.clone(),
-        },
-        reserve.clone(),
-        reserve_snapshot.liquidity_mint().clone(),
-        amount,
-        FeeBound::new(5_000).expect("fee bound"),
-        RentBound::new(10_000_000).expect("rent bound"),
-        QuoteBounds::new(0, u64::MAX).expect("provisional bounds"),
-        PolicyVersion(1),
-        "kamino-cli-write-v1".to_string(),
-    )
-    .expect("provisional intent");
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    let context = CollateralPlanContext {
-        program_id: program_id.clone(),
-        wallet_sol_balance,
-        user_metadata_rent: None,
-        obligation_rent: None,
-        ata_rent,
-        lookup_table_addresses: Vec::new(),
-        lookup_table_accounts: Vec::new(),
-        current_timestamp: Some(now_secs),
-    };
-    let plan = match operation {
-        WriteOperation::DepositCollateral => runner.plan_klend_deposit(
-            PlanKlendDepositCollateralTask::descriptor(),
-            DepositPlanRequest {
-                intent: provisional_intent,
-                context,
-            },
-        ),
-        WriteOperation::WithdrawCollateral => runner.plan_klend_withdraw(
-            PlanKlendWithdrawCollateralTask::descriptor(),
-            WithdrawPlanRequest {
-                intent: provisional_intent,
-                context,
-            },
-        ),
-    };
-    let plan = match plan {
-        Ok(plan) => plan,
-        Err(code) => {
-            println!(
-                "mainnet simulation smoke observation: status=incomplete_simulation stage=plan reason={} wallet={} market={} obligation={} reserve={} (no signature, no send)",
-                code.as_str(),
-                wallet.as_str(),
-                market.as_str(),
-                obligation.as_str(),
-                reserve.as_str()
-            );
-            return;
-        }
-    };
-    let instruction_kinds: Vec<String> = plan
-        .instructions()
-        .iter()
-        .map(|instruction| format!("{:?}", instruction.kind()))
-        .collect();
-
-    let blockhash = match runner.latest_blockhash() {
-        Ok(blockhash) => blockhash,
-        Err(code) => {
-            print_incomplete_simulation("get_latest_blockhash", code.as_str());
-            return;
-        }
-    };
-    let (message, digest) = match runner.compile_transaction(
-        CompileTransactionTask::descriptor(),
-        CompileRequest {
-            plan,
-            fee_payer: AccountId::new(wallet.as_str()),
-            recent_blockhash: blockhash.blockhash,
-            lookup_tables: Vec::new(),
-        },
-    ) {
-        Ok(compiled) => compiled,
-        Err(code) => {
-            print_incomplete_simulation("compile", code.as_str());
-            return;
-        }
-    };
-
-    let simulation =
-        match runner.simulate_transaction(SimulateTransactionTask::descriptor(), &message) {
-            Ok(simulation @ SimulationOutcome::Passed { .. }) => simulation,
-            Ok(SimulationOutcome::Failed {
-                error,
-                units_consumed,
-            }) => {
-                print_simulation_failed(error.as_str(), units_consumed);
-                return;
-            }
-            Err(code) => {
-                print_incomplete_simulation("simulate", code.as_str());
-                return;
-            }
-        };
-
-    let methods = methods.borrow();
-    assert!(
-        methods.iter().any(|method| method == "getLatestBlockhash"),
-        "simulation smoke must fetch a fresh blockhash"
-    );
-    assert!(
-        methods.iter().any(|method| method == "simulateTransaction"),
-        "simulation smoke must call simulateTransaction"
-    );
-    assert!(
-        !methods.iter().any(|method| method == "sendTransaction"),
-        "simulation smoke must not call sendTransaction"
-    );
-    assert!(
-        !methods
-            .iter()
-            .any(|method| method == "getSignatureStatuses"),
-        "simulation smoke must not poll transaction signatures"
-    );
-
-    println!(
-        "mainnet simulation smoke observation: status=passed wallet={} market={} obligation={} reserve={} operation={:?} instructions={instruction_kinds:?} message_bytes={} digest={} outcome={simulation:?} rpc_methods={methods:?}",
-        wallet.as_str(),
-        market.as_str(),
-        obligation.as_str(),
-        reserve.as_str(),
-        operation,
-        message.len(),
-        digest.to_hex()
-    );
-    println!("mainnet simulation smoke ok: unsigned simulation passed (no signature, no send)");
 }
