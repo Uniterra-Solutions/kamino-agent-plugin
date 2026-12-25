@@ -10,6 +10,8 @@
 mod http;
 mod lifecycle;
 pub mod machine;
+mod position;
+mod position_io;
 mod rpc;
 mod tasks;
 #[cfg(test)]
@@ -17,6 +19,10 @@ mod tests;
 mod write;
 
 pub use lifecycle::HostLifecycle;
+pub use position::{
+    HostPositionSession, PositionHostOutcome, PositionHostRequest, PositionNonceSource,
+    PositionPlannerPort,
+};
 pub use tasks::RealTaskRunner;
 pub use write::{WriteHostOutcome, WriteHostRequest};
 
@@ -33,15 +39,18 @@ use kamino_agent_component_wallet_binding::binding_task::{
     BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
     BindingTaskStart,
 };
+use kamino_agent_component_write_transaction::PositionExecutionAuthority;
 use kamino_agent_data::contracts::*;
+use kamino_agent_data::position::{PositionError, PositionStatus, PreviewRecord};
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
-use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
+use kamino_agent_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
 use kamino_agent_data::write::*;
 use kamino_agent_plugin_klend::{
     DepositPlanRequest, ObligationDiscoveryRequest, ReserveTargetRequest, WithdrawPlanRequest,
 };
 use kamino_agent_plugin_solana_tx::{AssembleRequest, CompileRequest};
+use kamino_agent_plugin_store::PreviewSignatureStage;
 use kamino_agent_plugin_terminal as terminal;
 use kamino_agent_plugin_terminal::{
     TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask,
@@ -581,6 +590,126 @@ pub trait HostTasks {
     /// empty; a double can inject late, duplicate or wrong-typed results.
     fn take_intruding_replies(&mut self) -> Vec<QueryReply> {
         Vec::new()
+    }
+
+    /// Formal v2 position execution authority. The default posture is absent
+    /// (`Disabled`): simulation still works end-to-end, while an execute
+    /// request is refused before any signing or broadcast capability exists.
+    /// Only the later execution wiring task may override this port.
+    fn position_execution_authority(&mut self) -> PositionExecutionAuthority {
+        PositionExecutionAuthority::Disabled
+    }
+
+    /// Load the original preview record for an execute request. The default
+    /// execution port refuses without touching the store or signer.
+    fn position_load_preview(
+        &mut self,
+        _task: TaskDescriptor,
+        _digest: ConfirmationDigest,
+        _now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// CAS-claim the original preview record. Default: execution disabled.
+    fn position_claim_preview(
+        &mut self,
+        _task: TaskDescriptor,
+        _digest: ConfirmationDigest,
+        _expected_revision: Revision,
+        _now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Read the public signer identity for an execute request. Default:
+    /// execution disabled and zero signer socket access.
+    fn position_signer_identity(
+        &mut self,
+        _task: TaskDescriptor,
+    ) -> Result<SignerPublicKey, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Prepare one exact signer request without signing. Default: execution
+    /// disabled.
+    fn position_signer_request(
+        &mut self,
+        _task: TaskDescriptor,
+        _input: (UnsignedMessage, RequestId, String),
+    ) -> Result<SignMessageRequest, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Sign one exact prepared request through the independent signer. Default:
+    /// execution disabled.
+    fn position_sign_message(
+        &mut self,
+        _task: TaskDescriptor,
+        _request: SignMessageRequest,
+        _expected_signer: &SignerPublicKey,
+    ) -> Result<SignedMessage, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Locally verify and assemble the signed transaction bytes. Default:
+    /// execution disabled.
+    fn position_assemble_signed(
+        &mut self,
+        _task: TaskDescriptor,
+        _message: &UnsignedMessage,
+        _signed: &SignedMessage,
+    ) -> Result<SignedTransaction, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Persist one verified signature progress state through the preview store.
+    /// Default: execution disabled.
+    #[allow(clippy::too_many_arguments)]
+    fn position_record_signature(
+        &mut self,
+        _task: TaskDescriptor,
+        _digest: ConfirmationDigest,
+        _expected_revision: Revision,
+        _signature: SignatureBytes,
+        _stage: PreviewSignatureStage,
+        _now: Timestamp,
+    ) -> Result<PreviewRecord, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Broadcast one frozen signed transaction once. Default: execution
+    /// disabled and zero transport requests.
+    fn position_broadcast(
+        &mut self,
+        _task: TaskDescriptor,
+        _signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Resend the exact same frozen bytes. Default: execution disabled.
+    fn position_resend(
+        &mut self,
+        _task: TaskDescriptor,
+        _signed: &SignedTransaction,
+    ) -> Result<SendOutcome, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Classify one v2 position signature status. Default: execution disabled.
+    fn position_signature_status(
+        &mut self,
+        _task: TaskDescriptor,
+        _signature: &SignatureBytes,
+    ) -> Result<PositionStatus, PositionError> {
+        Err(PositionError::ExecutionDisabled)
+    }
+
+    /// Read the current block height for execute expiry checks. Default:
+    /// execution disabled.
+    fn position_block_height(&mut self, _task: TaskDescriptor) -> Result<u64, PositionError> {
+        Err(PositionError::ExecutionDisabled)
     }
 }
 
