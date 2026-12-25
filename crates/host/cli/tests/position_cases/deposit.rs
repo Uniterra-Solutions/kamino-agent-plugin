@@ -85,7 +85,7 @@ fn derive_lma(market: &str) -> String {
     .to_string()
 }
 
-fn derive_reserve_pdas(reserve: &str, market: &str, mint: &str) -> (String, String, String) {
+fn derive_reserve_pdas(reserve: &str, market: &str, mint: &str) -> ([String; 3], [String; 3]) {
     let program = parse_pk(KLEND_PROGRAM_ID);
     let reserve_key = parse_pk(reserve);
     let market_key = parse_pk(market);
@@ -104,9 +104,16 @@ fn derive_reserve_pdas(reserve: &str, market: &str, mint: &str) -> (String, Stri
         .to_string()
     };
     (
-        format!("{}|{}", current(b"reserve_liq_supply"), legacy(b"reserve_liq_supply")),
-        format!("{}|{}", current(b"reserve_coll_mint"), legacy(b"reserve_coll_mint")),
-        format!("{}|{}", current(b"reserve_coll_supply"), legacy(b"reserve_coll_supply")),
+        [
+            current(b"reserve_liq_supply"),
+            current(b"reserve_coll_mint"),
+            current(b"reserve_coll_supply"),
+        ],
+        [
+            legacy(b"reserve_liq_supply"),
+            legacy(b"reserve_coll_mint"),
+            legacy(b"reserve_coll_supply"),
+        ],
     )
 }
 
@@ -304,21 +311,13 @@ pub(crate) fn assert_deposit_cli_simulated(capture: &DepositCliCapture) {
     assert_eq!(main_accounts[5], capture.mint);
     // Vault/collateral PDAs use either the current or legacy reserve scheme,
     // matching the fixture's stored reserve accounts.
-    let pdas = derive_reserve_pdas(&capture.reserve, &capture.market, &capture.mint);
-    let matched_scheme = [0usize, 1usize].iter().any(|column| {
-        let expected: Vec<&str> = pdas
-            .0
-            .split('|')
-            .zip(pdas.1.split('|'))
-            .zip(pdas.2.split('|'))
-            .map(|((supply, mint), collateral_supply)| {
-                [supply, mint, collateral_supply][*column]
-            })
-            .collect();
+    let (current_scheme, legacy_scheme) =
+        derive_reserve_pdas(&capture.reserve, &capture.market, &capture.mint);
+    let matched_scheme = [&current_scheme, &legacy_scheme].iter().any(|expected| {
         main_accounts[6..9]
             .iter()
             .map(String::as_str)
-            .eq(expected)
+            .eq(expected.iter().map(String::as_str))
     });
     assert!(
         matched_scheme,

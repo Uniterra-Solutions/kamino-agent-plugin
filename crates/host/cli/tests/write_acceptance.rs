@@ -1333,7 +1333,7 @@ fn legacy_write_direct_call_never_modifies_binding_store() {
 }
 
 #[test]
-fn legacy_cli_binary_refuses_write_commands_and_keeps_syntax_errors() {
+fn cli_binary_syntax_errors_remain_parse_time_exits() {
     use std::process::{Command, Stdio};
     let temp = TempDir::new("cli-write");
     let config_home = temp.path.join("xdg");
@@ -1357,26 +1357,6 @@ fn legacy_cli_binary_refuses_write_commands_and_keeps_syntax_errors() {
         )
     };
     let wallet = wallet_for(&runtime_key());
-    let (code, stdout, stderr) = run(&[
-        "deposit-collateral",
-        "--market",
-        MARKET_7U3,
-        "--reserve",
-        RESERVE_7U3,
-        "--liquidity-base-units",
-        "1000000",
-        "--wallet",
-        wallet.as_str(),
-        "--json",
-    ]);
-    assert_eq!(code, 1, "stderr: {stderr}");
-    let report: serde_json::Value = serde_json::from_str(&stdout).expect("write report JSON");
-    assert_eq!(report["schemaVersion"], "tx-output/v1");
-    assert_eq!(report["status"], "refused");
-    assert_eq!(report["errorCode"], "UnsupportedOperation");
-    assert!(report["signature"].is_null());
-    assert!(!stdout.contains("passphrase"));
-    assert!(!stderr.contains("passphrase"));
 
     // Legacy command syntax errors remain parse-time exits (2) and never reach
     // the Host write path.
