@@ -30,6 +30,26 @@
 //! ```
 //!
 //! ```compile_fail
+//! use kamino_agent_component_write_transaction::position_digest::canonical_payload;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_component_write_transaction::position_policy::validate_plan;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_component_write_transaction::position_execution::valid_execution_self_transition;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_component_write_transaction::PositionTask;
+//! let _ = PositionTask {
+//!     request: unreachable!(),
+//!     policy: unreachable!(),
+//! };
+//! ```
+//!
+//! ```compile_fail
 //! use kamino_agent_component_write_transaction::write_task::ConfirmationTask;
 //! let _ = ConfirmationTask {
 //!     state: unreachable!(),
@@ -45,13 +65,25 @@ use kamino_agent_component_task_contract as _;
 mod digest;
 mod execute;
 mod intent;
+mod position_digest;
+mod position_execution;
+mod position_policy;
 
 #[cfg(test)]
 mod tests;
 
+/// Host-facing v2 position decision task machines and sessions.
+pub mod position_task;
+
 /// Host-facing write task machines and sessions.
 pub mod write_task;
 
+pub use position_task::{
+    MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS, PositionExecutionAuthority,
+    PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession,
+    PositionPreview, PositionTask, PositionTaskRequirement, PositionTaskStep,
+    position_confirmation_flow, position_execution_flow, position_policy_flow,
+};
 pub use write_task::{
     ConfirmationEvent, ConfirmationTask, ExecutionEvent, ExecutionOutcome, ExecutionTask,
     write_execution_flow, write_intent_flow,
