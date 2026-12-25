@@ -154,3 +154,131 @@ cargo tree --locked --offline -p kamino-agent-host --edges normal
 ```sh
 KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --ignored --exact mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing --nocapture
 ```
+
+## 9. 交付行為與已核實的範圍
+
+一次讀齊這個持倉的抵押與債務，從同一份 Scope 價格表讀四筆報價。Scope 負責把資料讀對，KLend 負責判斷報價可否用於這筆操作，PositionTask 決定可否進入下一步。凡倉內任何一側或新增目標依賴 Scope，最多只做一次無簽模擬，絕不產生可執行確認。其他原已批准的執行範圍維持原限制。
+
+成功分三項報告。第一項是兩個 reserve 能否從實際同批資料解出各自有效價格。第二項是四個合法案例能否經正式命令各完成一次無簽模擬。第三項是原錢包、原目標、原數量的四次當期結果。任何早拒或模擬錯誤均不能填入成功欄。
+
+**A 的界線。** 只支援本倉實證的單段 Scope spot 與單段 TWAP，已有 Pyth 路徑照舊。未驗多段、其他未支援來源與同一 reserve 混配維持拒絕。不新增 Farm 支援、刷新舊倉的例外、替用戶換資產、預言機更新指令或真交易。新插件多出一個 crate、一個任務和兩段接線測試，換取可獨立驗證的格式邊界。未來改 Scope 格式只換插件與對應向量。若需撤回，停用此能力並具名拒絕，保留真批次、風險與禁送保護。無新宏觀選項待決。
+
+### 9.1 公開證據及校正
+
+主任已於 2026-12-26 完成一次唯讀採集，來源在辦公廳主任 memory/2026-12-26-scope-capture/。本輪由架構設計司離線覆核，未重連網。以 independent-exploration-capture.json 最末 exchanges 的 getMultipleAccounts 請求地址及原始回覆為準，21 筆與 batch.accounts 順序、owner、executable、lamports、base64、SHA-256 逐一一致。原檔 SHA-256 為 3af1bfbe6f86ae18947fc61a4b483fbb37126425b85b66d7641be8071c92536e，scope-types-and-feed-decode.json 為 d23ccb08e8d5596e09d853dd51a7b6a36b105ab629810b4538157315aa9aa50b。原件不變，校正值單列，勿將摘要反灌測試。
+
+- mainnet-beta，confirmed。S=485943884，探索最高槽=F=485943898，單一 GMA 的 minContextSlot=485943898，B=485943898，差 14 slots。明選無 T。Clock 40 bytes，offset 0 的 u64 slot=B，offset 32 的 i64 Unix 秒為 **1798233425**。預讀 getBlockTime=1798233422 和訊息摘要 1798233423 均不可採用。
+- wallet Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r，market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF，obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh。存 USDC D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59，借 cbBTC 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK。共同 feed 3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH。
+- K/src/layout.rs:49–68、105、197–206、614、658、831、859–867。offset 含 discriminator。obligation stale=1，offset 28 的 u32 為 1796440665，首筆債務 offset 1296 完整 u128 為 1511607529512508577549771。兩 reserve stale=0，offset 4864 單一 byte 的 emergency mode 均為 0。offset 5096 的 u64 spot 上限為 180、120 秒。reservesDecoded、obligationDecoded 和 capture-summary.json 若干衍生欄位有誤，不能作預期值。
+- 兩 reserve 均有 collateral farm。本次 USDC ATA 餘額 100 單位、cbBTC ATA 0，原存入請求 1000 超過 USDC 餘額，原還款指定 USDC 並無相應債務。K/src/collateral/snapshot.rs:303–305、379–390、1049–1058 的 stale 和 Farm 檢查仍在，另見 K/src/position_repay.rs:489–492、V/utils/refresh_ix_utils.rs:213–243。原 CLI 可以先因其他有效限制拒絕，不提前宣稱所有後續步驟已驗。原始 B 可獨立驗價，無須為了測價改真倉或鬆綁 R14。
+
+| reserve 與用途 | 位置 | 原值 | exp | 更新 slot | 發布 Unix 秒 | 在 B 的秒齡 | floor(value × 2^60 / 10^exp) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| USDC spot | 13 | 99986626000000000 | 17 | 485943656 | 1798233372 | 53 | 1152767312884820856 |
+| USDC TWAP | 456 | 99979454 | 8 | 485943626 | 1798233365 | 60 | 1152684625354510453 |
+| cbBTC spot | 175 | 494400082756814850 | 13 | 485943826 | 1798233409 | 16 | 57000448728973663826665 |
+| cbBTC TWAP | 462 | 4938910640000 | 8 | 485943825 | 1798233408 | 17 | 56941762861875655466182 |
+
+USDC 的 spot/TWAP 最長 180/240 秒、300 bps、價格界限 [0.98,1.01]。cbBTC 為 120/120 秒、1000 bps、兩端界限停用。兩者 block_price_usage=0。按 B 的參數四筆通過價格檢查。這是獨立計算的預期值，新程式與真倉成功模擬仍待驗。
+
+## 10. 四元、五層與唯一擁有者
+
+沿用原縮寫。D=data/shared，A=components/task-contract，C=components/write-transaction，H=host/cli，Q、K、O、Sx、X、U 分別為 plugins/{rpc,klend,scope,solana-tx,tx-submit,terminal}，均位於 crates/。Sx 避免與掃描槽 S 混名。V=vendor/klend/programs/klend/src。
+
+| 層 | 擁有的狀態及行為 | 禁止越界 |
+|---|---|---|
+| kernel/form | 重用 data!、machine!、validate_machine。 | 不加入任何 Scope 名稱、格式或價格政策。 |
+| D 物件 | 不可變批次、角色需求、解碼輸入輸出、受檢十進位數、計劃用途上限與有型別的失敗。私有欄位，構造時核形狀、唯一性、範圍。 | 不解析 wire、不選來源、不取時間。沿用設定型別 Scope，新增型別使用 Oracle 或 ScopePrice 前綴。 |
+| A、C 任務 | A 僅 TaskKind、TaskContract 的 Input/Output/KIND/AUTHORITY。C 的 PositionTask 唯一推進確認及執行權狀態，持有當次計劃用途，決定下一效果與唯一報告。 | A 不持演算法。C 不識插件實例、地址、解碼細節或 RPC。 |
+| plugins 任務與私有操作 | Q 擁有 RPC 交換與單批回覆。K 擁有選倉、依賴、reserve 鏈形、索引角色、Clock 驗證、KLend 定點換算、價格時效、TWAP、全倉刷新和指令。O 僅擁有一輪 Scope 格式解碼狀態及其受檢價格事實。Sx 編譯，X 模擬，U 投影。 | O 不依賴 K、Q、C，不知道錢包、交易與 reserve 政策。K 不連 O 或 Q。任何插件不依賴 Host。 |
+| H actor | 每命令唯一持有端點、transport、排程、當輪不可變批次和子任務回覆。以 descriptor 接線、記錄、傳值、釋放資源。 | 不從 bytes 推用途、不補價、不比較年齡、不判可簽、不另建快取或計劃。 |
+
+O 新 crate 為 crates/plugins/scope，package kamino-agent-plugin-scope。內部只依 kernel、data。Host 依 A 及具體插件，在組裝點以型別對齊任務描述與實作。O 不需要執行時下載 scope-types 或引入 Anchor 依賴。新增 crate 納入現有依賴和公開面掃描，不能只把名稱放進豁免表。
+
+### 10.1 共用任務契約
+
+沿 A/src/contracts.rs:110–134、353–373 的型別宣告方式。下列任務均為 WriteAuthority::ReadOnly，不能推導出存 preview、簽名或送出權。名稱為草案，行為和資料歸屬固定。
+
+| task-contract | 輸入 → 回覆 | 生產者 |
+|---|---|---|
+| ReadPositionSnapshotTask | PositionReadInput（已綁請求、callerFloor）→ PositionTaskResult<PositionSnapshot> | K 透過 H 注入的單端點來源完成探索。移除外部必須預知完整 AccountDemand 的矛盾。端點、時鐘、transport 透過既有執行上下文注入。 |
+| ReadPositionBatchTask | PositionBatchInput（S 證據、探索最高槽、callerFloor、唯一有序需求）→ PositionTaskResult<ObservedBatch> | Q 僅作最終批次，H 在 K 的批次 port 上轉交。保留原掃描證據。 |
+| DescribePositionOraclesTask | 已綁請求與 B 快照 → PositionTaskResult<OracleWork> | K 從 B 重建配置，回 NoExternalDecode 或 DecodeScopePrices(OracleDecodeInput)，不讓 H 預測來源。 |
+| DecodeScopePricesTask | OracleDecodeInput → OracleDecodeAnswer | O 的單次 task machine。失敗用專有枚舉，不回 RPC 或交易結果。 |
+| PositionPlannerTask | PositionPlanningInput（請求、同一快照、無外解或該輪 OracleDecodeAnswer）→ PositionTaskResult<PlannedPosition> | K 再核需求與事實的一致性。PlannedPosition 包含既有 PositionPlan 及用途上限。C 一次接收兩者。 |
+
+讀取、列需求、解碼、規劃是同一個 C PlanPosition 要求內的有序子任務。H/src/host/position.rs:533–571 及 H/src/position_cli.rs:358 起的 KlendPlannerAdapter 負責順序和具體 port。K/src/lib.rs:149–193 與 collateral/snapshot.rs:1049–1058 的讀取終點拆開帳戶結構驗證和價格消費。不可在產生解碼需求之前再要求已有報價，亦不讓 O 反向回呼 K。K 的需求答案決定要不要呼叫 O，NoExternalDecode 也要在規劃時重驗。O 的完整答案原樣交 K 的規劃入口，先核失敗後才消費事實，失敗經 K 的型別映射回 C，不讓 H 解析其細因。任一失敗回原 C 的 read_failed 或 plan_failed，不走自製輸出。
+
+## 11. Scope 解碼 task machine
+
+### 11.1 私有格式與受檢物件
+
+- OracleDecodeInput 限同輪、同網路、同 B。每個 feed 一個唯讀帳戶視圖，包含預期地址、實際地址、owner、executable、完整 bytes 和去重的非空索引集。以 B 的原帳戶物件生成，無從 CLI、歷史 preview 或 JSON 注入已驗事實的入口。K 私有維持 (reserve,spot 或 TWAP) → (feed,位置) 對照。O 不收 KLend 的 [u16;4]、映射政策、風險閾值或 Clock。
+- 回覆 Decoded(OracleFacts) 或具型別的單一失敗。成功逐一返回 (feed,位置)、原始整數 value、十進位 exp、發布 Unix 秒、更新 slot、對應 B 與來源限制 SimulationOnly。不得返回浮點、KLend 風險旗標、執行許可或整張表。O 擁有十進位定點數的無損表示，K 擁有其到 KLend Fraction 的唯一換算。事實須帶回本輪請求的關聯，同一 B 仍核對實際輸入帳戶內容及索引集。可用不可變來源物件回連，無需新增持久化識別碼。拒絕反序列化為可信答案。
+- 依 vendor/klend/programs/klend/Cargo.toml:39、vendor/klend/Cargo.lock:1403、2233–2235 選 scope-types 1.0.0，Kamino-Finance/scope 2fb674083e98ced60fc4df95814358926f28ea46。鎖定主網 owner HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ，executable=false，discriminator 598076dd0648b492，總長 8+32+512×56=28712。OraclePrices 的 oracle_mappings 位於 8..40，樣本為 4zh6bmb77qX2CL7t5AJYCqa6YqFafbz3QJNeFvZjLowg。當期 KLend 路徑無須另讀 mappings 或外部行情。
+- 只讀所求位置 i，0≤i<512，受檢偏移 40+56×i。相對 0、8、16、24 各讀小端 u64 的 value、exp、last_updated_slot、unix_timestamp。尾端 +54 的 u16 在四個真實樣本均為 0，**不得要求它等於 i**。依 V/utils/prices/scope.rs 的陣列位置取價。保留欄不作版本或有效性的推測。value、發布時間須為正，exp 保留精確值，不截短為 u8。更新 slot 不可超過 B，不要求等於 B。K 另核 KLend 可表示範圍。
+
+### 11.2 狀態、事件與答案全集
+
+一次 run 消費一組需求。machine! 僅描述離散轉移。私有操作負責讀欄位、核數、取有序下一項和產生事件，不能跳過狀態直接封成功。外部只可呼叫 task，不能自行提交「已驗」事件。
+
+| 開放狀態 | 允許事件 → 下一狀態或終態 |
+|---|---|
+| Accepted | RequestValid → CheckingFeed，RequestInvalid → InvalidRequest |
+| CheckingFeed | HeaderValid → DecodingEntry，MissingBytes → Incomplete，IdentityMismatch → WrongFeed，UnsupportedLayout → UnsupportedFormat，MalformedHeader → InvalidData |
+| DecodingEntry | MoreEntries → DecodingEntry，FeedFinished → CheckingFeed（仍有 feed），AllFinished → Sealing，BadIndex → InvalidRequest，EntryAbsent → MissingPrice，BadValue → InvalidData |
+| Sealing | ExactCoverage → Decoded，CoverageMismatch → Incomplete |
+
+Decoded、InvalidRequest、Incomplete、WrongFeed、UnsupportedFormat、MissingPrice、InvalidData 為互斥終態，均無後繼。成功只帶完整事實。失敗只帶固定原因、可取得的 feed 和位置，丟棄局部結果。輸入按唯一 feed、位置穩定排序，先驗身份和完整長度才讀值。每次讀成功恰消耗一個未處理項，剩餘項數嚴格遞減，最多每 feed 512 個，無輪詢、網路、時鐘、重試、持久化或共享可變狀態。資源上限由單批需求和帳戶大小共同限制。獨立測 machine! 所有合法邊、非法事件、終態封閉與真實回覆分類。
+
+### 11.3 失敗翻譯
+
+| 情況 | 對外行為 |
+|---|---|
+| RPC 429、逾時、暫時失敗 | Q 保留暫不可用原因，H 依同端點原有限退避。耗盡終止本次，v2 以讀取失敗並附固定細因呈現。 |
+| 缺 Clock、null 必需帳戶、短回覆、批次錯序、O Incomplete | SnapshotIncomplete。區分未讀、證實不存在和可選缺席。依賴變化或觀測超界才觸發整輪重取。 |
+| 非支援來源或鏈形、O UnsupportedFormat | UnsupportedConfiguration。無已知版本的格式不嘗試猜偏移。 |
+| O WrongFeed、MissingPrice、InvalidData，或 K 價格過時、未來、零、溢位、超界、偏離 | PriceInvalid，保留固定可區分細因。明確錯 owner、地址或 discriminator 不降級用其他價格。 |
+| O InvalidRequest | 若源自 reserve 配置越界，由 K 在派發前回 UnsupportedConfiguration。若受檢需求遭替換、重複或不可能事件，回 ContractViolation。 |
+| 真倉 stale、Farm、無債、額度不足等 | 按第一個已證實原因保留原業務碼，不能為了驗價跳過既有拒絕。 |
+
+H 只做型別轉交，固定原因映射集中在 K 的觀測邊界，C 決定報告狀態。失敗只阻止本次不可靠的操作，下一次有新資料可重新評估。不能生成永久交易封鎖。
+
+## 12. 讀取、定價與操作不變量
+
+1. **單端點與選倉。** Q 核 mainnet genesis，confirmed 完整 GPA 掃描 S，各頁保持同一上下文。依原 R1 選倉，保留真實頁數、成員、缺席。K 從選中 obligation 全部存借及目標探索需求，包括首借新資產、零倉存入。所有影響角色的探索回覆計入最高槽。保留必要 mints、token program、vaults、ATA、referrer、PDA、Clock、oracle 等，依操作區分必需及可選。見 K/src/collateral/snapshot.rs:1576–1719。
+2. **能真正產生 B。** 現 K/src/rpc.rs:58–64 缺批次能力，snapshot.rs:1720–1805 逐筆讀回，H/src/host/rpc.rs:605–661 直接命中探索快取。四份 T28 都跨槽，這條路不能證明 B。抽用 Q/src/position_read.rs:637–742 的批次編解碼，接受既有 S 和完整 F，不額外掃描。F=max(callerFloor,S,探索最高槽)。每輪一次成功 getMultipleAccounts，confirmed、base64、minContextSlot=F，核 B≥F、長度、順序、null 位置、帳戶及回覆限制。需求超過單批容量明拒，不拆批。所有 lamports、owner、executable、bytes 只來自 B，移除 H/src/host/position_io.rs:65–135 的預讀時間與旁表回填。可執行旗標按角色驗證，Token program 可執行，feed 與 Clock 不可執行。不得把 21 個樣本地址當固定需求清單。
+3. **覆核。** B 內重算整個需求與角色，配置或成員變動致依賴不符即丟整輪。chain.slot=B，evidence.min_context_slot=F。自動選倉或新建另作完整 T≥B 重掃，結果一致才保留 T，明選只核原倉。末次觀測距 S ≤32 slots。變更或超界同端點整輪最多再取一次，保留原選擇意圖，不擅自改倉或新建。不可拿兩輪相同地址混接。不要求 S=B，亦無跨槽原子全集保證，fork 一致性未證。
+4. **鏈上時間。** K 核 SysvarC1ock11111111111111111111111111111111、owner Sysvar1111111111111111111111111111111111111、非可執行、長度、slot=B、有效 Unix 秒，再產生 ChainClock。不可用本機 observed_at、getBlockTime、更新 slot 差、reserve.market_price_sf 或 legacy_compat_snapshot 的補值代替。K/src/position.rs:103–160、247–253、394–452 的相容入口遇 Scope 或缺證不得進入受限能力。
+5. **配置與價格。** K 在探索、B 及規劃共用同一私有配置判定。只接受 Scope-only 的兩條 [i,65535,65535,65535]，首位合法且在表內。全零、全 MAX、空洞、多段、混配與 Switchboard 拒絕。兩個 reserve 可共用一表，O 每個唯一索引讀一次，K 按各自角色取回並核完整覆蓋。V/state/token_info.rs:222–252、V/utils/prices/{scope,checks,utils}.rs、K/src/position_risk.rs:837–845、908–1134。用受檢寬整數，exp≤36，換算依 §9.1，縮放後非零。先拒未來時間，再分別核 0≤age≤各自上限。abs(spot−TWAP)×10000 < spot×bps，等於即拒。heuristic 啟用端含等號，block_price_usage 必須允許。禁止偽造 confidence 或以其他來源補價。
+6. **每筆都必須可用。** 聚合旗標不代表尚未入倉的新增目標已經驗價。所有相關 reserve 必須各自取得當輪有效值和必要旗標。K/src/position_risk.rs:1288–1329 的同槽舊旗標不能補缺價，collateral/refresh.rs:373–402 的全倉檢查仍保留。四操作沿同一刷新結果算利息、收付與風險，尤其檢查 position.rs:1054–1158 既有和新建 deposit。保留 collateral/refresh.rs:35–62、193–265 的必要順序，每 reserve 一次 RefreshReserve，第六個 meta 是唯讀 feed，其他未用 oracle 按序用 KLend ID 佔位，再 RefreshObligation、唯一 V2 操作。不附加更新 Scope、額外 Clock meta、拆單或跳步。
+7. **傳遞 T。** K/src/position_core.rs:409–455 已接受 selection_review_slot。H/src/host/position.rs:592–605、637–644、702–719 目前以 None 遺失 T。將真實 T 存於該輪受檢證據，blockhash 下限 max(F,B,T)，模擬請求和回覆共同核 max(F,B,T,blockhashContextSlot)，明選略去 T。收據、message、帳戶差異仍依 T24 驗證。
+
+## 13. 只模擬的權限與輸出
+
+K 從 B 完整角色集及 O 答案取最嚴格用途上限。任一 Scope 角色即 SimulationOnly，含非目標債務、首次借入及建倉。遺漏、重複、錯 B、異帳戶或上下限矛盾皆拒絕。只有完整證明不依賴 Scope 才可沿用原核准流程。用途為當輪事實，無法由 CLI、預覽、舊 digest 或預設值提升。
+
+C/src/position_task.rs:730–763、963–1032、1097–1155、1462、1566 的 PositionTask 是唯一決策者。模擬及執行重規劃必經同一個受檢計劃入口。移除正式呼叫端能只遞交裸 PositionPlan 的旁路。舊測試或相容 API 不得把未知限制默認為可執行。
+
+| 條件 | C 唯一容許的後續效果 |
+|---|---|
+| 預設或 --simulate-only，Scope 合法計劃 | 編譯、核費租、一次 simulateTransaction。成功從專用轉移直達 Simulated，保存收據，submitted=false，signature、digest、expiresAt 均 null。明示只模擬，無 StorePreview、無確認提示及到期警告，不借用 PreviewUnavailable。 |
+| --execute 有原有效確認，重讀出 Scope | ExecutionDisabled，refused。不得發出重模擬、CheckSignerIdentity、ClaimPreview、簽送或查狀態。錯誤更早發生則保留該具名拒絕。 |
+| 原預覽失效 | 無 mint/plan identity 早拒，有 identity 依原 needs_preview。禁止為補欄重規劃。 |
+| 原核准非 Scope 案例 | D1 B 與 R11–R13 不變。只以離線替身覆驗 300 秒到期、重讀重模擬、授權、同 message 簽送、查狀態與重送上限。 |
+
+R7–R10 成功需完整 v0 交易、正確全零簽名佔位、confirmed、sigVerify=false、replaceRecentBlockhash=false，網路費 ≤5000、租金 ≤10000000 lamports，協議費分列。實際 RPC 呼叫錯誤、逾時、err 非空或必要回覆缺失為 simulation_failed，禁止重試模擬。Scope 的 signer 接觸、真簽、送出及狀態查詢始終為零。
+
+R15 沿用 tx-output/v2。已解析請求一律由 C 接受。讀取或規劃等模擬前失敗 refused，submitted=false，signature、digest、expiresAt=null，未知值逐欄唯一 missingReasons。保留原有 rejected、failed、unknown 及未知送達不可重簽規則。Terminal(PositionReport) → ProjectReport → WritingOutput → Reported，stdout 恰一份。只有投影或交付問題走 OutputFailed。文字與 JSON 一致，成功 0、業務失敗或未知 1、語法錯誤 2。D/src/position.rs:3928、3982–3995 已容許 simulated 無 digest/到期，核 schema、下一步和警告同步。無新增公開格式版本，不改 query 或 binding。
+
+## 14. 可組合性與驗收證據
+
+| 全局要求 | 局部保證及最小反例 | 驗收 |
+|---|---|---|
+| 真正同批 | Q 真批次，K 重建依賴，H 唯一傳值。探索與 B 同地址但不同 bytes、lamports 和年齡時，只能得 B 結果。 | T29、T30、T31、T33、T35 |
+| 真實解碼可達 | O 核格式和數值，K 核角色和時效。尾端 index=0、兩倉共表、同 B 不同資料、錯交 spot/TWAP 各自可辨。 | T29、T32、T33 |
+| 不會漏驗或重用舊價 | K 核所有依賴與新增目標，含僅非目標失效、全倉旗標仍滿、T>B。 | T33、T35、T36 |
+| Scope 不可簽送 | O 只返限制，K 全倉收窄，C 支配每一個可達效果，H 只執行效果。以舊有效確認加非目標轉 Scope 驗反例。 | T30、T34–T37 |
+| 完整報告不誤稱成功 | 每個子任務只有一份終態，C 收斂，H 一次交付。真實舊 CLI 早拒、真批價格、合法合成及新實機結果各自保存。 | T34–T38 |
+
+原案採集證實單批及四個價格輸入可達，未證實新插件、全倉 CLI、主網成功或任何真送出。新舊測試須能獨立定位上述最小反例，不能以單次整體成功取代。主任完成 T38 時按 R1–R16 逐項寫明已證、未證及實機條件。

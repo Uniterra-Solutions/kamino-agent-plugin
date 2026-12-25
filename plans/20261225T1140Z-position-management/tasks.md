@@ -235,3 +235,92 @@
 - Depends on: T27
 - Done when: 以公開向量（wallet Cv4Yf…、market 7u3He…、obligation FWNcAv…、reserve D6q6…；deposit 1000 及另外三命令合法單位）離線重播錄製真實序列（保留實際 slot、地址順序、公開帳戶 bytes、來源時間、預期，去認證/私密），經正式接線逐案記最後 RPC、決策碼與輸出；另由人員明選 KAMINO_RUN_MAINNET_SMOKE=1 ignored 測試錄製/觀察真實唯讀序列（可選無簽模擬，絕不 execute）；四條成功另以完整可行向量證明有 simulateTransaction、零 signer/send/status；真倉不適用須具名拒絕並標未完成模擬；手動 live 不作發布門檻，離線錄製回歸與局部反例必須通過；主任以隔離禁外網環境跑 fmt/check/workspace all-targets/doc 與 R1–R16 補驗並更新 acceptance.md。
 - Verify: 隔離環境 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`
+
+## Scope 定價與只模擬增補（T29–T38）
+
+董事長於 2026-12-26 選 A，並要求新增 Scope 預言機 plugin，把解碼封裝為 task machine 對外調用。以下 T29–T38 為追加切片，配合 architecture.md §9–§14。原 T01–T28 與 R1–R16、D1–D4 不變。
+
+路徑 H=crates/host/cli，D=crates/data/shared，A、C=crates/components/{task-contract,write-transaction}，Q、O、K、Sx、X、U=crates/plugins/{rpc,scope,klend,solana-tx,tx-submit,terminal}，F=fixtures/rpc/position-scope-mainnet，G=fixtures/klend/position/scope。Files 為各片可寫邊界，花括號展開，未存在者擬新增。原 fixtures/rpc/position-mainnet/ 四案及 manifest 不改。不改 vendor。
+
+Verify 中 P(name) 表示 cargo test --locked --offline -p name，單一 target 加 --test 名稱。W 表示 cargo check --locked --offline --workspace --all-targets。每個列名 target 必須執行非零案例。隔離外網、臨時 HOME/XDG/TMPDIR、使用預備妥的離線 Cargo cache，CARGO_NET_OFFLINE=true，固定時鐘、無真金鑰，手動 smoke 僅限 T38。所有片先列可使錯誤實作失敗的反例，再列成功證據。不得以實機代替本地契約測試。
+
+### T29 固定公開原件、校正資料及獨立價格向量（R1、R6、R9、R14、R16）
+- Contract: no（evidence 切片）
+- Contract outputs/inputs: 公開原件、校正後預期價格及 B 證據 → T30/T32/T33/T37 的唯讀向量。
+- Depends on: 無。主任已完成 2026-12-26 的一次公開唯讀採集，無須重新採集。
+- Files: F/{README.md,manifest.json,independent-exploration-capture.json,scope-types-and-feed-decode.json,expected-corrected.json,cli/*}、H/tests/position_scope_capture.rs
+- Done when: 來源由主任提供 memory/2026-12-26-scope-capture/ 原件，先掃敏感資料，測試不得依賴個人主目錄。保存原件、來源雜湊、scope-types 1.0.0 指定 commit、主網 owner 與獨立結果。核最末 GMA 請求和 21 個原始回覆與 batch.accounts 相符。以原 bytes 和獨立算術得 architecture §9.1 四列，含 B Clock 1798233425、spot 180/120 秒、emergency 均 0、完整 u128 債務。精確大整數期望值用十進位字串。禁止引用摘要錯值作 oracle。區分原 T28、獨立 GMA、舊 CLI 重跑及未來新 CLI。未取得真成功不得拼接。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_scope_capture`。更換順序、少一筆、lamports 或一個 byte 改變、誤用摘要與時間、截 u128 都應被識別。核錄製無 signer、私鑰、憑證、送出或查交易狀態。
+
+### T30 共同資料、權限、任務宣告與插件登記（R1、R6–R11、R14–R16）
+- Contract: yes
+- Contract outputs/inputs: 先凍結 architecture §10.1 的五份型別契約、錯因、B 與 T 證據、每輪用途上限、合法和非法樣例。
+- Depends on: 無。以 §9.1 做值域，不依賴插件實作。
+- Files: Cargo.toml、Cargo.lock、O/Cargo.toml、O/src/lib.rs（只建 crate 外殼）、H/Cargo.toml、D/src/{lib,position,oracle}.rs、D/tests/{position_data,oracle_data}.rs、A/src/contracts.rs、A/tests/{contracts,position_contracts,public_surface}.rs、H/tests/{boundaries,write_boundaries,public_surface}.rs、contracts/position/tx-output-v2.schema.json；若需調整原描述符，於本片同步 H/src/{position_cli,host/position}.rs 的型別相容轉接，不開新能力。
+- Done when: 共用物件有私有欄位和受檢建構，保留 executable、來源地址與批次關聯，區分 NoExternalDecode 和缺答案。拒絕重複、越界、錯 B、無效身份、缺用途與偽造反序列化。A 只有 TaskKind、Input、Output、AUTHORITY，新增任務都是 ReadOnly。workspace 登記 O，H 依 O，O 正式依賴只含 kernel/data。依賴檢查涵蓋全部插件雙向、clock、外網、簽送權及公開面。舊契約過渡須可編譯，不能使裸計劃變成已授權計劃。schema 保留 simulated 且 digest/expiresAt 同時為 null。Cargo.lock 只增本地依賴圖，不新增遠端解析。若須重建 lock，僅此片以離線資料更新後再作 locked 驗證。
+- Verify: W；P(kamino-agent-data)；P(kamino-agent-component-task-contract)；P(kamino-agent-host) --test boundaries --test write_boundaries --test public_surface。核 descriptor 實際型別及原共享寫入、preview、簽送權數量不增。
+
+### T31 Q 真正的單批 RPC 能力（R1、R9、R14）
+- Contract: no
+- Contract outputs/inputs: 沿用 position_read.rs:637–742，提供接受原掃描 S 與探索最高槽的 final batch 呼叫，不進第二次隱式掃描。
+- Depends on: T30
+- Files: Q/src/{lib,position_read,task}.rs、Q/tests/{position_read,state_machine,public_surface}.rs、Q/tests/fixtures/position_scope_batch/*
+- Done when: 請求 minContextSlot=F，回覆 B≥F，原樣保留地址次序、null、executable、owner、lamports 和 bytes。不得靜默截斷、重排、分批補齊或用探索快取。區分不可用、不完整和明確不支援。無 plugin 內重試、sleep 或換端點。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-rpc --test position_read --test state_machine --test public_surface`。用合成 transport 可獨立驗，T37 再接原件。涵蓋 S<F=B、S<F<B、callerFloor 最大、B<F、截短、全 null、重複、頁面跨槽、限量、不可用、429、缺 context、資料上限和單批超限。逐包核一次 final GMA 和 confirmed。
+
+### T32 O 新 Scope plugin 及解碼 task machine（R6、R14、R16）
+- Contract: no
+- Contract outputs/inputs: 只公開解碼任務和必要的宣告入口，按 architecture §11 實作 Accepted、CheckingFeed、DecodingEntry、Sealing 與七個互斥終態。
+- Depends on: T29、T30
+- Files: O/src/{lib,task,layout,decode}.rs、O/tests/{decode,state_machine,public_surface}.rs、O/tests/fixtures/*。T30 預留必要離線測試依賴，O 不依賴其他 plugin。
+- Done when: 私有函數處理 28712 bytes、header、40+56×i、十進位數及鏈上時間，無 RPC、Clock 讀取、KLend 規則或簽送。共用表一次處理四個位置，位置由陣列下標決定。全成功才有受檢事實及 SimulationOnly，任一失敗無部分輸出。每次循環消耗一項，終態不可再推進。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-scope`。核真實 13/456/175/462 原值與尾欄全 0，額外測 0/511/512、錯 owner、錯 feed、可執行、截短、未知版、錯 discriminator、零值、無效時間、更新槽超 B、首尾項失敗、重複需求及跨批替換。窮舉表內轉移、非法事件、所有終態與實際 run 回覆。不可由受測程式產自己的期望值。
+
+### T33 K 依賴閉包、Clock、解碼需求及價格消費（R1、R6、R9、R14）
+- Contract: no
+- Contract outputs/inputs: 以原 K 來源新增明確批次 port；探索只產生需求，B 重建所有存借、目標及角色，核 Clock 與可選缺席，保存 T，漂移或超界最多整輪重取一次。
+- Depends on: T29、T30。注入腳本批次和共用型別的事實替身，無須等待 T31 或 T32。
+- Files: K/src/{lib,rpc,layout,position,position_risk,position_oracle}.rs、K/src/collateral/snapshot.rs、K/tests/{position_batch,position_risk,position_oracle,public_surface}.rs、G/oracle/*
+- Done when: 拆開帳戶驗證與觀測消費，不能在需求產生前要求 O 答案。K 私有保存 reserve/用途對照，僅支援單段配置。對回傳事實核原輸入、完整位置集、身份、來源限制，按各 reserve 做精確換算與時間、偏差、heuristic、禁用檢查。整倉收窄用途。相容入口無法繞過，原 Pyth 照舊。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_risk --test position_oracle --test public_surface`。實證 B 可獨立掛入價格檢查。測新建、明選、自選、T=B/T>B、32/33 slots、錯選、跨輪舊值、錯 Clock、未來價、上限及多一秒、偏離恰等門檻、指數 36/37、縮放歸零、全零鏈、未支援多段、兩 reserve 共表、只錯非目標、目標不在原倉及錯配 TWAP。
+
+### T34 C 只模擬狀態與 U 報告（R7、R8、R10–R15）
+- Contract: no
+- Contract outputs/inputs: PositionTask 以單一入口接受計劃及限制；受限成功走獨立轉移，simulated 帶收據、submitted=false、signature/digest/expiresAt=null，無 StorePreview 或預覽到期提示。
+- Depends on: T30。注入受檢規劃答案。
+- Files: C/src/{lib,position_task,position_policy}.rs、C/tests/{position_machine,public_surface}.rs、U/src/position_output.rs、U/tests/{position_cli,write_projection}.rs、fixtures/positions/scope-output/*
+- Done when: 已存在有效確認但重規劃受限時，ExecutionDisabled 早於重模擬、CheckSignerIdentity、ClaimPreview、Sign、Submit、Status。原預覽無效照既有兩條出口。C 掌握效果，U 只投影。中間相容轉接僅限舊的非 Scope 流程，T35 移除正式裸計劃入口。
+- Verify: `cargo test --locked --offline -p kamino-agent-component-write-transaction --test position_machine --test public_surface`，`cargo test --locked --offline -p kamino-agent-plugin-terminal --test position_cli --test write_projection`。以「模式 × 限制 × 原確認狀態 × 觀測結果 × 模擬結果」列可達組合及禁用效果，含有效舊 digest、逾期、缺失、標記遭移除、不受限對照、早拒、模擬失敗、交付失敗與無重複報告。
+
+### T35 H 正式接線與模擬上下文（R1、R7–R15）
+- Contract: no
+- Contract outputs/inputs: 正式 adapter 經單端點 Q→K 需求→按型別呼叫 O→K 規劃→C 決策。
+- Depends on: T31、T32、T33、T34。可先按替身開工，正式開放及合併另依賴 T36 通過（先合 T36，再合 T35）。
+- Files: H/src/{position_cli,host/position,host/position_io,host/rpc,host/tasks}.rs、H/tests/{position_harness,position_flow,position_modes,position_endpoint,position_execute,position_scope_wiring,write_wiring}.rs、C/src/position_task.rs（僅移除過渡入口）、H/tests/position_support/*、X/src/position.rs、X/tests/position_rpc.rs。若 T28 舊終點斷言因正式路徑切換需同步遷移，H/tests/{position_cli,position_cases/mainnet}.rs 只改歷史序列驗證，新增整體案例屬 T37。
+- Done when: 逐項核 descriptor，Host 不讀私有欄位或重做政策。傳遞真實 B、T 和 blockhashContextSlot 到編譯、X 模擬和 K 收據驗證。移除逐筆快取冒充 B、旁表 lamports、預讀 block time 與正式裸計劃入口。重取清掉上一輪全部資料；使用真實頁數、缺席和順序。子任務錯誤交唯一 PositionTask，不留假成功或降級入口。
+- Verify: W；`cargo test --locked --offline -p kamino-agent-host --test position_scope_wiring --test position_flow --test position_modes --test position_endpoint --test position_execute --test write_wiring`；`cargo test --locked --offline -p kamino-agent-plugin-tx-submit --test position_rpc`。用 spy 證明探索資料和 B 不同仍以 B 為準，共表一次解碼，無 Scope 時無解碼；T>B 且 blockhash 較新或較舊的請求與驗收下限一致。錯 descriptor、中途失敗及舊確認皆無未授權效果。
+
+### T36 K 全倉刷新、四操作與交易證據（R1–R6、R10、R14）
+- Contract: no
+- Contract outputs/inputs: 全部舊存借及新目標各自先通過價格檢查，鏈上和本地刷新角色一致。
+- Depends on: T33。使用受檢事實替身，獨立於 H。
+- Files: K/src/{position,position_core,position_deposit,position_withdraw,position_repay,position_borrow}.rs、K/src/collateral/refresh.rs、K/tests/{position_core,position_deposit,position_withdraw,position_repay,position_borrow}.rs、K/tests/position_support/*、G/actions/*、Sx/tests/position_codec.rs
+- Done when: 四操作消費同一輪刷新值，不能僅調過 refresh 隨後使用舊值。保留每 reserve 一次 RefreshReserve、唯讀 feed 第六個 meta、正確佔位與順序、一次 RefreshObligation、唯一 V2 主指令。無新增 Farm、額外取價指令或拆單。含 Scope 時不因非目標或新建漏掉限制。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_core --test position_deposit --test position_withdraw --test position_repay --test position_borrow`，`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`。驗 R2 存入 floor/ceil、零倉及來源額；R3 部分、全提及健康；R4 定額、無債、超還及尾差；R5 首借及追加、淨額、含費債務和 LTV。涵蓋超過 2^53、u64 邊界、stale、兩種 Farm、緊急、缺價、交易過大與原 Pyth 對照。獨立解碼 message 及 accounts。
+
+### T37 四操作正式離線重播、說明及手動驗收入口（R1–R16）
+- Contract: no
+- Contract outputs/inputs: 以 T29 原始最終 GMA 逐包測 Q、O、K；若獨立採集的探索順序有別，分層重播並註明邊界，不把它接在舊 CLI 後。原 T28 保留檔案完整性與歷史前綴回歸。
+- Depends on: T29、T35、T36
+- Files: H/tests/{position_cli,position_replay,position_docs,mainnet_smoke,position_scope_cli}.rs、H/tests/position_cases/{mainnet,scope}.rs、G/cli/*、F/replay/*、README.md、docs/position-scope.md。原件和 T29 預期值不得修改。
+- Done when: 另有四份合法完整合成 RPC 劇本，走正式 Host、真插件、隔離 transport，覆蓋預設和 --simulate-only，明列 synthetic。Scope-only 及非目標 Scope 的執行反例須從正式入口拒絕。文件列出版本限制及無可用確認的輸出。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_scope_cli --test position_cli --test position_replay --test position_docs --test position_execute --test legacy_write_lock --test boundaries`。每次成功模擬恰 1 次、exit 0，實際模擬失敗 1 次、exit 1，早拒 0 次、exit 1，語法錯誤 exit 2。Scope 全部 signer 連線、簽名、send、status、可執行 preview 寫入均 0。核完整 v0 零簽名佔位、confirmed、sigVerify=false、replaceRecentBlockhash=false、fee/rent、B/T 下限、err、後帳戶與唯一 v2 報告。無法取得交易真值時明列缺失，敏感資料不得進輸出。
+
+### T38 主任獨立驗收及逐項判定（R1–R16）
+- Contract: no
+- Contract outputs/inputs: 主任獨立驗收紀錄及去敏觀察附件。
+- Depends on: T37
+- Files: 主任專用 plans/20261225T1140Z-position-management/{acceptance,amendments,README}.md、plans/README.md；另留去敏觀察附件。若實機取得完整新向量，由主任另存 F/post-integration/ 含原始交換、manifest 與預期結果，沿 T37 測試重播。此片不改實作或舊向量。
+- Done when: 每案記基線、資料來源、B/T、耗時、批次大小、RPC 及效果計數、狀態、退出碼、限制與未證。真價格、合法無簽流程、原真倉四結果分三欄，不能以 ignored 測試通過代證成功。
+- Verify: 隔離下 `cargo fmt --all -- --check`、W、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`。檢查舊原件未變、無真金鑰、無外連、無新主網 execute 行為。非 Scope 確認、提交及不確定結果全用替身。
+- 主任手動觀察: 既有一次採集足作 T29。新版本若按原 R16 另做實機觀察，只由主任顯式 KAMINO_RUN_MAINNET_SMOKE=1，單獨選 H/tests/mainnet_smoke.rs 的 ignored mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing。隔離空 HOME/XDG/TMPDIR，不配 signer，原錢包、market、obligation、D6q6… 明選，公開端點，四命令各 1000，withdraw 用 collateral-base-units，其餘 liquidity-base-units。預設或 --simulate-only，每條命令單獨記錄，不用真鑰、不 execute、不送出、不查狀態。不得把 37Jk… 還款替代原 USDC 例。若未跑或真倉限制阻斷，逐條標「實機成功未證」。若已具備合法條件仍因本案錯誤無法通過，退回對應切片。
