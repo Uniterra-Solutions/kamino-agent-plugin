@@ -148,14 +148,18 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         files.iter().any(|file| file.ends_with("src/exchange.rs")),
         "scanner must include exchange.rs"
     );
+    assert!(
+        files
+            .iter()
+            .any(|file| file.ends_with("src/position_read.rs")),
+        "scanner must include position_read.rs"
+    );
 
     let expected: Vec<(String, String)> = [
         ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use exchange::RpcTask;"),
-        (
-            "lib.rs",
-            "pub use task::{RpcResultClass, RpcTaskOutcome, rpc_exchange_flow};",
-        ),
+        ("lib.rs", "pub use position_read::{"),
+        ("lib.rs", "pub use task::{"),
         ("lib.rs", "pub struct DataSlice {"),
         ("lib.rs", "pub offset: u64,"),
         ("lib.rs", "pub length: u64,"),
@@ -187,7 +191,9 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "pub fn run(&self, request: &RpcCallRequest) -> RpcTaskOutcome {",
         ),
         ("task.rs", "pub rpc_exchange_flow {"),
+        ("task.rs", "pub position_read_flow {"),
         ("task.rs", "pub enum RpcResultClass {"),
+        ("task.rs", "pub enum PositionReadResultClass {"),
         (
             "task.rs",
             "pub fn terminal_state(self) -> rpc_exchange_flow::State {",
@@ -196,6 +202,14 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "task.rs",
             "pub fn from_terminal(state: rpc_exchange_flow::State) -> Option<Self> {",
         ),
+        (
+            "task.rs",
+            "pub fn terminal_state(self) -> position_read_flow::State {",
+        ),
+        (
+            "task.rs",
+            "pub fn from_terminal(state: position_read_flow::State) -> Option<Self> {",
+        ),
         ("task.rs", "pub struct RpcTaskOutcome {"),
         ("task.rs", "pub terminal: rpc_exchange_flow::State,"),
         ("task.rs", "pub result_class: RpcResultClass,"),
@@ -203,6 +217,77 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         (
             "task.rs",
             "pub fn new(terminal: rpc_exchange_flow::State, outcome: RpcCallOutcome) -> Self {",
+        ),
+        ("position_read.rs", "pub enum PositionReadError {"),
+        ("position_read.rs", "pub struct PositionReadEndpoint {"),
+        (
+            "position_read.rs",
+            "pub fn parse(raw: &str) -> Result<Self, PositionReadError> {",
+        ),
+        ("position_read.rs", "pub fn as_str(&self) -> &str {"),
+        ("position_read.rs", "pub struct PositionReadRequest {"),
+        ("position_read.rs", "pub fn new("),
+        (
+            "position_read.rs",
+            "pub fn endpoint(&self) -> &PositionReadEndpoint {",
+        ),
+        ("position_read.rs", "pub fn network(&self) -> Network {"),
+        (
+            "position_read.rs",
+            "pub fn owner(&self) -> &WalletAddress {",
+        ),
+        ("position_read.rs", "pub fn market(&self) -> &AccountId {"),
+        (
+            "position_read.rs",
+            "pub fn batch_addresses(&self) -> &[AccountId] {",
+        ),
+        (
+            "position_read.rs",
+            "pub fn min_context_slot(&self) -> Option<Slot> {",
+        ),
+        ("position_read.rs", "pub struct PositionReadAccount {"),
+        ("position_read.rs", "pub address: AccountId,"),
+        ("position_read.rs", "pub owner: AccountId,"),
+        ("position_read.rs", "pub lamports: u64,"),
+        ("position_read.rs", "pub data: Vec<u8>,"),
+        ("position_read.rs", "pub slot: Option<Slot>,"),
+        ("position_read.rs", "pub struct PositionReadBatchEntry {"),
+        ("position_read.rs", "pub address: AccountId,"),
+        (
+            "position_read.rs",
+            "pub account: Option<PositionReadAccount>,",
+        ),
+        ("position_read.rs", "pub struct PositionReadOutcome {"),
+        (
+            "position_read.rs",
+            "pub terminal: position_read_flow::State,",
+        ),
+        (
+            "position_read.rs",
+            "pub result_class: PositionReadResultClass,",
+        ),
+        ("position_read.rs", "pub context_slot: Option<Slot>,"),
+        ("position_read.rs", "pub min_context_slot: Option<Slot>,"),
+        ("position_read.rs", "pub genesis_hash: Option<AccountId>,"),
+        ("position_read.rs", "pub scan_pages: u32,"),
+        (
+            "position_read.rs",
+            "pub scanned_accounts: Vec<PositionReadAccount>,",
+        ),
+        (
+            "position_read.rs",
+            "pub batch_accounts: Vec<PositionReadBatchEntry>,",
+        ),
+        ("position_read.rs", "pub stop_reason: Option<StopReason>,"),
+        ("position_read.rs", "pub error: Option<PositionReadError>,"),
+        ("position_read.rs", "pub struct PositionReadTask<'a> {"),
+        (
+            "position_read.rs",
+            "pub fn new(transport: &'a dyn RpcTransport) -> Self {",
+        ),
+        (
+            "position_read.rs",
+            "pub fn run(&self, request: &PositionReadRequest) -> PositionReadOutcome {",
         ),
     ]
     .into_iter()

@@ -116,3 +116,101 @@ impl RpcTaskOutcome {
         }
     }
 }
+
+kamino_agent_kernel::machine! {
+    /// Complete position snapshot read: endpoint check -> network check ->
+    /// full scan -> consistent batch -> terminal. No waiting or scheduling
+    /// state lives in the table.
+    pub position_read_flow {
+        initial: Accepted;
+        states {
+            Accepted, EndpointCheck, NetworkCheck, Scanning, Batching, Finalizing
+        }
+        terminal {
+            Complete, Unsupported, Refused, StoppedByBudget,
+            StoppedDuplicateCursor, Unavailable, Failed
+        }
+        events {
+            Accept, EndpointRejected, EndpointAccepted,
+            NetworkRejected, NetworkStopped, NetworkVerified,
+            ScanComplete, ScanStopped,
+            BatchComplete, BatchStopped,
+            ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+            ReachDuplicateCursor, ReachUnavailable, ReachFailed
+        }
+        open { Accepted, EndpointCheck, NetworkCheck, Scanning, Batching, Finalizing }
+        transitions {
+            Accepted {
+                Accept => EndpointCheck,
+            }
+            EndpointCheck {
+                EndpointRejected => Finalizing,
+                EndpointAccepted => NetworkCheck,
+            }
+            NetworkCheck {
+                NetworkRejected => Finalizing,
+                NetworkStopped => Finalizing,
+                NetworkVerified => Scanning,
+            }
+            Scanning {
+                ScanComplete => Batching,
+                ScanStopped => Finalizing,
+            }
+            Batching {
+                BatchComplete => Finalizing,
+                BatchStopped => Finalizing,
+            }
+            Finalizing {
+                ReachComplete => Complete,
+                ReachUnsupported => Unsupported,
+                ReachRefused => Refused,
+                ReachBudget => StoppedByBudget,
+                ReachDuplicateCursor => StoppedDuplicateCursor,
+                ReachUnavailable => Unavailable,
+                ReachFailed => Failed,
+            }
+        }
+    }
+}
+
+kamino_agent_kernel::data! {
+    /// Terminal result classes exposed by the complete position read task.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PositionReadResultClass {
+        Complete,
+        UnavailableTimeout,
+        Refused,
+        StoppedByBudget,
+        StoppedDuplicateCursor,
+        Failed,
+        Unsupported,
+    }
+}
+
+impl PositionReadResultClass {
+    pub fn terminal_state(self) -> position_read_flow::State {
+        match self {
+            Self::Complete => position_read_flow::State::Complete,
+            Self::UnavailableTimeout => position_read_flow::State::Unavailable,
+            Self::Refused => position_read_flow::State::Refused,
+            Self::StoppedByBudget => position_read_flow::State::StoppedByBudget,
+            Self::StoppedDuplicateCursor => position_read_flow::State::StoppedDuplicateCursor,
+            Self::Failed => position_read_flow::State::Failed,
+            Self::Unsupported => position_read_flow::State::Unsupported,
+        }
+    }
+
+    pub fn from_terminal(state: position_read_flow::State) -> Option<Self> {
+        match state {
+            position_read_flow::State::Complete => Some(Self::Complete),
+            position_read_flow::State::Unavailable => Some(Self::UnavailableTimeout),
+            position_read_flow::State::Refused => Some(Self::Refused),
+            position_read_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
+            position_read_flow::State::StoppedDuplicateCursor => Some(Self::StoppedDuplicateCursor),
+            position_read_flow::State::Failed => Some(Self::Failed),
+            position_read_flow::State::Unsupported => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+}

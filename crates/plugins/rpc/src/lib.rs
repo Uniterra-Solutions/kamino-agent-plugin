@@ -29,7 +29,31 @@
 //! }
 //! ```
 
+//! The complete position read internals stay private; only the task handle,
+//! its checked request/result declarations and the read machine are exported:
+
+//! ```compile_fail
+//! use kamino_agent_plugin_rpc::position_read::PositionReadTask;
+//! ```
+
+//! ```compile_fail
+//! use kamino_agent_plugin_rpc::PositionReadRequest;
+//! use kamino_agent_data::shapes::AccountId;
+//!
+//! fn main() {
+//!     let _ = PositionReadRequest {
+//!         endpoint: unreachable!(),
+//!         network: unreachable!(),
+//!         owner: unreachable!(),
+//!         market: AccountId::new("market"),
+//!         batch_addresses: Vec::new(),
+//!         min_context_slot: None,
+//!     };
+//! }
+//! ```
+
 mod exchange;
+mod position_read;
 
 /// RPC exchange task state machine, result classes and terminal outcome.
 pub mod task;
@@ -40,7 +64,13 @@ use kamino_agent_kernel::data;
 use serde::{Deserialize, Serialize};
 
 pub use exchange::RpcTask;
-pub use task::{RpcResultClass, RpcTaskOutcome, rpc_exchange_flow};
+pub use position_read::{
+    PositionReadAccount, PositionReadBatchEntry, PositionReadEndpoint, PositionReadError,
+    PositionReadOutcome, PositionReadRequest, PositionReadTask,
+};
+pub use task::{
+    PositionReadResultClass, RpcResultClass, RpcTaskOutcome, position_read_flow, rpc_exchange_flow,
+};
 
 data! {
     /// Optional byte slice requested for returned account data.
