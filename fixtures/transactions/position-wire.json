@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "transactions",
+  "source": "synthetic offline Solana v0 position wire vector derived from the public-key-only transaction vector; dummy signature is structural only and is not a real key signature",
+  "secretMaterial": false,
+  "notes": "No private keys, seeds, keypairs or recovery words are present. Runtime tests generate ephemeral keys in memory only. The dummy signature bytes are a fixed structural pattern used solely to observe envelope parsing.",
+  "vectors": [
+    {
+      "name": "v0_alt_refresh_withdraw_unsigned",
+      "description": "v0 ComputeBudget + KLend refresh + withdraw V2 with two address lookup tables; transaction envelope carries a structural dummy signature",
+      "messageBase64": "gAEAAgSxCFkrZEqW+WtS7k+afaTj82auStw39knaEZyQTfGhoWUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AwZGb+UhFzL/7K26csOb57yM5bvF9xJrLEObOkAAAAAEsqyxEljM42gsQYuocv89+RECcS8VrxK2vmmzQ1sACMb6evO+2606PWXzaqvJdDGxu+TC0vbg5HymAgNFL11hAwIABQJAQg8AAwUAAQQFAwMJCAcDAgABAgYFAm8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/AAEAcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH8BAQA=",
+      "signedEnvelopeBase64": "ARERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERGAAQACBLEIWStkSpb5a1LuT5p9pOPzZq5K3Df2SdoRnJBN8aGhZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH8DBkZv5SEXMv/srbpyw5vnvIzlu8X3EmssQ5s6QAAAAASyrLESWMzjaCxBi6hy/z35EQJxLxWvEra+abNDWwAIxvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWEDAgAFAkBCDwADBQABBAUDAwkIBwMCAAECBgUCbwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH8AAQBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfwEBAA==",
+      "messageLen": 263,
+      "messageDigestHex": "e8f671dd8a38f39f5d1c6fa993f25625fca7a2e44d3e5a77abf2f3bee514a84a",
+      "version": "v0",
+      "header": {
+        "numRequiredSignatures": 1,
+        "numReadonlySignedAccounts": 0,
+        "numReadonlyUnsignedAccounts": 2
+      },
+      "accountKeys": [
+        "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+        "7oGBJ2HXGT17Fs9QNxu6RbH68z4rJxHZyc9gqhLWoFp2",
+        "ComputeBudget111111111111111111111111111111",
+        "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+      ],
+      "recentBlockhash": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "instructions": [
+        {
+          "programId": "ComputeBudget111111111111111111111111111111",
+          "programIdIndex": 2,
+          "accountsIndexes": [],
+          "accounts": [],
+          "data": [
+            2,
+            64,
+            66,
+            15,
+            0
+          ]
+        },
+        {
+          "programId": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+          "programIdIndex": 3,
+          "accountsIndexes": [
+            0,
+            1,
+            4,
+            5,
+            3
+          ],
+          "accounts": [
+            "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+            "7oGBJ2HXGT17Fs9QNxu6RbH68z4rJxHZyc9gqhLWoFp2",
+            "8c753xzXzUwgAAb6V26TAiDqF6r6nMWSz1rLt34TSukA",
+            "8g1UhTictKSPZri4zXMu4dy4W7QsVJcMZtAEPENTAiQW",
+            "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"
+          ],
+          "data": [
+            9,
+            8,
+            7
+          ]
+        },
+        {
+          "programId": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+          "programIdIndex": 3,
+          "accountsIndexes": [
+            0,
+            1
+          ],
+          "accounts": [
+            "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+            "7oGBJ2HXGT17Fs9QNxu6RbH68z4rJxHZyc9gqhLWoFp2"
+          ],
+          "data": [
+            6,
+            5
+          ]
+        }
+      ],
+      "lookupTables": [
+        {
+          "key": "8UJFkyYNCoxFLnM9U1ZZNrjNj5iZNTJdpHEZseSU1JRU",
+          "addresses": [
+            "8g1UhTictKSPZri4zXMu4dy4W7QsVJcMZtAEPENTAiQW"
+          ]
+        },
+        {
+          "key": "8YCfQUGT6eSxkUU7yWq1GnUbz6HL5QQYQ9YTNqkTj75p",
+          "addresses": [
+            "8jutLxShn9w6yYq3W2dLxZiHm7yeCFiG9kU7tRgStX4r",
+            "8c753xzXzUwgAAb6V26TAiDqF6r6nMWSz1rLt34TSukA"
+          ]
+        }
+      ],
+      "lookups": [
+        {
+          "table": "8UJFkyYNCoxFLnM9U1ZZNrjNj5iZNTJdpHEZseSU1JRU",
+          "writableIndexes": [],
+          "readonlyIndexes": [
+            0
+          ]
+        },
+        {
+          "table": "8YCfQUGT6eSxkUU7yWq1GnUbz6HL5QQYQ9YTNqkTj75p",
+          "writableIndexes": [
+            1
+          ],
+          "readonlyIndexes": []
+        }
+      ],
+      "dummySignatureHex": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+      "trailingBytes": 0
+    }
+  ]
+}

@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "rpc",
+  "source": "synthetic offline position-management scripted Solana JSON-RPC responses; no network calls, no secrets or credentials",
+  "secretMaterial": false,
+  "endpoint": "https://rpc.position-harness.invalid/rpc",
+  "network": "mainnet-beta",
+  "slot": 483058428,
+  "blockhash": "11111111111111111111111111111111",
+  "lastValidBlockHeight": 1000,
+  "blockHeight": 900,
+  "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "responses": {
+    "getGenesisHash": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+        }
+      }
+    ],
+    "getLatestBlockhash": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": {
+              "blockhash": "11111111111111111111111111111111",
+              "lastValidBlockHeight": 1000
+            }
+          }
+        }
+      }
+    ],
+    "getBalance": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": 10000000000
+          }
+        }
+      }
+    ],
+    "getMinimumBalanceForRentExemption": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": 1000000
+        }
+      }
+    ],
+    "getFeeForMessage": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": 5000
+          }
+        }
+      }
+    ],
+    "simulateTransaction": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": {
+              "err": null,
+              "logs": [],
+              "unitsConsumed": 12345
+            }
+          }
+        }
+      }
+    ],
+    "sendTransaction": [
+      {
+        "echoSubmittedSignature": true
+      }
+    ],
+    "getSignatureStatuses": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": [
+              {
+                "slot": 483058500,
+                "confirmations": 1,
+                "err": null,
+                "confirmationStatus": "confirmed"
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "getBlockHeight": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": 900
+        }
+      }
+    ],
+    "getProgramAccounts": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": []
+          }
+        }
+      }
+    ],
+    "getAccountInfo": [
+      {
+        "status": 200,
+        "body": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "context": {
+              "slot": 483058428
+            },
+            "value": null
+          }
+        }
+      }
+    ]
+  }
+}
