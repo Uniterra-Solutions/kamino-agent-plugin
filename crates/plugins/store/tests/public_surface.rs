@@ -140,10 +140,18 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         files.iter().any(|file| file.ends_with("src/task.rs")),
         "scanner must include task.rs"
     );
+    assert!(
+        files.iter().any(|file| file.ends_with("src/preview.rs")),
+        "scanner must include preview.rs"
+    );
 
     let expected: Vec<(String, String)> = [
         ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use task::{"),
+        (
+            "lib.rs",
+            "pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};",
+        ),
         ("lib.rs", "pub struct LocalStore {"),
         ("lib.rs", "pub fn new(root: impl Into<PathBuf>) -> Self {"),
         (
@@ -192,6 +200,19 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "task.rs",
             "pub fn new(terminal: store_write_flow::State, result: StoreWriteResult) -> Self {",
         ),
+        ("preview.rs", "pub enum PreviewSignatureStage {"),
+        ("preview.rs", "pub enum PreviewOutcome {"),
+        ("preview.rs", "pub struct PreviewStoreTask<'a> {"),
+        ("preview.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        ("preview.rs", "pub fn run("),
+        ("preview.rs", "pub fn create("),
+        (
+            "preview.rs",
+            "pub fn load(&self, digest: ConfirmationDigest, now: Timestamp) -> ProcessResult<PreviewRecord> {",
+        ),
+        ("preview.rs", "pub fn claim("),
+        ("preview.rs", "pub fn record_signature("),
+        ("preview.rs", "pub fn outcome("),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))

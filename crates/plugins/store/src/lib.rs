@@ -71,6 +71,25 @@
 //! ```compile_fail
 //! use kamino_agent_plugin_store::acquire_lock;
 //! ```
+//!
+//! Preview records live in their own namespace and are reachable only through
+//! the declared preview task; path, encoding, lock and CAS helpers stay private:
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::preview::preview_file_path;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::preview::encode_preview_record;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::preview::acquire_preview_lock;
+//! ```
+//!
+//! ```compile_fail
+//! use kamino_agent_plugin_store::PreviewStoreTask::apply_proposed;
+//! ```
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -81,6 +100,7 @@ use kamino_agent_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
 use kamino_agent_data::shapes::*;
 use task::{ConditionalWritePlan, plan_conditional_write};
 
+mod preview;
 mod setting;
 
 #[cfg(test)]
@@ -91,6 +111,7 @@ use setting::{ConfigDecodeError, decode_binding_config, encode_binding_config};
 /// Store read/write task state machines and result classes.
 pub mod task;
 
+pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
 pub use task::{
     StoreReadOutcome, StoreResultClass, StoreTaskOutcome, store_read_flow, store_write_flow,
 };
