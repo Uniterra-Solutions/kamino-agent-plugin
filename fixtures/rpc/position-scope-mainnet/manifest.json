@@ -1,0 +1,178 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "rpc/position-scope-mainnet",
+  "task": "T29 fixed public originals, corrected evidence and independent price vectors",
+  "plan": "20261225T1140Z-position-management",
+  "requirements": ["R1", "R6", "R9", "R14", "R16"],
+  "source": {
+    "providedBy": "coordinator read-only capture memory/2026-12-26-scope-capture/",
+    "capturedAt": "2026-12-25T21:17:06Z",
+    "endpoint": "https://api.mainnet-beta.solana.com",
+    "network": "mainnet-beta",
+    "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "readOnly": true,
+    "secretMaterial": false,
+    "sensitiveScan": "No authentication, credentials, private keys, keypairs, seed phrases, signer socket, signed transaction, sendTransaction or getSignatureStatuses exchange is present; the only signer-related tokens are the public wallet address field expectedSigner in the CLI reports and prose stating that no signer was used."
+  },
+  "originals": {
+    "independent-exploration-capture.json": {
+      "sha256": "3af1bfbe6f86ae18947fc61a4b483fbb37126425b85b66d7641be8071c92536e",
+      "copiedUnchanged": true
+    },
+    "scope-types-and-feed-decode.json": {
+      "sha256": "d23ccb08e8d5596e09d853dd51a7b6a36b105ab629810b4538157315aa9aa50b",
+      "copiedUnchanged": true
+    },
+    "README.md": {
+      "sha256": "15d3e38410bb6a32f8de1e50d4635e4c85ae46075b986c5b63a168cd477b7490",
+      "copiedUnchanged": true
+    },
+    "cli/borrow.stderr.txt": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "copiedUnchanged": true
+    },
+    "cli/borrow.stdout.json": {
+      "sha256": "d4aad0d64a89d65b92e5f4cdd23cc3ffcad87672bc0b8c30db5cd95d5dbdc634",
+      "copiedUnchanged": true
+    },
+    "cli/deposit-collateral.stderr.txt": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "copiedUnchanged": true
+    },
+    "cli/deposit-collateral.stdout.json": {
+      "sha256": "0ac9fdf3757aae569440f23475c1cd2883c319fe5056f64354b7863e843f8b04",
+      "copiedUnchanged": true
+    },
+    "cli/repay.stderr.txt": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "copiedUnchanged": true
+    },
+    "cli/repay.stdout.json": {
+      "sha256": "eb4b8bf5db3daa14f8d3c6356a72cdc18709afe1ec56082133d1ca4b22df0fb9",
+      "copiedUnchanged": true
+    },
+    "cli/withdraw-collateral.stderr.txt": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "copiedUnchanged": true
+    },
+    "cli/withdraw-collateral.stdout.json": {
+      "sha256": "128be20ea707c359c2f07d0b01f305ebe05aa5ce556cc840059708de763b4729",
+      "copiedUnchanged": true
+    }
+  },
+  "notCopied": {
+    "capture-summary.json": "Navigation aid only. Its derived fields contain known errors (emergencyMode 256/0, maxPriceAgeSpot 2/0, truncated obligation lastUpdateTimestamp and borrowedAmountSf) and it is never an oracle; it is intentionally absent from this fixture."
+  },
+  "scopeTypes": {
+    "package": "scope-types 1.0.0",
+    "repo": "https://github.com/Kamino-Finance/scope.git",
+    "commit": "2fb674083e98ced60fc4df95814358926f28ea46",
+    "lockfileSource": "vendor/klend/Cargo.lock:2211,2233-2235",
+    "programIdMainnet": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+    "feedOwner": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+    "feedExecutable": false,
+    "expectedAccountLen": 28712,
+    "discriminatorHex": "598076dd0648b492",
+    "oracleMappingsOffset": "8..40",
+    "datedPriceBaseOffset": 40,
+    "datedPriceStride": 56,
+    "arrayLength": 512,
+    "decodeSourceFile": "scope-types-and-feed-decode.json"
+  },
+  "publicVector": {
+    "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "depositReserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "borrowReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+    "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH"
+  },
+  "independentGmaVerification": {
+    "sourceFile": "independent-exploration-capture.json",
+    "sourceExchangeIndex": 24,
+    "sourceExchangeId": 25,
+    "method": "getMultipleAccounts",
+    "requestAccountCount": 21,
+    "responseAccountCount": 21,
+    "batchAccountCount": 21,
+    "allNonNull": true,
+    "requestMatchesBatchRequestedOrder": true,
+    "responseMatchesBatchAccounts": true,
+    "verifiedFields": [
+      "pubkey",
+      "owner",
+      "executable",
+      "lamports",
+      "dataLen",
+      "dataB64",
+      "sha256"
+    ],
+    "commitment": "confirmed",
+    "encoding": "base64",
+    "minContextSlot": 485943898,
+    "contextSlot": 485943898,
+    "F": 485943898,
+    "B": 485943898,
+    "S": 485943884,
+    "explorationHighestSlot": 485943898
+  },
+  "correctedVector": {
+    "file": "expected-corrected.json",
+    "derivedIndependentlyFrom": "independent-exploration-capture.json last getMultipleAccounts response raw base64 bytes and batch.accounts",
+    "sourceSummaryUsedAsOracle": false,
+    "verification": "crates/host/cli/tests/position_scope_capture.rs decodes raw bytes and computes floor(value * 2^60 / 10^exp) with checked integer arithmetic without production KLend or Scope code"
+  },
+  "classification": {
+    "t28OriginalRecordings": {
+      "path": "fixtures/rpc/position-mainnet/ and fixtures/rpc/position-mainnet/manifest.json",
+      "status": "preserved unchanged and separate; historical T28 incomplete_simulation refusals are not spliced into this fixture"
+    },
+    "independentGmaCapture": {
+      "path": "independent-exploration-capture.json",
+      "status": "independent read-only single getMultipleAccounts capture; raw originals unchanged; corrected values kept only in expected-corrected.json"
+    },
+    "oldCliRerun": {
+      "path": "cli/",
+      "cli": "historical pre-Scope-plugin CLI with --simulate-only",
+      "results": {
+        "deposit-collateral": {
+          "status": "refused",
+          "error": "UnsupportedConfiguration",
+          "exitCode": 1,
+          "submitted": false,
+          "signature": null,
+          "simulateTransactionCalls": 0
+        },
+        "withdraw-collateral": {
+          "status": "refused",
+          "error": "UnsupportedConfiguration",
+          "exitCode": 1,
+          "submitted": false,
+          "signature": null,
+          "simulateTransactionCalls": 0
+        },
+        "repay": {
+          "status": "refused",
+          "error": "UnsupportedConfiguration",
+          "exitCode": 1,
+          "submitted": false,
+          "signature": null,
+          "simulateTransactionCalls": 0
+        },
+        "borrow": {
+          "status": "refused",
+          "error": "SnapshotIncomplete",
+          "exitCode": 1,
+          "submitted": false,
+          "signature": null,
+          "simulateTransactionCalls": 0
+        }
+      },
+      "note": "All four reports are refused with stdout one report, stderr empty, submitted=false, signature=null, confirmationDigest=null and zero signer/send/status contacts; no simulated success is claimed."
+    },
+    "futureNewCli": {
+      "status": "not obtained in T29",
+      "note": "New Scope plugin implementation, four-command successful offline replay and any real successful CLI simulation belong to T32-T37/T38 and must not be fabricated, assumed or spliced into this T29 evidence."
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+ "scopeProgramMainnetExpected": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+ "scopeTypesSource": {
+  "repo": "https://github.com/Kamino-Finance/scope.git",
+  "commit": "2fb674083e98ced60fc4df95814358926f28ea46",
+  "package": "scope-types 1.0.0",
+  "lockfileSource": "vendor/klend/Cargo.lock:2211,2233-2235",
+  "programIdMainnet": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+  "oraclePricesStruct": "oracle_mappings Pubkey (32) + prices [DatedPrice;512], each DatedPrice stride 56: Price{u64 value,u64 exp}, last_updated_slot u64, unix_timestamp u64, _reserved [u64;2], _reserved2 [u16;3], index u16; account discriminator sha256(\"account:OraclePrices\")[:8] = 598076dd0648b492",
+  "expectedAccountLen": 28712
+ },
+ "feedAccount": {
+  "address": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+  "owner": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+  "executable": false,
+  "dataLen": 28712,
+  "discriminatorHex": "598076dd0648b492",
+  "discriminatorMatches": true,
+  "oracleMappings": "4zh6bmb77qX2CL7t5AJYCqa6YqFafbz3QJNeFvZjLowg",
+  "decoded": {
+   "13": {
+    "index": 13,
+    "value": 99986626000000000,
+    "exp": 17,
+    "last_updated_slot": 485943656,
+    "unix_timestamp": 1798233372,
+    "array_index_field": 0,
+    "role": "USDC reserve D6q6... spot chain [13,...]"
+   },
+   "456": {
+    "index": 456,
+    "value": 99979454,
+    "exp": 8,
+    "last_updated_slot": 485943626,
+    "unix_timestamp": 1798233365,
+    "array_index_field": 0,
+    "role": "USDC reserve D6q6... twap chain [456,...]"
+   },
+   "175": {
+    "index": 175,
+    "value": 494400082756814850,
+    "exp": 13,
+    "last_updated_slot": 485943826,
+    "unix_timestamp": 1798233409,
+    "array_index_field": 0,
+    "role": "debt reserve 37Jk... spot chain [175,...]"
+   },
+   "462": {
+    "index": 462,
+    "value": 4938910640000,
+    "exp": 8,
+    "last_updated_slot": 485943825,
+    "unix_timestamp": 1798233408,
+    "array_index_field": 0,
+    "role": "debt reserve 37Jk... twap chain [462,...]"
+   }
+  }
+ },
+ "clock": {
+  "address": "SysvarC1ock11111111111111111111111111111111",
+  "owner": "Sysvar1111111111111111111111111111111111111",
+  "dataLen": 40,
+  "slot": 485943898,
+  "unix_timestamp": 1798233425
+ },
+ "walletTokenAccountsDecoded": {
+  "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H": {
+   "mintLabel": "USDC EPjFW...",
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "dataLen": 165,
+   "amountBaseUnits": 100
+  },
+  "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG": {
+   "mintLabel": "cbBTC cbbtc...",
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "dataLen": 165,
+   "amountBaseUnits": 0
+  }
+ }
+}
