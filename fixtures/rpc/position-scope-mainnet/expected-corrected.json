@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "rpc/position-scope-mainnet",
+  "task": "T29 corrected evidence vectors",
+  "plan": "20261225T1140Z-position-management",
+  "derivedFrom": {
+    "file": "independent-exploration-capture.json",
+    "sha256": "3af1bfbe6f86ae18947fc61a4b483fbb37126425b85b66d7641be8071c92536e",
+    "exchangeIndex": 24,
+    "exchangeId": 25,
+    "method": "getMultipleAccounts",
+    "batchRequestedOrderMatches": true,
+    "rawResponseAccounts": 21,
+    "contextSlot": 485943898,
+    "minContextSlot": 485943898,
+    "sourceSummaryUsedAsOracle": false,
+    "sourceSummaryNote": "capture-summary.json is navigation-only and its derived fields are not used as expected values.",
+    "verificationMethod": "Decoded independently from the last getMultipleAccounts raw base64 account bytes and batch.accounts using offsets and checked integer arithmetic; no production KLend or Scope decoder is used as an oracle."
+  },
+  "network": "mainnet-beta",
+  "commitment": "confirmed",
+  "publicVector": {
+    "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "depositReserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "borrowReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+    "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH"
+  },
+  "slots": {
+    "scanSlot": 485943884,
+    "explorationHighestSlot": 485943898,
+    "F": 485943898,
+    "B": 485943898,
+    "BgeF": true,
+    "getBlockTimeUnixSeconds": 1798233422,
+    "getBlockTimeUsed": false,
+    "BminusScanSlot": 14,
+    "clock": {
+      "address": "SysvarC1ock11111111111111111111111111111111",
+      "owner": "Sysvar1111111111111111111111111111111111111",
+      "executable": false,
+      "dataLen": 40,
+      "slot": 485943898,
+      "unixTimestamp": 1798233425
+    }
+  },
+  "scopeFeed": {
+    "address": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+    "owner": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+    "executable": false,
+    "dataLen": 28712,
+    "discriminatorHex": "598076dd0648b492",
+    "oracleMappings": "4zh6bmb77qX2CL7t5AJYCqa6YqFafbz3QJNeFvZjLowg",
+    "oracleMappingsOffset": "8..40",
+    "datedPriceBaseOffset": 40,
+    "datedPriceStride": 56,
+    "arrayLength": 512,
+    "prices": [
+      {
+        "role": "usdc_spot",
+        "reserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+        "position": 13,
+        "offset": 768,
+        "readBy": "array_position",
+        "value": "99986626000000000",
+        "exp": 17,
+        "lastUpdatedSlot": 485943656,
+        "unixTimestamp": 1798233372,
+        "ageSecondsAtB": 53,
+        "floorScaled60": "1152767312884820856",
+        "trailingIndexField": 0
+      },
+      {
+        "role": "usdc_twap",
+        "reserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+        "position": 456,
+        "offset": 25576,
+        "readBy": "array_position",
+        "value": "99979454",
+        "exp": 8,
+        "lastUpdatedSlot": 485943626,
+        "unixTimestamp": 1798233365,
+        "ageSecondsAtB": 60,
+        "floorScaled60": "1152684625354510453",
+        "trailingIndexField": 0
+      },
+      {
+        "role": "cbbtc_spot",
+        "reserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+        "position": 175,
+        "offset": 9840,
+        "readBy": "array_position",
+        "value": "494400082756814850",
+        "exp": 13,
+        "lastUpdatedSlot": 485943826,
+        "unixTimestamp": 1798233409,
+        "ageSecondsAtB": 16,
+        "floorScaled60": "57000448728973663826665",
+        "trailingIndexField": 0
+      },
+      {
+        "role": "cbbtc_twap",
+        "reserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+        "position": 462,
+        "offset": 25912,
+        "readBy": "array_position",
+        "value": "4938910640000",
+        "exp": 8,
+        "lastUpdatedSlot": 485943825,
+        "unixTimestamp": 1798233408,
+        "ageSecondsAtB": 17,
+        "floorScaled60": "56941762861875655466182",
+        "trailingIndexField": 0
+      }
+    ]
+  },
+  "reserves": [
+    {
+      "role": "usdc",
+      "address": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+      "dataLen": 8624,
+      "stale": false,
+      "emergencyModeByte": 0,
+      "maxAgeSpotSeconds": 180,
+      "maxAgeTwapSeconds": 240,
+      "maxTwapDivergenceBps": 300,
+      "scopePriceChain": [13, 65535, 65535, 65535],
+      "scopeTwapChain": [456, 65535, 65535, 65535],
+      "blockPriceUsage": 0
+    },
+    {
+      "role": "cbbtc",
+      "address": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "dataLen": 8624,
+      "stale": false,
+      "emergencyModeByte": 0,
+      "maxAgeSpotSeconds": 120,
+      "maxAgeTwapSeconds": 120,
+      "maxTwapDivergenceBps": 1000,
+      "scopePriceChain": [175, 65535, 65535, 65535],
+      "scopeTwapChain": [462, 65535, 65535, 65535],
+      "blockPriceUsage": 0
+    }
+  ],
+  "obligation": {
+    "address": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "dataLen": 3344,
+    "staleByte": 1,
+    "lastUpdateTimestampU32": 1796440665,
+    "firstBorrow": {
+      "reserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "amountU128": "1511607529512508577549771"
+    }
+  }
+}
