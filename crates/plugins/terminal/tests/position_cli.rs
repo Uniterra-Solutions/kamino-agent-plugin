@@ -2,14 +2,17 @@
 //! contract matrices (R6-R9, R15 input/output routing).
 
 use kamino_agent_data::contracts::OutputMode;
+use kamino_agent_data::contracts::ProcessResult;
 use kamino_agent_data::position::{
-    PositionAction, PositionAmount, PositionMode, PositionRequest, PositionUnit, WithdrawAmount,
+    POSITION_POLICY_VERSION, PositionAction, PositionAmount, PositionError, PositionFieldReason,
+    PositionMode, PositionReport, PositionReportVariant, PositionRequest, PositionTaskResult,
+    PositionUnit, WithdrawAmount,
 };
 use kamino_agent_data::shapes::Network;
-use kamino_agent_data::write::ConfirmationDigest;
+use kamino_agent_data::write::{ConfirmationDigest, PolicyVersion};
 use kamino_agent_plugin_terminal::{
-    ParsedPositionCommand, PositionParseOutcome, PositionSyntaxError, parse_position_argv,
-    position_help_text, position_report_exit_code,
+    ParsedPositionCommand, PositionParseOutcome, PositionReportProjectionTask, PositionSyntaxError,
+    parse_position_argv, position_help_text, position_report_exit_code,
 };
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
@@ -1106,4 +1109,122 @@ fn exit_code_routing_helpers_are_checkable_for_parse_and_report_boundary() {
     let _ = ParsedPositionCommand::request;
     let _ = PositionAction::withdraw_collateral(1).unwrap();
     let _ = WithdrawAmount::All;
+}
+
+#[test]
+fn parsed_request_projects_early_refusal_without_wallet_or_mint_and_exit_one() {
+    // Counterexample first: an execute request without the confirmed digest
+    // pair is a stderr-only syntax error (exit 2) and produces no report.
+    let syntax_outcome = parse_owned(&with_extra("borrow", &["--execute"]), None);
+    assert_eq!(syntax_outcome.exit_code(), 2);
+    assert_eq!(syntax(syntax_outcome).exit_code(), 2);
+
+    let command = parsed(parse_owned(&base_argv("borrow"), None));
+    let request = command.request();
+    assert!(request.wallet().is_none());
+    assert_eq!(command.output_mode(), OutputMode::Text);
+
+    let failure = PositionTaskResult::<kamino_agent_data::position::PositionPlan>::Failed(
+        kamino_agent_data::position::PositionFailure::new(PositionError::SnapshotIncomplete),
+    );
+    let failure = failure.failure().expect("typed failure");
+    let report = PositionReport::early_refusal(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        request.action().command(),
+        request.mode(),
+        request.wallet().cloned(),
+        request.wallet().cloned(),
+        Some(request.market().clone()),
+        request.obligation().cloned(),
+        Some(request.action()),
+        Some(request.reserve().clone()),
+        None,
+        Vec::new(),
+        failure.error(),
+        Some(failure.next_action().to_string()),
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+    assert_eq!(report.command(), request.action().command());
+    assert_eq!(report.mode(), request.mode());
+    assert_eq!(
+        report.status(),
+        kamino_agent_data::position::PositionStatus::Refused
+    );
+    assert_eq!(position_report_exit_code(&report), 1);
+
+    let json = match PositionReportProjectionTask::run(&report, OutputMode::Json) {
+        ProcessResult::Completed(rendered) => rendered.content,
+        other => panic!("expected JSON projection, got {other:?}"),
+    };
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["schemaVersion"], "tx-output/v2");
+    assert_eq!(value["command"], "borrow");
+    assert_eq!(value["mode"], "simulate");
+    assert_eq!(value["status"], "refused");
+    assert_eq!(value["submitted"], false);
+    assert_eq!(value["error"], "SnapshotIncomplete");
+    assert!(value["wallet"].is_null());
+    assert!(value["expectedSigner"].is_null());
+    assert!(value["mint"].is_null());
+    assert!(value["obligation"].is_null());
+    assert_eq!(value["market"], MARKET);
+    assert_eq!(value["reserve"], RESERVE);
+    assert_eq!(value["action"], serde_json::json!({"borrow":"40"}));
+    assert_eq!(value["amount"]["unit"], "liquidity-base-units");
+    assert_eq!(value["amount"]["value"], "40");
+    let reason_fields: std::collections::BTreeSet<String> = value["missingReasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["field"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        reason_fields.len(),
+        value["missingReasons"].as_array().unwrap().len()
+    );
+    for field in [
+        "wallet",
+        "expectedSigner",
+        "obligation",
+        "mint",
+        "accounts",
+        "quote",
+        "fees",
+        "rent",
+        "risk",
+        "simulation",
+        "signature",
+        "confirmationDigest",
+        "expiresAt",
+    ] {
+        assert!(reason_fields.contains(field), "missing reason {field}");
+    }
+
+    let text = match PositionReportProjectionTask::run(&report, OutputMode::Text) {
+        ProcessResult::Completed(rendered) => rendered.content,
+        other => panic!("expected text projection, got {other:?}"),
+    };
+    assert!(text.contains("Schema version: tx-output/v2"));
+    assert!(text.contains("Command: borrow"));
+    assert!(text.contains("Wallet: null (wallet was not resolved)"));
+    assert!(text.contains("Mint: null (mint was not read)"));
+    assert!(text.contains("Next action: "));
+    assert!(!text.contains("PRIVATE KEY"));
+    assert!(!text.to_ascii_lowercase().contains("passphrase"));
 }

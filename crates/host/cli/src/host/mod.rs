@@ -314,6 +314,15 @@ pub trait HostIo {
     fn read_address(&mut self) -> ProcessResult<AddressCandidate>;
     /// Write one rendered document (prompts are on a separate stream).
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()>;
+    /// Best-effort independent diagnostic channel (stderr in the standard
+    /// terminal adapter). It is used only after a sealed report exists and
+    /// projection or output writing has already failed; it receives one fixed
+    /// safe line, must never echo report or rejected input data, and must not
+    /// rewrite or append to the stdout document. Test doubles may inject a
+    /// failure here; the caller ignores it after the report is preserved.
+    fn write_diagnostic(&mut self, _message: &str) -> ProcessResult<()> {
+        ProcessResult::Completed(())
+    }
     /// Ask for explicit write confirmation. Defaults to requiring the
     /// two-stage `--confirm-digest` path; only an interactive terminal adapter
     /// prompts on the prompt stream.
@@ -353,6 +362,18 @@ impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
         terminal::OutputWriteTask::new(&mut self.terminal)
             .run(rendered)
             .result
+    }
+
+    fn write_diagnostic(&mut self, message: &str) -> ProcessResult<()> {
+        let line = if message.ends_with('\n') {
+            message.to_string()
+        } else {
+            format!("{message}\n")
+        };
+        match self.terminal.write_prompt(&line) {
+            Ok(()) => ProcessResult::Completed(()),
+            Err(error) => ProcessResult::Failed(error),
+        }
     }
 
     fn confirm_write(

@@ -7,9 +7,9 @@ use kamino_agent_data::position::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::write::*;
 use kamino_agent_plugin_terminal::{
-    PositionReportProjectionTask, TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask,
-    WritePreviewProjectionTask, WriteReportProjectionTask, position_report_exit_code,
-    write_confirmation_input_flow,
+    OutputWriteTask, PositionReportProjectionTask, TerminalIo, WriteConfirmationAnswer,
+    WriteConfirmationInputTask, WritePreviewProjectionTask, WriteReportProjectionTask,
+    output_write_flow, position_report_exit_code, write_confirmation_input_flow,
 };
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
@@ -573,6 +573,49 @@ fn position_report(
     next_action: Option<&str>,
     missing_reasons: Vec<(&str, &str)>,
 ) -> PositionReport {
+    let mut reasons: Vec<PositionFieldReason> = missing_reasons
+        .into_iter()
+        .map(|(field, reason)| PositionFieldReason::new(field, reason).unwrap())
+        .collect();
+    let mut seen: std::collections::BTreeSet<String> = reasons
+        .iter()
+        .map(|entry| entry.field().to_string())
+        .collect();
+    let mut add_reason = |field: &str, reason: &str| {
+        if seen.insert(field.to_string()) {
+            reasons.push(PositionFieldReason::new(field, reason).unwrap());
+        }
+    };
+    if obligation.is_none() {
+        add_reason("obligation", "no obligation selected");
+    }
+    if quote.is_none() {
+        add_reason("quote", "not available before planning");
+    }
+    if fees.is_none() {
+        add_reason("fees", "not available before planning");
+    }
+    if rent.is_empty() {
+        add_reason("rent", "no rent estimates");
+    }
+    if risk.is_none() {
+        add_reason("risk", "not available before planning");
+    }
+    if simulation.is_none() {
+        add_reason("simulation", "not simulated");
+    }
+    if signature.is_none() {
+        add_reason("signature", "not signed");
+    }
+    if confirmation_digest.is_none() {
+        add_reason("confirmationDigest", "no preview digest");
+    }
+    if expires_at.is_none() {
+        add_reason("expiresAt", "no preview expiry");
+    }
+    if error.is_none() {
+        add_reason("error", "no error");
+    }
     PositionReport::new(
         PolicyVersion(POSITION_POLICY_VERSION),
         mode,
@@ -597,10 +640,7 @@ fn position_report(
         expires_at,
         error,
         next_action.map(str::to_string),
-        missing_reasons
-            .into_iter()
-            .map(|(field, reason)| PositionFieldReason::new(field, reason).unwrap())
-            .collect(),
+        reasons,
     )
     .unwrap()
 }
@@ -679,6 +719,25 @@ fn validate_against_schema(
             .ok_or_else(|| format!("missing schema definition: {name}"))?;
         return validate_against_schema(value, target, root);
     }
+    if let Some(options) = schema.get("allOf").and_then(serde_json::Value::as_array) {
+        for option in options {
+            validate_against_schema(value, option, root)?;
+        }
+    }
+    if let Some(condition) = schema.get("if") {
+        if validate_against_schema(value, condition, root).is_ok() {
+            if let Some(then_schema) = schema.get("then") {
+                validate_against_schema(value, then_schema, root)?;
+            }
+        } else if let Some(else_schema) = schema.get("else") {
+            validate_against_schema(value, else_schema, root)?;
+        }
+    }
+    if let Some(inner) = schema.get("not") {
+        if validate_against_schema(value, inner, root).is_ok() {
+            return Err("not branch matched".to_string());
+        }
+    }
     if let Some(options) = schema.get("oneOf").and_then(serde_json::Value::as_array) {
         let matches = options
             .iter()
@@ -719,6 +778,16 @@ fn validate_against_schema(
             return Err(format!("type mismatch: expected {types}, got {value}"));
         }
     }
+    if let Some(min) = schema.get("minimum").and_then(serde_json::Value::as_u64) {
+        if value.as_u64().is_some_and(|actual| actual < min) {
+            return Err(format!("value below minimum {min}"));
+        }
+    }
+    if let Some(min) = schema.get("minLength").and_then(serde_json::Value::as_u64) {
+        if value.as_str().is_some_and(|text| (text.len() as u64) < min) {
+            return Err(format!("string shorter than minLength {min}"));
+        }
+    }
     if let Some(required) = schema.get("required").and_then(serde_json::Value::as_array) {
         let object = value
             .as_object()
@@ -754,6 +823,31 @@ fn validate_against_schema(
             for (index, item) in array.iter().enumerate() {
                 validate_against_schema(item, items, root)
                     .map_err(|error| format!("[{index}]: {error}"))?;
+            }
+        }
+    }
+    if let Some(array) = value.as_array() {
+        if let Some(min) = schema.get("minItems").and_then(serde_json::Value::as_u64) {
+            if (array.len() as u64) < min {
+                return Err(format!("array shorter than minItems {min}"));
+            }
+        }
+        if let Some(max) = schema.get("maxItems").and_then(serde_json::Value::as_u64) {
+            if (array.len() as u64) > max {
+                return Err(format!("array longer than maxItems {max}"));
+            }
+        }
+        if let Some(contains) = schema.get("contains") {
+            let min = schema
+                .get("minContains")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            let matches = array
+                .iter()
+                .filter(|item| validate_against_schema(item, contains, root).is_ok())
+                .count() as u64;
+            if matches < min {
+                return Err(format!("contains matched {matches} < {min}"));
             }
         }
     }
@@ -1189,7 +1283,14 @@ fn position_output_projects_null_reasons_and_error_next_action() {
     let value: serde_json::Value = serde_json::from_str(&json.content).unwrap();
     assert_eq!(value["quote"], serde_json::Value::Null);
     assert_eq!(value["nextAction"], PositionError::NoDebt.next_action());
-    assert_eq!(value["missingReasons"].as_array().unwrap().len(), 8);
+    assert_eq!(value["missingReasons"].as_array().unwrap().len(), 9);
+    assert!(
+        value["missingReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["field"] == "rent")
+    );
     assert_eq!(
         value["missingReasons"][0],
         serde_json::json!({"field":"obligation","reason":"no obligation selected"})
@@ -1203,6 +1304,7 @@ fn position_output_projects_null_reasons_and_error_next_action() {
         text.content
             .contains("Quote: null (refused before planning)")
     );
+    assert!(text.content.contains("Rent: none (no rent estimates)"));
     assert!(
         text.content
             .contains("Fees: null (refused before planning)")
@@ -1297,6 +1399,16 @@ fn v1_write_projection_source_stays_v1_only_and_v2_lives_in_position_output() {
     assert!(input.contains("--execute"));
     assert!(input.contains("--confirm-digest"));
     assert!(input.contains("KAMINO_RPC_URL"));
+    // Read-only query/binding output stays on cli-output/v1 and never picks
+    // up the position-management v2 schema.
+    assert_eq!(
+        kamino_agent_data::positions::JSON_SCHEMA_VERSION,
+        "cli-output/v1"
+    );
+    let query_render = std::fs::read_to_string(root.join("src/render.rs")).unwrap();
+    assert!(query_render.contains("report.schema_version.as_str()"));
+    assert!(!query_render.contains("tx-output/v2"));
+    assert!(!query_render.contains("PositionReport"));
 }
 
 #[test]
@@ -1368,4 +1480,659 @@ fn position_output_projects_withdraw_all_collateral_and_borrow_quote_shapes() {
         assert_sensitive_scan_free(&json.content);
         assert_sensitive_scan_free(&text.content);
     }
+}
+
+// ---------------------------------------------------------------------------
+// T26 projection/delivery: early refusal, schema negatives and injection
+// ---------------------------------------------------------------------------
+
+fn t26_early_refusal_without_wallet_or_mint() -> PositionReport {
+    let error = PositionError::SnapshotIncomplete;
+    PositionReport::early_refusal(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        PositionCommand::Repay,
+        PositionMode::Simulate,
+        None,
+        None,
+        Some(AccountId::new(MARKET)),
+        None,
+        Some(PositionAction::repay(40).unwrap()),
+        Some(AccountId::new(RESERVE)),
+        None,
+        vec!["EarlyRefusalBeforePlan".to_string()],
+        error,
+        Some(error.next_action().to_string()),
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ],
+    )
+    .unwrap()
+}
+
+fn t26_early_refusal_before_any_identity() -> PositionReport {
+    let error = PositionError::ExecutionDisabled;
+    PositionReport::early_refusal(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        PositionCommand::Borrow,
+        PositionMode::Simulate,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        error,
+        Some(error.next_action().to_string()),
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("market", "market was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("action", "action was not resolved").unwrap(),
+            PositionFieldReason::new("amount", "no amount before planning").unwrap(),
+            PositionFieldReason::new("reserve", "reserve was not resolved").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ],
+    )
+    .unwrap()
+}
+
+fn t26_null_or_empty_fields(value: &serde_json::Value) -> Vec<String> {
+    let mut fields = Vec::new();
+    for field in [
+        "wallet",
+        "expectedSigner",
+        "market",
+        "obligation",
+        "action",
+        "reserve",
+        "mint",
+        "amount",
+        "quote",
+        "fees",
+        "risk",
+        "simulation",
+        "signature",
+        "confirmationDigest",
+        "expiresAt",
+        "nextAction",
+        "error",
+    ] {
+        if value[field].is_null() {
+            fields.push(field.to_string());
+        }
+    }
+    if value["accounts"].as_array().is_some_and(Vec::is_empty) {
+        fields.push("accounts".to_string());
+    }
+    if value["rent"].as_array().is_some_and(Vec::is_empty) {
+        fields.push("rent".to_string());
+    }
+    fields.sort();
+    fields
+}
+
+fn t26_missing_reason_fields(value: &serde_json::Value) -> Vec<String> {
+    let mut fields: Vec<String> = value["missingReasons"]
+        .as_array()
+        .expect("missingReasons array")
+        .iter()
+        .map(|entry| entry["field"].as_str().expect("reason field").to_string())
+        .collect();
+    fields.sort();
+    fields
+}
+
+#[test]
+fn t26_early_refusal_projects_complete_report_with_null_identity_and_unique_reasons() {
+    let schema = position_schema();
+
+    // Counterexamples first: null planned identity, missing reason, duplicate
+    // reason and early refusal carrying plan data are rejected.
+    let fixture = position_fixture_file();
+    validate_against_schema(&fixture, &schema, &schema).unwrap();
+    let mut planned_null_wallet = fixture.clone();
+    planned_null_wallet["wallet"] = serde_json::Value::Null;
+    assert!(validate_against_schema(&planned_null_wallet, &schema, &schema).is_err());
+
+    let early = t26_early_refusal_without_wallet_or_mint();
+    let early_json = position_rendered(&early, OutputMode::Json);
+    let early_value: serde_json::Value = serde_json::from_str(&early_json.content).unwrap();
+    validate_against_schema(&early_value, &schema, &schema).unwrap();
+
+    let mut missing_reason = early_value.clone();
+    missing_reason["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["field"] != "wallet");
+    assert!(validate_against_schema(&missing_reason, &schema, &schema).is_err());
+    assert!(serde_json::from_value::<PositionReport>(missing_reason).is_err());
+
+    let mut duplicate_reason = early_value.clone();
+    duplicate_reason["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"field": "wallet", "reason": "duplicate reason"}));
+    assert!(serde_json::from_value::<PositionReport>(duplicate_reason).is_err());
+
+    let mut smuggled_plan = early_value.clone();
+    smuggled_plan["quote"] = fixture["quote"].clone();
+    assert!(serde_json::from_value::<PositionReport>(smuggled_plan).is_err());
+
+    // Positive early refusal without wallet/mint: every unknown field is null
+    // or empty, each has exactly one missing reason, and both text/JSON agree.
+    assert_eq!(early.status(), PositionStatus::Refused);
+    assert_eq!(early.variant(), PositionReportVariant::EarlyRefusal);
+    assert_eq!(position_report_exit_code(&early), 1);
+    assert_eq!(early_value["schemaVersion"], "tx-output/v2");
+    assert_eq!(early_value["command"], "repay");
+    assert_eq!(early_value["mode"], "simulate");
+    assert_eq!(early_value["status"], "refused");
+    assert_eq!(early_value["submitted"], false);
+    assert_eq!(early_value["error"], "SnapshotIncomplete");
+    for field in [
+        "wallet",
+        "expectedSigner",
+        "obligation",
+        "mint",
+        "amount",
+        "quote",
+        "fees",
+        "risk",
+        "simulation",
+        "signature",
+        "confirmationDigest",
+        "expiresAt",
+    ] {
+        if field == "amount" {
+            // Action is present, so amount is derived from it.
+            continue;
+        }
+        assert_eq!(early_value[field], serde_json::Value::Null, "{field}");
+    }
+    assert!(early_value["action"].is_object());
+    assert_eq!(
+        early_value["amount"],
+        serde_json::json!({"unit":"liquidity-base-units","value":"40"})
+    );
+    assert_eq!(early_value["accounts"], serde_json::json!([]));
+    assert_eq!(early_value["rent"], serde_json::json!([]));
+    let reason_fields = t26_missing_reason_fields(&early_value);
+    let null_fields = t26_null_or_empty_fields(&early_value);
+    assert_eq!(reason_fields, null_fields);
+    let unique: std::collections::BTreeSet<_> = reason_fields.iter().collect();
+    assert_eq!(unique.len(), reason_fields.len());
+
+    let text = position_rendered(&early, OutputMode::Text);
+    assert_eq!(text.content.matches("Schema version:").count(), 1);
+    assert!(text.content.contains("Schema version: tx-output/v2"));
+    assert!(text.content.contains("Command: repay"));
+    assert!(text.content.contains("Status: refused"));
+    assert!(text.content.contains("Submitted: false"));
+    assert!(
+        text.content
+            .contains("Wallet: null (wallet was not resolved)")
+    );
+    assert!(
+        text.content
+            .contains("Expected signer: null (signer was not resolved)")
+    );
+    assert!(
+        text.content
+            .contains("Obligation: null (no obligation selected)")
+    );
+    assert!(text.content.contains("Mint: null (mint was not read)"));
+    assert!(text.content.contains("Accounts: null (no plan accounts)"));
+    assert!(
+        text.content
+            .contains("Quote: null (refused before planning)")
+    );
+    assert!(
+        text.content
+            .contains("Rent: none (refused before planning)")
+    );
+    assert!(
+        text.content
+            .contains("Signature: null (refused before signing)")
+    );
+    assert!(
+        text.content
+            .contains("Confirmation digest: null (refused before preview)")
+    );
+    assert!(
+        text.content
+            .contains("Expires at: null (refused before preview)")
+    );
+    assert!(text.content.contains(&format!(
+        "Next action: {}",
+        PositionError::SnapshotIncomplete.next_action()
+    )));
+    assert_sensitive_scan_free(&text.content);
+    assert_sensitive_scan_free(&early_json.content);
+
+    // A refusal before any identity exists still projects complete JSON/text
+    // without pretending any address, action or amount is known.
+    let before_any = t26_early_refusal_before_any_identity();
+    let before_json = position_rendered(&before_any, OutputMode::Json);
+    let before_value: serde_json::Value = serde_json::from_str(&before_json.content).unwrap();
+    validate_against_schema(&before_value, &schema, &schema).unwrap();
+    assert_eq!(before_value["command"], "borrow");
+    assert_eq!(before_value["status"], "refused");
+    for field in [
+        "wallet",
+        "expectedSigner",
+        "market",
+        "obligation",
+        "action",
+        "reserve",
+        "mint",
+        "amount",
+        "quote",
+        "fees",
+        "risk",
+        "simulation",
+        "signature",
+        "confirmationDigest",
+        "expiresAt",
+    ] {
+        assert_eq!(before_value[field], serde_json::Value::Null, "{field}");
+    }
+    assert_eq!(
+        t26_missing_reason_fields(&before_value),
+        t26_null_or_empty_fields(&before_value)
+    );
+    assert_eq!(position_report_exit_code(&before_any), 1);
+    let before_text = position_rendered(&before_any, OutputMode::Text);
+    for expected in [
+        "Market: null (market was not resolved)",
+        "Action: null (action was not resolved)",
+        "Reserve: null (reserve was not resolved)",
+        "Amount: null (no amount before planning)",
+        "Status: refused",
+        PositionError::ExecutionDisabled.next_action(),
+    ] {
+        assert!(
+            before_text.content.contains(expected),
+            "missing {expected:?} in:\n{}",
+            before_text.content
+        );
+    }
+    assert_sensitive_scan_free(&before_text.content);
+    assert_sensitive_scan_free(&before_json.content);
+}
+
+#[test]
+fn t26_early_refusal_uses_position_task_result_code_without_text_parsing() {
+    let failure = PositionTaskResult::<PositionPlan>::Failed(PositionFailure::new(
+        PositionError::SnapshotIncomplete,
+    ));
+    let failure = failure.failure().expect("typed failure");
+    assert_eq!(failure.code(), "SnapshotIncomplete");
+    assert_eq!(failure.error(), PositionError::SnapshotIncomplete);
+    let report = PositionReport::early_refusal(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        PositionCommand::Borrow,
+        PositionMode::Simulate,
+        None,
+        None,
+        Some(AccountId::new(MARKET)),
+        None,
+        Some(PositionAction::borrow(100).unwrap()),
+        Some(AccountId::new(RESERVE)),
+        None,
+        Vec::new(),
+        failure.error(),
+        Some(failure.next_action().to_string()),
+        vec![
+            PositionFieldReason::new("wallet", "wallet was not resolved").unwrap(),
+            PositionFieldReason::new("expectedSigner", "signer was not resolved").unwrap(),
+            PositionFieldReason::new("obligation", "no obligation selected").unwrap(),
+            PositionFieldReason::new("mint", "mint was not read").unwrap(),
+            PositionFieldReason::new("accounts", "no plan accounts").unwrap(),
+            PositionFieldReason::new("quote", "refused before planning").unwrap(),
+            PositionFieldReason::new("fees", "refused before planning").unwrap(),
+            PositionFieldReason::new("rent", "refused before planning").unwrap(),
+            PositionFieldReason::new("risk", "refused before planning").unwrap(),
+            PositionFieldReason::new("simulation", "refused before simulation").unwrap(),
+            PositionFieldReason::new("signature", "refused before signing").unwrap(),
+            PositionFieldReason::new("confirmationDigest", "refused before preview").unwrap(),
+            PositionFieldReason::new("expiresAt", "refused before preview").unwrap(),
+        ],
+    )
+    .unwrap();
+    let json = position_rendered(&report, OutputMode::Json);
+    let value: serde_json::Value = serde_json::from_str(&json.content).unwrap();
+    assert_eq!(value["error"], failure.code());
+    assert_eq!(value["nextAction"], failure.next_action());
+    assert_eq!(value["action"], serde_json::json!({"borrow":"100"}));
+    assert_eq!(value["amount"]["unit"], "liquidity-base-units");
+    assert_eq!(value["amount"]["value"], "100");
+    assert_eq!(position_report_exit_code(&report), 1);
+}
+
+#[derive(Clone)]
+struct DeliveryTerminal {
+    fail_stderr: bool,
+    fail_before_write: bool,
+    partial_write: bool,
+    output_calls: usize,
+    stdout_attempts: Vec<String>,
+    stderr: Vec<String>,
+    stderr_calls: usize,
+}
+
+impl DeliveryTerminal {
+    fn new() -> Self {
+        Self {
+            fail_stderr: false,
+            fail_before_write: false,
+            partial_write: false,
+            output_calls: 0,
+            stdout_attempts: Vec::new(),
+            stderr: Vec::new(),
+            stderr_calls: 0,
+        }
+    }
+}
+
+impl TerminalIo for DeliveryTerminal {
+    fn write_prompt(&mut self, prompt: &str) -> Result<(), SafeError> {
+        self.stderr_calls += 1;
+        if self.fail_stderr {
+            return Err(SafeError::new(
+                SafeErrorCode::OutputFailed,
+                "terminal prompt could not be written",
+            ));
+        }
+        self.stderr.push(prompt.to_string());
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> Result<Option<String>, SafeError> {
+        Ok(None)
+    }
+
+    fn write_output(&mut self, content: &str) -> Result<(), SafeError> {
+        self.output_calls += 1;
+        if self.fail_before_write {
+            return Err(SafeError::new(
+                SafeErrorCode::OutputFailed,
+                "terminal output could not be written",
+            ));
+        }
+        if self.partial_write {
+            let mid = content.len() / 2;
+            let boundary = content
+                .char_indices()
+                .map(|(index, _)| index)
+                .find(|index| *index >= mid)
+                .unwrap_or(content.len());
+            self.stdout_attempts.push(content[..boundary].to_string());
+            return Err(SafeError::new(
+                SafeErrorCode::OutputFailed,
+                "terminal output could not be written",
+            ));
+        }
+        self.stdout_attempts.push(content.to_string());
+        Ok(())
+    }
+}
+
+struct DeliveryOutcome {
+    reported: bool,
+    rendered: Option<RenderedOutput>,
+    output_written: bool,
+    diagnostic_calls: usize,
+}
+
+fn t26_attempt_delivery(
+    report: &PositionReport,
+    mode: OutputMode,
+    terminal: &mut DeliveryTerminal,
+) -> DeliveryOutcome {
+    let projected = PositionReportProjectionTask::run(report, mode);
+    match projected {
+        ProcessResult::Completed(rendered) => {
+            let written = OutputWriteTask::new(terminal).run(&rendered);
+            if written.result == ProcessResult::Completed(())
+                && written.terminal == output_write_flow::State::Written
+            {
+                DeliveryOutcome {
+                    reported: true,
+                    rendered: Some(rendered),
+                    output_written: true,
+                    diagnostic_calls: 0,
+                }
+            } else {
+                // Sealed-report delivery failure: one safe diagnostic line on
+                // the independent channel, never report contents.
+                let _ = terminal.write_prompt("position report output failed\n");
+                DeliveryOutcome {
+                    reported: false,
+                    rendered: Some(rendered),
+                    output_written: false,
+                    diagnostic_calls: 1,
+                }
+            }
+        }
+        _ => {
+            let _ = terminal.write_prompt("position report projection failed\n");
+            DeliveryOutcome {
+                reported: false,
+                rendered: None,
+                output_written: false,
+                diagnostic_calls: 1,
+            }
+        }
+    }
+}
+
+#[test]
+fn t26_delivery_failures_are_injectable_without_second_document_or_leak() {
+    let schema = position_schema();
+    let digest = ConfirmationDigest::from_bytes([4u8; 32]);
+    let signature = SignatureBytes::from_bytes([5u8; 64]);
+    let action = PositionAction::deposit(100).unwrap();
+    let confirmed = position_report(
+        PositionMode::Execute(digest),
+        PositionStatus::Confirmed,
+        Some(true),
+        Some(signature.clone()),
+        action,
+        Some(AccountId::new(OBLIGATION)),
+        Some(position_deposit_quote(0, 100)),
+        Some(position_fees(Some(5_000), 0)),
+        Vec::new(),
+        Some(position_risk(true)),
+        Some(position_simulation()),
+        Vec::new(),
+        Some(digest),
+        Some(Timestamp::from_millis(1_700_000_300_000)),
+        None,
+        Some("Record the confirmed result."),
+        vec![("rent", "deposit does not create accounts")],
+    );
+    let baseline = confirmed.clone();
+
+    // Counterexample: sensitive warning refuses projection, writes no stdout,
+    // and the diagnostic line does not echo the rejected material.
+    let sensitive = position_report(
+        PositionMode::Execute(digest),
+        PositionStatus::Confirmed,
+        Some(true),
+        Some(signature.clone()),
+        action,
+        Some(AccountId::new(OBLIGATION)),
+        Some(position_deposit_quote(0, 100)),
+        Some(position_fees(Some(5_000), 0)),
+        Vec::new(),
+        Some(position_risk(true)),
+        Some(position_simulation()),
+        vec!["https://user:pass@rpc.example/path?api-key=topsecret"],
+        Some(digest),
+        Some(Timestamp::from_millis(1_700_000_300_000)),
+        None,
+        Some("Record the confirmed result."),
+        vec![("rent", "deposit does not create accounts")],
+    );
+    for mode in [OutputMode::Text, OutputMode::Json] {
+        let mut terminal = DeliveryTerminal::new();
+        let outcome = t26_attempt_delivery(&sensitive, mode, &mut terminal);
+        assert!(!outcome.reported);
+        assert!(!outcome.output_written);
+        assert!(outcome.rendered.is_none());
+        assert_eq!(terminal.output_calls, 0, "refused projection wrote stdout");
+        assert!(terminal.stdout_attempts.is_empty());
+        assert_eq!(outcome.diagnostic_calls, 1);
+        assert_eq!(terminal.stderr.len(), 1);
+        let diagnostic = terminal.stderr.join("");
+        assert!(!diagnostic.contains("topsecret"));
+        assert!(!diagnostic.contains("rpc.example"));
+        assert!(!diagnostic.contains("user:pass"));
+        // Sealed report and its delivery evidence are untouched.
+        assert_eq!(sensitive.status(), PositionStatus::Confirmed);
+        assert_eq!(sensitive.submitted(), Some(true));
+        assert_eq!(sensitive.signature(), Some(signature.clone()));
+        assert_eq!(sensitive.confirmation_digest(), Some(digest));
+    }
+
+    // Counterexample: write fails before any byte is written; stdout has no
+    // document/partial text, one attempt only, one diagnostic line.
+    let mut pre_write_terminal = DeliveryTerminal::new();
+    pre_write_terminal.fail_before_write = true;
+    let pre_write = t26_attempt_delivery(&confirmed, OutputMode::Json, &mut pre_write_terminal);
+    assert!(!pre_write.reported);
+    assert!(!pre_write.output_written);
+    assert_eq!(pre_write_terminal.output_calls, 1);
+    assert!(pre_write_terminal.stdout_attempts.is_empty());
+    let rendered = pre_write.rendered.expect("rendered document retained");
+    let rendered_value: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
+    validate_against_schema(&rendered_value, &schema, &schema).unwrap();
+    assert_eq!(pre_write.diagnostic_calls, 1);
+    assert_eq!(pre_write_terminal.stderr.len(), 1);
+    assert_eq!(
+        pre_write_terminal.stderr[0],
+        "position report output failed\n"
+    );
+    assert_eq!(confirmed, baseline);
+
+    // Counterexample: partial write is not retried or completed into a second
+    // document, and the partial bytes are never echoed on stderr.
+    let mut partial_terminal = DeliveryTerminal::new();
+    partial_terminal.partial_write = true;
+    let partial = t26_attempt_delivery(&confirmed, OutputMode::Json, &mut partial_terminal);
+    assert!(!partial.reported);
+    assert!(!partial.output_written);
+    assert_eq!(partial_terminal.output_calls, 1);
+    assert_eq!(partial_terminal.stdout_attempts.len(), 1);
+    assert!(partial_terminal.stdout_attempts[0].len() < rendered.content.len());
+    assert_eq!(partial.diagnostic_calls, 1);
+    let diagnostic = partial_terminal.stderr.join("");
+    assert_eq!(diagnostic, "position report output failed\n");
+    assert!(!diagnostic.contains(&rendered.content));
+    assert_eq!(
+        partial.rendered.as_ref().map(|r| r.content.len()),
+        Some(rendered.content.len())
+    );
+    assert_eq!(confirmed, baseline);
+
+    // Counterexample: stderr itself fails after a partial write; the failure
+    // is injectable without panic, second stdout document or lost evidence.
+    let mut stderr_fail_terminal = DeliveryTerminal::new();
+    stderr_fail_terminal.partial_write = true;
+    stderr_fail_terminal.fail_stderr = true;
+    let stderr_failed =
+        t26_attempt_delivery(&confirmed, OutputMode::Json, &mut stderr_fail_terminal);
+    assert!(!stderr_failed.reported);
+    assert!(!stderr_failed.output_written);
+    assert_eq!(stderr_fail_terminal.output_calls, 1);
+    assert_eq!(stderr_fail_terminal.stdout_attempts.len(), 1);
+    assert_eq!(stderr_fail_terminal.stderr_calls, 1);
+    assert!(stderr_fail_terminal.stderr.is_empty());
+    assert_eq!(confirmed, baseline);
+
+    // Positive control: a healthy delivery writes exactly one stdout document,
+    // no stderr, and reports the sealed confirmed evidence unchanged.
+    let mut healthy = DeliveryTerminal::new();
+    let success = t26_attempt_delivery(&confirmed, OutputMode::Json, &mut healthy);
+    assert!(success.reported);
+    assert!(success.output_written);
+    assert_eq!(healthy.output_calls, 1);
+    assert_eq!(healthy.stdout_attempts.len(), 1);
+    assert_eq!(healthy.stdout_attempts[0], rendered.content);
+    assert!(healthy.stderr.is_empty());
+    assert_eq!(success.diagnostic_calls, 0);
+    assert_eq!(confirmed, baseline);
+    let success_value: serde_json::Value =
+        serde_json::from_str(&healthy.stdout_attempts[0]).unwrap();
+    assert_eq!(success_value["status"], "confirmed");
+    assert_eq!(success_value["submitted"], true);
+    assert!(success_value["signature"].is_string());
+    assert_eq!(success_value["confirmationDigest"], "04".repeat(32));
+    validate_against_schema(&success_value, &schema, &schema).unwrap();
+}
+
+#[test]
+fn t26_host_diagnostic_channel_and_migration_doc_match_v2_contract() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .and_then(std::path::Path::parent)
+        .expect("workspace root");
+    let host_mod = std::fs::read_to_string(root.join("crates/host/cli/src/host/mod.rs"))
+        .expect("read host mod");
+    assert!(
+        host_mod.contains("fn write_diagnostic(&mut self, _message: &str) -> ProcessResult<()> {")
+    );
+    assert!(
+        host_mod.contains("fn write_diagnostic(&mut self, message: &str) -> ProcessResult<()> {")
+    );
+    assert!(host_mod.contains("self.terminal.write_prompt(&line)"));
+    let host_position = std::fs::read_to_string(root.join("crates/host/cli/src/host/position.rs"))
+        .expect("read host position");
+    assert!(host_position.contains("run.report = Some(report)"));
+    assert!(host_position.contains("run.rendered = Some(rendered.clone())"));
+    assert!(host_position.contains("HostStatus::OutputFailed"));
+
+    let doc = std::fs::read_to_string(root.join("docs/position-output-migration.md"))
+        .expect("read migration doc");
+    for token in [
+        "tx-output/v2",
+        "tx-preview/v1",
+        "tx-output/v1",
+        "cli-output/v1",
+        "early refusal",
+        "missingReasons",
+        "expectedSigner",
+        "confirmationDigest",
+        "OutputFailed",
+        "stderr",
+    ] {
+        assert!(doc.contains(token), "migration doc missing {token:?}");
+    }
+    assert!(!doc.contains("tx-output/v3"));
+    assert!(!doc.to_ascii_lowercase().contains("private key"));
 }
