@@ -4,6 +4,11 @@
 //! test key so the fake signer can produce a valid Ed25519 signature without
 //! any secret in the repository), a fake Unix sign-socket server, scripted RPC
 //! responses, a fixed/varying clock and a recording sleeper.
+//!
+//! T01 seals the legacy write entry point: these tests keep the reusable
+//! offline fixture/harness vectors and assert legacy requests are refused
+//! before any signer, confirmation prompt or RPC dispatch.
+#![allow(dead_code, unused_imports)]
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -20,6 +25,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer as _, SigningKey};
+use kamino_agent_component_task_contract::contracts::TaskKind;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::signer::{
@@ -227,6 +233,7 @@ fn adapt_fixture(
 struct ScriptedSource {
     accounts: BTreeMap<String, ChainAccount>,
     pages: VecDeque<ScanPage>,
+    calls: Rc<RefCell<Vec<&'static str>>>,
 }
 
 impl ScriptedSource {
@@ -234,6 +241,7 @@ impl ScriptedSource {
         Self {
             accounts,
             pages: VecDeque::new(),
+            calls: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -241,10 +249,15 @@ impl ScriptedSource {
         self.pages.push_back(page);
         self
     }
+
+    fn calls(&self) -> Rc<RefCell<Vec<&'static str>>> {
+        Rc::clone(&self.calls)
+    }
 }
 
 impl KlendAccountSource for ScriptedSource {
     fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
+        self.calls.borrow_mut().push("scan_program_accounts");
         self.pages.pop_front().unwrap_or(ScanPage::Failed {
             reason: StopReason::SourceFailed,
             context_slot: Some(Slot(SLOT)),
@@ -252,6 +265,7 @@ impl KlendAccountSource for ScriptedSource {
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
+        self.calls.borrow_mut().push("get_account");
         self.accounts
             .get(address.as_str())
             .cloned()
@@ -946,286 +960,255 @@ fn base_config() -> HostConfig {
 
 // ------------------------- tests: existing deposit/withdraw -------------------------
 
+// ------------------------- reusable offline vectors -------------------------
+
 #[test]
-fn existing_sample_deposit_preview_confirm_succeeds_without_init_instructions() {
-    let temp = TempDir::new("deposit");
+fn offline_fixture_vectors_remain_reusable_without_any_write_entry() {
+    // Fixture manifests and synthetic account bytes stay loadable offline.
+    let existing_7u3 = load_fixture_accounts("existing-7u3.json");
+    assert_eq!(existing_7u3.len(), 5);
+    assert_eq!(
+        existing_7u3[OBLIGATION_7U3].data.len(),
+        3344,
+        "obligation fixture keeps the vendor layout size"
+    );
+    assert_eq!(existing_7u3[RESERVE_7U3].data.len(), 8624);
+    assert_eq!(existing_7u3[RESERVE_7U3_BORROW].data.len(), 8624);
+
+    let existing_btu = load_fixture_accounts("existing-btu.json");
+    assert_eq!(existing_btu.len(), 4);
+    assert!(existing_btu.contains_key(RESERVE_BTU));
+
+    let no_obligation = load_fixture_accounts("no-obligation-7u3.json");
+    assert!(
+        no_obligation
+            .values()
+            .all(|account| account.data.len() != 3344),
+        "no-obligation fixture must not hide an obligation account"
+    );
+
+    // PDA vectors are recomputed from public seeds only.
+    let vector_wallet =
+        WalletAddress::parse("4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a").unwrap();
+    assert_eq!(
+        derive_vanilla_obligation_pda(&vector_wallet, MARKET_7U3),
+        "CTWj6wfgYeqsKCEUMqzK2fu2icoPQ1iTqFTnnFXygkq8"
+    );
+    assert_eq!(
+        derive_user_metadata_pda(&vector_wallet),
+        "8by4w1MD8cEp6HsFZbYsdFMv5SRH8QVaUZ95ctBuiAuN"
+    );
+    assert_eq!(
+        derive_ata(&vector_wallet, USDC_MINT),
+        "6NLn3a74zyhh9E88PNbMHFrrvU2Xyc5Kw7ban4ytcrx"
+    );
+
+    // pda-vectors.json records the same obligation/user-metadata bytes.
+    let pda_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_path("pda-vectors.json")).unwrap())
+            .unwrap();
+    let expected_bytes = |key: &str| -> [u8; 32] {
+        let items = pda_json["address_vectors"][key].as_array().unwrap();
+        let mut bytes = [0u8; 32];
+        for (index, item) in items.iter().enumerate() {
+            bytes[index] = item.as_u64().unwrap() as u8;
+        }
+        bytes
+    };
+    assert_eq!(
+        Pubkey::from_str(&derive_vanilla_obligation_pda(&vector_wallet, MARKET_7U3))
+            .unwrap()
+            .to_bytes(),
+        expected_bytes("vanilla_obligation_wallet_4vjm_market_7u3")
+    );
+    assert_eq!(
+        Pubkey::from_str(&derive_user_metadata_pda(&vector_wallet))
+            .unwrap()
+            .to_bytes(),
+        expected_bytes("user_metadata_wallet_4vjm")
+    );
+
+    // Runtime-key fixture adaptation rewrites owners and keeps one obligation.
     let key = runtime_key();
     let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
     let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-    let rpc = ScriptedRpc::new();
-    rpc.state
-        .borrow_mut()
-        .statuses
-        .push_back(StatusScript::Confirmed(555));
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-    let mut io = TestIo::new();
-    let request = write_request(
-        WriteOperation::DepositCollateral,
-        wallet.clone(),
-        MARKET_7U3,
-        RESERVE_7U3,
-        None,
-        AmountSpec::LiquidityBaseUnits(1_000_001),
-        OutputMode::Json,
-        None,
-    );
-    let first = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        request.clone(),
-        &mut io,
-        None,
-    );
-    assert_eq!(first.status, HostStatus::Reported);
-    assert!(first.output_written);
-    let preview = first.preview.clone().expect("preview");
-    assert!(
-        preview
-            .instruction_summary()
-            .iter()
-            .all(|kind| *kind != InstructionKind::InitUserMetadata
-                && *kind != InstructionKind::InitObligation)
-    );
-    assert!(matches!(
-        preview.obligation_resolution(),
-        ObligationResolution::UseExisting { .. }
-    ));
-    let preview_output = io.outputs.last().expect("preview output").content.clone();
-    assert!(preview_output.contains("\"confirmationDigest\""));
-    assert!(!preview_output.contains("\"will_create\""));
-    let digest = *preview.confirmation_digest();
-    assert_eq!(signer.sign_calls(), 0, "preview stage must not sign");
+    assert_eq!(obligations.len(), 1);
+    assert!(accounts.contains_key(&derive_ata(&wallet, USDC_MINT)));
+    let obligation = accounts.get(OBLIGATION_7U3).unwrap();
+    assert_eq!(&obligation.data[64..96], &wallet.bytes());
+    let (accounts, obligations) = adapt_fixture("no-obligation-7u3.json", &wallet, true);
+    assert!(obligations.is_empty());
+    assert!(accounts.contains_key(&derive_user_metadata_pda(&wallet)));
 
-    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-    let mut confirm_request = request;
-    confirm_request.confirm_digest = Some(digest);
-    let second = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        confirm_request,
-        &mut io,
-        None,
-    );
-    assert_eq!(second.status, HostStatus::Reported);
-    let report = second.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::Confirmed);
-    assert_eq!(
-        report.obligation_action().clone(),
-        WriteObligationAction::existing(AccountId::new(OBLIGATION_7U3)).unwrap()
-    );
-    assert!(report.created_obligation().is_none());
-    assert!(!report.created_user_metadata());
-    assert_eq!(report.slot(), Some(Slot(555)));
-    assert!(report.signature().is_some());
-    assert!(report.error_code().is_none());
-    assert!(
-        report
-            .warnings()
-            .iter()
-            .any(|w| w == "IrreversibleTransaction")
-    );
-    assert_eq!(signer.sign_calls(), 1, "exactly one signature request");
-    assert_eq!(rpc.sent_payloads().len(), 1);
-    let requests = signer.requests();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].get("message_bytes").is_some());
-    assert!(requests[0].get("message_digest").is_some());
-    assert!(!requests[0].to_string().contains("passphrase"));
-    assert!(!requests[0].to_string().contains("PRIVATE KEY"));
+    // Request shapes stay frozen for both old operations and modes.
+    for (operation, amount) in [
+        (
+            WriteOperation::DepositCollateral,
+            AmountSpec::LiquidityBaseUnits(1_000_001),
+        ),
+        (
+            WriteOperation::WithdrawCollateral,
+            AmountSpec::CollateralBaseUnits(1),
+        ),
+        (
+            WriteOperation::WithdrawCollateral,
+            AmountSpec::AllCollateral,
+        ),
+    ] {
+        for mode in [OutputMode::Json, OutputMode::Text] {
+            let request = write_request(
+                operation,
+                wallet.clone(),
+                MARKET_7U3,
+                RESERVE_7U3,
+                None,
+                amount,
+                mode,
+                None,
+            );
+            assert_eq!(request.operation, operation);
+            assert_eq!(request.amount, amount);
+            assert_eq!(request.mode, mode);
+            assert!(request.wallet.is_some());
+            assert!(request.confirm_digest.is_none());
+        }
+    }
+
+    // Rounding vectors stay exact and reusable for later KLend work.
+    let rounding: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_path("rounding-vectors.json")).unwrap())
+            .unwrap();
+    assert!(!rounding["deposit"].as_array().unwrap().is_empty());
+    assert!(!rounding["withdraw"].as_array().unwrap().is_empty());
 }
 
+// ------------------------- sealed legacy refusal -------------------------
+
 #[test]
-fn existing_sample_withdraw_all_warns_and_reports_obligation_close() {
-    let temp = TempDir::new("withdraw");
+fn legacy_write_is_refused_before_signer_confirmation_or_rpc_for_all_inputs() {
+    let temp = TempDir::new("legacy-refuse");
     let key = runtime_key();
     let wallet = wallet_for(&key);
     let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let (accounts, obligations) = adapt_fixture("existing-btu.json", &wallet, false);
-    let rpc = ScriptedRpc::new();
-    rpc.state
-        .borrow_mut()
-        .statuses
-        .push_back(StatusScript::Confirmed(777));
-    let source = ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-    let mut io = TestIo::new();
-    let request = write_request(
-        WriteOperation::WithdrawCollateral,
-        wallet.clone(),
-        MARKET_BTU,
-        RESERVE_BTU,
-        None,
-        AmountSpec::AllCollateral,
-        OutputMode::Json,
-        None,
-    );
-    let first = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        request.clone(),
-        &mut io,
-        None,
-    );
-    let preview = first.preview.clone().expect("preview");
-    assert!(
-        preview
-            .warnings()
-            .iter()
-            .any(|w| w == "ObligationWillClose")
-    );
-    assert!(matches!(
-        preview.quote(),
-        CollateralQuote::Withdraw {
-            closes_obligation: true,
-            ..
-        }
-    ));
-    // Destination ATA exists; no create-ATA instruction.
-    assert!(
-        preview
-            .instruction_summary()
-            .iter()
-            .all(|kind| *kind != InstructionKind::CreateAssociatedTokenAccount)
-    );
-    let digest = *preview.confirmation_digest();
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-    let mut confirm = request;
-    confirm.confirm_digest = Some(digest);
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc,
-        source,
-        base_config(),
-        confirm,
-        &mut io,
-        None,
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::Confirmed);
-    assert!(report.warnings().iter().any(|w| w == "ObligationWillClose"));
-    assert!(
-        report
-            .issues()
-            .iter()
-            .any(|issue| issue.code() == WriteErrorCode::ObligationClosed)
-    );
-}
 
-// ------------------------- tests: create new obligation / rent -------------------------
-
-#[test]
-fn create_obligation_without_metadata_previews_rent_and_confirms_created() {
-    let temp = TempDir::new("create");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let (accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, false);
-    let rpc = ScriptedRpc::new();
-    rpc.state
-        .borrow_mut()
-        .statuses
-        .push_back(StatusScript::Confirmed(888));
-    let source = ScriptedSource::new(accounts.clone()).with_page(empty_page());
-    let mut io = TestIo::new();
-    let request = write_request(
-        WriteOperation::DepositCollateral,
-        wallet.clone(),
-        MARKET_7U3,
-        RESERVE_7U3,
-        None,
-        AmountSpec::LiquidityBaseUnits(1_000_001),
-        OutputMode::Json,
-        None,
-    );
-    let first = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        request.clone(),
-        &mut io,
-        None,
-    );
-    let preview = first.preview.clone().expect("preview");
-    let expected_pda = derive_vanilla_obligation_pda(&wallet, MARKET_7U3);
-    assert_eq!(
-        preview.obligation_resolution(),
-        &ObligationResolution::CreateNew {
-            pda: AccountId::new(expected_pda.clone()),
-            tag: 0,
-            id: 0,
-            create_user_metadata: true,
-        }
-    );
-    let kinds: Vec<InstructionKind> = preview.instruction_summary().to_vec();
-    assert!(kinds.contains(&InstructionKind::InitUserMetadata));
-    assert!(kinds.contains(&InstructionKind::InitObligation));
-    assert!(
-        preview
-            .warnings()
-            .iter()
-            .any(|w| w == "ObligationWillBeCreated")
-    );
-    assert_eq!(preview.rent().len(), 2);
-    assert!(preview.rent().iter().any(|r| r.bytes() == 1032));
-    assert!(preview.rent().iter().any(|r| r.bytes() == 3344));
-    assert_eq!(preview.total_rent_lamports(), 3_500_000);
-    let digest = *preview.confirmation_digest();
-    let source = ScriptedSource::new(accounts).with_page(empty_page());
-    let mut confirm = request;
-    confirm.confirm_digest = Some(digest);
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc,
-        source,
-        base_config(),
-        confirm,
-        &mut io,
-        None,
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::Confirmed);
-    assert_eq!(
-        report.obligation_action(),
-        &WriteObligationAction::created(
-            AccountId::new(expected_pda.clone()),
-            0,
-            0,
+    // Even with a live fake signer, queued RPC responses, TTY answer and a
+    // matching digest, the legacy entry refuses before any external call.
+    for (operation, mode, confirm_digest, tty) in [
+        (
+            WriteOperation::DepositCollateral,
+            OutputMode::Json,
+            None,
+            false,
+        ),
+        (
+            WriteOperation::DepositCollateral,
+            OutputMode::Text,
+            None,
             true,
-            3_500_000
-        )
-        .unwrap()
-    );
-    assert_eq!(
-        report.created_obligation(),
-        Some(&AccountId::new(expected_pda))
-    );
-    assert!(report.created_user_metadata());
-    assert_eq!(report.total_rent_lamports(), 3_500_000);
+        ),
+        (
+            WriteOperation::DepositCollateral,
+            OutputMode::Json,
+            Some(ConfirmationDigest::from_bytes([0x22u8; 32])),
+            false,
+        ),
+        (
+            WriteOperation::WithdrawCollateral,
+            OutputMode::Json,
+            None,
+            false,
+        ),
+        (
+            WriteOperation::WithdrawCollateral,
+            OutputMode::Text,
+            Some(ConfirmationDigest::from_bytes([0x33u8; 32])),
+            true,
+        ),
+    ] {
+        let rpc = ScriptedRpc::new();
+        {
+            let mut state = rpc.state.borrow_mut();
+            state.sends.push_back(SendScript::Accepted);
+            state.statuses.push_back(StatusScript::Confirmed(555));
+        }
+        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
+        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
+        let source_calls = source.calls();
+        let mut io = TestIo::new();
+        if tty {
+            io.confirm_answer = Some(Ok(WriteConfirmationAnswer::Confirmed));
+        }
+        let amount = match operation {
+            WriteOperation::DepositCollateral => AmountSpec::LiquidityBaseUnits(1_000_001),
+            WriteOperation::WithdrawCollateral => AmountSpec::AllCollateral,
+        };
+        let request = write_request(
+            operation,
+            wallet.clone(),
+            MARKET_7U3,
+            RESERVE_7U3,
+            None,
+            amount,
+            mode,
+            confirm_digest,
+        );
+        let outcome = execute_write(
+            &temp,
+            signer.socket_path(),
+            rpc.clone(),
+            source,
+            base_config()
+                .with_rpc_url("https://override.invalid/rpc")
+                .with_write_confirmation_ttl(Duration::from_secs(300)),
+            request,
+            &mut io,
+            None,
+        );
+        assert_eq!(outcome.status, HostStatus::Reported);
+        assert!(
+            outcome.preview.is_none(),
+            "legacy refusal must not fabricate a preview or simulation"
+        );
+        assert!(outcome.output_written);
+        assert_eq!(io.outputs.len(), 1, "only the refused report is emitted");
+        assert!(
+            io.prompts.is_empty(),
+            "TTY confirmation must never be requested"
+        );
+        let report = outcome.report.expect("refused report");
+        assert_eq!(report.status(), WriteStatus::Refused);
+        assert_eq!(
+            report.error_code(),
+            Some(WriteErrorCode::UnsupportedOperation)
+        );
+        assert!(report.signature().is_none());
+        assert!(report.slot().is_none());
+        assert!(report.confirmed_at().is_none());
+        assert!(report.preview_digest().is_none());
+        assert_eq!(
+            outcome.task_order,
+            vec![TaskKind::ProjectWriteOutput],
+            "only report projection runs; no signer/confirmation/RPC task"
+        );
+        assert!(rpc.methods().is_empty(), "zero RPC dispatch");
+        assert!(rpc.sent_payloads().is_empty(), "zero transaction sends");
+        assert!(source_calls.borrow().is_empty(), "zero account reads");
+        assert!(signer.requests().is_empty(), "zero signer requests");
+        assert_eq!(signer.sign_calls(), 0, "zero signatures");
+    }
 }
 
 #[test]
-fn create_obligation_with_existing_metadata_skips_init_user_metadata() {
-    let temp = TempDir::new("create-meta");
+fn legacy_write_without_signer_or_binding_is_still_refused_without_preview() {
+    let temp = TempDir::new("legacy-no-signer");
     let key = runtime_key();
     let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let (accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, true);
+    let missing_socket =
+        SignerSocketPath::parse(temp.path.join("missing.sock").to_str().unwrap()).unwrap();
     let rpc = ScriptedRpc::new();
-    let source = ScriptedSource::new(accounts).with_page(empty_page());
+    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
+    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
+    let source_calls = source.calls();
     let mut io = TestIo::new();
     let request = write_request(
         WriteOperation::DepositCollateral,
@@ -1239,760 +1222,48 @@ fn create_obligation_with_existing_metadata_skips_init_user_metadata() {
     );
     let outcome = execute_write(
         &temp,
-        signer.socket_path(),
+        missing_socket,
         rpc.clone(),
         source,
-        base_config(),
+        base_config().with_signer_socket(
+            SignerSocketPath::parse(temp.path.join("other-missing.sock").to_str().unwrap())
+                .unwrap(),
+        ),
         request,
         &mut io,
         None,
     );
-    let preview = outcome.preview.expect("preview");
-    assert!(matches!(
-        preview.obligation_resolution(),
-        ObligationResolution::CreateNew {
-            create_user_metadata: false,
-            ..
-        }
-    ));
-    assert!(
-        preview
-            .instruction_summary()
-            .iter()
-            .all(|kind| *kind != InstructionKind::InitUserMetadata)
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert!(outcome.preview.is_none());
+    let report = outcome.report.expect("refused report");
+    assert_eq!(report.status(), WriteStatus::Refused);
+    assert_eq!(
+        report.error_code(),
+        Some(WriteErrorCode::UnsupportedOperation),
+        "missing signer is no longer the refusal reason"
     );
-    assert_eq!(preview.rent().len(), 1);
-    assert_eq!(preview.rent()[0].bytes(), 3344);
-    // No signing during preview stage.
-    assert_eq!(signer.sign_calls(), 0);
-}
-
-// ------------------------- tests: fail-closed terminal states -------------------------
-
-#[test]
-fn discovery_and_signer_fail_closed_cover_multiple_missing_scan_occupied_and_signer_states() {
-    let temp = TempDir::new("failures");
-
-    // Multiple obligations without --obligation.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let (accounts, mut obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let mut second = obligations[0].clone();
-        second.address = AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT");
-        obligations.push(second);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet,
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        let report = outcome.report.expect("report");
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::MultipleObligationsInMarket)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // --obligation address that does not exist.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet,
-            MARKET_7U3,
-            RESERVE_7U3,
-            Some("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::ObligationNotFound)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // Incomplete discovery scan (failed / truncated / missing slot).
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let (accounts, _) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(ScanPage::Failed {
-            reason: StopReason::Timeout,
-            context_slot: None,
-        });
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet,
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::ObligationDiscoveryIncomplete)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // Occupied Vanilla PDA on create path.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let (mut accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, false);
-        let pda = derive_vanilla_obligation_pda(&wallet, MARKET_7U3);
-        accounts.insert(
-            pda.clone(),
-            ChainAccount {
-                address: AccountId::new(pda),
-                owner: AccountId::new(PROGRAM),
-                data: vec![0u8; 16],
-                slot: Some(Slot(SLOT)),
-            },
-        );
-        let source = ScriptedSource::new(accounts).with_page(empty_page());
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet,
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::ObligationPdaOccupied)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // Withdraw with zero obligations never creates one.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let (accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(empty_page());
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::WithdrawCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::AllCollateral,
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::ObligationInitUnsupportedForWithdraw)
-        );
-        let _ = wallet;
-    }
-
-    // Signer locked / denied / unavailable / identity mismatch / provider.
-    for mode in [
-        SignerMode::Locked,
-        SignerMode::Denied,
-        SignerMode::ProviderHardware,
-        SignerMode::WrongSignedKey,
-    ] {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, mode);
-        let rpc = ScriptedRpc::new();
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let first = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request.clone(),
-            &mut io,
-            None,
-        );
-        if let Some(preview) = first.preview.clone() {
-            let digest = *preview.confirmation_digest();
-            let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-            let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-            let mut confirm = request;
-            confirm.confirm_digest = Some(digest);
-            let outcome = execute_write(
-                &temp,
-                signer.socket_path(),
-                rpc,
-                source,
-                base_config(),
-                confirm,
-                &mut io,
-                None,
-            );
-            let report = outcome.report.expect("report");
-            let expected = match mode {
-                SignerMode::Locked => WriteErrorCode::SignerLocked,
-                SignerMode::Denied => WriteErrorCode::SignerDenied,
-                SignerMode::WrongSignedKey => WriteErrorCode::SignerIdentityMismatch,
-                _ => WriteErrorCode::SignerProviderUnsupported,
-            };
-            assert_eq!(report.error_code(), Some(expected), "mode rejected");
-            assert_eq!(report.status(), WriteStatus::FailedBeforeSignature);
-        } else {
-            let report = first.report.expect("report");
-            assert_eq!(
-                report.error_code(),
-                Some(WriteErrorCode::SignerProviderUnsupported)
-            );
-        }
-    }
-
-    // Signer unavailable (no socket) -> refused without chain reads.
-    {
-        let temp2 = TempDir::new("unavail");
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let socket =
-            SignerSocketPath::parse(temp2.path.join("missing.sock").to_str().unwrap()).unwrap();
-        let rpc = ScriptedRpc::new();
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet,
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            socket,
-            rpc.clone(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::SignerUnavailable)
-        );
-        assert!(rpc.methods().is_empty());
-    }
-
-    // Signer identity public key mismatch.
-    {
-        let key = runtime_key();
-        let other_key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, other_key, SignerMode::Normal);
-        let rpc = ScriptedRpc::new();
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet,
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc,
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::SignerIdentityMismatch)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
+    assert!(report.signature().is_none());
+    assert!(rpc.methods().is_empty());
+    assert!(rpc.sent_payloads().is_empty());
+    assert!(source_calls.borrow().is_empty());
+    assert!(io.prompts.is_empty());
 }
 
 #[test]
-fn reservation_of_signature_and_confirmation_failures_do_not_sign() {
-    let temp = TempDir::new("confirm");
+fn legacy_write_direct_call_never_modifies_binding_store() {
+    let temp = TempDir::new("legacy-store");
     let key = runtime_key();
     let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-    let rpc = ScriptedRpc::new();
-    let source = ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-    let mut io = TestIo::new();
-    let request = write_request(
-        WriteOperation::DepositCollateral,
-        wallet.clone(),
-        MARKET_7U3,
-        RESERVE_7U3,
-        None,
-        AmountSpec::LiquidityBaseUnits(1_000_001),
-        OutputMode::Json,
-        None,
-    );
-    let first = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        request.clone(),
-        &mut io,
-        None,
-    );
-    let digest = *first.preview.expect("preview").confirmation_digest();
-
-    // Wrong digest fails before any signature request.
-    let source = ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-    let mut wrong = request.clone();
-    wrong.confirm_digest = Some(ConfirmationDigest::from_bytes([0u8; 32]));
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        wrong,
-        &mut io,
-        None,
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::FailedBeforeSignature);
-    assert_eq!(
-        report.error_code(),
-        Some(WriteErrorCode::ConfirmationDigestMismatch)
-    );
-    assert_eq!(signer.sign_calls(), 0);
-
-    // Confirmation expiry using a ticking clock: first now() preview time, second
-    // now() confirmation time exceeds configured TTL.
-    let source = ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-    let mut confirm = request.clone();
-    confirm.confirm_digest = Some(digest);
-    let clock = TickingClock {
-        now: Rc::new(RefCell::new(NOW)),
-        step_millis: 60_000,
-    };
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config().with_write_confirmation_ttl(Duration::from_secs(30)),
-        confirm,
-        &mut io,
-        Some(clock),
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::NeedsPreview);
-    assert_eq!(
-        report.error_code(),
-        Some(WriteErrorCode::ConfirmationExpired)
-    );
-    assert_eq!(signer.sign_calls(), 0);
-
-    // TTY interactive decline via injected HostIo answer.
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-    let mut text_request = request;
-    text_request.mode = OutputMode::Text;
-    let mut decline_io = TestIo::new();
-    decline_io.confirm_answer = Some(Ok(WriteConfirmationAnswer::Declined));
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc,
-        source,
-        base_config(),
-        text_request,
-        &mut decline_io,
-        None,
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::Cancelled);
-    assert_eq!(
-        report.error_code(),
-        Some(WriteErrorCode::ConfirmationRequired)
-    );
-    assert_eq!(signer.sign_calls(), 0);
-}
-
-#[test]
-fn simulation_failure_submit_unknown_and_same_bytes_resend_are_fail_closed() {
-    let temp = TempDir::new("sim");
-
-    // Simulation failure before signature.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let rpc = ScriptedRpc::new();
-        rpc.state
-            .borrow_mut()
-            .simulations
-            .push_back(SimScript::Fail("InsufficientLiquidity".to_string()));
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let first = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request.clone(),
-            &mut io,
-            None,
-        );
-        let digest = *first.preview.expect("preview").confirmation_digest();
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut confirm = request;
-        confirm.confirm_digest = Some(digest);
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc,
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        );
-        let report = outcome.report.expect("report");
-        assert_eq!(report.status(), WriteStatus::SimulationFailed);
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::InsufficientLiquidity)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // Submit ambiguous -> status absent -> resend same bytes -> confirmed.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let rpc = ScriptedRpc::new();
-        {
-            let mut state = rpc.state.borrow_mut();
-            state.sends.push_back(SendScript::Timeout);
-            state.sends.push_back(SendScript::Accepted);
-            state.statuses.push_back(StatusScript::NotFound);
-            state.statuses.push_back(StatusScript::Confirmed(999));
-        }
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let first = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request.clone(),
-            &mut io,
-            None,
-        );
-        let digest = *first.preview.expect("preview").confirmation_digest();
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut confirm = request;
-        confirm.confirm_digest = Some(digest);
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        );
-        let report = outcome.report.expect("report");
-        assert_eq!(report.status(), WriteStatus::Confirmed);
-        assert_eq!(signer.sign_calls(), 1, "resend must not re-sign");
-        let payloads = rpc.sent_payloads();
-        assert_eq!(payloads.len(), 2);
-        assert_eq!(
-            payloads[0], payloads[1],
-            "resends must use identical signed bytes"
-        );
-    }
-
-    // Bound exceeded on resend attempts -> SubmittedUnknown with signature.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let rpc = ScriptedRpc::new();
-        {
-            let mut state = rpc.state.borrow_mut();
-            state.sends.push_back(SendScript::Timeout);
-            state.sends.push_back(SendScript::Timeout);
-            state.sends.push_back(SendScript::Timeout);
-            for _ in 0..4 {
-                state.statuses.push_back(StatusScript::NotFound);
-            }
-        }
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let first = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request.clone(),
-            &mut io,
-            None,
-        );
-        let digest = *first.preview.expect("preview").confirmation_digest();
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut confirm = request;
-        confirm.confirm_digest = Some(digest);
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config().with_write_attempts(2, 1),
-            confirm,
-            &mut io,
-            None,
-        );
-        let report = outcome.report.expect("report");
-        assert_eq!(report.status(), WriteStatus::SubmittedUnknown);
-        assert_eq!(report.error_code(), Some(WriteErrorCode::SubmitUnknown));
-        assert!(report.signature().is_some());
-        assert_eq!(signer.sign_calls(), 1);
-        assert_eq!(rpc.sent_payloads().len(), 2);
-    }
-
-    // Signed transaction expired before broadcast is never sent or re-signed.
-    {
-        let key = runtime_key();
-        let wallet = wallet_for(&key);
-        let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-        let rpc = ScriptedRpc::new();
-        rpc.state
-            .borrow_mut()
-            .block_heights
-            .push_back(Ok(LAST_VALID_HEIGHT + 1));
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let first = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request.clone(),
-            &mut io,
-            None,
-        );
-        let digest = *first.preview.expect("preview").confirmation_digest();
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut confirm = request;
-        confirm.confirm_digest = Some(digest);
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        );
-        let report = outcome.report.expect("report");
-        assert_eq!(report.status(), WriteStatus::NotConfirmed);
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::ExpiredBeforeBroadcast)
-        );
-        assert_eq!(signer.sign_calls(), 1);
-        assert!(rpc.sent_payloads().is_empty());
-    }
-}
-
-#[test]
-fn preflight_fail_closed_states_and_binding_store_are_not_modified() {
-    let temp = TempDir::new("preflight");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
     let store = LocalStore::new(&temp.path);
-
-    // Bind a public address first, snapshot the binding file contents.
-    {
-        let mut io = TestIo::new();
-        let mut runner = RealTaskRunner::new(
-            store.clone(),
-            Box::new(DummyPortfolioTransport),
-            PortfolioConfig::default(),
-            Box::new(ScriptedSource::new(BTreeMap::new())),
-            Box::new(MetricTable::new()),
-            Box::new(TestTerminal),
-        );
-        let fixed = FixedClock::new(Timestamp::from_millis(NOW));
-        let host = Host::new(&mut runner, &fixed, &mut io, base_config());
-        // Use read-only bind via a simple HostIo implementing read_address is not
-        // available here; instead write binding via store task directly.
-        let proposal = ConditionalWriteProposal {
-            scope: Scope::new("default", Network::MainnetBeta),
-            expected_revision: Revision::INITIAL,
-            change: BindingChange::Set(wallet.clone()),
-        };
-        let result = kamino_agent_plugin_store::StoreWriteTask::new(&store)
-            .run(&proposal)
-            .result;
-        assert!(matches!(result, StoreWriteResult::Applied(_)));
-        let _ = host;
-        let _ = &mut io;
+    let proposal = ConditionalWriteProposal {
+        scope: Scope::new("default", Network::MainnetBeta),
+        expected_revision: Revision::INITIAL,
+        change: BindingChange::Set(wallet.clone()),
     };
+    let result = kamino_agent_plugin_store::StoreWriteTask::new(&store)
+        .run(&proposal)
+        .result;
+    assert!(matches!(result, StoreWriteResult::Applied(_)));
     let snapshot_files = |root: &Path| -> Vec<(PathBuf, Vec<u8>)> {
         fn collect(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
             let Ok(entries) = fs::read_dir(dir) else {
@@ -2002,7 +1273,7 @@ fn preflight_fail_closed_states_and_binding_store_are_not_modified() {
                 let path = entry.path();
                 if path.is_dir() {
                     collect(&path, out);
-                } else if path.file_name().and_then(|n| n.to_str()) != Some("sign.sock") {
+                } else if path.file_name().and_then(|name| name.to_str()) != Some("sign.sock") {
                     out.push((path.clone(), fs::read(&path).unwrap_or_default()));
                 }
             }
@@ -2013,11 +1284,13 @@ fn preflight_fail_closed_states_and_binding_store_are_not_modified() {
         out
     };
     let before_files = snapshot_files(&temp.path);
-    assert!(!before_files.is_empty());
+    assert!(!before_files.is_empty(), "binding file must exist before");
 
-    // Use read-only binding (no --wallet) on a write; store must not change.
-    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
+    let signer = FakeSignerServer::start(&temp.path, runtime_key(), SignerMode::Normal);
     let rpc = ScriptedRpc::new();
+    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
+    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
+    let source_calls = source.calls();
     let mut io = TestIo::new();
     let request = WriteHostRequest {
         request_id: RequestId("req-binding".to_string()),
@@ -2031,7 +1304,6 @@ fn preflight_fail_closed_states_and_binding_store_are_not_modified() {
         amount: AmountSpec::LiquidityBaseUnits(1_000_001),
         confirm_digest: None,
     };
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
     let outcome = execute_write(
         &temp,
         signer.socket_path(),
@@ -2042,953 +1314,26 @@ fn preflight_fail_closed_states_and_binding_store_are_not_modified() {
         &mut io,
         None,
     );
-    assert!(outcome.preview.is_some());
-    let after_files = snapshot_files(&temp.path);
-    assert_eq!(before_files, after_files, "binding store must not change");
-
-    // Non-mainnet rejects before signer or RPC.
-    {
-        let rpc = ScriptedRpc::new();
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let mut request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        request.scope = Scope::new("default", Network::Devnet);
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::UnsupportedNetwork)
-        );
-        assert!(rpc.methods().is_empty());
-    }
-
-    // Reserve state fail closed: obsolete reserve.
-    {
-        let rpc = ScriptedRpc::new();
-        let (mut accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        accounts.get_mut(RESERVE_7U3).unwrap().data[4856] = 1;
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::ReserveObsolete)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // Insufficient SOL for create rent.
-    {
-        let rpc = ScriptedRpc::new();
-        rpc.state.borrow_mut().balance = Some(1_000);
-        let (accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(empty_page());
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::InsufficientRentBalance)
-        );
-        assert_eq!(signer.sign_calls(), 0);
-    }
-
-    // Rent query failure is never treated as zero.
-    {
-        let rpc = ScriptedRpc::new();
-        rpc.state.borrow_mut().rent_error_bytes = Some(3344);
-        let (accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(empty_page());
-        let mut io = TestIo::new();
-        let request = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let outcome = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            request,
-            &mut io,
-            None,
-        );
-        assert_eq!(
-            outcome.report.expect("report").error_code(),
-            Some(WriteErrorCode::RentEstimateUnavailable)
-        );
-    }
-}
-
-#[test]
-fn create_obligation_simulation_failure_does_not_record_created() {
-    let temp = TempDir::new("create-sim-fail");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let rpc = ScriptedRpc::new();
-    let (accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, false);
-    let source = ScriptedSource::new(accounts.clone()).with_page(empty_page());
-    let mut io = TestIo::new();
-    let request = write_request(
-        WriteOperation::DepositCollateral,
-        wallet.clone(),
-        MARKET_7U3,
-        RESERVE_7U3,
-        None,
-        AmountSpec::LiquidityBaseUnits(1_000_001),
-        OutputMode::Json,
-        None,
-    );
-    let first = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        request.clone(),
-        &mut io,
-        None,
-    );
-    let digest = *first.preview.expect("preview").confirmation_digest();
-    rpc.state
-        .borrow_mut()
-        .simulations
-        .push_back(SimScript::Fail("InsufficientRentBalance".to_string()));
-    let source = ScriptedSource::new(accounts).with_page(empty_page());
-    let mut confirm = request;
-    confirm.confirm_digest = Some(digest);
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc,
-        source,
-        base_config(),
-        confirm,
-        &mut io,
-        None,
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::SimulationFailed);
+    let report = outcome.report.expect("refused report");
+    assert_eq!(report.status(), WriteStatus::Refused);
     assert_eq!(
         report.error_code(),
-        Some(WriteErrorCode::InsufficientRentBalance)
+        Some(WriteErrorCode::UnsupportedOperation)
     );
-    assert!(report.created_obligation().is_none());
-    assert!(!report.created_user_metadata());
-    assert!(matches!(
-        report.obligation_action(),
-        WriteObligationAction::Existing { .. }
-    ));
+    assert!(outcome.preview.is_none());
+    assert_eq!(
+        snapshot_files(&temp.path),
+        before_files,
+        "binding store bytes and mtimes are untouched"
+    );
+    assert!(rpc.methods().is_empty());
+    assert!(source_calls.borrow().is_empty());
+    assert!(signer.requests().is_empty());
     assert_eq!(signer.sign_calls(), 0);
 }
 
 #[test]
-fn tty_confirmation_emits_preview_then_report_and_signs_once() {
-    let temp = TempDir::new("tty");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let rpc = ScriptedRpc::new();
-    rpc.state
-        .borrow_mut()
-        .statuses
-        .push_back(StatusScript::Confirmed(444));
-    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-    let mut io = TestIo::new();
-    io.confirm_answer = Some(Ok(WriteConfirmationAnswer::Confirmed));
-    let request = write_request(
-        WriteOperation::DepositCollateral,
-        wallet,
-        MARKET_7U3,
-        RESERVE_7U3,
-        None,
-        AmountSpec::LiquidityBaseUnits(1_000_001),
-        OutputMode::Text,
-        None,
-    );
-    let outcome = execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc,
-        source,
-        base_config(),
-        request,
-        &mut io,
-        None,
-    );
-    let report = outcome.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::Confirmed);
-    assert_eq!(signer.sign_calls(), 1);
-    assert_eq!(io.prompts.len(), 1);
-    assert_eq!(io.outputs.len(), 2, "preview then write report");
-    assert!(
-        io.outputs[0]
-            .content
-            .contains("Schema version: tx-preview/v1")
-    );
-    assert!(io.outputs[1].content.contains("Status: confirmed"));
-}
-
-#[test]
-fn submit_duplicate_rejected_status_failure_and_expired_paths_are_final() {
-    let temp = TempDir::new("submit-paths");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-
-    // Duplicate accepted then confirmed.
-    {
-        let rpc = ScriptedRpc::new();
-        {
-            let mut state = rpc.state.borrow_mut();
-            state.sends.push_back(SendScript::Duplicate);
-            state.statuses.push_back(StatusScript::Confirmed(611));
-        }
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let preview = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            req.clone(),
-            &mut io,
-            None,
-        )
-        .preview
-        .unwrap();
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut confirm = req;
-        confirm.confirm_digest = Some(*preview.confirmation_digest());
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc,
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(report.status(), WriteStatus::Confirmed);
-        assert_eq!(report.slot(), Some(Slot(611)));
-    }
-
-    // Preflight rejection is FailedBeforeBroadcast with signature recorded.
-    {
-        let rpc = ScriptedRpc::new();
-        rpc.state
-            .borrow_mut()
-            .sends
-            .push_back(SendScript::PreflightError(
-                "InsufficientLiquidity".to_string(),
-            ));
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let preview = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            req.clone(),
-            &mut io,
-            None,
-        )
-        .preview
-        .unwrap();
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut confirm = req;
-        confirm.confirm_digest = Some(*preview.confirmation_digest());
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc,
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(report.status(), WriteStatus::FailedBeforeBroadcast);
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::InsufficientLiquidity)
-        );
-        assert!(report.signature().is_some());
-    }
-
-    // Confirmed but failed on chain -> Failed.
-    {
-        let rpc = ScriptedRpc::new();
-        {
-            let mut state = rpc.state.borrow_mut();
-            state.sends.push_back(SendScript::Accepted);
-            state
-                .statuses
-                .push_back(StatusScript::Failed("InsufficientLiquidity".to_string()));
-        }
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let preview = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            req.clone(),
-            &mut io,
-            None,
-        )
-        .preview
-        .unwrap();
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut confirm = req;
-        confirm.confirm_digest = Some(*preview.confirmation_digest());
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc,
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(report.status(), WriteStatus::Failed);
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::InsufficientLiquidity)
-        );
-    }
-
-    // Blockhash expires during status waiting -> NotConfirmed.
-    {
-        let rpc = ScriptedRpc::new();
-        {
-            let mut state = rpc.state.borrow_mut();
-            state.sends.push_back(SendScript::Accepted);
-            state.statuses.push_back(StatusScript::NotFound);
-            state.block_heights.push_back(Ok(900)); // before broadcast
-            state.block_heights.push_back(Ok(LAST_VALID_HEIGHT + 1)); // during polling
-        }
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let preview = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            req.clone(),
-            &mut io,
-            None,
-        )
-        .preview
-        .unwrap();
-        let source =
-            ScriptedSource::new(accounts.clone()).with_page(page_with(obligations.clone()));
-        let mut confirm = req;
-        confirm.confirm_digest = Some(*preview.confirmation_digest());
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc,
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(report.status(), WriteStatus::NotConfirmed);
-        assert_eq!(report.error_code(), Some(WriteErrorCode::NotConfirmed));
-        assert!(report.signature().is_some());
-    }
-}
-
-#[test]
-fn host_preflight_fail_closed_matrix_maps_fixed_error_codes() {
-    let temp = TempDir::new("matrix");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-
-    type Mutation = Box<dyn Fn(&mut BTreeMap<String, ChainAccount>, &WalletAddress)>;
-    let deposit_cases: Vec<(WriteErrorCode, Mutation)> = vec![
-        (
-            WriteErrorCode::ReserveVersionMismatch,
-            Box::new(|accounts, _| accounts.get_mut(RESERVE_7U3).unwrap().data[8] = 2),
-        ),
-        (
-            WriteErrorCode::ReserveObsolete,
-            Box::new(|accounts, _| accounts.get_mut(RESERVE_7U3).unwrap().data[4856] = 1),
-        ),
-        (
-            WriteErrorCode::ReserveEmergencyMode,
-            Box::new(|accounts, _| accounts.get_mut(RESERVE_7U3).unwrap().data[4864] = 1),
-        ),
-        (
-            WriteErrorCode::ReserveStale,
-            Box::new(|accounts, _| accounts.get_mut(RESERVE_7U3).unwrap().data[24] = 1),
-        ),
-        (
-            WriteErrorCode::CollateralStakedInFarm,
-            Box::new(|accounts, _| {
-                write_pubkey(
-                    &mut accounts.get_mut(RESERVE_7U3).unwrap().data,
-                    64,
-                    Pubkey::from_str("FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr")
-                        .unwrap()
-                        .to_bytes(),
-                );
-            }),
-        ),
-        (
-            WriteErrorCode::ReserveMarketMismatch,
-            Box::new(|accounts, _| {
-                write_pubkey(
-                    &mut accounts.get_mut(RESERVE_7U3).unwrap().data,
-                    32,
-                    Pubkey::from_str(MARKET_BTU).unwrap().to_bytes(),
-                );
-            }),
-        ),
-        (
-            WriteErrorCode::ObligationStale,
-            Box::new(|accounts, _| accounts.get_mut(OBLIGATION_7U3).unwrap().data[24] = 1),
-        ),
-        (
-            WriteErrorCode::ObligationMarketMismatch,
-            Box::new(|accounts, _| {
-                write_pubkey(
-                    &mut accounts.get_mut(OBLIGATION_7U3).unwrap().data,
-                    32,
-                    Pubkey::from_str(MARKET_BTU).unwrap().to_bytes(),
-                );
-            }),
-        ),
-        (
-            WriteErrorCode::ObligationOwnerMismatch,
-            Box::new(|accounts, wallet| {
-                let mut other = wallet.bytes();
-                other[0] ^= 0xff;
-                write_pubkey(
-                    &mut accounts.get_mut(OBLIGATION_7U3).unwrap().data,
-                    64,
-                    other,
-                );
-            }),
-        ),
-        (
-            WriteErrorCode::DepositLimitExceeded,
-            Box::new(|accounts, _| {
-                write_u64(
-                    &mut accounts.get_mut(RESERVE_7U3).unwrap().data,
-                    5016,
-                    1_000,
-                )
-            }),
-        ),
-        (
-            WriteErrorCode::DepositDisabledOutsideElevationGroup,
-            Box::new(|accounts, _| {
-                let data = &mut accounts.get_mut(RESERVE_7U3).unwrap().data;
-                data[4870] = 10;
-                data[5500] = 1;
-            }),
-        ),
-        (
-            WriteErrorCode::MaxReservesAsCollateral,
-            Box::new(|accounts, _| {
-                let data = &mut accounts.get_mut(OBLIGATION_7U3).unwrap().data;
-                for index in 0..8 {
-                    let base = 96 + index * 136;
-                    write_pubkey(
-                        data,
-                        base,
-                        Pubkey::from_str(RESERVE_7U3_BORROW).unwrap().to_bytes(),
-                    );
-                    write_u64(data, base + 32, 1);
-                }
-            }),
-        ),
-        (
-            WriteErrorCode::SourceTokenAccountMissing,
-            Box::new(|accounts, wallet| {
-                let ata = derive_ata(wallet, USDC_MINT);
-                let removed = accounts.remove(&ata);
-                assert!(removed.is_some());
-            }),
-        ),
-        (
-            WriteErrorCode::InsufficientAmount,
-            Box::new(|accounts, wallet| {
-                let ata = derive_ata(wallet, USDC_MINT);
-                write_u64(&mut accounts.get_mut(&ata).unwrap().data, 64, 1);
-            }),
-        ),
-    ];
-    for (expected, mutate) in deposit_cases {
-        let (mut accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        mutate(&mut accounts, &wallet);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            req,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert!(report.error_code().is_some(), "expected {expected:?}");
-        assert_eq!(
-            report.error_code().unwrap(),
-            expected,
-            "unexpected failure code; report issues: {:?}",
-            report.issues()
-        );
-        assert_eq!(report.status(), WriteStatus::Refused);
-    }
-
-    // Create path corrupt UserMetadata.
-    {
-        let (mut accounts, _) = adapt_fixture("no-obligation-7u3.json", &wallet, true);
-        let pda = derive_user_metadata_pda(&wallet);
-        accounts.get_mut(&pda).unwrap().data[0] ^= 0xff;
-        let source = ScriptedSource::new(accounts).with_page(empty_page());
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::DepositCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::LiquidityBaseUnits(1_000_001),
-            OutputMode::Json,
-            None,
-        );
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            req,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::UserMetadataInvalid)
-        );
-    }
-
-    // Withdraw fail-closed conditions (existing 7u3 with borrows).
-    let withdraw_cases: Vec<(WriteErrorCode, Mutation)> = vec![
-        (
-            WriteErrorCode::InsufficientLiquidity,
-            Box::new(|accounts, _| {
-                write_u64(&mut accounts.get_mut(RESERVE_7U3).unwrap().data, 224, 1)
-            }),
-        ),
-        (
-            WriteErrorCode::WithdrawQueueRequired,
-            Box::new(|accounts, _| {
-                let data = &mut accounts.get_mut(RESERVE_7U3).unwrap().data;
-                write_u64(data, 224, 1);
-                write_u64(data, 6968, 900_000_000);
-            }),
-        ),
-        (
-            WriteErrorCode::WithdrawalCapReached,
-            Box::new(|accounts, _| {
-                let data = &mut accounts.get_mut(RESERVE_7U3).unwrap().data;
-                write_i64(data, 5416, 100);
-                write_i64(data, 5424, 0);
-                write_u64(data, 5432, 1_700_000_000);
-                write_u64(data, 5440, 1_000);
-            }),
-        ),
-        (
-            WriteErrorCode::WithdrawWouldViolateHealth,
-            Box::new(|accounts, _| {
-                let data = &mut accounts.get_mut(OBLIGATION_7U3).unwrap().data;
-                write_u128(data, 2240, 575 * SCALE_SF);
-            }),
-        ),
-        (
-            WriteErrorCode::DestinationTokenAccountUnavailable,
-            Box::new(|accounts, wallet| {
-                let ata = derive_ata(wallet, USDC_MINT);
-                let data = &mut accounts.get_mut(&ata).unwrap().data;
-                write_pubkey(data, 0, Pubkey::from_str(USDC_MINT).unwrap().to_bytes());
-                write_pubkey(data, 32, other_pubkey(200));
-            }),
-        ),
-    ];
-    for (expected, mutate) in withdraw_cases {
-        let (mut accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        mutate(&mut accounts, &wallet);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::WithdrawCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3,
-            None,
-            AmountSpec::CollateralBaseUnits(100_000_000),
-            OutputMode::Json,
-            None,
-        );
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            req,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(report.error_code(), Some(expected), "withdraw matrix");
-        assert_eq!(report.status(), WriteStatus::Refused);
-    }
-
-    // Withdraw from a reserve with no deposit in the obligation.
-    {
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut io = TestIo::new();
-        let req = write_request(
-            WriteOperation::WithdrawCollateral,
-            wallet.clone(),
-            MARKET_7U3,
-            RESERVE_7U3_BORROW,
-            None,
-            AmountSpec::CollateralBaseUnits(1),
-            OutputMode::Json,
-            None,
-        );
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            ScriptedRpc::new(),
-            source,
-            base_config(),
-            req,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(
-            report.error_code(),
-            Some(WriteErrorCode::ObligationCollateralEmpty)
-        );
-    }
-    assert_eq!(signer.sign_calls(), 0);
-}
-
-#[test]
-fn simulation_failure_classification_maps_every_fixed_kind_without_signing() {
-    let temp = TempDir::new("sim-matrix");
-    let key = runtime_key();
-    let wallet = wallet_for(&key);
-    let signer = FakeSignerServer::start(&temp.path, key, SignerMode::Normal);
-    let rpc = ScriptedRpc::new();
-    let mut io = TestIo::new();
-    let request = write_request(
-        WriteOperation::DepositCollateral,
-        wallet.clone(),
-        MARKET_7U3,
-        RESERVE_7U3,
-        None,
-        AmountSpec::LiquidityBaseUnits(1_000_001),
-        OutputMode::Json,
-        None,
-    );
-    let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-    let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-    let digest = *execute_write(
-        &temp,
-        signer.socket_path(),
-        rpc.clone(),
-        source,
-        base_config(),
-        request.clone(),
-        &mut io,
-        None,
-    )
-    .preview
-    .unwrap()
-    .confirmation_digest();
-
-    let cases = [
-        (
-            "WithdrawTooLarge",
-            WriteErrorCode::WithdrawWouldViolateHealth,
-        ),
-        (
-            "WithdrawTooSmall",
-            WriteErrorCode::WithdrawWouldViolateHealth,
-        ),
-        (
-            "MaximumWithdrawValueZero",
-            WriteErrorCode::WithdrawWouldViolateHealth,
-        ),
-        (
-            "NetValueRemainingTooSmall",
-            WriteErrorCode::NetValueRemainingTooSmall,
-        ),
-        (
-            "LiabilitiesBiggerThanAssets",
-            WriteErrorCode::LiabilitiesBiggerThanAssets,
-        ),
-        (
-            "WorseLtvThanUnhealthyLtv",
-            WriteErrorCode::WorseLtvThanUnhealthyLtv,
-        ),
-        (
-            "ObligationCollateralEmpty",
-            WriteErrorCode::ObligationCollateralEmpty,
-        ),
-        (
-            "ObligationInObsoleteReserve",
-            WriteErrorCode::ObligationInObsoleteReserve,
-        ),
-        (
-            "InconsistentElevationGroup",
-            WriteErrorCode::InconsistentElevationGroup,
-        ),
-        ("WorseLtvBlocked", WriteErrorCode::WorseLtvBlocked),
-        ("DepositLimitExceeded", WriteErrorCode::DepositLimitExceeded),
-        (
-            "DepositDisabledOutsideElevationGroup",
-            WriteErrorCode::DepositDisabledOutsideElevationGroup,
-        ),
-        (
-            "SameElevationGroupMismatch",
-            WriteErrorCode::SameElevationGroupMismatch,
-        ),
-        (
-            "MaxReservesAsCollateral",
-            WriteErrorCode::MaxReservesAsCollateral,
-        ),
-        (
-            "InsufficientLiquidity",
-            WriteErrorCode::InsufficientLiquidity,
-        ),
-        ("WithdrawalCapReached", WriteErrorCode::WithdrawalCapReached),
-        (
-            "CollateralStakedInFarm",
-            WriteErrorCode::CollateralStakedInFarm,
-        ),
-        (
-            "ObligationPdaOccupied",
-            WriteErrorCode::ObligationPdaOccupied,
-        ),
-        ("UserMetadataInvalid", WriteErrorCode::UserMetadataInvalid),
-        (
-            "InsufficientRentBalance",
-            WriteErrorCode::InsufficientRentBalance,
-        ),
-        ("ObligationStale", WriteErrorCode::ObligationStale),
-        ("ReserveStale", WriteErrorCode::ReserveStale),
-        ("ReserveObsolete", WriteErrorCode::ReserveObsolete),
-        (
-            "ReserveVersionMismatch",
-            WriteErrorCode::ReserveVersionMismatch,
-        ),
-        ("ReserveEmergencyMode", WriteErrorCode::ReserveEmergencyMode),
-        (
-            "SourceTokenAccountMissing",
-            WriteErrorCode::SourceTokenAccountMissing,
-        ),
-        (
-            "DestinationTokenAccountUnavailable",
-            WriteErrorCode::DestinationTokenAccountUnavailable,
-        ),
-        (
-            "FarmAccountsMissing",
-            WriteErrorCode::CollateralStakedInFarm,
-        ),
-        ("UnknownFailureText", WriteErrorCode::SimulationFailed),
-    ];
-    for (text, expected) in cases {
-        rpc.state
-            .borrow_mut()
-            .simulations
-            .push_back(SimScript::Fail(text.to_string()));
-        let (accounts, obligations) = adapt_fixture("existing-7u3.json", &wallet, false);
-        let source = ScriptedSource::new(accounts).with_page(page_with(obligations));
-        let mut confirm = request.clone();
-        confirm.confirm_digest = Some(digest);
-        let report = execute_write(
-            &temp,
-            signer.socket_path(),
-            rpc.clone(),
-            source,
-            base_config(),
-            confirm,
-            &mut io,
-            None,
-        )
-        .report
-        .unwrap();
-        assert_eq!(report.status(), WriteStatus::SimulationFailed);
-        assert_eq!(
-            report.error_code(),
-            Some(expected),
-            "simulation text {text}"
-        );
-        assert!(report.signature().is_none());
-    }
-    assert_eq!(signer.sign_calls(), 0);
-}
-
-#[test]
-fn cli_binary_write_commands_reject_missing_signer_and_forbidden_flags_offline() {
+fn legacy_cli_binary_refuses_write_commands_and_keeps_syntax_errors() {
     use std::process::{Command, Stdio};
     let temp = TempDir::new("cli-write");
     let config_home = temp.path.join("xdg");
@@ -2999,7 +1344,7 @@ fn cli_binary_write_commands_reject_missing_signer_and_forbidden_flags_offline()
             .args(args)
             .env("XDG_CONFIG_HOME", &config_home)
             .env_remove("KAMINO_SIGNER_SOCKET")
-            .env_remove("KAMINO_RPC_URL")
+            .env("KAMINO_RPC_URL", "http://127.0.0.1:1/never-called")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3028,11 +1373,13 @@ fn cli_binary_write_commands_reject_missing_signer_and_forbidden_flags_offline()
     let report: serde_json::Value = serde_json::from_str(&stdout).expect("write report JSON");
     assert_eq!(report["schemaVersion"], "tx-output/v1");
     assert_eq!(report["status"], "refused");
-    assert_eq!(report["errorCode"], "SignerUnavailable");
+    assert_eq!(report["errorCode"], "UnsupportedOperation");
+    assert!(report["signature"].is_null());
     assert!(!stdout.contains("passphrase"));
     assert!(!stderr.contains("passphrase"));
 
-    // P0 does not expose obligation id/tag flags.
+    // Legacy command syntax errors remain parse-time exits (2) and never reach
+    // the Host write path.
     for flag in ["--obligation-id", "--obligation-tag"] {
         let (code, _, _) = run(&[
             "deposit-collateral",
@@ -3047,8 +1394,6 @@ fn cli_binary_write_commands_reject_missing_signer_and_forbidden_flags_offline()
         ]);
         assert_eq!(code, 2, "{flag} must be rejected");
     }
-    // Withdraw requires one of --collateral-base-units or --all and does not
-    // accept liquidity units.
     let (code, _, _) = run(&[
         "withdraw-collateral",
         "--market",
@@ -3059,7 +1404,6 @@ fn cli_binary_write_commands_reject_missing_signer_and_forbidden_flags_offline()
         "1",
     ]);
     assert_eq!(code, 2);
-    // Read-only commands reject write-only flags.
     let (code, _, _) = run(&["view", "--json", "--wallet", wallet.as_str()]);
     assert_eq!(code, 2);
 }

@@ -1,7 +1,8 @@
-//! Host wiring tests for the write commands with scripted task declarations.
+//! Host wiring tests for the sealed legacy write commands.
 //!
-//! Asserts declared task order, value passing, single-sign / no-re-sign
-//! invariants and that read-only Host routes never initialize write tasks.
+//! Asserts the legacy write entry refuses before any signer, confirmation or
+//! RPC task call and that read-only Host routes never initialize write tasks.
+#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -567,6 +568,7 @@ impl HostTasks for ScriptedWriteTasks {
 struct ScriptedIo {
     outputs: Vec<RenderedOutput>,
     confirm_answer: Option<WriteConfirmationAnswer>,
+    confirm_calls: usize,
 }
 
 impl ScriptedIo {
@@ -574,6 +576,7 @@ impl ScriptedIo {
         Self {
             outputs: Vec::new(),
             confirm_answer: None,
+            confirm_calls: 0,
         }
     }
 }
@@ -593,6 +596,7 @@ impl HostIo for ScriptedIo {
         _preview: &Preview,
         _mode: OutputMode,
     ) -> ProcessResult<WriteConfirmationAnswer> {
+        self.confirm_calls += 1;
         ProcessResult::Completed(
             self.confirm_answer
                 .unwrap_or(WriteConfirmationAnswer::RequiresDigest),
@@ -651,126 +655,99 @@ fn run(
 }
 
 #[test]
-fn write_host_drives_scripted_tasks_in_order_and_signs_exactly_once() {
-    let mut tasks = ScriptedWriteTasks::new();
-    let mut io = ScriptedIo::new();
-    let first = run(&mut tasks, &mut io, config(), request(OutputMode::Json));
-    assert_eq!(first.status, HostStatus::Reported);
-    assert!(first.preview.is_some());
-    let digest = *first.preview.unwrap().confirmation_digest();
-    assert_eq!(
-        tasks.calls.names,
-        vec![
-            "signer_identity",
-            "discover_klend_obligations",
-            "read_obligation_target",
-            "read_reserve_target",
-            "read_wallet_balance",
-            "plan_klend_deposit",
-            "project_write_preview",
-        ]
-    );
-    assert_eq!(tasks.calls.compile_requests.len(), 0);
-    assert_eq!(tasks.calls.sign_requests.len(), 0);
-    let discovery = &tasks.calls.discovery_requests[0];
-    assert_eq!(discovery.program_id.as_str(), KLEND_PROGRAM_ID);
-    assert_eq!(discovery.market.as_str(), MARKET);
-    assert_eq!(discovery.operation, WriteOperation::DepositCollateral);
-    assert_eq!(discovery.requested_obligation, None);
-    let deposit_call = &tasks.calls.deposit_requests[0];
-    assert_eq!(
-        deposit_call.intent.amount(),
-        AmountSpec::LiquidityBaseUnits(1_000_001)
-    );
-    assert_eq!(deposit_call.intent.market().as_str(), MARKET);
-    assert_eq!(deposit_call.intent.reserve().as_str(), RESERVE);
-    assert_eq!(
-        deposit_call.context.wallet_sol_balance,
-        Some(10_000_000_000)
-    );
-
-    // Confirm stage drives compile -> simulate -> sign -> assemble -> submit
-    // -> status and signs exactly once with the exact compiled message.
-    tasks.calls.names.clear();
-    let mut confirm = request(OutputMode::Json);
-    confirm.confirm_digest = Some(digest);
-    let second = run(&mut tasks, &mut io, config(), confirm);
-    assert_eq!(second.status, HostStatus::Reported);
-    let report = second.report.expect("report");
-    assert_eq!(report.status(), WriteStatus::Confirmed);
-    assert_eq!(
-        tasks.calls.names,
-        vec![
-            "signer_identity",
-            "discover_klend_obligations",
-            "read_obligation_target",
-            "read_reserve_target",
-            "read_wallet_balance",
-            "plan_klend_deposit",
-            "latest_blockhash",
-            "compile_transaction",
-            "simulate_transaction",
-            "fee_for_message",
-            "sign_message",
-            "assemble_signed_transaction",
-            "block_height",
-            "submit_transaction",
-            "signature_status",
-            "project_write_report",
-        ]
-    );
-    assert_eq!(tasks.calls.sign_requests.len(), 1);
-    let (_, sign_bytes, sign_context, expected_signer) = &tasks.calls.sign_requests[0];
-    assert_eq!(sign_bytes, &vec![1, 2, 3, 4]);
-    assert_eq!(expected_signer, &signer_key());
-    assert!(sign_context.contains("deposit-collateral"));
-    assert_eq!(tasks.calls.simulate_messages[0].bytes(), &[1, 2, 3, 4]);
-    assert_eq!(tasks.calls.submit_signed.len(), 1);
-    assert_eq!(tasks.calls.resend_signed.len(), 0);
-    assert_eq!(
-        second
-            .task_order
-            .iter()
-            .filter(|kind| **kind == TaskKind::SignMessage)
-            .count(),
-        1
-    );
+fn legacy_write_host_refuses_json_and_tty_before_signer_confirmation_or_rpc() {
+    for (mode, digest, answer, wallet_present) in [
+        (OutputMode::Json, None, None, true),
+        (
+            OutputMode::Text,
+            None,
+            Some(WriteConfirmationAnswer::Confirmed),
+            true,
+        ),
+        (
+            OutputMode::Json,
+            Some(ConfirmationDigest::from_bytes([0x11u8; 32])),
+            None,
+            true,
+        ),
+        (OutputMode::Json, None, None, false),
+    ] {
+        let mut tasks = ScriptedWriteTasks::new();
+        let mut io = ScriptedIo::new();
+        io.confirm_answer = answer;
+        let mut req = request(mode);
+        req.confirm_digest = digest;
+        if !wallet_present {
+            req.wallet = None;
+        }
+        let outcome = run(&mut tasks, &mut io, config(), req);
+        assert_eq!(outcome.status, HostStatus::Reported);
+        assert!(outcome.preview.is_none(), "legacy path never previews");
+        assert!(outcome.output_written);
+        assert_eq!(io.outputs.len(), 1, "one refused report is emitted");
+        assert_eq!(io.confirm_calls, 0, "no confirmation prompt is shown");
+        let report = outcome.report.expect("refused report");
+        assert_eq!(report.status(), WriteStatus::Refused);
+        assert_eq!(
+            report.error_code(),
+            Some(WriteErrorCode::UnsupportedOperation)
+        );
+        assert!(report.signature().is_none());
+        assert!(report.slot().is_none());
+        assert_eq!(
+            tasks.calls.names,
+            vec!["project_write_report"],
+            "only local report projection is allowed"
+        );
+        assert_eq!(
+            outcome.task_order,
+            vec![TaskKind::ProjectWriteOutput],
+            "no signer, confirmation, compile, simulate or RPC task is entered"
+        );
+        assert!(tasks.calls.compile_requests.is_empty());
+        assert!(tasks.calls.sign_requests.is_empty());
+        assert!(tasks.calls.submit_signed.is_empty());
+        assert!(tasks.calls.resend_signed.is_empty());
+        assert!(tasks.calls.discovery_requests.is_empty());
+        assert!(tasks.calls.obligation_requests.is_empty());
+        assert!(tasks.calls.reserve_requests.is_empty());
+        assert!(tasks.calls.deposit_requests.is_empty());
+        assert!(tasks.calls.withdraw_requests.is_empty());
+    }
 }
 
 #[test]
-fn write_host_resends_same_bytes_without_resigning_and_records_failures() {
-    let mut tasks = ScriptedWriteTasks::new();
-    let mut io = ScriptedIo::new();
-    let first = run(&mut tasks, &mut io, config(), request(OutputMode::Json));
-    let digest = *first.preview.unwrap().confirmation_digest();
-
-    tasks.calls.names.clear();
-    tasks
-        .submit_results
-        .push_back(Err(WriteErrorCode::SubmitUnknown));
-    tasks.submit_results.push_back(Ok(SendOutcome::Accepted {
-        signature: SignatureBytes::from_bytes([7u8; 64]),
-    }));
-    tasks
-        .status_results
-        .push_back(Ok(SignatureStatus::NotFound));
-    tasks
-        .status_results
-        .push_back(Ok(SignatureStatus::Confirmed {
-            slot: Slot(600),
-            confirmations: Some(1),
-        }));
-    let mut confirm = request(OutputMode::Json);
-    confirm.confirm_digest = Some(digest);
-    let second = run(&mut tasks, &mut io, config(), confirm);
-    assert_eq!(second.report.unwrap().status(), WriteStatus::Confirmed);
-    assert_eq!(tasks.calls.sign_requests.len(), 1, "no re-sign on resend");
-    assert_eq!(tasks.calls.submit_signed.len(), 1);
-    assert_eq!(tasks.calls.resend_signed.len(), 1);
-    assert_eq!(
-        tasks.calls.submit_signed[0], tasks.calls.resend_signed[0],
-        "same frozen signed bytes"
-    );
+fn legacy_write_host_refuses_both_operations_before_any_task_or_signature() {
+    for (operation, amount) in [
+        (
+            WriteOperation::DepositCollateral,
+            AmountSpec::LiquidityBaseUnits(1_000_001),
+        ),
+        (
+            WriteOperation::WithdrawCollateral,
+            AmountSpec::AllCollateral,
+        ),
+    ] {
+        let mut tasks = ScriptedWriteTasks::new();
+        let mut io = ScriptedIo::new();
+        io.confirm_answer = Some(WriteConfirmationAnswer::Confirmed);
+        let mut req = request(OutputMode::Text);
+        req.operation = operation;
+        req.amount = amount;
+        let outcome = run(&mut tasks, &mut io, config(), req);
+        let report = outcome.report.expect("refused report");
+        assert_eq!(report.status(), WriteStatus::Refused);
+        assert_eq!(
+            report.error_code(),
+            Some(WriteErrorCode::UnsupportedOperation)
+        );
+        assert_eq!(report.operation(), operation);
+        assert_eq!(io.confirm_calls, 0);
+        assert!(outcome.preview.is_none());
+        assert_eq!(tasks.calls.names, vec!["project_write_report"]);
+        assert_eq!(tasks.calls.sign_requests.len(), 0);
+        assert_eq!(tasks.write_call_count(), 1);
+    }
 }
 
 #[test]
