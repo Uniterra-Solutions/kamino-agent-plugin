@@ -1,26 +1,22 @@
 //! Host-private I/O helpers for the v2 position session.
 //!
-//! Wallet resolution reads the single local binding task, and the snapshot
-//! adapter turns one complete, single-endpoint position read outcome into a
-//! structurally valid raw [`PositionSnapshot`]. All protocol validation stays
-//! with the injected planner; this module never decodes KLend data, reads
-//! secrets, or opens a second endpoint.
+//! Wallet resolution reads the single local binding task, and the observed
+//! snapshot adapter delegates the real T23 read to the injected planner port
+//! through the one immutable read transport. All protocol validation stays
+//! with the KLend plugin; this module never decodes KLend data, reads secrets,
+//! or opens a second endpoint.
 
-use std::collections::BTreeSet;
-
+use kamino_agent_component_task_contract::contracts::TaskDescriptor;
 use kamino_agent_data::contracts::ProcessResult;
 use kamino_agent_data::position::{
-    PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence, PositionError,
-    PositionRequest, PositionSnapshot,
+    ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot, PositionError, PositionFailure,
+    PositionRequest, PositionSnapshot, PositionTaskResult,
 };
-use kamino_agent_data::shapes::{AccountId, Network, Timestamp, WalletAddress};
-use kamino_agent_plugin_rpc::PositionReadResultClass;
+use kamino_agent_data::shapes::{Timestamp, WalletAddress};
 use kamino_agent_plugin_store::StoreReadTask;
 
-use super::KLEND_PROGRAM_ID;
+use super::position::PositionPlannerPort;
 use super::rpc::HostPositionTransports;
-
-const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 
 /// Resolve the request wallet without writing the binding: an explicit wallet
 /// wins, otherwise the current scope binding is read once. The returned flag
@@ -64,145 +60,99 @@ pub(super) fn with_wallet(
     .map_err(|_| PositionError::UnsupportedConfiguration)
 }
 
-/// Run the complete position read through the one injected read transport and
-/// build a raw snapshot. Any failure or missing requested account rejects the
-/// snapshot; nothing is defaulted or partially accepted.
-pub(super) fn read_snapshot(
+/// Run one complete T23 observed position read through the single endpoint
+/// and return the typed snapshot answer from the real KLend reader.
+pub(super) fn read_observed(
     transports: &HostPositionTransports,
+    planner: &mut dyn PositionPlannerPort,
+    descriptor: TaskDescriptor,
     request: &PositionRequest,
-    wallet: &WalletAddress,
     observed_at: Timestamp,
-) -> Result<PositionSnapshot, PositionError> {
-    let mut batch_addresses: Vec<AccountId> = Vec::new();
-    for address in [
-        request.market(),
-        request.reserve(),
-        request.obligation().unwrap_or(request.market()),
-    ] {
-        if !batch_addresses.iter().any(|seen| seen == address) {
-            batch_addresses.push(address.clone());
+) -> PositionTaskResult<PositionSnapshot> {
+    let genesis = match transports.reader().genesis_hash() {
+        Ok(genesis) => genesis,
+        Err(error) => return PositionTaskResult::Failed(PositionFailure::new(error)),
+    };
+    let block_time = match transports.reader().block_time() {
+        Ok(block_time) => block_time,
+        Err(error) => return PositionTaskResult::Failed(PositionFailure::new(error)),
+    };
+    let mut source = transports.account_source();
+    let result = planner.read_observed(
+        descriptor,
+        &mut source,
+        request.clone(),
+        genesis,
+        Some(block_time),
+        observed_at,
+        None,
+    );
+    match result {
+        PositionTaskResult::Completed(snapshot) => {
+            let wallet = match PositionRequest::wallet(request) {
+                Some(wallet) => wallet.clone(),
+                None => {
+                    return PositionTaskResult::Failed(PositionFailure::new(
+                        PositionError::UnsupportedConfiguration,
+                    ));
+                }
+            };
+            PositionTaskResult::from_result(with_lamports(snapshot, &source, wallet))
         }
+        PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
     }
-    let reader = transports.reader();
-    let read_request = reader
-        .request(
-            wallet.clone(),
-            request.market().clone(),
-            batch_addresses,
-            None,
-        )
-        .map_err(|_| PositionError::SnapshotIncomplete)?;
-    let outcome = reader.read(&read_request);
-    if outcome.result_class != PositionReadResultClass::Complete || outcome.error.is_some() {
-        return Err(map_read_error(&outcome));
-    }
-    let slot = outcome
-        .context_slot
-        .ok_or(PositionError::SnapshotIncomplete)?;
-    let genesis = outcome
-        .genesis_hash
-        .clone()
-        .ok_or(PositionError::SnapshotIncomplete)?;
-    if genesis.as_str() != MAINNET_GENESIS_HASH {
-        return Err(PositionError::UnsupportedConfiguration);
-    }
+}
 
-    let mut accounts: Vec<PositionAccountSnapshot> = Vec::new();
-    let mut seen: BTreeSet<AccountId> = BTreeSet::new();
-    for account in &outcome.scanned_accounts {
-        push_account(&mut accounts, &mut seen, account)?;
-    }
-    for entry in &outcome.batch_accounts {
-        let account = entry
-            .account
-            .as_ref()
-            .ok_or(PositionError::SnapshotIncomplete)?;
-        if account.address != entry.address {
-            return Err(PositionError::SnapshotIncomplete);
+fn with_lamports(
+    snapshot: PositionSnapshot,
+    source: &super::rpc::HostPositionAccountSource<'_>,
+    wallet: WalletAddress,
+) -> Result<PositionSnapshot, PositionError> {
+    let mut entries = Vec::with_capacity(snapshot.batch().entries().len());
+    for entry in snapshot.batch().entries() {
+        match entry.account() {
+            Some(account) => {
+                let lamports = source
+                    .lamports(account.address())
+                    .unwrap_or_else(|| account.lamports());
+                let rebuilt = PositionAccountSnapshot::new(
+                    account.address().clone(),
+                    account.owner().clone(),
+                    lamports,
+                    account.data().to_vec(),
+                )
+                .map_err(|_| PositionError::SnapshotIncomplete)?;
+                entries.push(
+                    ObservedAccountEntry::present(rebuilt)
+                        .map_err(|_| PositionError::SnapshotIncomplete)?,
+                );
+            }
+            None => entries.push(
+                ObservedAccountEntry::absent(entry.address().clone())
+                    .map_err(|_| PositionError::SnapshotIncomplete)?,
+            ),
         }
-        push_account(&mut accounts, &mut seen, account)?;
     }
-    if !seen.contains(request.reserve()) {
-        return Err(PositionError::SnapshotIncomplete);
-    }
-    if let Some(obligation) = request.obligation() {
-        if !seen.contains(obligation) {
-            return Err(PositionError::SnapshotIncomplete);
-        }
-    }
-    if outcome.scan_pages == 0 || accounts.is_empty() {
-        return Err(PositionError::SnapshotIncomplete);
-    }
-    let accounts_read =
-        u32::try_from(accounts.len()).map_err(|_| PositionError::SnapshotIncomplete)?;
-    let chain =
-        PositionChainContext::new(Network::MainnetBeta, genesis, slot, None, None, observed_at)
-            .map_err(|_| PositionError::SnapshotIncomplete)?;
-    let evidence = PositionCompletenessEvidence::new(
-        AccountId::new(KLEND_PROGRAM_ID),
-        slot,
-        1,
-        accounts_read,
-        true,
-        true,
+    let batch = ObservedBatch::new(
+        snapshot.batch().demand().clone(),
+        snapshot.batch().scan_slot(),
+        snapshot.batch().exploration_high_slot(),
+        snapshot.batch().slot(),
+        snapshot.batch().min_context_slot(),
+        entries,
     )
     .map_err(|_| PositionError::SnapshotIncomplete)?;
-    PositionSnapshot::new(
-        request.scope().clone(),
-        chain,
-        evidence,
-        wallet.clone(),
-        request.market().clone(),
-        request.obligation().cloned(),
-        request.reserve().clone(),
-        accounts,
+    PositionSnapshot::with_observed(
+        snapshot.scope().clone(),
+        snapshot.chain().clone(),
+        snapshot.scan().clone(),
+        batch,
+        wallet,
+        snapshot.market().clone(),
+        snapshot.obligation().cloned(),
+        snapshot.target_reserve().clone(),
     )
     .map_err(|_| PositionError::SnapshotIncomplete)
-}
-
-fn push_account(
-    accounts: &mut Vec<PositionAccountSnapshot>,
-    seen: &mut BTreeSet<AccountId>,
-    account: &kamino_agent_plugin_rpc::PositionReadAccount,
-) -> Result<(), PositionError> {
-    let snapshot = PositionAccountSnapshot::new(
-        account.address.clone(),
-        account.owner.clone(),
-        account.lamports,
-        account.data.clone(),
-    )
-    .map_err(|_| PositionError::SnapshotIncomplete)?;
-    if seen.insert(account.address.clone()) {
-        accounts.push(snapshot);
-        return Ok(());
-    }
-    let existing = accounts
-        .iter()
-        .find(|entry| entry.address() == &account.address)
-        .ok_or(PositionError::SnapshotIncomplete)?;
-    if existing.owner() != snapshot.owner()
-        || existing.lamports() != snapshot.lamports()
-        || existing.data() != snapshot.data()
-    {
-        return Err(PositionError::SnapshotIncomplete);
-    }
-    Ok(())
-}
-
-fn map_read_error(outcome: &kamino_agent_plugin_rpc::PositionReadOutcome) -> PositionError {
-    use kamino_agent_plugin_rpc::PositionReadError;
-    match outcome.error {
-        Some(PositionReadError::InvalidRpcUrl) => PositionError::InvalidRpcUrl,
-        Some(
-            PositionReadError::UnsupportedNetwork
-            | PositionReadError::NetworkMismatch
-            | PositionReadError::UnsupportedMethod,
-        ) => PositionError::UnsupportedConfiguration,
-        Some(PositionReadError::AccountMismatch | PositionReadError::DuplicateAccount) => {
-            PositionError::SnapshotIncomplete
-        }
-        _ => PositionError::SnapshotIncomplete,
-    }
 }
 
 /// Confirms both transports share the same immutable endpoint.

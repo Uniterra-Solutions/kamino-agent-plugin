@@ -22,11 +22,10 @@ use kamino_agent_component_task_contract::contracts::{
 use kamino_agent_component_write_transaction::PositionExecutionAuthority;
 use kamino_agent_data::contracts::{OutputMode, ProcessResult};
 use kamino_agent_data::position::{
-    PositionError, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus, PreviewState,
+    PositionError, PositionFailure, PositionPlan, PositionRequest, PositionSnapshot,
+    PositionStatus, PositionTaskResult, PreviewState,
 };
-use kamino_agent_data::shapes::{
-    AccountId, RequestId, Revision, SafeError, SafeErrorCode, Scope, Timestamp, WalletAddress,
-};
+use kamino_agent_data::shapes::{AccountId, RequestId, Revision, Scope, Timestamp, WalletAddress};
 use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
 use kamino_agent_data::write::{
     ConfirmationDigest, MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
@@ -41,6 +40,7 @@ use kamino_agent_plugin_store::PreviewStoreTask as StorePreviewTask;
 use kamino_agent_plugin_terminal::PositionReportProjectionTask;
 use serde_json::{Value, json};
 
+use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
 use position_support::*;
 
 const ENDPOINT: &str = "https://rpc.position-harness.invalid/rpc";
@@ -153,21 +153,10 @@ fn after_account_json(plan: &PositionPlan) -> Vec<Value> {
         .collect()
 }
 
-fn push_read_responses(rpc: &ScriptedRpc, plan: &PositionPlan) {
+fn push_read_responses(rpc: &ScriptedRpc, _plan: &PositionPlan) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json(
-        "getProgramAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
-    );
-    rpc.push_http_json(
-        "getMultipleAccounts",
-        200,
-        json!({
-            "context": {"slot": FIXED_SLOT},
-            "value": before_account_json(plan),
-        }),
-    );
+    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
+    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
 }
 
 fn push_full_happy_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent: u64) {
@@ -213,7 +202,7 @@ struct PlannerLog {
 
 struct ScriptedPlanner {
     plan: PositionPlan,
-    failure: Option<SafeError>,
+    failure: Option<PositionError>,
     log: Rc<RefCell<PlannerLog>>,
 }
 
@@ -229,10 +218,9 @@ impl ScriptedPlanner {
     fn failing(plan: PositionPlan) -> Self {
         Self {
             plan,
-            failure: Some(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                "scripted planner rejected",
-            )),
+            failure: Some(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }),
             log: Rc::new(RefCell::new(PlannerLog::default())),
         }
     }
@@ -247,7 +235,7 @@ impl PositionPlannerPort for ScriptedPlanner {
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
         input: (PositionRequest, PositionSnapshot),
-    ) -> ProcessResult<PositionPlan> {
+    ) -> PositionTaskResult<PositionPlan> {
         assert_eq!(task, PositionPlannerTask::descriptor());
         {
             let mut log = self.log.borrow_mut();
@@ -255,10 +243,54 @@ impl PositionPlannerPort for ScriptedPlanner {
             log.requests.push(input.0.clone());
             log.snapshots.push(input.1.clone());
         }
-        if let Some(error) = &self.failure {
-            return ProcessResult::Refused(error.clone());
+        if let Some(error) = self.failure {
+            return PositionTaskResult::Failed(PositionFailure::new(error));
         }
-        ProcessResult::Completed(self.plan.clone())
+        PositionTaskResult::Completed(self.plan.clone())
+    }
+
+    fn read_observed(
+        &mut self,
+        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _request: PositionRequest,
+        genesis_hash: AccountId,
+        block_time: Option<Timestamp>,
+        observed_at: Timestamp,
+        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        PositionTaskResult::Completed(scripted_observed_snapshot(
+            &self.plan,
+            genesis_hash,
+            block_time,
+            observed_at,
+        ))
+    }
+
+    fn simulation_post_accounts(
+        &mut self,
+        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+    ) -> PositionTaskResult<(
+        kamino_agent_data::shapes::Slot,
+        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    )> {
+        PositionTaskResult::Completed(scripted_post_accounts(snapshot))
+    }
+
+    fn validate_simulation(
+        &mut self,
+        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _plan: &PositionPlan,
+        _snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        receipt: &kamino_agent_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        PositionTaskResult::Completed(receipt.clone())
     }
 }
 
@@ -490,21 +522,10 @@ fn unauthorized_execute_stops_before_compile_sign_store_and_outputs_once() {
     assert!(report.signature().is_none());
     assert!(report.confirmation_digest().is_none());
     assert_eq!(nonce.calls, 0);
-    assert_eq!(
-        outcome.task_order,
-        vec![
-            TaskKind::ReadPositionSnapshot,
-            TaskKind::PlanPosition,
-            TaskKind::ProjectPositionOutput,
-        ]
-    );
-    assert_eq!(
-        rpc.methods(),
-        vec![
-            "getGenesisHash",
-            "getProgramAccounts",
-            "getMultipleAccounts"
-        ]
+    assert_eq!(outcome.task_order, vec![TaskKind::ProjectPositionOutput]);
+    assert!(
+        rpc.methods().is_empty(),
+        "policy early refusal reads no chain"
     );
     rpc.assert_single_endpoint(ENDPOINT);
     assert!(rpc.sent_transaction_bytes().is_empty());
@@ -530,24 +551,30 @@ fn planner_failure_stops_before_tx_transport_or_store() {
     let mut planner = ScriptedPlanner::failing(plan.clone());
     let (outcome, io, nonce) =
         run_session(&root, rpc.clone(), request, OutputMode::Json, &mut planner);
-    assert_eq!(outcome.status, HostStatus::OutputFailed);
-    assert!(outcome.report.is_none());
-    assert!(io.outputs.is_empty());
-    assert!(!outcome.output_written);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert!(outcome.output_written);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("sealed refusal report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(PositionError::Write {
+            code: kamino_agent_data::write::WriteErrorCode::ContractViolation
+        })
+    );
     assert_eq!(nonce.calls, 0);
     assert!(!outcome.errors.is_empty());
-    assert!(!outcome.contract_errors.is_empty());
     assert_eq!(
         outcome.task_order,
-        vec![TaskKind::ReadPositionSnapshot, TaskKind::PlanPosition]
+        vec![
+            TaskKind::ReadPositionSnapshot,
+            TaskKind::PlanPosition,
+            TaskKind::ProjectPositionOutput,
+        ]
     );
     assert_eq!(
         rpc.methods(),
-        vec![
-            "getGenesisHash",
-            "getProgramAccounts",
-            "getMultipleAccounts"
-        ]
+        vec!["getGenesisHash", "getSlot", "getBlockTime"]
     );
     rpc.assert_single_endpoint(ENDPOINT);
     assert!(rpc.sent_transaction_bytes().is_empty());
@@ -576,7 +603,7 @@ fn mismatched_plan_action_fails_through_the_decision_machine_with_zero_tx_calls(
     assert_eq!(outcome.status, HostStatus::Reported);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().unwrap();
-    assert_eq!(report.status(), PositionStatus::SimulationFailed);
+    assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
     assert_eq!(nonce.calls, 0);
@@ -590,11 +617,7 @@ fn mismatched_plan_action_fails_through_the_decision_machine_with_zero_tx_calls(
     );
     assert_eq!(
         rpc.methods(),
-        vec![
-            "getGenesisHash",
-            "getProgramAccounts",
-            "getMultipleAccounts"
-        ]
+        vec!["getGenesisHash", "getSlot", "getBlockTime"]
     );
     assert!(root.snapshot_files().is_empty());
 }
@@ -629,18 +652,13 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
     let mut planner = ScriptedPlanner::new(plan.clone());
     let (outcome, io, nonce) =
         run_session(&root, rpc.clone(), request, OutputMode::Json, &mut planner);
-    assert_eq!(outcome.status, HostStatus::OutputFailed);
-    assert!(outcome.report.is_none());
-    assert!(io.outputs.is_empty());
-    assert!(!outcome.output_written);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert!(outcome.output_written);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("sealed refusal report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::FeeExceeded));
     assert_eq!(nonce.calls, 0);
-    assert!(outcome.errors.iter().any(|error| matches!(
-        error,
-        PositionError::FeeExceeded
-            | PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::BoundsExceeded
-            }
-    )));
     assert_eq!(
         outcome.task_order,
         vec![
@@ -648,14 +666,15 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
             TaskKind::PlanPosition,
             TaskKind::CompilePositionPlan,
             TaskKind::QuotePositionFee,
+            TaskKind::ProjectPositionOutput,
         ]
     );
     assert_eq!(
         rpc.methods(),
         vec![
             "getGenesisHash",
-            "getProgramAccounts",
-            "getMultipleAccounts",
+            "getSlot",
+            "getBlockTime",
             "getLatestBlockhash",
             "getFeeForMessage",
         ]
@@ -875,8 +894,8 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     // no signer, send or status call occurred.
     rpc.assert_methods(&[
         "getGenesisHash",
-        "getProgramAccounts",
-        "getMultipleAccounts",
+        "getSlot",
+        "getBlockTime",
         "getLatestBlockhash",
         "getFeeForMessage",
         "getMinimumBalanceForRentExemption",
@@ -988,7 +1007,17 @@ fn scripted_read_task_compatibility_remains_complete() {
     // complete position read contract used by the Host adapter.
     let rpc = ScriptedRpc::empty(ENDPOINT);
     let plan = fixture_plan();
-    push_read_responses(&rpc, &plan);
+    rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
+    rpc.push_http_json(
+        "getProgramAccounts",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
+    );
+    rpc.push_http_json(
+        "getMultipleAccounts",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": before_account_json(&plan)}),
+    );
     let request = kamino_agent_plugin_rpc::PositionReadRequest::new(
         PositionReadEndpoint::parse(ENDPOINT).unwrap(),
         kamino_agent_data::shapes::Network::MainnetBeta,

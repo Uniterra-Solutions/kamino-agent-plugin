@@ -19,10 +19,10 @@ use base64::Engine as _;
 use kamino_agent_component_task_contract::contracts::{
     PositionPlannerTask as PlannerDescriptor, TaskContract,
 };
-use kamino_agent_data::contracts::{OutputMode, ProcessResult};
+use kamino_agent_data::contracts::OutputMode;
 use kamino_agent_data::position::{
     PositionAction, PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot,
-    PositionStatus,
+    PositionStatus, PositionTaskResult,
 };
 use kamino_agent_data::shapes::{AccountId, RequestId, Timestamp};
 use kamino_agent_data::write::ConfirmationDigest;
@@ -34,6 +34,7 @@ use kamino_agent_plugin_rpc::PositionReadEndpoint;
 use serde_json::{Value, json};
 
 use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with, run_with_env};
+use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
 use position_support::*;
 
 const ENDPOINT: &str = "https://rpc.position-harness.invalid/rpc";
@@ -145,16 +146,8 @@ fn read_accounts(plan: &PositionPlan, data: &str) -> Vec<Value> {
 
 fn push_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent: u64) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json(
-        "getProgramAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
-    );
-    rpc.push_http_json(
-        "getMultipleAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": read_accounts(plan, "AQ==")}),
-    );
+    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
+    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
     rpc.push_http_json(
         "getLatestBlockhash",
         200,
@@ -208,9 +201,53 @@ impl PositionPlannerPort for ScriptedPlanner {
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
         _input: (PositionRequest, PositionSnapshot),
-    ) -> ProcessResult<PositionPlan> {
+    ) -> PositionTaskResult<PositionPlan> {
         self.descriptors.borrow_mut().push(task);
-        ProcessResult::Completed(self.plan.clone())
+        PositionTaskResult::Completed(self.plan.clone())
+    }
+
+    fn read_observed(
+        &mut self,
+        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _request: PositionRequest,
+        genesis_hash: AccountId,
+        block_time: Option<Timestamp>,
+        observed_at: Timestamp,
+        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        PositionTaskResult::Completed(scripted_observed_snapshot(
+            &self.plan,
+            genesis_hash,
+            block_time,
+            observed_at,
+        ))
+    }
+
+    fn simulation_post_accounts(
+        &mut self,
+        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+    ) -> PositionTaskResult<(
+        kamino_agent_data::shapes::Slot,
+        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    )> {
+        PositionTaskResult::Completed(scripted_post_accounts(snapshot))
+    }
+
+    fn validate_simulation(
+        &mut self,
+        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _plan: &PositionPlan,
+        _snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        receipt: &kamino_agent_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        PositionTaskResult::Completed(receipt.clone())
     }
 }
 
@@ -314,8 +351,8 @@ fn simulate_and_simulate_only_are_identical_across_text_json_tty_pipe_and_missin
                 rpc.methods(),
                 vec![
                     "getGenesisHash",
-                    "getProgramAccounts",
-                    "getMultipleAccounts",
+                    "getSlot",
+                    "getBlockTime",
                     "getLatestBlockhash",
                     "getFeeForMessage",
                     "getMinimumBalanceForRentExemption",
@@ -376,15 +413,9 @@ fn unauthorized_complete_execute_is_refused_with_zero_effects() {
         "refused execute must not issue a preview nonce"
     );
     assert_eq!(hosted_exit_code(&outcome), 1);
-    // Read snapshot and plan only; no blockhash, fee, rent, simulate, send or status.
-    assert_eq!(
-        rpc.methods(),
-        vec![
-            "getGenesisHash",
-            "getProgramAccounts",
-            "getMultipleAccounts"
-        ]
-    );
+    // Policy refusal happens before any chain read, blockhash, fee, rent,
+    // simulate, send or status call.
+    assert!(rpc.methods().is_empty());
     assert!(rpc.sent_transaction_bytes().is_empty());
     assert!(
         root.snapshot_files()
@@ -608,11 +639,14 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
         let bare = harness.run(&args);
         bare.assert_exit(1);
         assert!(
-            bare.stdout.is_empty(),
-            "buggy_command {} legacy output: {}",
-            command,
-            bare.stdout
+            !bare.stdout.is_empty(),
+            "business refusal must seal one report for {command}"
         );
+        let document = bare.json();
+        assert_eq!(document["schemaVersion"], "tx-output/v2");
+        assert_eq!(document["status"], "refused");
+        assert_eq!(document["error"], "SnapshotIncomplete");
+        assert!(bare.stderr.is_empty());
         bare.assert_no_sensitive_output();
     }
 
@@ -659,6 +693,11 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
         &[("KAMINO_SIGNER_SOCKET", &signer_socket)],
     );
     outcome.assert_exit(1);
+    let document = outcome.json();
+    assert_eq!(document["schemaVersion"], "tx-output/v2");
+    assert_eq!(document["status"], "refused");
+    assert_eq!(document["error"], "PreviewUnavailable");
+    assert!(outcome.stderr.is_empty());
     outcome.assert_no_sensitive_output();
     signer.assert_zero_contact();
 }

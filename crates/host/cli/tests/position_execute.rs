@@ -39,7 +39,7 @@ use kamino_agent_data::contracts::{
 };
 use kamino_agent_data::position::{
     PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
-    PreviewState,
+    PositionTaskResult, PreviewState,
 };
 use kamino_agent_data::shapes::{
     AccountId, Binding, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
@@ -61,6 +61,10 @@ use serde_json::{Value, json};
 
 use position_cli::{
     CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
+};
+use position_support::rpc::{
+    fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
+    push_observed_read_preamble, scripted_observed_snapshot, scripted_post_accounts,
 };
 use position_support::*;
 
@@ -171,18 +175,10 @@ fn accounts_json(plan: &PositionPlan, lamports_base: u64, data: &str) -> Vec<Val
         .collect()
 }
 
-fn push_read(rpc: &ScriptedRpc, plan: &PositionPlan) {
+fn push_read(rpc: &ScriptedRpc, _plan: &PositionPlan) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json(
-        "getProgramAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
-    );
-    rpc.push_http_json(
-        "getMultipleAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": accounts_json(plan, 7_000, "AQ==")}),
-    );
+    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
+    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
 }
 
 fn push_compile_and_sim(
@@ -259,9 +255,53 @@ impl PositionPlannerPort for ScriptedPlanner {
         &mut self,
         task: TaskDescriptor,
         _input: (PositionRequest, PositionSnapshot),
-    ) -> ProcessResult<PositionPlan> {
+    ) -> PositionTaskResult<PositionPlan> {
         self.descriptors.borrow_mut().push(task);
-        ProcessResult::Completed(self.plan.clone())
+        PositionTaskResult::Completed(self.plan.clone())
+    }
+
+    fn read_observed(
+        &mut self,
+        _task: TaskDescriptor,
+        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _request: PositionRequest,
+        genesis_hash: AccountId,
+        block_time: Option<Timestamp>,
+        observed_at: Timestamp,
+        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        PositionTaskResult::Completed(scripted_observed_snapshot(
+            &self.plan,
+            genesis_hash,
+            block_time,
+            observed_at,
+        ))
+    }
+
+    fn simulation_post_accounts(
+        &mut self,
+        _task: TaskDescriptor,
+        _plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+    ) -> PositionTaskResult<(
+        kamino_agent_data::shapes::Slot,
+        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    )> {
+        PositionTaskResult::Completed(scripted_post_accounts(snapshot))
+    }
+
+    fn validate_simulation(
+        &mut self,
+        _task: TaskDescriptor,
+        _plan: &PositionPlan,
+        _snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        receipt: &kamino_agent_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        PositionTaskResult::Completed(receipt.clone())
     }
 }
 
@@ -1001,7 +1041,12 @@ fn unknown_preview_digest_is_refused_with_zero_signer_and_send() {
         Some(&signer.socket_path()),
     );
     let outcome = outcome.unwrap();
-    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert!(outcome.output_written);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("sealed refusal report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::PreviewUnavailable));
     assert!(
         outcome
             .errors
@@ -1013,7 +1058,6 @@ fn unknown_preview_digest_is_refused_with_zero_signer_and_send() {
     signer.assert_zero_contact();
     rpc.assert_no_calls();
     io.assert_no_prompts();
-    assert!(io.outputs.is_empty());
 }
 
 #[test]
@@ -1116,11 +1160,20 @@ fn wrong_signature_wrong_signed_key_and_denied_signer_never_broadcast() {
         assert_eq!(outcome.status, HostStatus::Reported, "{mode:?}");
         let report = outcome.report.as_ref().expect("rejection report");
         assert_eq!(report.status(), PositionStatus::Rejected, "{mode:?}");
-        assert_eq!(
-            report.error(),
-            Some(PositionError::InvalidSignature),
-            "{mode:?}"
-        );
+        let expected = match mode {
+            SignerMode::WrongSignature => PositionError::InvalidSignature,
+            SignerMode::WrongSignedKey => PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+            },
+            SignerMode::Denied => PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::SignerDenied,
+            },
+            SignerMode::Locked => PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::SignerLocked,
+            },
+            other => panic!("unexpected mode {other:?}"),
+        };
+        assert_eq!(report.error(), Some(expected), "{mode:?}");
         assert_eq!(report.submitted(), Some(false));
         assert!(report.signature().is_none());
         assert_eq!(harness.signer.identity_calls(), 1, "{mode:?}");
@@ -1292,8 +1345,8 @@ fn execute_reloads_revalidates_replans_resimulates_signs_once_and_confirms() {
     // exact message before signing; the preview digest bound neither hash.
     rpc.assert_methods(&[
         "getGenesisHash",
-        "getProgramAccounts",
-        "getMultipleAccounts",
+        "getSlot",
+        "getBlockTime",
         "getLatestBlockhash",
         "getFeeForMessage",
         "getMinimumBalanceForRentExemption",
@@ -1443,8 +1496,8 @@ fn failed_resimulation_after_fresh_blockhash_stops_before_signer_and_send() {
     assert_no_send_or_status(&rpc);
     rpc.assert_methods(&[
         "getGenesisHash",
-        "getProgramAccounts",
-        "getMultipleAccounts",
+        "getSlot",
+        "getBlockTime",
         "getLatestBlockhash",
         "getFeeForMessage",
         "getMinimumBalanceForRentExemption",
@@ -1496,30 +1549,42 @@ fn post_signature_expiry_before_broadcast_keeps_signature_and_sends_zero() {
 
 // --------------------- production-shaped CLI wiring ----------------------
 
+const COMMON_FIXTURE: &str = "klend/position/common.json";
+const MARKET_7U3: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
+const OBLIGATION_7U3: &str = "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh";
+const REPAY_RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+
+fn real_request(wallet: &WalletAddress, mode: PositionMode) -> PositionRequest {
+    PositionRequest::new(
+        Scope::new("default", kamino_agent_data::shapes::Network::MainnetBeta),
+        Some(wallet.clone()),
+        AccountId::new(MARKET_7U3),
+        Some(AccountId::new(OBLIGATION_7U3)),
+        AccountId::new(REPAY_RESERVE),
+        kamino_agent_data::position::PositionAction::repay(40).unwrap(),
+        mode,
+    )
+    .unwrap()
+}
+
 fn production_cli_argv(
-    plan: &PositionPlan,
+    wallet: &WalletAddress,
     digest: Option<ConfirmationDigest>,
     json: bool,
     signer_socket: Option<&SignerSocketPath>,
 ) -> Vec<String> {
-    let amount = match plan.action() {
-        kamino_agent_data::position::PositionAction::Repay(cap) => cap.get().to_string(),
-        _ => panic!("execute fixture must repay"),
-    };
     let mut argv = vec![
         "repay".to_string(),
         "--market".to_string(),
-        plan.market().as_str().to_string(),
+        MARKET_7U3.to_string(),
         "--reserve".to_string(),
-        plan.reserve().as_str().to_string(),
+        REPAY_RESERVE.to_string(),
         "--obligation".to_string(),
-        plan.obligation().unwrap().as_str().to_string(),
+        OBLIGATION_7U3.to_string(),
         "--wallet".to_string(),
-        plan.wallet().as_str().to_string(),
+        wallet.as_str().to_string(),
         "--liquidity-base-units".to_string(),
-        amount,
-        "--config".to_string(),
-        plan.scope().config_id.0.clone(),
+        "40".to_string(),
         "--rpc-url".to_string(),
         ENDPOINT.to_string(),
     ];
@@ -1538,18 +1603,69 @@ fn production_cli_argv(
     argv
 }
 
+fn script_real_read_and_simulate(
+    rpc: &ScriptedRpc,
+    wallet: &WalletAddress,
+    blockhash: &str,
+    simulate_only_plan: bool,
+) -> Vec<String> {
+    let request = real_request(wallet, PositionMode::Simulate);
+    let (lookup, program_accounts, _) = observed_position_fixture(
+        COMMON_FIXTURE,
+        REPAY_RESERVE,
+        Some(wallet.as_str()),
+        Some(10_000_000_000),
+    );
+    rpc.set_account_lookup(lookup.clone(), program_accounts.clone());
+    let (_snapshot, plan, _evidence, required) =
+        fixture_plan_evidence(&request, &lookup, &program_accounts);
+    push_observed_read_preamble(rpc, FIXED_SLOT, 1_700_000_000);
+    rpc.push_http_json(
+        "getLatestBlockhash",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {"blockhash": blockhash, "lastValidBlockHeight": FIXED_LAST_VALID_BLOCK_HEIGHT},
+        }),
+    );
+    rpc.push_http_json(
+        "getFeeForMessage",
+        200,
+        json!({"context": {"slot": FIXED_SLOT}, "value": 5_000}),
+    );
+    for estimate in plan.rent() {
+        rpc.push_http_json(
+            "getMinimumBalanceForRentExemption",
+            200,
+            json!(estimate.lamports()),
+        );
+    }
+    rpc.push_http_json(
+        "simulateTransaction",
+        200,
+        json!({
+            "context": {"slot": FIXED_SLOT},
+            "value": {
+                "err": null,
+                "logs": [],
+                "unitsConsumed": 12345u64,
+                "accounts": fixture_post_accounts(&plan, &required, FIXED_SLOT),
+            },
+        }),
+    );
+    let _ = simulate_only_plan;
+    vec![]
+}
+
 fn run_production_cli(
     root: &TempRoot,
     rpc: &ScriptedRpc,
     argv: &[String],
     env_signer_socket: Option<&str>,
-    plan: PositionPlan,
     clock_millis: i64,
 ) -> (CliTerminal, ScriptedHostIo) {
     let clock = TestClock::fixed(clock_millis);
     let mut io = ScriptedHostIo::new();
-    let mut planner = ScriptedPlanner::new(plan);
-    let mut nonce = FixedNonce::new();
     let terminal = run_production_with(
         argv,
         None,
@@ -1563,9 +1679,6 @@ fn run_production_cli(
             retry_policy: HostRetryPolicy::standard(),
             sleeper: Box::new(RecordingSleeper::new()),
             store: root.store(),
-            planner: &mut planner,
-            nonce: &mut nonce,
-            request_id: RequestId(FIXED_REQUEST_ID.to_string()),
         },
     );
     (terminal, io)
@@ -1586,50 +1699,26 @@ fn expect_hosted(terminal: CliTerminal, context: &str) -> PositionHostOutcome {
 
 fn production_preview(
     root: &TempRoot,
-    plan: &PositionPlan,
+    wallet: &WalletAddress,
     blockhash: &str,
 ) -> (ConfirmationDigest, ScriptedHostIo) {
     let rpc = ScriptedRpc::empty(ENDPOINT);
-    push_read(&rpc, plan);
-    push_compile_and_sim(
-        &rpc,
-        plan,
-        blockhash,
-        FIXED_LAST_VALID_BLOCK_HEIGHT,
-        5_000,
-        2_000_000,
-    );
-    let argv = production_cli_argv(plan, None, true, None);
-    let (terminal, io) =
-        run_production_cli(root, &rpc, &argv, None, plan.clone(), FIXED_NOW_MILLIS);
+    script_real_read_and_simulate(&rpc, wallet, blockhash, true);
+    let argv = production_cli_argv(wallet, None, true, None);
+    let (terminal, io) = run_production_cli(root, &rpc, &argv, None, FIXED_NOW_MILLIS);
     let outcome = expect_hosted(terminal, "production simulate preview");
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
     assert_eq!(io.outputs.len(), 1);
-    assert_eq!(
-        outcome.report.as_ref().expect("simulated report").status(),
-        PositionStatus::Simulated
-    );
-    let digest = outcome
-        .report
-        .as_ref()
-        .expect("simulated report")
-        .confirmation_digest()
-        .expect("preview digest");
+    let report = outcome.report.as_ref().expect("simulated report");
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    let digest = report.confirmation_digest().expect("preview digest");
     assert_no_send_or_status(&rpc);
     rpc.assert_single_endpoint(ENDPOINT);
     (digest, io)
 }
 
-fn production_execute_script(rpc: &ScriptedRpc, plan: &PositionPlan, blockhash: &str) {
-    push_read(rpc, plan);
-    push_compile_and_sim(
-        rpc,
-        plan,
-        blockhash,
-        FIXED_LAST_VALID_BLOCK_HEIGHT,
-        5_000,
-        2_000_000,
-    );
+fn production_execute_script(rpc: &ScriptedRpc, wallet: &WalletAddress, blockhash: &str) {
+    script_real_read_and_simulate(rpc, wallet, blockhash, false);
     rpc.push_http_json("getBlockHeight", 200, json!(FIXED_BLOCK_HEIGHT));
     rpc.push_response(
         "sendTransaction",
@@ -1643,19 +1732,11 @@ fn production_cli_simulate_default_and_simulate_only_never_contact_signer_or_sen
     for simulate_only in [false, true] {
         let root = TempRoot::new("prod-sim-ignore-signer");
         let key = RuntimeKey::generate();
-        let plan = plan_for_wallet(&key.wallet());
+        let wallet = key.wallet();
         let signer = FakeSignerServer::start(root.path(), key.clone(), SignerMode::Normal);
         let rpc = ScriptedRpc::empty(ENDPOINT);
-        push_read(&rpc, &plan);
-        push_compile_and_sim(
-            &rpc,
-            &plan,
-            FIXED_BLOCKHASH,
-            FIXED_LAST_VALID_BLOCK_HEIGHT,
-            5_000,
-            2_000_000,
-        );
-        let mut argv = production_cli_argv(&plan, None, true, Some(&signer.socket_path()));
+        script_real_read_and_simulate(&rpc, &wallet, FIXED_BLOCKHASH, true);
+        let mut argv = production_cli_argv(&wallet, None, true, Some(&signer.socket_path()));
         if simulate_only {
             argv.push("--simulate-only".to_string());
         }
@@ -1664,7 +1745,6 @@ fn production_cli_simulate_default_and_simulate_only_never_contact_signer_or_sen
             &rpc,
             &argv,
             Some(signer.socket_path().as_str()),
-            plan.clone(),
             FIXED_NOW_MILLIS,
         );
         let outcome = expect_hosted(terminal, "production simulate");
@@ -1677,23 +1757,19 @@ fn production_cli_simulate_default_and_simulate_only_never_contact_signer_or_sen
         assert_eq!(report.submitted(), Some(false));
         assert!(report.signature().is_none());
         assert_eq!(hosted_exit_code(&outcome), 0);
-        // Both the valid signer flag and KAMINO_SIGNER_SOCKET were present but
-        // simulate/default must neither connect nor sign nor send/status.
         signer.assert_zero_contact();
         assert_no_send_or_status(&rpc);
         rpc.assert_single_endpoint(ENDPOINT);
+        let methods = rpc.methods();
         assert_eq!(
-            rpc.methods(),
-            vec![
-                "getGenesisHash",
-                "getProgramAccounts",
-                "getMultipleAccounts",
-                "getLatestBlockhash",
-                "getFeeForMessage",
-                "getMinimumBalanceForRentExemption",
-                "simulateTransaction",
-            ]
+            methods
+                .iter()
+                .filter(|method| method.as_str() == "simulateTransaction")
+                .count(),
+            1
         );
+        assert!(methods.iter().any(|method| method == "getProgramAccounts"));
+        assert!(methods.iter().any(|method| method == "getAccountInfo"));
         let socket_path = signer.path().to_string_lossy().to_string();
         assert!(!io.outputs[0].content.contains(&socket_path));
         for forbidden in ["PRIVATE KEY", "passphrase", "secretKey", "control_socket"] {
@@ -1706,31 +1782,16 @@ fn production_cli_simulate_default_and_simulate_only_never_contact_signer_or_sen
 fn production_cli_simulate_ignores_invalid_signer_env_and_missing_socket_file() {
     let root = TempRoot::new("prod-sim-ignore-invalid-signer");
     let key = RuntimeKey::generate();
-    let plan = plan_for_wallet(&key.wallet());
+    let wallet = key.wallet();
     let missing = missing_socket_path(root.path());
     for (env_signer, flag_socket) in [
         (Some("relative-invalid-env.sock"), None),
         (None, Some(missing.clone())),
     ] {
         let rpc = ScriptedRpc::empty(ENDPOINT);
-        push_read(&rpc, &plan);
-        push_compile_and_sim(
-            &rpc,
-            &plan,
-            FIXED_BLOCKHASH,
-            FIXED_LAST_VALID_BLOCK_HEIGHT,
-            5_000,
-            2_000_000,
-        );
-        let argv = production_cli_argv(&plan, None, true, flag_socket.as_ref());
-        let (terminal, io) = run_production_cli(
-            &root,
-            &rpc,
-            &argv,
-            env_signer,
-            plan.clone(),
-            FIXED_NOW_MILLIS,
-        );
+        script_real_read_and_simulate(&rpc, &wallet, FIXED_BLOCKHASH, true);
+        let argv = production_cli_argv(&wallet, None, true, flag_socket.as_ref());
+        let (terminal, io) = run_production_cli(&root, &rpc, &argv, env_signer, FIXED_NOW_MILLIS);
         let outcome = expect_hosted(terminal, "production simulate ignores signer");
         assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
         assert_eq!(
@@ -1747,20 +1808,19 @@ fn production_cli_simulate_ignores_invalid_signer_env_and_missing_socket_file() 
 fn production_cli_execute_full_flow_uses_same_endpoint_store_and_env_signer() {
     let root = TempRoot::new("prod-exec-env");
     let key = RuntimeKey::generate();
-    let plan = plan_for_wallet(&key.wallet());
+    let wallet = key.wallet();
     let signer = FakeSignerServer::start(root.path(), key.clone(), SignerMode::Normal);
-    let (digest, _) = production_preview(&root, &plan, FIXED_BLOCKHASH);
+    let (digest, _) = production_preview(&root, &wallet, FIXED_BLOCKHASH);
 
     let new_blockhash = bs58::encode([0x22u8; 32]).into_string();
     let rpc = ScriptedRpc::empty(ENDPOINT);
-    production_execute_script(&rpc, &plan, &new_blockhash);
-    let argv = production_cli_argv(&plan, Some(digest), true, None);
+    production_execute_script(&rpc, &wallet, &new_blockhash);
+    let argv = production_cli_argv(&wallet, Some(digest), true, None);
     let (terminal, io) = run_production_cli(
         &root,
         &rpc,
         &argv,
         Some(signer.socket_path().as_str()),
-        plan.clone(),
         FIXED_NOW_MILLIS,
     );
     let outcome = expect_hosted(terminal, "production execute via env signer");
@@ -1775,19 +1835,30 @@ fn production_cli_execute_full_flow_uses_same_endpoint_store_and_env_signer() {
     assert_eq!(report.confirmation_digest(), Some(digest));
     let signature = report.signature().expect("confirmed signature");
     assert_eq!(hosted_exit_code(&outcome), 0);
-    rpc.assert_methods(&[
-        "getGenesisHash",
-        "getProgramAccounts",
-        "getMultipleAccounts",
-        "getLatestBlockhash",
-        "getFeeForMessage",
-        "getMinimumBalanceForRentExemption",
-        "simulateTransaction",
-        "getBlockHeight",
-        "sendTransaction",
-        "getSignatureStatuses",
-    ]);
     rpc.assert_single_endpoint(ENDPOINT);
+    let methods = rpc.methods();
+    let simulate_count = methods
+        .iter()
+        .filter(|method| method.as_str() == "simulateTransaction")
+        .count();
+    assert_eq!(
+        simulate_count, 1,
+        "execute replan resimulation calls simulate once"
+    );
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "sendTransaction")
+            .count(),
+        1
+    );
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "getSignatureStatuses")
+            .count(),
+        1
+    );
     let sent = rpc.sent_transaction_bytes();
     assert_eq!(sent.len(), 1);
     let inspected = inspect_transaction(&sent[0], &[]).expect("valid signed transaction");
@@ -1824,7 +1895,7 @@ fn production_cli_execute_full_flow_uses_same_endpoint_store_and_env_signer() {
 fn production_cli_execute_prefers_flag_signer_socket_over_env_socket() {
     let root = TempRoot::new("prod-exec-flag-priority");
     let key = RuntimeKey::generate();
-    let plan = plan_for_wallet(&key.wallet());
+    let wallet = key.wallet();
     let flag_signer = FakeSignerServer::start_named(
         root.path(),
         "flag-sign.sock",
@@ -1837,17 +1908,21 @@ fn production_cli_execute_prefers_flag_signer_socket_over_env_socket() {
         key.clone(),
         SignerMode::Normal,
     );
-    let (digest, _) = production_preview(&root, &plan, FIXED_BLOCKHASH);
+    let (digest, _) = production_preview(&root, &wallet, FIXED_BLOCKHASH);
 
     let rpc = ScriptedRpc::empty(ENDPOINT);
-    production_execute_script(&rpc, &plan, FIXED_BLOCKHASH);
-    let argv = production_cli_argv(&plan, Some(digest), true, Some(&flag_signer.socket_path()));
+    production_execute_script(&rpc, &wallet, FIXED_BLOCKHASH);
+    let argv = production_cli_argv(
+        &wallet,
+        Some(digest),
+        true,
+        Some(&flag_signer.socket_path()),
+    );
     let (terminal, io) = run_production_cli(
         &root,
         &rpc,
         &argv,
         Some(env_signer.socket_path().as_str()),
-        plan.clone(),
         FIXED_NOW_MILLIS,
     );
     let outcome = expect_hosted(terminal, "production execute flag priority");
@@ -1871,37 +1946,34 @@ fn production_cli_execute_prefers_flag_signer_socket_over_env_socket() {
 fn production_cli_execute_missing_socket_and_missing_socket_file_refuse_with_zero_effects() {
     let root = TempRoot::new("prod-exec-missing-socket");
     let key = RuntimeKey::generate();
-    let plan = plan_for_wallet(&key.wallet());
+    let wallet = key.wallet();
     let signer = FakeSignerServer::start(root.path(), key.clone(), SignerMode::Normal);
-    let (digest, _) = production_preview(&root, &plan, FIXED_BLOCKHASH);
+    let (digest, _) = production_preview(&root, &wallet, FIXED_BLOCKHASH);
     let missing = missing_socket_path(root.path());
 
     let cases: Vec<(Option<SignerSocketPath>, Option<&str>)> =
         vec![(None, None), (Some(missing), None)];
     for (flag_socket, env_signer) in cases {
         let rpc = ScriptedRpc::empty(ENDPOINT);
-        production_execute_script(&rpc, &plan, FIXED_BLOCKHASH);
-        let argv = production_cli_argv(&plan, Some(digest), true, flag_socket.as_ref());
-        let (terminal, io) = run_production_cli(
-            &root,
-            &rpc,
-            &argv,
-            env_signer,
-            plan.clone(),
-            FIXED_NOW_MILLIS,
-        );
+        production_execute_script(&rpc, &wallet, FIXED_BLOCKHASH);
+        let argv = production_cli_argv(&wallet, Some(digest), true, flag_socket.as_ref());
+        let (terminal, io) = run_production_cli(&root, &rpc, &argv, env_signer, FIXED_NOW_MILLIS);
         let outcome = expect_hosted(terminal, "production execute missing socket");
-        assert_eq!(outcome.status, HostStatus::OutputFailed);
-        assert!(
-            outcome.errors.iter().any(|error| *error
-                == PositionError::Write {
-                    code: kamino_agent_data::write::WriteErrorCode::SignerUnavailable
-                }),
-            "expected SignerUnavailable, got {:?}",
-            outcome.errors
+        assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+        let report = outcome.report.as_ref().expect("rejected report");
+        assert_eq!(report.status(), PositionStatus::Rejected);
+        assert_eq!(
+            report.error(),
+            Some(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::SignerUnavailable
+            })
         );
         assert_eq!(hosted_exit_code(&outcome), 1);
-        assert!(io.outputs.is_empty());
+        assert_eq!(
+            io.outputs.len(),
+            1,
+            "sealed rejection report is written once"
+        );
         signer.assert_zero_contact();
         assert_no_send_or_status(&rpc);
         assert!(
@@ -1912,7 +1984,6 @@ fn production_cli_execute_missing_socket_and_missing_socket_file_refuse_with_zer
         );
         rpc.assert_single_endpoint(ENDPOINT);
     }
-    // The preview stays available after the refused attempts.
     let record = match StorePreviewTask::new(&root.store())
         .load(digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
     {

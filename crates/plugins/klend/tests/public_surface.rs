@@ -212,6 +212,19 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use collateral::{"),
         ("lib.rs", "pub use position::PositionPlannerTask;"),
+        ("lib.rs", "pub fn build_simulation_evidence("),
+        (
+            "lib.rs",
+            "pub fn minimum_slot(&self) -> Slot {",
+        ),
+        ("lib.rs", "pub fn plan_position("),
+        ("lib.rs", "pub fn read_observed("),
+        (
+            "lib.rs",
+            "pub fn required_post_accounts(&self) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {",
+        ),
+        ("lib.rs", "pub fn validate_simulation_evidence("),
+        ("lib.rs", "pub struct SimulationEvidence {"),
         ("lib.rs", "pub use read::KlendTask;"),
         (
             "lib.rs",

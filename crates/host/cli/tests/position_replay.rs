@@ -33,7 +33,7 @@ use kamino_agent_data::contracts::{
 };
 use kamino_agent_data::position::{
     PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
-    PreviewRecord, PreviewState,
+    PositionTaskResult, PreviewRecord, PreviewState,
 };
 use kamino_agent_data::shapes::{
     AccountId, Binding, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
@@ -52,6 +52,7 @@ use kamino_agent_plugin_store::{LocalStore, PreviewStoreTask as StorePreviewTask
 use kamino_agent_plugin_tx_submit::SendOutcome;
 use serde_json::{Value, json};
 
+use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
 use position_support::wire::{WireHeader, WireInstruction, WireMessage, WireVersion};
 use position_support::*;
 
@@ -162,18 +163,10 @@ fn accounts_json(plan: &PositionPlan, lamports_base: u64, data: &str) -> Vec<Val
         .collect()
 }
 
-fn push_read(rpc: &ScriptedRpc, plan: &PositionPlan) {
+fn push_read(rpc: &ScriptedRpc, _plan: &PositionPlan) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json(
-        "getProgramAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": []}),
-    );
-    rpc.push_http_json(
-        "getMultipleAccounts",
-        200,
-        json!({"context": {"slot": FIXED_SLOT}, "value": accounts_json(plan, 7_000, "AQ==")}),
-    );
+    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
+    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
 }
 
 fn push_compile_and_sim(rpc: &ScriptedRpc, plan: &PositionPlan, blockhash: &str) {
@@ -235,8 +228,52 @@ impl PositionPlannerPort for ScriptedPlanner {
         &mut self,
         _task: TaskDescriptor,
         _input: (PositionRequest, PositionSnapshot),
-    ) -> ProcessResult<PositionPlan> {
-        ProcessResult::Completed(self.plan.clone())
+    ) -> PositionTaskResult<PositionPlan> {
+        PositionTaskResult::Completed(self.plan.clone())
+    }
+
+    fn read_observed(
+        &mut self,
+        _task: TaskDescriptor,
+        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _request: PositionRequest,
+        genesis_hash: AccountId,
+        block_time: Option<Timestamp>,
+        observed_at: Timestamp,
+        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        PositionTaskResult::Completed(scripted_observed_snapshot(
+            &self.plan,
+            genesis_hash,
+            block_time,
+            observed_at,
+        ))
+    }
+
+    fn simulation_post_accounts(
+        &mut self,
+        _task: TaskDescriptor,
+        _plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+    ) -> PositionTaskResult<(
+        kamino_agent_data::shapes::Slot,
+        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    )> {
+        PositionTaskResult::Completed(scripted_post_accounts(snapshot))
+    }
+
+    fn validate_simulation(
+        &mut self,
+        _task: TaskDescriptor,
+        _plan: &PositionPlan,
+        _snapshot: &PositionSnapshot,
+        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
+        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        receipt: &kamino_agent_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        PositionTaskResult::Completed(receipt.clone())
     }
 }
 
@@ -610,7 +647,16 @@ fn exact_ttl_expiry_and_backwards_clock_are_refused_with_zero_effects() {
     // Exactly 300000 ms after issue is expired.
     let rpc = ScriptedRpc::empty(ENDPOINT);
     let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS);
-    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("needs-preview report");
+    assert_eq!(
+        report.status(),
+        PositionStatus::Refused,
+        "errors={:?} error={:?}",
+        outcome.errors,
+        report.error()
+    );
     assert!(
         outcome.errors.iter().any(|error| *error
             == PositionError::Write {
@@ -622,13 +668,17 @@ fn exact_ttl_expiry_and_backwards_clock_are_refused_with_zero_effects() {
     harness.signer.assert_zero_contact();
     rpc.assert_no_calls();
     io.assert_no_prompts();
-    assert!(io.outputs.is_empty());
 
     // Backwards clock before issue is also refused.
     let harness = prepare("replay-backwards");
     let rpc = ScriptedRpc::empty(ENDPOINT);
-    let (outcome, _io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS - 1);
-    assert_eq!(outcome.status, HostStatus::OutputFailed);
+    let (outcome, io) = run_execute(&harness, &rpc, FIXED_NOW_MILLIS - 1);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(io.outputs.len(), 1);
+    assert_eq!(
+        outcome.report.as_ref().expect("report").status(),
+        PositionStatus::Refused
+    );
     assert!(!outcome.errors.is_empty());
     harness.signer.assert_zero_contact();
     rpc.assert_no_calls();
