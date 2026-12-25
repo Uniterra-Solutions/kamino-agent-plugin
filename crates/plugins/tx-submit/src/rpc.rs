@@ -234,7 +234,18 @@ fn encode_request(method: &str, params: Value) -> String {
 }
 
 pub(crate) fn latest_blockhash_params(commitment: Commitment) -> Value {
-    json!([{ "commitment": commitment.as_str() }])
+    latest_blockhash_params_with_floor(commitment, None)
+}
+
+pub(crate) fn latest_blockhash_params_with_floor(
+    commitment: Commitment,
+    min_context_slot: Option<Slot>,
+) -> Value {
+    let mut config = json!({ "commitment": commitment.as_str() });
+    if let Some(floor) = min_context_slot {
+        config["minContextSlot"] = json!(floor.get());
+    }
+    json!([config])
 }
 
 /// Build the complete one-signature placeholder transaction envelope for an
@@ -266,6 +277,15 @@ pub(crate) fn simulate_params(
     commitment: Commitment,
     post_accounts: &[AccountId],
 ) -> Result<Value, TxSubmitError> {
+    simulate_params_with_floor(message, commitment, post_accounts, None)
+}
+
+pub(crate) fn simulate_params_with_floor(
+    message: &UnsignedMessage,
+    commitment: Commitment,
+    post_accounts: &[AccountId],
+    min_context_slot: Option<Slot>,
+) -> Result<Value, TxSubmitError> {
     let envelope = unsigned_transaction_bytes(message)?;
     if post_accounts.len() > 256 {
         return Err(TxSubmitError::InvalidRequest);
@@ -287,6 +307,9 @@ pub(crate) fn simulate_params(
         "replaceRecentBlockhash": false,
         "commitment": commitment.as_str(),
     });
+    if let Some(floor) = min_context_slot {
+        config["minContextSlot"] = json!(floor.get());
+    }
     if !addresses.is_empty() {
         config["accounts"] = json!({
             "encoding": "base64",
@@ -333,11 +356,20 @@ pub(crate) fn rent_exemption_params(bytes: u32, commitment: Commitment) -> Value
 }
 
 pub(crate) fn fee_for_message_params(message: &UnsignedMessage, commitment: Commitment) -> Value {
+    fee_for_message_params_with_floor(message, commitment, None)
+}
+
+pub(crate) fn fee_for_message_params_with_floor(
+    message: &UnsignedMessage,
+    commitment: Commitment,
+    min_context_slot: Option<Slot>,
+) -> Value {
     let encoded = base64::engine::general_purpose::STANDARD.encode(message.bytes());
-    json!([
-        encoded,
-        { "encoding": "base64", "commitment": commitment.as_str() }
-    ])
+    let mut config = json!({ "encoding": "base64", "commitment": commitment.as_str() });
+    if let Some(floor) = min_context_slot {
+        config["minContextSlot"] = json!(floor.get());
+    }
+    json!([encoded, config])
 }
 
 fn rpc_object(root: &Value) -> Result<&serde_json::Map<String, Value>, TxSubmitError> {
@@ -402,8 +434,9 @@ pub(crate) fn parse_latest_blockhash(root: &Value) -> Result<Blockhash, TxSubmit
 
 pub(crate) struct SimulationPostAccount {
     pub(crate) lamports: u64,
-    pub(crate) owner: AccountId,
+    pub(crate) owner: Option<AccountId>,
     pub(crate) data: Vec<u8>,
+    pub(crate) closed: bool,
 }
 
 pub(crate) struct ParsedSimulation {
@@ -419,6 +452,21 @@ pub(crate) fn parse_simulation(root: &Value) -> Result<SimulationOutcome, TxSubm
 pub(crate) fn parse_simulation_detailed(
     root: &Value,
     expected_accounts: &[AccountId],
+) -> Result<ParsedSimulation, TxSubmitError> {
+    parse_simulation_detailed_inner(root, expected_accounts, false)
+}
+
+pub(crate) fn parse_simulation_detailed_with_closed(
+    root: &Value,
+    expected_accounts: &[AccountId],
+) -> Result<ParsedSimulation, TxSubmitError> {
+    parse_simulation_detailed_inner(root, expected_accounts, true)
+}
+
+fn parse_simulation_detailed_inner(
+    root: &Value,
+    expected_accounts: &[AccountId],
+    allow_closed: bool,
 ) -> Result<ParsedSimulation, TxSubmitError> {
     let result = get_result(root)?;
     let context_slot = context_slot(result)?;
@@ -457,6 +505,18 @@ pub(crate) fn parse_simulation_detailed(
             return Err(TxSubmitError::MalformedResponse);
         }
         for entry in items {
+            if entry.is_null() {
+                if allow_closed {
+                    post_accounts.push(SimulationPostAccount {
+                        lamports: 0,
+                        owner: None,
+                        data: Vec::new(),
+                        closed: true,
+                    });
+                    continue;
+                }
+                return Err(TxSubmitError::MalformedResponse);
+            }
             let object = entry.as_object().ok_or(TxSubmitError::MalformedResponse)?;
             let lamports = object
                 .get("lamports")
@@ -494,8 +554,9 @@ pub(crate) fn parse_simulation_detailed(
             }
             post_accounts.push(SimulationPostAccount {
                 lamports,
-                owner: AccountId::new(owner.as_str()),
+                owner: Some(AccountId::new(owner.as_str())),
                 data,
+                closed: false,
             });
         }
     } else if let Some(accounts) = value.get("accounts")

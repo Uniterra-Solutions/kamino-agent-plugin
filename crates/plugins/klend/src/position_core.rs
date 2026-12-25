@@ -1,0 +1,1134 @@
+#![allow(dead_code)]
+
+//! T24 simulation evidence for the four v2 position operations.
+//!
+//! Given a canonical `PositionPlan` and the raw confirmed `PositionSnapshot`
+//! it was planned from, this private module derives the exact post-simulation
+//! accounts that must be requested and the expected change for each one,
+//! including expected account creation and closure. It then validates the
+//! same-call simulation readback against that evidence: missing accounts,
+//! reverted metadata, wrong deltas and unexpected or missing lifecycle
+//! transitions are all rejected even when the RPC `err` field is null.
+//!
+//! Every public-to-crate entry point returns the frozen T21
+//! `PositionTaskResult<T>` shape. No library public helper or backdoor is
+//! added.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
+
+use kamino_agent_data::position::{
+    PositionAccountSnapshot, PositionError, PositionPlan, PositionQuote, PositionSnapshot,
+    PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
+};
+use kamino_agent_data::shapes::{AccountId, ExactDecimal, Slot};
+use kamino_agent_data::write::{InstructionKind, SimulationOutcome, WriteErrorCode};
+use sha2::{Digest, Sha256};
+use solana_pubkey::Pubkey;
+
+use crate::fixed::scaled_fraction_to_token_amount;
+use crate::layout::{
+    OBLIGATION_ACCOUNT_BYTES, USER_METADATA_ACCOUNT_BYTES, decode_obligation, decode_reserve,
+};
+
+const KLEND_PROGRAM_BYTES: [u8; 32] = [
+    4, 178, 172, 177, 18, 88, 204, 227, 104, 44, 65, 139, 168, 114, 255, 61, 249, 17, 2, 113, 47,
+    21, 175, 18, 182, 190, 105, 179, 67, 91, 0, 8,
+];
+const ATA_PROGRAM_BYTES: [u8; 32] = [
+    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
+    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
+];
+const TOKEN_PROGRAM_BYTES: [u8; 32] = [
+    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
+    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
+];
+const TOKEN_2022_PROGRAM_BYTES: [u8; 32] = [
+    6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252, 77,
+    131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
+];
+const ATA_ACCOUNT_BYTES: u32 = 165;
+const BASE_TOKEN_ACCOUNT_BYTES: usize = 165;
+
+fn klend_program_text() -> String {
+    Pubkey::new_from_array(KLEND_PROGRAM_BYTES).to_string()
+}
+
+fn ata_program_text() -> String {
+    Pubkey::new_from_array(ATA_PROGRAM_BYTES).to_string()
+}
+
+fn system_program_text() -> String {
+    Pubkey::default().to_string()
+}
+
+fn contract_error() -> PositionError {
+    PositionError::from_write(WriteErrorCode::ContractViolation)
+}
+
+fn simulation_error() -> PositionError {
+    PositionError::from_write(WriteErrorCode::SimulationFailed)
+}
+
+fn incomplete_error() -> PositionError {
+    PositionError::SnapshotIncomplete
+}
+
+fn result<T>(value: Result<T, PositionError>) -> PositionTaskResult<T> {
+    PositionTaskResult::from_result(value)
+}
+
+fn parse_pubkey(text: &str) -> Result<Pubkey, PositionError> {
+    Pubkey::from_str(text).map_err(|_| contract_error())
+}
+
+fn decode_hex_pubkey(bytes: &[u8]) -> Result<String, PositionError> {
+    let key = Pubkey::try_from(bytes).map_err(|_| simulation_error())?;
+    if key == Pubkey::default() {
+        return Err(simulation_error());
+    }
+    Ok(key.to_string())
+}
+
+fn decode_hex_pubkey_allow_default(bytes: &[u8]) -> Result<String, PositionError> {
+    Pubkey::try_from(bytes)
+        .map(|key| key.to_string())
+        .map_err(|_| simulation_error())
+}
+
+/// Lifecycle expected for one post-simulation account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AccountLifecycle {
+    Existing,
+    Created,
+    Closed,
+}
+
+/// Expected post-simulation token-account movement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TokenExpectation {
+    mint: String,
+    token_owner: String,
+    balance_before: Option<u64>,
+    balance_after: Option<u64>,
+}
+
+/// Expected post-simulation obligation state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObligationExpectation {
+    market: String,
+    wallet: String,
+    target_reserve: String,
+    expected_collateral: u64,
+    expected_debt: Option<ExactDecimal>,
+    liquidity_decimals: u8,
+    closes_position: bool,
+}
+
+/// Expected post-simulation reserve metadata progression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReserveExpectation {
+    target: bool,
+    market: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PostRequirement {
+    Token(TokenExpectation),
+    Obligation(ObligationExpectation),
+    Reserve(ReserveExpectation),
+    CreatedMetadata,
+}
+
+/// One required post-simulation account and its expected change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SimulationAccountExpectation {
+    address: AccountId,
+    lifecycle: AccountLifecycle,
+    /// Program owner of the account after simulation (before owner for close).
+    owner: AccountId,
+    /// Exact before state from the confirmed snapshot; absent for creation.
+    before: Option<PositionAccountSnapshot>,
+    min_lamports_after: Option<u64>,
+    requirement: PostRequirement,
+}
+
+/// Complete T24 simulation evidence derived from a plan and its snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SimulationEvidence {
+    minimum_slot: Slot,
+    accounts: Vec<SimulationAccountExpectation>,
+    obligation_address: AccountId,
+    closes_position: bool,
+}
+
+impl SimulationAccountExpectation {
+    pub(crate) fn address(&self) -> &AccountId {
+        &self.address
+    }
+
+    pub(crate) fn lifecycle(&self) -> AccountLifecycle {
+        self.lifecycle
+    }
+
+    pub(crate) fn owner(&self) -> &AccountId {
+        &self.owner
+    }
+
+    pub(crate) fn before(&self) -> Option<&PositionAccountSnapshot> {
+        self.before.as_ref()
+    }
+
+    pub(crate) fn min_lamports_after(&self) -> Option<u64> {
+        self.min_lamports_after
+    }
+
+    pub(crate) fn token(&self) -> Option<&TokenExpectation> {
+        match &self.requirement {
+            PostRequirement::Token(token) => Some(token),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn obligation(&self) -> Option<&ObligationExpectation> {
+        match &self.requirement {
+            PostRequirement::Obligation(obligation) => Some(obligation),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_metadata(&self) -> bool {
+        matches!(self.requirement, PostRequirement::CreatedMetadata)
+    }
+}
+
+impl TokenExpectation {
+    pub(crate) fn mint(&self) -> &str {
+        &self.mint
+    }
+
+    pub(crate) fn token_owner(&self) -> &str {
+        &self.token_owner
+    }
+
+    pub(crate) fn balance_after(&self) -> Option<u64> {
+        self.balance_after
+    }
+}
+
+impl ObligationExpectation {
+    pub(crate) fn market(&self) -> &str {
+        &self.market
+    }
+
+    pub(crate) fn wallet(&self) -> &str {
+        &self.wallet
+    }
+
+    pub(crate) fn target_reserve(&self) -> &str {
+        &self.target_reserve
+    }
+
+    pub(crate) fn expected_collateral(&self) -> u64 {
+        self.expected_collateral
+    }
+
+    pub(crate) fn expected_debt(&self) -> Option<&ExactDecimal> {
+        self.expected_debt.as_ref()
+    }
+
+    pub(crate) fn liquidity_decimals(&self) -> u8 {
+        self.liquidity_decimals
+    }
+}
+
+impl SimulationEvidence {
+    /// Newest context floor the simulation must not predate.
+    pub(crate) fn minimum_slot(&self) -> Slot {
+        self.minimum_slot
+    }
+
+    /// Required post-simulation account addresses in request order.
+    pub(crate) fn addresses(&self) -> Vec<AccountId> {
+        self.accounts
+            .iter()
+            .map(|account| account.address.clone())
+            .collect()
+    }
+
+    /// Raw before snapshots to pass as the simulate `accounts` request. Created
+    /// accounts use the explicit zero-lamport/empty-data placeholder accepted
+    /// by the RPC task, with the expected program owner.
+    pub(crate) fn required_post_accounts(
+        &self,
+    ) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {
+        result(
+            self.accounts
+                .iter()
+                .map(|account| match &account.before {
+                    Some(before) => Ok(before.clone()),
+                    None => PositionAccountSnapshot::new(
+                        account.address.clone(),
+                        account.owner.clone(),
+                        0,
+                        Vec::new(),
+                    )
+                    .map_err(|_| contract_error()),
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn account(&self, address: &AccountId) -> Option<&SimulationAccountExpectation> {
+        self.accounts
+            .iter()
+            .find(|account| &account.address == address)
+    }
+
+    pub(crate) fn accounts(&self) -> &[SimulationAccountExpectation] {
+        &self.accounts
+    }
+
+    pub(crate) fn obligation_address(&self) -> &AccountId {
+        &self.obligation_address
+    }
+
+    pub(crate) fn closes_position(&self) -> bool {
+        self.closes_position
+    }
+
+    /// Mark one existing required account as expected to close. Creation
+    /// expectations cannot be closed.
+    pub(crate) fn expect_account_closed(&mut self, address: &AccountId) -> PositionTaskResult<()> {
+        result((|| {
+            let account = self
+                .accounts
+                .iter_mut()
+                .find(|account| &account.address == address)
+                .ok_or_else(contract_error)?;
+            if account.lifecycle == AccountLifecycle::Created || account.before.is_none() {
+                return Err(contract_error());
+            }
+            account.lifecycle = AccountLifecycle::Closed;
+            Ok(())
+        })())
+    }
+}
+
+fn derive_ata(
+    wallet: &kamino_agent_data::shapes::WalletAddress,
+    token_program: &Pubkey,
+    mint: &Pubkey,
+) -> Result<AccountId, PositionError> {
+    let program = parse_pubkey(&ata_program_text())?;
+    let owner = Pubkey::new_from_array(wallet.bytes());
+    let address = Pubkey::find_program_address(
+        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
+        &program,
+    )
+    .0;
+    Ok(AccountId::new(address.to_string()))
+}
+
+fn valid_token_program(text: &str) -> Result<Pubkey, PositionError> {
+    let key = parse_pubkey(text)?;
+    if key == Pubkey::new_from_array(TOKEN_PROGRAM_BYTES)
+        || key == Pubkey::new_from_array(TOKEN_2022_PROGRAM_BYTES)
+    {
+        Ok(key)
+    } else {
+        Err(contract_error())
+    }
+}
+
+fn rent_for(plan: &PositionPlan, bytes: u32) -> Option<u64> {
+    plan.rent()
+        .iter()
+        .find(|estimate| estimate.bytes() == bytes)
+        .map(|estimate| estimate.lamports())
+}
+
+fn token_account_facts(data: &[u8]) -> Result<(String, String, u64), PositionError> {
+    if data.len() != BASE_TOKEN_ACCOUNT_BYTES {
+        return Err(simulation_error());
+    }
+    let mint = decode_hex_pubkey(&data[..32])?;
+    let owner = decode_hex_pubkey(&data[32..64])?;
+    if data[108] != 1 {
+        return Err(simulation_error());
+    }
+    let amount = u64::from_le_bytes(data[64..72].try_into().map_err(|_| simulation_error())?);
+    Ok((mint, owner, amount))
+}
+
+fn token_account_facts_from_snapshot(
+    account: &PositionAccountSnapshot,
+) -> Result<(String, String, u64), PositionError> {
+    token_account_facts(account.data())
+}
+
+fn checked_vault_after(
+    plan: &PositionPlan,
+    before: u64,
+    delta: i128,
+) -> Result<u64, PositionError> {
+    let _ = plan;
+    if delta >= 0 {
+        before
+            .checked_add(u64::try_from(delta).map_err(|_| contract_error())?)
+            .ok_or_else(simulation_error)
+    } else {
+        let subtraction = u64::try_from(-delta).map_err(|_| contract_error())?;
+        before.checked_sub(subtraction).ok_or_else(simulation_error)
+    }
+}
+
+struct BuildState {
+    accounts: Vec<SimulationAccountExpectation>,
+    seen: BTreeSet<String>,
+}
+
+impl BuildState {
+    fn new() -> Self {
+        Self {
+            accounts: Vec::new(),
+            seen: BTreeSet::new(),
+        }
+    }
+
+    fn push(&mut self, expectation: SimulationAccountExpectation) -> Result<(), PositionError> {
+        if !self.seen.insert(expectation.address.as_str().to_string()) {
+            return Err(contract_error());
+        }
+        self.accounts.push(expectation);
+        Ok(())
+    }
+}
+
+/// Derive the required post-simulation accounts and expected changes from a
+/// plan and its confirmed snapshot. `selection_review_slot` is the optional
+/// re-review slot for automatic selection or creation; `blockhash_context_slot`
+/// is the slot observed on the compiled blockhash.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_simulation_evidence(
+    plan: &PositionPlan,
+    snapshot: &PositionSnapshot,
+    selection_review_slot: Option<Slot>,
+    blockhash_context_slot: Slot,
+) -> PositionTaskResult<SimulationEvidence> {
+    result(build_simulation_evidence_inner(
+        plan,
+        snapshot,
+        selection_review_slot,
+        blockhash_context_slot,
+    ))
+}
+
+fn build_simulation_evidence_inner(
+    plan: &PositionPlan,
+    snapshot: &PositionSnapshot,
+    selection_review_slot: Option<Slot>,
+    blockhash_context_slot: Slot,
+) -> Result<SimulationEvidence, PositionError> {
+    if plan.scope() != snapshot.scope()
+        || plan.wallet() != snapshot.wallet()
+        || plan.market() != snapshot.market()
+        || plan.reserve() != snapshot.target_reserve()
+    {
+        return Err(contract_error());
+    }
+    let batch_slot = snapshot.batch().slot();
+    if batch_slot.get() == 0 || blockhash_context_slot.get() == 0 {
+        return Err(contract_error());
+    }
+    if let Some(review) = selection_review_slot
+        && review.get() == 0
+    {
+        return Err(contract_error());
+    }
+    let minimum_slot = Slot(
+        batch_slot
+            .get()
+            .max(snapshot.evidence().min_context_slot().get())
+            .max(selection_review_slot.map_or(0, Slot::get))
+            .max(blockhash_context_slot.get()),
+    );
+
+    let program = AccountId::new(klend_program_text());
+    let mut by_address: BTreeMap<String, &PositionAccountSnapshot> = BTreeMap::new();
+    for account in snapshot.accounts() {
+        by_address.insert(account.address().as_str().to_string(), account);
+    }
+
+    let target_reserve_snapshot = by_address
+        .get(plan.reserve().as_str())
+        .copied()
+        .ok_or_else(incomplete_error)?;
+    if target_reserve_snapshot.owner() != &program {
+        return Err(incomplete_error());
+    }
+    let target_reserve =
+        decode_reserve(target_reserve_snapshot.data()).map_err(|_| incomplete_error())?;
+    if target_reserve.mint != plan.liquidity_mint().0 {
+        return Err(contract_error());
+    }
+    let token_program_text = target_reserve
+        .token_program
+        .as_deref()
+        .ok_or_else(contract_error)?;
+    let token_program = valid_token_program(token_program_text)?;
+    let mint_key = parse_pubkey(&plan.liquidity_mint().0)?;
+    let ata_address = derive_ata(plan.wallet(), &token_program, &mint_key)?;
+    let wallet_account = AccountId::new(plan.wallet().as_str());
+
+    let obligation_address = plan
+        .obligation()
+        .cloned()
+        .or_else(|| match plan.obligation_resolution() {
+            kamino_agent_data::write::ObligationResolution::CreateNew { pda, .. } => {
+                Some(pda.clone())
+            }
+            kamino_agent_data::write::ObligationResolution::UseExisting { address } => {
+                Some(address.clone())
+            }
+        })
+        .ok_or_else(contract_error)?;
+    if let Some(snapshot_obligation) = snapshot.obligation()
+        && snapshot_obligation != &obligation_address
+        && !matches!(
+            plan.obligation_resolution(),
+            kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+        )
+    {
+        return Err(contract_error());
+    }
+
+    let mut init_metadata = None;
+    let mut init_obligation = None;
+    let mut create_ata = None;
+    let mut refreshed_reserves: Vec<AccountId> = Vec::new();
+    for instruction in plan.instructions() {
+        match instruction.kind() {
+            InstructionKind::InitUserMetadata => {
+                let meta = instruction.accounts().get(2).ok_or_else(contract_error)?;
+                init_metadata = Some(meta.address().clone());
+            }
+            InstructionKind::InitObligation => {
+                let meta = instruction.accounts().get(2).ok_or_else(contract_error)?;
+                init_obligation = Some(meta.address().clone());
+            }
+            InstructionKind::CreateAssociatedTokenAccount => {
+                let meta = instruction.accounts().get(1).ok_or_else(contract_error)?;
+                create_ata = Some(meta.address().clone());
+            }
+            InstructionKind::RefreshReserve => {
+                let meta = instruction.accounts().first().ok_or_else(contract_error)?;
+                if !refreshed_reserves
+                    .iter()
+                    .any(|address| address == meta.address())
+                {
+                    refreshed_reserves.push(meta.address().clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    if !refreshed_reserves
+        .iter()
+        .any(|address| address == plan.reserve())
+    {
+        refreshed_reserves.push(plan.reserve().clone());
+    }
+
+    let (
+        wallet_before,
+        wallet_after,
+        target_collateral,
+        target_debt,
+        closes_position,
+        supply_delta,
+        borrow_fee_vault,
+    ) = match plan.quote() {
+        PositionQuote::Deposit(quote) => (
+            quote.before().wallet_liquidity(),
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            None,
+            false,
+            i128::from(quote.actual_liquidity()),
+            false,
+        ),
+        PositionQuote::Withdraw(quote) => (
+            quote.before().wallet_liquidity(),
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            None,
+            quote.closes_obligation(),
+            -i128::from(quote.expected_liquidity()),
+            false,
+        ),
+        PositionQuote::Repay(quote) => (
+            quote.before().wallet_liquidity(),
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            Some(quote.after().debt().clone()),
+            false,
+            i128::from(quote.actual_debit()),
+            false,
+        ),
+        PositionQuote::Borrow(quote) => (
+            quote.before().wallet_liquidity(),
+            quote.after().wallet_liquidity(),
+            quote.after().collateral(),
+            Some(quote.after().debt().clone()),
+            false,
+            -i128::from(quote.gross_liquidity()),
+            true,
+        ),
+    };
+    let wallet_after = wallet_after.ok_or_else(contract_error)?;
+
+    let mut state = BuildState::new();
+
+    // Obligation: existing or atomically created.
+    let obligation_before = by_address
+        .get(obligation_address.as_str())
+        .copied()
+        .cloned();
+    let obligation_lifecycle = if let Some(before) = &obligation_before {
+        if init_obligation.is_some() {
+            return Err(contract_error());
+        }
+        if before.owner() != &program {
+            return Err(incomplete_error());
+        }
+        decode_obligation(before.data()).map_err(|_| incomplete_error())?;
+        AccountLifecycle::Existing
+    } else {
+        if init_obligation.as_ref() != Some(&obligation_address)
+            && !matches!(
+                plan.obligation_resolution(),
+                kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+            )
+        {
+            return Err(incomplete_error());
+        }
+        AccountLifecycle::Created
+    };
+    let obligation_min_lamports = if obligation_lifecycle == AccountLifecycle::Created {
+        Some(
+            rent_for(plan, OBLIGATION_ACCOUNT_BYTES)
+                .or_else(|| {
+                    init_obligation
+                        .as_ref()
+                        .and_then(|_| rent_for(plan, OBLIGATION_ACCOUNT_BYTES))
+                })
+                .ok_or_else(contract_error)?,
+        )
+    } else {
+        None
+    };
+    let obligation_expectation = ObligationExpectation {
+        market: plan.market().as_str().to_string(),
+        wallet: wallet_account.as_str().to_string(),
+        target_reserve: plan.reserve().as_str().to_string(),
+        expected_collateral: target_collateral,
+        expected_debt: target_debt,
+        liquidity_decimals: target_reserve.mint_decimals,
+        closes_position,
+    };
+    state.push(SimulationAccountExpectation {
+        address: obligation_address.clone(),
+        lifecycle: obligation_lifecycle,
+        owner: program.clone(),
+        before: obligation_before,
+        min_lamports_after: obligation_min_lamports,
+        requirement: PostRequirement::Obligation(obligation_expectation),
+    })?;
+
+    // Every refreshed reserve must be read back and validated.
+    for reserve_address in &refreshed_reserves {
+        let account = by_address
+            .get(reserve_address.as_str())
+            .copied()
+            .ok_or_else(incomplete_error)?;
+        if account.owner() != &program {
+            return Err(incomplete_error());
+        }
+        let decoded = decode_reserve(account.data()).map_err(|_| incomplete_error())?;
+        if decoded.lending_market != plan.market().as_str() {
+            return Err(contract_error());
+        }
+        state.push(SimulationAccountExpectation {
+            address: reserve_address.clone(),
+            lifecycle: AccountLifecycle::Existing,
+            owner: program.clone(),
+            before: Some(account.clone()),
+            min_lamports_after: None,
+            requirement: PostRequirement::Reserve(ReserveExpectation {
+                target: reserve_address == plan.reserve(),
+                market: plan.market().as_str().to_string(),
+            }),
+        })?;
+    }
+
+    // Wallet liquidity ATA: existing or created in this transaction.
+    let ata_before = by_address.get(ata_address.as_str()).copied().cloned();
+    let (ata_lifecycle, ata_before_balance) = if let Some(before) = &ata_before {
+        if create_ata.as_ref() == Some(&ata_address) {
+            return Err(contract_error());
+        }
+        if before.owner().as_str() != token_program.to_string() {
+            return Err(incomplete_error());
+        }
+        let (mint, token_owner, amount) = token_account_facts_from_snapshot(before)?;
+        if mint != plan.liquidity_mint().0 || token_owner != wallet_account.as_str() {
+            return Err(incomplete_error());
+        }
+        if let Some(expected) = wallet_before
+            && amount != expected
+        {
+            return Err(contract_error());
+        }
+        (AccountLifecycle::Existing, Some(amount))
+    } else {
+        if create_ata.as_ref() != Some(&ata_address) {
+            return Err(incomplete_error());
+        }
+        if let Some(before) = wallet_before
+            && before != 0
+        {
+            return Err(contract_error());
+        }
+        (AccountLifecycle::Created, Some(0))
+    };
+    let ata_min_lamports = if ata_lifecycle == AccountLifecycle::Created {
+        Some(
+            plan.rent()
+                .iter()
+                .find(|estimate| estimate.bytes() == ATA_ACCOUNT_BYTES)
+                .map(|estimate| estimate.lamports())
+                .ok_or_else(contract_error)?,
+        )
+    } else {
+        None
+    };
+    let ata_owner_program = AccountId::new(token_program.to_string());
+    state.push(SimulationAccountExpectation {
+        address: ata_address,
+        lifecycle: ata_lifecycle,
+        owner: ata_owner_program,
+        before: ata_before,
+        min_lamports_after: ata_min_lamports,
+        requirement: PostRequirement::Token(TokenExpectation {
+            mint: plan.liquidity_mint().0.clone(),
+            token_owner: wallet_account.as_str().to_string(),
+            balance_before: ata_before_balance,
+            balance_after: Some(wallet_after),
+        }),
+    })?;
+
+    // Liquidity supply vault: exact balance delta for the operation.
+    let supply_vault_text = target_reserve.supply_vault.as_str();
+    let supply_vault_address = AccountId::new(parse_pubkey(supply_vault_text)?.to_string());
+    let supply_before = by_address
+        .get(supply_vault_address.as_str())
+        .copied()
+        .cloned()
+        .ok_or_else(incomplete_error)?;
+    let (supply_mint, supply_owner, supply_balance) =
+        token_account_facts_from_snapshot(&supply_before)?;
+    if supply_mint != plan.liquidity_mint().0 {
+        return Err(contract_error());
+    }
+    let supply_after = checked_vault_after(plan, supply_balance, supply_delta)?;
+    state.push(SimulationAccountExpectation {
+        address: supply_vault_address,
+        lifecycle: AccountLifecycle::Existing,
+        owner: supply_before.owner().clone(),
+        before: Some(supply_before),
+        min_lamports_after: None,
+        requirement: PostRequirement::Token(TokenExpectation {
+            mint: plan.liquidity_mint().0.clone(),
+            token_owner: supply_owner,
+            balance_before: Some(supply_balance),
+            balance_after: Some(supply_after),
+        }),
+    })?;
+
+    // Borrow fee receiver vault is also required post-simulation evidence.
+    if borrow_fee_vault {
+        let fee_vault_text = target_reserve.fee_vault.as_str();
+        let fee_vault_address = AccountId::new(parse_pubkey(fee_vault_text)?.to_string());
+        let fee_before = by_address
+            .get(fee_vault_address.as_str())
+            .copied()
+            .cloned()
+            .ok_or_else(incomplete_error)?;
+        let (fee_mint, fee_owner, fee_balance) = token_account_facts_from_snapshot(&fee_before)?;
+        if fee_mint != plan.liquidity_mint().0 {
+            return Err(contract_error());
+        }
+        state.push(SimulationAccountExpectation {
+            address: fee_vault_address,
+            lifecycle: AccountLifecycle::Existing,
+            owner: fee_before.owner().clone(),
+            before: Some(fee_before),
+            min_lamports_after: None,
+            requirement: PostRequirement::Token(TokenExpectation {
+                mint: plan.liquidity_mint().0.clone(),
+                token_owner: fee_owner,
+                balance_before: Some(fee_balance),
+                balance_after: None,
+            }),
+        })?;
+    }
+
+    // User metadata is a required created account when the plan initializes it.
+    if let Some(metadata_address) = init_metadata {
+        if metadata_address == obligation_address {
+            return Err(contract_error());
+        }
+        if by_address.contains_key(metadata_address.as_str()) {
+            return Err(contract_error());
+        }
+        let min_lamports =
+            rent_for(plan, USER_METADATA_ACCOUNT_BYTES).ok_or_else(contract_error)?;
+        state.push(SimulationAccountExpectation {
+            address: metadata_address,
+            lifecycle: AccountLifecycle::Created,
+            owner: program,
+            before: None,
+            min_lamports_after: Some(min_lamports),
+            requirement: PostRequirement::CreatedMetadata,
+        })?;
+    }
+
+    Ok(SimulationEvidence {
+        minimum_slot,
+        accounts: state.accounts,
+        obligation_address,
+        closes_position,
+    })
+}
+
+/// Validate one same-call simulation readback against the derived evidence.
+/// The receipt must have passed, bind the exact message digest, sit at or
+/// above the newest context floor and return every required post account with
+/// the expected lifecycle, before state and delta.
+pub(crate) fn validate_simulation_evidence(
+    evidence: &SimulationEvidence,
+    receipt: &SimulationReceipt,
+) -> PositionTaskResult<SimulationReceipt> {
+    result(validate_simulation_evidence_inner(evidence, receipt))
+}
+
+fn validate_simulation_evidence_inner(
+    evidence: &SimulationEvidence,
+    receipt: &SimulationReceipt,
+) -> Result<SimulationReceipt, PositionError> {
+    match receipt.outcome() {
+        SimulationOutcome::Passed { .. } => {}
+        SimulationOutcome::Failed { error, .. } => {
+            return Err(PositionError::from_write(*error));
+        }
+    }
+    let digest = Sha256::digest(receipt.message().bytes());
+    if digest.as_slice() != receipt.message_digest().bytes() {
+        return Err(simulation_error());
+    }
+    if receipt.slot().get() < evidence.minimum_slot.get() {
+        return Err(simulation_error());
+    }
+
+    let mut diffs: BTreeMap<String, &SimulatedAccountDiff> = BTreeMap::new();
+    for diff in receipt.account_diffs() {
+        if diffs
+            .insert(diff.address().as_str().to_string(), diff)
+            .is_some()
+        {
+            return Err(simulation_error());
+        }
+    }
+    if diffs.len() != evidence.accounts.len() {
+        return Err(simulation_error());
+    }
+    for expectation in &evidence.accounts {
+        let diff = diffs
+            .get(expectation.address.as_str())
+            .copied()
+            .ok_or_else(simulation_error)?;
+        validate_account(evidence, expectation, diff, receipt.slot())?;
+    }
+    Ok(receipt.clone())
+}
+
+fn is_closed(diff: &SimulatedAccountDiff) -> bool {
+    diff.lamports_after() == 0 && diff.data_after().is_empty()
+}
+
+fn validate_before(
+    expectation: &SimulationAccountExpectation,
+    diff: &SimulatedAccountDiff,
+) -> Result<(), PositionError> {
+    match expectation.lifecycle {
+        AccountLifecycle::Created => {
+            if expectation.before.is_some()
+                || diff.lamports_before() != 0
+                || !diff.data_before().is_empty()
+            {
+                return Err(simulation_error());
+            }
+        }
+        AccountLifecycle::Existing | AccountLifecycle::Closed => {
+            let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
+            if diff.lamports_before() != before.lamports() || diff.data_before() != before.data() {
+                return Err(simulation_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_progression(
+    before_slot: u64,
+    before_timestamp: u32,
+    after_slot: u64,
+    after_timestamp: u32,
+    receipt_slot: Slot,
+) -> Result<(), PositionError> {
+    if after_slot < before_slot || after_timestamp < before_timestamp {
+        return Err(simulation_error());
+    }
+    if after_slot == 0 || after_slot > receipt_slot.get() {
+        return Err(simulation_error());
+    }
+    Ok(())
+}
+
+fn validate_account(
+    evidence: &SimulationEvidence,
+    expectation: &SimulationAccountExpectation,
+    diff: &SimulatedAccountDiff,
+    receipt_slot: Slot,
+) -> Result<(), PositionError> {
+    validate_before(expectation, diff)?;
+    if diff.owner() != &expectation.owner
+        && !(expectation.lifecycle == AccountLifecycle::Closed
+            && diff.owner().as_str() == system_program_text())
+    {
+        return Err(simulation_error());
+    }
+
+    match expectation.lifecycle {
+        AccountLifecycle::Created => {
+            if is_closed(diff) {
+                return Err(simulation_error());
+            }
+            if let Some(min_lamports) = expectation.min_lamports_after
+                && diff.lamports_after() < min_lamports
+            {
+                return Err(simulation_error());
+            }
+            if diff.lamports_after() == 0 {
+                return Err(simulation_error());
+            }
+        }
+        AccountLifecycle::Closed => {
+            if !is_closed(diff) {
+                return Err(simulation_error());
+            }
+            return Ok(());
+        }
+        AccountLifecycle::Existing => {
+            if is_closed(diff) {
+                return Err(simulation_error());
+            }
+            if diff.lamports_after() == 0 {
+                return Err(simulation_error());
+            }
+            if let Some(min_lamports) = expectation.min_lamports_after
+                && diff.lamports_after() < min_lamports
+            {
+                return Err(simulation_error());
+            }
+        }
+    }
+
+    match &expectation.requirement {
+        PostRequirement::Token(token) => validate_token(expectation, token, diff)?,
+        PostRequirement::Obligation(obligation) => {
+            validate_obligation(evidence, obligation, expectation, diff, receipt_slot)?
+        }
+        PostRequirement::Reserve(reserve) => {
+            validate_reserve(reserve, expectation, diff, receipt_slot)?
+        }
+        PostRequirement::CreatedMetadata => {
+            if diff.data_after().is_empty() {
+                return Err(simulation_error());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_token(
+    expectation: &SimulationAccountExpectation,
+    token: &TokenExpectation,
+    diff: &SimulatedAccountDiff,
+) -> Result<(), PositionError> {
+    let (before_mint, before_owner, before_amount) =
+        if expectation.lifecycle == AccountLifecycle::Created {
+            (token.mint.clone(), token.token_owner.clone(), 0u64)
+        } else {
+            token_account_facts(diff.data_before())?
+        };
+    if before_mint != token.mint || before_owner != token.token_owner {
+        return Err(simulation_error());
+    }
+    if let Some(expected) = token.balance_before
+        && before_amount != expected
+    {
+        return Err(simulation_error());
+    }
+    let (after_mint, after_owner, after_amount) = token_account_facts(diff.data_after())?;
+    if after_mint != token.mint || after_owner != token.token_owner {
+        return Err(simulation_error());
+    }
+    if let Some(expected) = token.balance_after
+        && after_amount != expected
+    {
+        return Err(simulation_error());
+    }
+    if expectation.lifecycle == AccountLifecycle::Existing
+        && diff.lamports_after() != diff.lamports_before()
+    {
+        return Err(simulation_error());
+    }
+    Ok(())
+}
+
+fn target_collateral(obligation: &crate::layout::DecodedObligation, reserve: &str) -> u64 {
+    obligation
+        .deposits
+        .iter()
+        .find(|deposit| deposit.reserve == reserve)
+        .map_or(0, |deposit| deposit.deposited_certificate_atoms)
+}
+
+fn target_debt(
+    obligation: &crate::layout::DecodedObligation,
+    reserve: &str,
+    liquidity_decimals: u8,
+) -> Result<ExactDecimal, PositionError> {
+    match obligation
+        .borrows
+        .iter()
+        .find(|borrow| borrow.reserve == reserve)
+    {
+        Some(borrow) => {
+            scaled_fraction_to_token_amount(borrow.borrowed_amount_sf, liquidity_decimals)
+                .map_err(|_| simulation_error())
+        }
+        None => ExactDecimal::parse("0").map_err(|_| simulation_error()),
+    }
+}
+
+fn position_closed(obligation: &crate::layout::DecodedObligation) -> bool {
+    obligation
+        .deposits
+        .iter()
+        .all(|deposit| deposit.deposited_certificate_atoms == 0)
+        && obligation
+            .borrows
+            .iter()
+            .all(|borrow| borrow.borrowed_amount_sf == 0)
+}
+
+fn validate_obligation(
+    evidence: &SimulationEvidence,
+    expected: &ObligationExpectation,
+    expectation: &SimulationAccountExpectation,
+    diff: &SimulatedAccountDiff,
+    receipt_slot: Slot,
+) -> Result<(), PositionError> {
+    let after = decode_obligation(diff.data_after()).map_err(|_| simulation_error())?;
+    if after.lending_market != expected.market || after.owner != expected.wallet {
+        return Err(simulation_error());
+    }
+    if after.pending_owner != Pubkey::default().to_string() {
+        return Err(simulation_error());
+    }
+    match expectation.lifecycle {
+        AccountLifecycle::Existing => {
+            let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
+            let before_decoded =
+                decode_obligation(before.data()).map_err(|_| simulation_error())?;
+            if before_decoded.lending_market != expected.market
+                || before_decoded.owner != expected.wallet
+            {
+                return Err(simulation_error());
+            }
+            validate_progression(
+                before_decoded.last_update_slot,
+                before_decoded.last_update_timestamp,
+                after.last_update_slot,
+                after.last_update_timestamp,
+                receipt_slot,
+            )?;
+            if diff.data_after() == diff.data_before() {
+                return Err(simulation_error());
+            }
+        }
+        AccountLifecycle::Created => {
+            if after.last_update_slot == 0 || after.last_update_slot > receipt_slot.get() {
+                return Err(simulation_error());
+            }
+        }
+        AccountLifecycle::Closed => return Err(contract_error()),
+    }
+    if target_collateral(&after, &expected.target_reserve) != expected.expected_collateral {
+        return Err(simulation_error());
+    }
+    if let Some(debt) = &expected.expected_debt
+        && &target_debt(
+            &after,
+            &expected.target_reserve,
+            expected.liquidity_decimals,
+        )? != debt
+    {
+        return Err(simulation_error());
+    }
+    if expected.closes_position && !position_closed(&after) {
+        return Err(simulation_error());
+    }
+    if evidence.closes_position && !position_closed(&after) {
+        return Err(simulation_error());
+    }
+    Ok(())
+}
+
+fn validate_reserve(
+    expected: &ReserveExpectation,
+    expectation: &SimulationAccountExpectation,
+    diff: &SimulatedAccountDiff,
+    receipt_slot: Slot,
+) -> Result<(), PositionError> {
+    let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
+    let before_decoded = decode_reserve(before.data()).map_err(|_| simulation_error())?;
+    let after = decode_reserve(diff.data_after()).map_err(|_| simulation_error())?;
+    if before_decoded.lending_market != expected.market || after.lending_market != expected.market {
+        return Err(simulation_error());
+    }
+    validate_progression(
+        before_decoded.last_update_slot,
+        before_decoded.last_update_timestamp,
+        after.last_update_slot,
+        after.last_update_timestamp,
+        receipt_slot,
+    )?;
+    if expected.target && diff.data_after() == diff.data_before() {
+        return Err(simulation_error());
+    }
+    Ok(())
+}
