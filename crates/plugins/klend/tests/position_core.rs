@@ -17,6 +17,7 @@ mod position_core;
 mod position_deposit;
 
 use std::collections::BTreeMap;
+use std::str::FromStr;
 
 use kamino_agent_data::shapes::{AccountId, ChainAccount, Slot, WalletAddress};
 use kamino_agent_data::write::{AccountMetaPlan, InstructionKind, InstructionPlan, WriteErrorCode};
@@ -28,16 +29,18 @@ use position_support::collateral::position_risk::{
     check_post_withdraw_invariants,
 };
 use position_support::collateral::refresh::{
-    build_position_prefix, build_single_v2_instructions, referrer_refresh_accounts,
-    refresh_position, stored_health, validate_instruction_sequence, verified_reserve_limits,
+    build_position_prefix, build_position_prefix_refreshed, build_single_v2_instructions,
+    build_single_v2_instructions_refreshed, referrer_refresh_accounts, refresh_create_reserve,
+    refresh_position, refresh_reserve_instruction, stored_health, validate_instruction_sequence,
+    verified_reserve_limits,
 };
 use position_support::collateral::snapshot::{
     ConfirmedObservation, PositionVerifyRequest, VerifiedPosition, verify_confirmed_position,
     verify_position,
 };
 use position_support::{
-    Json, address_by_role, common_fixture, decode_hex, fixture_accounts_by_role, patch_bytes,
-    source_from_roles, write_u64,
+    Json, address_by_role, common_fixture, configure_scope_reserve_data, decode_hex,
+    fixture_accounts_by_role, patch_bytes, scope_observations, source_from_roles, write_u64,
 };
 
 const ATA_PROGRAM_BYTES: [u8; 32] = [
@@ -1963,4 +1966,373 @@ fn t24_creation_and_closure_have_explicit_decisions() {
         creation_check.expect_account_closed(&obligation_address),
         "ContractViolation",
     );
+}
+
+fn t36_meta(address: AccountId, signer: bool, writable: bool) -> AccountMetaPlan {
+    AccountMetaPlan::new(address, signer, writable).unwrap()
+}
+
+fn t36_instruction(
+    kind: InstructionKind,
+    program: &str,
+    accounts: Vec<AccountMetaPlan>,
+    data: Vec<u8>,
+) -> InstructionPlan {
+    InstructionPlan::new(kind, AccountId::new(program), accounts, data).unwrap()
+}
+
+#[test]
+fn t36_scope_refresh_prefix_every_reserve_once_and_sixth_meta_feed_readonly() {
+    let common = common_fixture();
+    let vectors = position_support::load_json(
+        "../../../fixtures/klend/position/scope/actions/t36_scope_actions.json",
+    );
+    let feed = vectors.get("scopeFeed").as_str().to_string();
+    let market = AccountId::new(common.get("roles").get("market").as_str());
+    let target_role = "reserve_target";
+    let target = address_by_role(&common, target_role);
+    let roles_orig = fixture_accounts_by_role(&common);
+    let reserve_addresses: Vec<String> = roles_orig
+        .values()
+        .filter(|account| layout::decode_reserve(&account.data).is_ok())
+        .map(|account| account.address.as_str().to_string())
+        .collect();
+    let mut roles = roles_orig.clone();
+    for account in roles.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            // Clear the stored status to prove the refreshed round supplies it.
+            account.data[25] = 0;
+        }
+    }
+    let clock = clock(&common, 0);
+    let timestamp = clock.unix_timestamp;
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        timestamp,
+        1_000_000,
+        6,
+        timestamp,
+    );
+    let mut source = source_from_roles(&roles);
+    let verified =
+        verify_position(&mut source, &request(&common, clock, target_role, true)).unwrap();
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    for entry in &refresh.reserves {
+        assert_eq!(
+            PriceStatusFlags::from_bits_truncate(entry.reserve.price_status).bits(),
+            PriceStatusFlags::ALL_CHECKS.bits()
+        );
+    }
+    let prefix = build_position_prefix_refreshed(&verified, &refresh, Vec::new()).unwrap();
+    let refresh_reserves: Vec<&InstructionPlan> = prefix
+        .iter()
+        .filter(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .collect();
+    let mut expected_order: Vec<String> = Vec::new();
+    for borrow in &verified.obligation.borrows {
+        if borrow.reserve != target && !expected_order.contains(&borrow.reserve) {
+            expected_order.push(borrow.reserve.clone());
+        }
+    }
+    for deposit in &verified.obligation.deposits {
+        if deposit.reserve != target && !expected_order.contains(&deposit.reserve) {
+            // Deposit order precedes borrow order per vendor prefix contract.
+            expected_order.insert(
+                expected_order
+                    .iter()
+                    .position(|address| {
+                        verified
+                            .obligation
+                            .borrows
+                            .iter()
+                            .any(|borrow| &borrow.reserve == address)
+                    })
+                    .unwrap_or(expected_order.len()),
+                deposit.reserve.clone(),
+            );
+        }
+    }
+    expected_order.push(target.clone());
+    let actual_order: Vec<String> = refresh_reserves
+        .iter()
+        .map(|instruction| instruction.accounts()[0].address().as_str().to_string())
+        .collect();
+    assert_eq!(actual_order, expected_order);
+    assert_eq!(refresh_reserves.len(), expected_order.len());
+    for (index, instruction) in refresh_reserves.iter().enumerate() {
+        assert_eq!(instruction.program_id().as_str(), klend_program_text());
+        let metas = instruction.accounts();
+        assert_eq!(metas.len(), 6);
+        assert!(metas[0].is_writable() && !metas[0].is_signer());
+        assert_eq!(metas[1].address(), &market);
+        assert!(!metas[1].is_writable() && !metas[1].is_signer());
+        for meta in &metas[2..5] {
+            assert!(!meta.is_writable() && !meta.is_signer());
+            assert_eq!(meta.address().as_str(), klend_program_text().as_str());
+        }
+        // Scope-only reserve: Pyth/Switchboard slots are KLend placeholders
+        // and the sixth meta is the read-only Scope feed account.
+        assert!(!metas[5].is_writable() && !metas[5].is_signer());
+        assert_eq!(metas[5].address().as_str(), feed.as_str());
+        assert_ne!(
+            metas[5].address().as_str(),
+            instruction.accounts()[0].address().as_str()
+        );
+        let _ = index;
+    }
+    assert_eq!(
+        prefix
+            .iter()
+            .filter(|instruction| instruction.kind() == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(prefix[0].kind(), InstructionKind::ComputeBudget);
+    assert!(prefix.iter().all(|instruction| !matches!(
+        instruction.kind(),
+        InstructionKind::InitUserMetadata
+            | InstructionKind::InitObligation
+            | InstructionKind::CreateAssociatedTokenAccount
+    )));
+    assert!(
+        !prefix
+            .iter()
+            .flat_map(|instruction| instruction.accounts().iter())
+            .any(|meta| meta.address().as_str().contains("SysvarC1ock"))
+    );
+
+    // Compile-ready sequence from the same refreshed round: one prefix, one
+    // RefreshObligation, exactly one V2 main instruction.
+    let main = t36_instruction(
+        InstructionKind::DepositCollateralV2,
+        &klend_program_text(),
+        vec![t36_meta(
+            AccountId::new(wallet_address(&common).as_str()),
+            true,
+            true,
+        )],
+        vec![1],
+    );
+    let sequence =
+        build_single_v2_instructions_refreshed(&verified, &refresh, Vec::new(), main).unwrap();
+    validate_instruction_sequence(&sequence).unwrap();
+    assert_eq!(
+        sequence.last().unwrap().kind(),
+        InstructionKind::DepositCollateralV2
+    );
+    assert_eq!(
+        sequence
+            .iter()
+            .filter(|instruction| matches!(
+                instruction.kind(),
+                InstructionKind::DepositCollateralV2
+                    | InstructionKind::WithdrawCollateralV2
+                    | InstructionKind::RepayV2
+                    | InstructionKind::BorrowV2
+            ))
+            .count(),
+        1
+    );
+}
+
+fn wallet_address(common: &Json) -> String {
+    common.get("roles").get("wallet").as_str().to_string()
+}
+
+#[test]
+fn t36_transaction_evidence_checks_refresh_roles_and_scope_feed_meta() {
+    let (snapshot, plan, slot) = t24_existing_deposit_plan();
+    let rebuilt = |instructions: Vec<InstructionPlan>| {
+        PositionPlan::new(
+            plan.scope().clone(),
+            plan.wallet().clone(),
+            plan.payer().clone(),
+            plan.signer().clone(),
+            plan.market().clone(),
+            plan.obligation().cloned(),
+            plan.reserve().clone(),
+            plan.liquidity_mint().clone(),
+            plan.action(),
+            plan.obligation_resolution().clone(),
+            instructions,
+            plan.compute_unit_limit(),
+            plan.rent().to_vec(),
+            plan.requires_ata_creation(),
+            plan.quote().clone(),
+            plan.risk().clone(),
+            plan.policy(),
+        )
+        .unwrap()
+    };
+    // Baseline evidence accepts the canonical six-meta refresh instructions.
+    assert!(position_core::build_simulation_evidence(&plan, &snapshot, None, slot).is_completed());
+    let reserve_index = plan
+        .instructions()
+        .iter()
+        .position(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .expect("refresh reserve");
+    // Wrong sixth meta (scope feed replaced by another program placeholder)
+    // cannot pass refresh-role evidence.
+    let mut mutated = plan.instructions().to_vec();
+    let mut metas = mutated[reserve_index].accounts().to_vec();
+    metas[5] = t36_meta(
+        AccountId::new("ComputeBudget111111111111111111111111111111"),
+        false,
+        false,
+    );
+    mutated[reserve_index] = InstructionPlan::new(
+        InstructionKind::RefreshReserve,
+        klend_program_text_account(),
+        metas,
+        mutated[reserve_index].data().to_vec(),
+    )
+    .unwrap();
+    let bad_meta = rebuilt(mutated);
+    assert!(
+        position_core::build_simulation_evidence(&bad_meta, &snapshot, None, slot)
+            .failure()
+            .is_some()
+    );
+    // Writable or signer oracle slot is rejected.
+    let mut mutated = plan.instructions().to_vec();
+    let mut metas = mutated[reserve_index].accounts().to_vec();
+    metas[5] = t36_meta(metas[5].address().clone(), false, true);
+    mutated[reserve_index] = InstructionPlan::new(
+        InstructionKind::RefreshReserve,
+        klend_program_text_account(),
+        metas,
+        mutated[reserve_index].data().to_vec(),
+    )
+    .unwrap();
+    assert!(
+        position_core::build_simulation_evidence(&rebuilt(mutated), &snapshot, None, slot)
+            .failure()
+            .is_some()
+    );
+    // Removing one RefreshReserve (missing non-target/target role) is rejected.
+    let mut missing = plan.instructions().to_vec();
+    missing.remove(reserve_index);
+    assert!(
+        position_core::build_simulation_evidence(&rebuilt(missing), &snapshot, None, slot)
+            .failure()
+            .is_some()
+    );
+}
+
+fn klend_program_text_account() -> AccountId {
+    AccountId::new(klend_program_text())
+}
+
+#[test]
+fn t36_create_new_scope_target_passes_price_checks_and_keeps_feed_meta() {
+    let common = common_fixture();
+    let actions = position_support::load_json(
+        "../../../fixtures/klend/position/scope/actions/t36_scope_actions.json",
+    );
+    let feed = actions.get("scopeFeed").as_str().to_string();
+    let target_role = "reserve_target";
+    let target_address = address_by_role(&common, target_role);
+    let roles = fixture_accounts_by_role(&common);
+    let target_account = roles
+        .values()
+        .find(|account| account.address.as_str() == target_address.as_str())
+        .unwrap();
+    let market_account = roles
+        .values()
+        .find(|account| account.address.as_str() == common.get("roles").get("market").as_str())
+        .unwrap();
+    let market = layout::decode_market(&market_account.data).unwrap();
+    let clock = clock(&common, 0);
+    let observations = scope_observations(
+        &[target_address.clone()],
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    let target_observations = observations.get(&target_address).unwrap();
+    let mut data = target_account.data.clone();
+    configure_scope_reserve_data(&mut data, &feed, 13, 456);
+    data[25] = 0;
+    let reserve = layout::decode_reserve(&data).unwrap();
+    // Negative: missing and stale observations are rejected before any quote.
+    assert!(matches!(
+        refresh_create_reserve(&target_address, &reserve, &market, &clock, &[]),
+        Err(RiskError::InvalidOracleConfig)
+    ));
+    let stale = scope_observations(
+        &[target_address.clone()],
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+    );
+    assert!(matches!(
+        refresh_create_reserve(
+            &target_address,
+            &reserve,
+            &market,
+            &clock,
+            stale.get(&target_address).unwrap()
+        ),
+        Err(RiskError::PriceNotValid)
+    ));
+    // Negative: emergency reserve is rejected for create-new too.
+    let mut emergency = data.clone();
+    emergency[4864] = 1;
+    let emergency_reserve = layout::decode_reserve(&emergency).unwrap();
+    assert!(matches!(
+        refresh_create_reserve(
+            &target_address,
+            &emergency_reserve,
+            &market,
+            &clock,
+            target_observations
+        ),
+        Err(RiskError::InvalidOracleConfig)
+    ));
+    // Accepted: refreshed target flags and the read-only Scope feed meta.
+    let refreshed = refresh_create_reserve(
+        &target_address,
+        &reserve,
+        &market,
+        &clock,
+        target_observations,
+    )
+    .unwrap();
+    assert_eq!(
+        PriceStatusFlags::from_bits_truncate(refreshed.reserve.price_status).bits(),
+        PriceStatusFlags::ALL_CHECKS.bits()
+    );
+    assert_eq!(
+        refreshed.reserve.scope_prices.as_deref(),
+        Some(feed.as_str())
+    );
+    let program_key = Pubkey::from_str(klend_program_text().as_str()).unwrap();
+    let market_key = Pubkey::from_str(common.get("roles").get("market").as_str()).unwrap();
+    let instruction = refresh_reserve_instruction(
+        &program_key,
+        &target_address,
+        &refreshed.reserve,
+        &market_key,
+    )
+    .unwrap();
+    let metas = instruction.accounts();
+    assert_eq!(metas.len(), 6);
+    for meta in &metas[2..5] {
+        assert_eq!(meta.address(), &AccountId::new(klend_program_text()));
+        assert!(!meta.is_writable() && !meta.is_signer());
+    }
+    assert_eq!(metas[5].address().as_str(), feed.as_str());
+    assert!(!metas[5].is_writable() && !metas[5].is_signer());
 }

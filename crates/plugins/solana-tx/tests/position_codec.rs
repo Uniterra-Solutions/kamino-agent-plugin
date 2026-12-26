@@ -899,3 +899,78 @@ fn assemble_position_accepts_1232_bytes_and_rejects_1233_bytes() {
     assert_eq!(oversized.error, Some(TransactionError::TransactionTooLarge));
     assert!(oversized.signed_transaction.is_none());
 }
+
+#[test]
+fn t36_scope_refresh_six_metas_roundtrip_with_readonly_feed() {
+    let wallet = WalletAddress::from_bytes([7u8; 32]);
+    let wallet_account = wallet_id(&wallet);
+    let reserve = addr(3);
+    let market = addr(11);
+    let feed = AccountId::new("3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH");
+    let metas = vec![
+        meta(reserve.clone(), false, true),
+        meta(market, false, false),
+        meta(AccountId::new(KLEND_PROGRAM), false, false),
+        meta(AccountId::new(KLEND_PROGRAM), false, false),
+        meta(AccountId::new(KLEND_PROGRAM), false, false),
+        meta(feed.clone(), false, false),
+    ];
+    let plan = build_plan(
+        wallet.clone(),
+        PositionAction::repay(40).unwrap(),
+        vec![
+            instruction(
+                InstructionKind::ComputeBudget,
+                COMPUTE_BUDGET_PROGRAM,
+                Vec::new(),
+                vec![2, 0, 0, 0],
+            ),
+            instruction(
+                InstructionKind::RefreshReserve,
+                KLEND_PROGRAM,
+                metas.clone(),
+                vec![2, 218, 138, 235, 79, 201, 25, 102],
+            ),
+            instruction(
+                InstructionKind::RepayV2,
+                KLEND_PROGRAM,
+                vec![
+                    meta(wallet_account, true, true),
+                    meta(reserve.clone(), false, true),
+                ],
+                vec![1],
+            ),
+        ],
+    );
+    let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
+    let execution = outcome.into_result().unwrap();
+    let message = execution.message();
+    let decoded = TransactionDecoder::new()
+        .decode_message(&DecodeRequest {
+            bytes: message.bytes().to_vec(),
+            lookup_tables: Vec::new(),
+        })
+        .into_result()
+        .unwrap();
+    assert_eq!(decoded.instructions.len(), 3);
+    let refresh = &decoded.instructions[1];
+    assert_eq!(refresh.program_id.as_str(), KLEND_PROGRAM);
+    assert_eq!(
+        refresh.accounts,
+        metas
+            .iter()
+            .map(|meta| meta.address().clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(refresh.accounts[0], reserve);
+    assert_eq!(refresh.accounts[5], feed);
+    assert!(decoded.loaded_readonly.is_empty());
+    // Recompile through the checked plan identity: same instructions and
+    // message digest on a second compile (deterministic frozen message).
+    let again = PositionTransactionCompiler::new()
+        .compile(&plan, FIXED_BLOCKHASH)
+        .into_result()
+        .unwrap();
+    assert_eq!(again.message_digest(), execution.message_digest());
+    assert_eq!(again.message().bytes(), message.bytes());
+}

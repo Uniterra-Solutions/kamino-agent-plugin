@@ -401,3 +401,86 @@ pub(crate) fn write_pubkey_text(data: &mut [u8], offset: usize, text: &str) {
 pub(crate) fn patch_bytes(target: &mut [u8], offset: usize, bytes: &[u8]) {
     target[offset..offset + bytes.len()].copy_from_slice(bytes);
 }
+
+/// Configure one reserve account payload to the single-segment Scope-only
+/// layout used by T36 action tests (synthetic values; not mainnet capture).
+pub(crate) fn configure_scope_reserve_data(data: &mut [u8], feed: &str, spot: u16, twap: u16) {
+    for offset in [5160usize, 5192, 5224] {
+        data[offset..offset + 32].fill(0);
+    }
+    write_pubkey_text(data, 5112, feed);
+    for (offset, index) in [(5144usize, spot), (5152, twap)] {
+        data[offset..offset + 2].copy_from_slice(&index.to_le_bytes());
+        for i in 1..4 {
+            data[offset + i * 2..offset + i * 2 + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+    }
+    write_u64(data, 5088, 300);
+    write_u64(data, 5096, 180);
+    write_u64(data, 5104, 240);
+    write_u64(data, 5064, 0);
+    write_u64(data, 5072, 0);
+    write_u64(data, 5080, 0);
+    data[5256] = 0;
+}
+
+/// Build the Scope observation quote map for the requested reserve addresses.
+pub(crate) fn scope_observations(
+    reserve_addresses: &[String],
+    feed: &str,
+    value: u128,
+    exponent: u32,
+    timestamp: u64,
+    twap_value: u128,
+    twap_exponent: u32,
+    twap_timestamp: u64,
+) -> BTreeMap<String, Vec<crate::position_support::collateral::position_risk::OracleObservation>> {
+    use crate::position_support::collateral::position_risk::{
+        OracleKind, OracleObservation, OracleQuote,
+    };
+    let price = OracleQuote {
+        value,
+        exponent,
+        timestamp,
+        confidence: None,
+        available: true,
+    };
+    let twap = OracleQuote {
+        value: twap_value,
+        exponent: twap_exponent,
+        timestamp: twap_timestamp,
+        confidence: None,
+        available: true,
+    };
+    let observation = OracleObservation {
+        kind: OracleKind::Scope,
+        address: feed.to_string(),
+        twap_address: None,
+        price,
+        twap: Some(twap),
+        full_verification: true,
+    };
+    let mut map = BTreeMap::new();
+    for address in reserve_addresses {
+        map.insert(address.clone(), vec![observation.clone()]);
+    }
+    map
+}
+
+/// Switch every reserve account in a scripted account map to a single-segment
+/// Scope config and return the unique reserve addresses.
+pub(crate) fn configure_all_scope_reserves(
+    accounts: &mut BTreeMap<String, ChainAccount>,
+    feed: &str,
+) -> Vec<String> {
+    let mut addresses = Vec::new();
+    for account in accounts.values_mut() {
+        if self::layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, feed, 13, 456);
+            addresses.push(account.address.as_str().to_string());
+        }
+    }
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}

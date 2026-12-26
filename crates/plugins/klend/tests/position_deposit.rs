@@ -17,15 +17,17 @@ use kamino_agent_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAdd
 use kamino_agent_data::write::*;
 use position_deposit::{
     DepositDiscoveryRequest, DepositPlan, DepositPlanRequest, DepositRentContext,
-    VerifiedDepositPosition, discover_deposit_position, plan_deposit,
+    VerifiedDepositPosition, discover_deposit_position, plan_deposit, plan_deposit_with_refresh,
 };
 use position_support::collateral::position_risk::ChainClock;
+use position_support::collateral::refresh::refresh_position;
 use position_support::collateral::snapshot::{
     PositionVerifyRequest, VerifiedPosition, verify_position,
 };
 use position_support::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use position_support::{
-    Json, common_fixture, fixture_accounts_by_role, load_json, patch_bytes, write_u64,
+    Json, common_fixture, configure_scope_reserve_data, fixture_accounts_by_role, load_json,
+    patch_bytes, scope_observations, write_u64,
 };
 use solana_pubkey::Pubkey;
 
@@ -1283,4 +1285,150 @@ fn t13_zero_obligation_create_metadata_present_and_absent() {
         assert!(verified.clock.slot >= slot.0);
     }
     let _ = (COMPUTE_BUDGET, SYSVAR_INSTRUCTIONS, FARMS_PROGRAM);
+}
+
+#[test]
+fn t36_scope_deposit_consumes_single_refreshed_round_and_scope_feed_meta() {
+    let common = common_fixture();
+    let fixture = deposit_fixture();
+    let vectors =
+        load_json("../../../fixtures/klend/position/scope/actions/t36_scope_actions.json");
+    let feed = vectors.get("scopeFeed").as_str().to_string();
+    let target_reserve = common
+        .get("roles")
+        .get("target_reserve")
+        .as_str()
+        .to_string();
+    let mint = common
+        .get("roles")
+        .get("mints")
+        .get("reserve_target")
+        .as_str();
+    let mut accounts = accounts_by_address(&common);
+    let source = add_source_ata(
+        &mut accounts,
+        common.get("roles").get("wallet").as_str(),
+        mint,
+        10_000_000,
+        fixture_slot(&common),
+    );
+    let mut reserve_addresses = Vec::new();
+    for account in accounts.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            // Clear stored price flags so only the refreshed Scope round can
+            // supply valid flags to planning.
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let verified = verified_existing(&common, &accounts, &target_reserve);
+    assert!(
+        verified
+            .reserves()
+            .iter()
+            .all(|entry| entry.reserve.scope_prices.is_some())
+    );
+    let clock = fixture_clock(&common, 0);
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    // Negative: stale Scope observation is rejected before planning.
+    let stale = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+    );
+    assert!(matches!(
+        refresh_position(&verified, &stale),
+        Err(position_support::collateral::position_risk::RiskError::PriceNotValid)
+    ));
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    let request = plan_request(&fixture, &common, 1_000_001, source);
+    // Old stored-value path still sees the zeroed stored flags and rejects;
+    // the refreshed-round path consumes the Scope round and succeeds.
+    assert_eq!(
+        plan_deposit(
+            &VerifiedDepositPosition::Existing(verified.clone()),
+            &request
+        )
+        .unwrap_err(),
+        WriteErrorCode::SimulationFailed
+    );
+    let plan = plan_deposit_with_refresh(
+        &VerifiedDepositPosition::Existing(verified.clone()),
+        Some(&refresh),
+        &request,
+    )
+    .unwrap();
+    let kinds: Vec<InstructionKind> = plan
+        .instructions
+        .iter()
+        .map(InstructionPlan::kind)
+        .collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshReserve)
+            .count(),
+        verified.reserves().len()
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::DepositCollateralV2)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::DepositCollateralV2));
+    assert!(!kinds.iter().any(|kind| matches!(
+        kind,
+        InstructionKind::WithdrawCollateralV2
+            | InstructionKind::RepayV2
+            | InstructionKind::BorrowV2
+            | InstructionKind::InitUserMetadata
+            | InstructionKind::InitObligation
+            | InstructionKind::CreateAssociatedTokenAccount
+    )));
+    let refresh_instructions: Vec<&InstructionPlan> = plan
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .collect();
+    for instruction in &refresh_instructions {
+        let metas = instruction.accounts();
+        assert_eq!(metas.len(), 6);
+        assert!(!metas[2].is_writable() && !metas[2].is_signer());
+        assert!(!metas[3].is_writable() && !metas[3].is_signer());
+        assert!(!metas[4].is_writable() && !metas[4].is_signer());
+        assert_eq!(metas[5].address().as_str(), feed.as_str());
+        assert!(!metas[5].is_writable() && !metas[5].is_signer());
+        assert_ne!(metas[5].address(), metas[0].address());
+    }
+    assert_eq!(
+        refresh_instructions.last().unwrap().accounts()[0]
+            .address()
+            .as_str(),
+        target_reserve.as_str()
+    );
 }
