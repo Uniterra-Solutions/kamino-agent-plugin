@@ -1,9 +1,10 @@
 ---
 name: kamino-debt
 description: "Manage Kamino debt with kamino-agent borrow and repay only: simulate-only by default, borrow on an existing collateralized obligation including first borrow of a new reserve (D3 A), fixed-cap repay without --all (D4 A), mainnet-beta-only inputs, Scope/SimulationOnly boundaries, and explicit digest confirmation for real execution. Use when borrowing or repaying a Kamino obligation."
+license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-agent CLI on PATH. Signed execution additionally requires an unlocked independent kamino-signer."
 metadata:
-  author: "LaiTszKin"
+  author: "Uniterra Solutions"
   version: "0.1.0"
   tags: "kamino-agent, debt, borrow, repay, solana, simulate-only"
   related-skills: "kamino-account-binding, kamino-collateral, kamino-signer, kamino-portfolio"

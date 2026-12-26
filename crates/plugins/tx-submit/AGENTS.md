@@ -1,14 +1,12 @@
 # tx-submit
 
-`kamino-agent-plugin-tx-submit` 封裝 Solana RPC 交易呼叫：`getLatestBlockhash`、`getFeeForMessage`、`getBalance`、`getMinimumBalanceForRentExemption`、`simulateTransaction`、`sendTransaction`（只送凍結已簽 bytes，含最多兩次同 bytes 重送）、`getSignatureStatuses`（含 `searchTransactionHistory`）、block height 與完整錯誤/status 分類；含 `tx_submit_flow` 任務狀態機。只依賴 `kernel`、`data`。
+`kamino-agent-plugin-tx-submit` wraps Solana RPC transaction calls: `getLatestBlockhash`, `getFeeForMessage`, `getBalance`, `getMinimumBalanceForRentExemption`, `simulateTransaction`, `sendTransaction` (only frozen signed bytes, including up to two same-bytes resends), `getSignatureStatuses` (including `searchTransactionHistory`), block height, and complete error/status classification; includes the `tx_submit_flow` task state machine. Depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`TxSubmitTask`（simulate／send／resend／status／fee／rent／balance／block height）、`PositionRpcTask`、`TxSubmitConfig`、`TxSubmitError`、`tx_submit_flow`（`src/task.rs`，`machine!`）。
-- 規則：交易送出只認本地簽章與凍結 bytes；`processed` 永不當成交；只有 `confirmed`/`finalized` 且 `err=null` 才 confirmed；明確拒送為 rejected，不明為 unknown；網路費／租金上限與所有回應形狀 fail-closed。
-- 表格保留公開任務方法、position 流程與狀態機分類；深層 RPC 文字解析 helper 已 prune。
-
-
+- Public: `TxSubmitTask` (simulate/send/resend/status/fee/rent/balance/block height), `PositionRpcTask`, `TxSubmitConfig`, `TxSubmitError`, `tx_submit_flow` (`src/task.rs`, `machine!`).
+- Rules: transaction sending recognizes only the local signature and frozen bytes; `processed` is never treated as filled; only `confirmed`/`finalized` with `err=null` is confirmed; definite send rejection is rejected and unknown is unknown; network fee/rent caps and all response shapes fail closed.
+- Tables retain public task methods, position flow, and state-machine classification; deep RPC text-parsing helpers have been pruned.
 <!-- study:begin -->
 
 ## Branches

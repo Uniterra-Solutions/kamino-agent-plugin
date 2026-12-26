@@ -1,15 +1,14 @@
 # host-cli
 
-`kamino-agent-host`（binary `kamino-agent`）是主體層 CLI Host：表驅動 Host 行動者（`host/machine.rs` 多個 `machine!`）、唯一外部時鐘入口、互斥的 shared-setting 與 preview 寫入授權、逆序資源生命週期、插件組裝 adapter（`RealTaskRunner`，離線／live／`production_d1_b`）、以及 CLI 命令派發（`bind`／`view`／`unbind`／`query`／`positions` 與四個 v2 持倉管理命令）。它只協調公開任務契約，不直呼插件內部 helper、不讀金鑰、不連結 OpenSSL、不連 signer control socket。
+`kamino-agent-host` (binary `kamino-agent`) is the host-layer CLI Host: table-driven Host actor (multiple `machine!` in `host/machine.rs`), sole external clock entry, exclusive shared-setting and preview write authority, reverse-order resource lifecycle, plugin assembly adapters (`RealTaskRunner`, offline/live/`production_d1_b`), and CLI command dispatch (`bind`/`view`/`unbind`/`query`/`positions` plus the four v2 position-management commands). It only coordinates public task contracts, never calls plugin internal helpers, does not read keys, does not link OpenSSL, and does not connect to the signer control socket.
 
-## 入口與契約
+## Entries and contracts
 
-- binary／CLI：`src/main.rs`、`src/position_cli.rs`；Host 流程：`host/mod.rs`、`host/position.rs`、`host/write.rs`、`host/tasks*.rs`、`host/lifecycle.rs`。
-- v2 位置命令：`deposit-collateral`、`withdraw-collateral`、`repay`、`borrow`。預設／`--simulate-only` 只模擬：不開 signer socket、不送、不查 status；Scope 或 stale/Farm 受限計劃只准 `SimulationOnly`，不寫 preview、無 digest／expiresAt，重規劃遇受限計劃以 `ExecutionDisabled` 拒絕。非 Scope 舊路徑的 `--execute --confirm-digest` 在受版本審查的 `production_d1_b` constructor 才授權真簽送；其他組裝回 `ExecutionDisabled`。真主網簽名送出未驗證（T48 僅無簽模擬）。
-- 專案簡報所述原四案 T48 結果（僅無簽模擬）：withdraw 1000 collateral、deposit 100 liquidity 成功；deposit 1000 `InsufficientAmount`、repay 1000 `NoDebt`、borrow 1000 `NetValueRemainingTooSmall`。
-- 簽名邊界：CLI 只透過 Unix sign socket 呼叫 `GetIdentity`／`SignMessage`；`--signer-socket` 優先於 `KAMINO_SIGNER_SOCKET`，只在 execute 模式連線。
-- 掃描器未展開本倉 `machine!`；表格保留 CLI 解析、Host 派發／position 流程／模擬／簽送追蹤主要分支，細節 helper 部分 prune。
-
+- Binary/CLI: `src/main.rs`, `src/position_cli.rs`; Host flow: `host/mod.rs`, `host/position.rs`, `host/write.rs`, `host/tasks*.rs`, `host/lifecycle.rs`.
+- v2 position commands: `deposit-collateral`, `withdraw-collateral`, `repay`, `borrow`. Default/`--simulate-only` only simulate: do not open signer socket, do not send, do not query status; Scope or stale/Farm restricted plans are `SimulationOnly` only, write no preview, no digest/expiresAt, and re-planning into a restricted plan is rejected with `ExecutionDisabled`. `--execute --confirm-digest` on the non-Scope legacy path authorizes real signing/sending only in the version-reviewed `production_d1_b` constructor; other assemblies return `ExecutionDisabled`. Real mainnet signing/sending is unverified (T48 only unsigned simulation).
+- The original four cases' T48 results described in the project brief (unsigned simulation only): withdraw 1000 collateral and deposit 100 liquidity succeeded; deposit 1000 `InsufficientAmount`, repay 1000 `NoDebt`, borrow 1000 `NetValueRemainingTooSmall`.
+- Signing boundary: the CLI only calls `GetIdentity`/`SignMessage` through the Unix sign socket; `--signer-socket` takes precedence over `KAMINO_SIGNER_SOCKET` and connects only in execute mode.
+- The scanner does not expand this repository's `machine!`; tables retain main branches of CLI parsing, Host dispatch/position flow/simulation/send tracking, pruning some detail helpers.
 
 <!-- study:begin -->
 

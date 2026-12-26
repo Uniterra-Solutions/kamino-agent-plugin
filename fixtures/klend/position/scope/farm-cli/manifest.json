@@ -27,7 +27,7 @@
       "target": "usdc",
       "fixture": "rpc/position-farm-mainnet/replay/deposit.json",
       "synthetic": true,
-      "reason": "原目標另存 100 liquidity 合成案例"
+      "reason": "Synthetic case: separate deposit of 100 liquidity on the original target"
     },
     {
       "id": "withdraw",
@@ -37,7 +37,7 @@
       "target": "usdc",
       "fixture": "rpc/position-farm-mainnet/replay/withdraw.json",
       "synthetic": true,
-      "reason": "原提取 1000 collateral 合成案例"
+      "reason": "Synthetic case: original withdraw of 1000 collateral"
     },
     {
       "id": "repay",
@@ -47,7 +47,7 @@
       "target": "debtReserve",
       "fixture": "rpc/position-farm-mainnet/replay/repay.json",
       "synthetic": true,
-      "reason": "合成合法還款案例：cbBTC 錢包 ATA 合成資金調整，仍為 stale/Farm 只模擬；非原錢包真主網成功"
+      "reason": "Synthetic legal repay case: cbBTC wallet ATA synthetically funded, still stale/Farm simulation-only; not real mainnet success for the original wallet"
     },
     {
       "id": "borrow",
@@ -57,7 +57,7 @@
       "target": "usdc",
       "fixture": "rpc/position-farm-mainnet/replay/borrow.json",
       "synthetic": true,
-      "reason": "合成合法借款案例：1000000 base units 以符合合成環境淨值規則；非原錢包真主網成功"
+      "reason": "Synthetic legal borrow case: 1000000 base units to satisfy the synthetic environment net-value rule; not real mainnet success for the original wallet"
     }
   ],
   "refusalCases": [

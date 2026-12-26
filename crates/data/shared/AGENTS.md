@@ -1,13 +1,12 @@
 # data-shared
 
-`kamino-agent-data` 是跨邊界純資料層：只宣告形狀與受檢建構，不放判斷方法或政策。包含 `shapes`（識別碼、金額、精確十進位、slot、證據、報告）、`contracts`（請求／結果／缺口契約）、`positions`（內嵌欄位目錄與版本載入）、`write`（舊版 v1 collateral 寫入意圖／預覽／報告形狀）、`position`（凍結 v2 持倉管理請求、錯誤碼、計劃、收據、`tx-output/v2` 報告）、`oracle`（Scope 價格事實與 `SimulationOnly` 用量上限）、`signer`（CLI 可見 signer 協議資料）。只依賴 `kernel`。
+`kamino-agent-data` is the cross-boundary pure data layer: it only declares shapes and checked construction, with no judgement methods or policy. It contains `shapes` (identifiers, amounts, exact decimals, slots, evidence, reports), `contracts` (request/result/gap contracts), `positions` (embedded field catalog and version loading), `write` (legacy v1 collateral write intent/preview/report shapes), `position` (frozen v2 position-management request, error codes, plan, receipts, `tx-output/v2` report), `oracle` (Scope price facts and `SimulationOnly` usage ceiling), and `signer` (CLI-visible signer protocol data). Depends only on `kernel`.
 
-## 入口與契約
+## Entries and contracts
 
-- 值域／格式驗證：各型別 `new`、`parse`、`try_from`、`Deserialize`；失敗回固定錯誤碼或 `SafeError`。
-- v2 報告與錯誤：`PositionError::code/stage/next_action/command`、`early_refusal`、`with_observed_review`、`with_scan_slot`、`to_amount_spec`。
-- 本檔表格由腳本掃描公開契約與錯誤分類分支；內部枚舉字串映射等大量重複 rows 已由 `--prune` 收起並保留 fingerprint 於 branch-map 記錄。
-
+- Domain/format validation: each type's `new`, `parse`, `try_from`, `Deserialize`; failures return fixed error codes or `SafeError`.
+- v2 reports and errors: `PositionError::code/stage/next_action/command`, `early_refusal`, `with_observed_review`, `with_scan_slot`, `to_amount_spec`.
+- This file's tables are scanned from public contracts and error classification branches by the script; many repeated internal enum-string mapping rows have been collapsed by `--prune` with fingerprints kept in branch-map records.
 
 <!-- study:begin -->
 

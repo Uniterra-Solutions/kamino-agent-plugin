@@ -1,13 +1,12 @@
 # openssl-signer
 
-`kamino-agent-plugin-openssl-signer` 是只由 Signer Host 使用的金鑰插件：OpenSSL EVP Ed25519 加密 PKCS#8 解密、公鑰推導、簽名與嚴格驗簽、key-file 權限/正規檔/長度檢查、zeroize 與盡力 mlock 的 passphrase 型別、OpenSSL 版本與 Ed25519 能力探測、core dump 限制。不做網路或 socket I/O，不含 control protocol 的請求處理；只依賴 `kernel`、`data`。
+`kamino-agent-plugin-openssl-signer` is the key plugin used only by Signer Host: OpenSSL EVP Ed25519 encrypted PKCS#8 decryption, public-key derivation, signing and strict verification, key-file permission/regular-file/length checks, zeroize and best-effort mlock passphrase types, OpenSSL version and Ed25519 capability probing, and core dump limits. It does no network or socket I/O and contains no control protocol request handling; depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- `unlock_key_file`、`sign_message`、`verify_message_bytes`、`read_key_file`、`validate_encrypted_pkcs8_pem`、`classify_decrypt_error`、`ProbeTask` 等；錯誤一律固定 `WriteErrorCode`，不回顯 OpenSSL stderr。
-- Key file 必須 regular file（非 symlink）、owner 正確、權限 0600，父目錄 0700；passphrase 不來自 argv/env/file，兩端立即 zeroize。
-- 表格保留金鑰驗證、解鎖、簽名、驗簽與能力探測的可觀察失敗模式。
-
+- `unlock_key_file`, `sign_message`, `verify_message_bytes`, `read_key_file`, `validate_encrypted_pkcs8_pem`, `classify_decrypt_error`, `ProbeTask`, etc.; errors are always fixed `WriteErrorCode` and never echo OpenSSL stderr.
+- Key file must be a regular file (not symlink), correct owner, 0600 permissions, parent 0700; passphrase never comes from argv/env/file, immediately zeroized at both ends.
+- Tables retain observable failure modes of key validation, unlock, signing, verification, and capability probing.
 
 <!-- study:begin -->
 

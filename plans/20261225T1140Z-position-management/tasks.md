@@ -1,397 +1,397 @@
-# 工程任務與逐步 CLI 驗收
+# Engineering tasks and incremental CLI acceptance
 
-路徑簡寫及契約見 [architecture.md](architecture.md)。以下為規劃，未派工。每個 T 各一名 worker、一個 PR，開 PR 者負責到可合併。主任獨立完成最後驗收。Files 是唯一可寫範圍，花括號逐項展開，未存在者為擬新增。可讀共用 fixture，不改別人的檔案。各項先交反例，再交通過證據，Verify 的新 target 由各該 PR 提供，必須實際執行非零測試。所有命令在 repo 根目錄，離線 cache 須預先備妥。
+Path abbreviations and contracts are in [architecture.md](architecture.md). The following is a plan, not yet dispatched work. Each T has one worker and one PR; the PR author owns it until mergeable. The Director independently completes final acceptance. `Files` is the only writable scope; expand braces item by item and treat non-existent files as proposed additions. Shared fixtures may be read but not modified in another owner's files. Each item delivers counterexamples first, then passing evidence; new Verify targets are supplied by each PR and must actually execute non-zero tests. All commands run from the repository root; the offline cache must be prepared in advance.
 
-**合併與驗收順序**。先 T01 鎖舊路，再 T02–T05 凍結宣告和離線替身。T06–T12 可按依賴並行，T13–T16 各自完成一個操作。T17 為唯一負責 Rust 模組登記的短接線 PR，按 C0、C1、C2、C3、C4 五個可建置 commit 提交，逐步驗收 CLI，不得 squash 成一次開放。各操作 PR 先在 K 的專屬測試 target 編譯同一份私有模組，T17 只接入經測試的來源。T18 確認簽送，T19 文件與手動觀察，T20 主任驗收。前一 CLI 步失敗便停止開放後一步。未接通操作明確拒絕，不得回模擬成功。測試授權只能在隔離測試組裝，正式未批准版無 runtime 放行開關。
+**Merge and acceptance order.** First T01 locks the old path, then T02–T05 freeze declarations and offline doubles. T06–T12 can proceed in parallel where dependencies allow, and T13–T16 each complete one operation. T17 is the only short wiring PR responsible for Rust module registration; submit it as five buildable commits C0, C1, C2, C3, C4, accepting the CLI step by step and never squashing it into a single release. Each operation PR first compiles the same private modules in K's dedicated test target; T17 only wires in tested sources. T18 confirms signing and sending, T19 covers documentation and manual observation, and T20 is Director acceptance. If a prior CLI step fails, stop enabling the next step. Unwired operations explicitly reject instead of returning simulated success. Test authorization exists only in isolated test assembly; the official unapproved build has no runtime release switch.
 
-### T01 封住舊 CLI 及 Host 送出路徑（R7、R8、R12、R13）
+### T01 Close the legacy CLI and Host send path (R7, R8, R12, R13)
 - Contract: yes
-- Contract outputs/inputs: 舊 WriteHostRequest → 不可取得簽送效果的拒絕結果。保留既有 request/outcome 形狀，提供重用的失敗與次序案例。
-- Depends on: 無
-- Files: H/src/host/write.rs、H/tests/{write_acceptance,write_wiring,legacy_write_lock}.rs
-- Done when: 在讀 signer、詢問或 RPC 前封閉舊 run_write，移除可達舊 run_execution。不讓 TTY、單 digest、直接呼叫或 URL 覆寫放行。舊命令二進位成功案例不可繼續用真實入口測無 signer 拒絕，以免 T17 開通模擬後外連。舊「必簽」和「無 signer 必拒預覽」案例轉成舊路拒絕與可重用的離線向量，保留 query 零 write 的斷言，後續正向與錯誤軌跡逐一移到 T13–T18。測試不得因拒絕提前返回就聲稱模擬成功。
+- Contract outputs/inputs: legacy WriteHostRequest → rejection result that cannot obtain signing/sending effects. Keep existing request/outcome shapes and provide reusable failure and ordering cases.
+- Depends on: none
+- Files: H/src/host/write.rs, H/tests/{write_acceptance,write_wiring,legacy_write_lock}.rs
+- Done when: the legacy run_write is closed before reading signer, prompting, or RPC, and the reachable legacy run_execution is removed. TTY, single digest, direct call, or URL override cannot authorize it. Legacy command binary success cases must not keep using the real entry to test no-signer rejection, to avoid outbound calls once T17 enables simulation. Legacy "must sign" and "no signer must reject preview" cases become old-path rejection and reusable offline vectors; retain query zero-write assertions, and move each later positive and error trace to T13–T18. Tests must not claim simulated success merely because rejection returned early.
 - Verify: `cargo test --locked --offline -p kamino-agent-host --test legacy_write_lock --test write_acceptance --test write_wiring`
 
-### T02 凍結 v2 資料、列舉與編譯輸入（R2–R6、R10–R15）
+### T02 Freeze v2 data, enums, and compilation inputs (R2–R6, R10–R15)
 - Contract: yes
-- Contract outputs/inputs: PositionRequest、Action、Mode、Snapshot、Plan、Quote、Risk、Receipt、Record、Error、Report。新增兩種 InstructionKind 與 S 私有共用編譯輸入。
+- Contract outputs/inputs: PositionRequest, Action, Mode, Snapshot, Plan, Quote, Risk, Receipt, Record, Error, Report. Add two InstructionKind variants and S private shared compilation inputs.
 - Depends on: T01
-- Files: D/src/{lib,write,position}.rs、D/tests/position_data.rs、S/src/compile.rs、Cargo.toml、Cargo.lock、H/Cargo.toml、F/Cargo.toml、U/Cargo.toml
-- Done when: 把跨界值域、欄位、optional 及版本一次凍結，私有建構防止零、MAX、錯單位及非法狀態。保留舊 WriteOperation::ALL 與 tx-output/v1。S exhaustive match 與 enum 同步，只接受固定 KLend program。只在確有需要時於此集中登記 URL 解析、nonce 與安全檔案依賴，更新鎖檔並查 CLI 無 OpenSSL。
-- Verify: `cargo test --locked --offline -p kamino-agent-data -p kamino-agent-plugin-solana-tx`，`cargo check --locked --offline --workspace --all-targets`
+- Files: D/src/{lib,write,position}.rs, D/tests/position_data.rs, S/src/compile.rs, Cargo.toml, Cargo.lock, H/Cargo.toml, F/Cargo.toml, U/Cargo.toml
+- Done when: cross-boundary value domains, fields, optionality, and versions are frozen at once; private construction rejects zero, MAX, wrong units, and illegal states. Retain legacy WriteOperation::ALL and tx-output/v1. Keep S exhaustive match and enum synchronized; accept only the fixed KLend program. Register URL parsing, nonce, and safe file dependencies here only when actually needed, update the lockfile, and verify the CLI does not link OpenSSL.
+- Verify: `cargo test --locked --offline -p kamino-agent-data -p kamino-agent-plugin-solana-tx`, `cargo check --locked --offline --workspace --all-targets`
 
-### T03 宣告任務與寫入權，補齊邊界檢查（R1、R7、R8、R11–R13、R16）
+### T03 Declare tasks and write authority; complete boundary checks (R1, R7, R8, R11–R13, R16)
 - Contract: yes
-- Contract outputs/inputs: T02 的資料 → planner、模擬、預覽存取、確認、簽送、追蹤、投影的 I/O 與 authority。
+- Contract outputs/inputs: T02 data → I/O and authority for planner, simulation, preview access, confirmation, signing/sending, tracking, and projection.
 - Depends on: T02
-- Files: A/src/contracts.rs、A/tests/{contracts,public_surface,position_contracts}.rs、H/tests/boundaries.rs
-- Done when: task-contract 仍只有 contracts 宣告。驗 StoreBindingTask 唯一 HostExclusiveSharedWrite，PreviewStoreTask 唯一 HostExclusivePreviewWrite。只允許指定 Sign/Submit。檢查 C/K/S/X/F/U/J/Q 正常依賴，新增路徑無跨 plugin、下層時鐘、Host 純業務 helper 或 machine! 排程詞。T18 遷移前既有 prepare_sign_request 呼叫不得增加。保留舊負例。
-- Verify: `cargo test --locked --offline -p kamino-agent-component-task-contract`，`cargo test --locked --offline -p kamino-agent-host --test boundaries`
+- Files: A/src/contracts.rs, A/tests/{contracts,public_surface,position_contracts}.rs, H/tests/boundaries.rs
+- Done when: task-contract still contains only contract declarations. Verify StoreBindingTask is the only HostExclusiveSharedWrite and PreviewStoreTask is the only HostExclusivePreviewWrite. Only the designated Sign/Submit are allowed. Check normal dependencies of C/K/S/X/F/U/J/Q; new paths must not cross plugins, use lower-layer clocks, add Host pure business helpers, or use machine! scheduling terms. Existing prepare_sign_request call sites must not increase before T18 migration. Retain legacy negative cases.
+- Verify: `cargo test --locked --offline -p kamino-agent-component-task-contract`, `cargo test --locked --offline -p kamino-agent-host --test boundaries`
 
-### T04 解析、模式、單端點及輸出契約（R6–R9、R15）
+### T04 Parsing, modes, single endpoint, and output contract (R6–R9, R15)
 - Contract: yes
-- Contract outputs/inputs: argv、環境候選 → 受檢請求與單一 endpoint 或語法錯誤。PositionReport → 文字或 tx-output/v2。
+- Contract outputs/inputs: argv, environment candidates → checked request and single endpoint or syntax error. PositionReport → text or tx-output/v2.
 - Depends on: T02
-- Files: U/src/{lib,task,position_input,position_output}.rs、U/tests/{public_surface,write_projection,position_cli}.rs、contracts/position/tx-output-v2.schema.json、fixtures/transactions/position-output.json
-- Done when: 舊 `U/src/render/write.rs` 僅供 v1。四指令、help、輸入互斥、完整 64 hex 配對、數字上下界與 >2^53、明示地址、URL 首個非空無效不降級均有矩陣。v2 單一輸出、空值原因、錯誤下一步、敏感值以及 0/1/2 對應可檢查。讀命令不套用寫入解析規則。
+- Files: U/src/{lib,task,position_input,position_output}.rs, U/tests/{public_surface,write_projection,position_cli}.rs, contracts/position/tx-output-v2.schema.json, fixtures/transactions/position-output.json
+- Done when: legacy `U/src/render/write.rs` is for v1 only. Include matrices for four commands, help, input mutual exclusion, complete 64-hex pairing, numeric bounds and >2^53, explicit address, and first non-blank invalid URL without fallback. v2 single output, null reasons, error next actions, sensitive values, and 0/1/2 mapping are checkable. Read commands do not apply write parsing rules.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-terminal --test position_cli --test write_projection --test public_surface`
 
-### T05 建立離線替身與獨立檢查器（R1、R6–R16）
+### T05 Build offline doubles and independent verifiers (R1, R6–R16)
 - Contract: yes
-- Contract outputs/inputs: 既有 H/tests/write_acceptance.rs、write_wiring.rs 與 fixtures → 共用腳本、trace、CLI harness 輸入和斷言，預設未宣告呼叫立即失敗。
+- Contract outputs/inputs: existing H/tests/write_acceptance.rs, write_wiring.rs and fixtures → shared scripts, traces, CLI harness inputs and assertions; undeclared calls fail immediately by default.
 - Depends on: T02
-- Files: H/tests/position_support/{mod,rpc,clock,signer,wire,store}.rs、H/tests/position_harness.rs、fixtures/rpc/position-script.json、fixtures/transactions/position-wire.json
-- Done when: 同時替換讀取與交易 transport，禁用 Portfolio/Metrics、外部連線、真實設定及真 signer。固定 clock/slot/hash/nonce、假 sleeper、temp store、臨時 Unix socket 和執行期測試 key。獨立解 shortvec、signature、v0、keys、indices、data、lookup、尾隨 bytes，故意傳裸 message、錯 signer、額外呼叫均被抓。提供跨程序共享 temp root，不能只有同一記憶體。
+- Files: H/tests/position_support/{mod,rpc,clock,signer,wire,store}.rs, H/tests/position_harness.rs, fixtures/rpc/position-script.json, fixtures/transactions/position-wire.json
+- Done when: both read and transaction transports are replaced; Portfolio/Metrics, external connections, real settings, and real signer are disabled. Fixed clock/slot/hash/nonce, fake sleeper, temp store, temporary Unix socket, and runtime test keys are used. Independently decode shortvec, signature, v0, keys, indices, data, lookup, and trailing bytes; deliberately passing a bare message, wrong signer, or extra calls must all be caught. Provide a shared temp root across processes, not only in-process memory.
 - Verify: `cargo test --locked --offline -p kamino-agent-host --test position_harness`
 
-### T06 完整讀取與端點隔離（R1、R9、R14）
+### T06 Complete reads and endpoint isolation (R1, R9, R14)
 - Contract: no
-- Contract outputs/inputs: 已選 endpoint 與 K 帳戶要求 → confirmed 帶 slot 的完整掃描與一致帳戶批次。
-- Depends on: T03、T04
-- Files: Q/src/{lib,task,exchange,position_read}.rs、Q/tests/{public_surface,position_read}.rs、H/src/host/rpc.rs、H/tests/position_endpoint.rs
-- Done when: 新讀取 task 支援完整掃描、批次與 context 下限，確認主網，拒絕中斷、混網、錯 slot、無效 URL、重導及靜默 failover。交易專用 transport 可完整注入，429／逾時有上限。既有 query 端點、回應形狀和重試測試不變。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-rpc`，`cargo test --locked --offline -p kamino-agent-host --test position_endpoint --test acceptance --test wiring`
+- Contract outputs/inputs: selected endpoint and K account demands → confirmed full scan with slot and consistent account batch.
+- Depends on: T03, T04
+- Files: Q/src/{lib,task,exchange,position_read}.rs, Q/tests/{public_surface,position_read}.rs, H/src/host/rpc.rs, H/tests/position_endpoint.rs
+- Done when: the new read task supports full scan, batching, and context floor, confirms mainnet, and rejects interruption, network mismatch, wrong slot, invalid URL, redirects, and silent failover. The transaction-only transport is fully injectable; 429/timeouts have bounds. Existing query endpoint, response shapes, and retry tests are unchanged.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-rpc`, `cargo test --locked --offline -p kamino-agent-host --test position_endpoint --test acceptance --test wiring`
 
-### T07 v0 編譯、反解與本機驗簽（R10、R12、R14）
+### T07 v0 compilation, reverse decoding, and local signature verification (R10, R12, R14)
 - Contract: no
-- Contract outputs/inputs: PositionPlan、blockhash → 經核對的 message 與 message digest。message、signature → SignedTransaction。
+- Contract outputs/inputs: PositionPlan, blockhash → checked message and message digest. message, signature → SignedTransaction.
 - Depends on: T03
-- Files: S/src/{lib,task,codec,decode,sign,position}.rs、S/tests/{public_surface,position_codec}.rs
-- Done when: 重用 T02 編譯核心，驗唯一 payer/signer、允許的 program/kind/主指令數、長度與解碼同一性。1232 通過、1233 拒絕，錯公鑰、錯 bytes、錯簽或額外 signer 均不能產生可廣播交易。舊向量不變。
+- Files: S/src/{lib,task,codec,decode,sign,position}.rs, S/tests/{public_surface,position_codec}.rs
+- Done when: reuse the T02 compilation core; verify unique payer/signer, allowed program/kind/main-instruction count, length and decode identity. 1232 passes, 1233 is rejected; wrong public key, wrong bytes, wrong signature, or extra signer cannot produce a broadcastable transaction. Legacy vectors are unchanged.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-solana-tx`
 
-### T08 修正模擬封包、費用及送出 RPC（R7、R9、R10、R12、R13）
+### T08 Fix simulation packet, fee, and send RPC (R7, R9, R10, R12, R13)
 - Contract: no
-- Contract outputs/inputs: 單一端點、message 或 frozen signed bytes → simulation receipt、fee、height、send/status 分類。
-- Depends on: T03、T05
-- Files: X/src/{lib,rpc,task,tests,position}.rs、X/tests/{public_surface,position_rpc}.rs
-- Done when: simulate 傳完整含零占位交易，getFeeForMessage 只傳 message。getBalance 移入具名任務，核租金、必要 post accounts、context、err 與錯誤分類。提交 maxRetries=0，核對回傳簽章與狀態數目，逾時與未查到不等於失敗。以獨立向量驗請求與所有負例。
+- Contract outputs/inputs: single endpoint, message or frozen signed bytes → simulation receipt, fee, height, send/status classification.
+- Depends on: T03, T05
+- Files: X/src/{lib,rpc,task,tests,position}.rs, X/tests/{public_surface,position_rpc}.rs
+- Done when: simulate sends a complete transaction with zero placeholders; getFeeForMessage sends only the message. Move getBalance into a named task; verify rent, required post accounts, context, err, and error classification. Submission uses maxRetries=0, verifies returned signature and status count; timeout and not-found are not failure. Verify requests and all negative cases with independent vectors.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-tx-submit`
 
-### T09 原預覽與單次 claim（R7、R11–R13）
+### T09 Original preview and single claim (R7, R11–R13)
 - Contract: no
-- Contract outputs/inputs: PreviewRecord、expected revision、Host 注入時間 → create/load/claim/recordSignature/outcome。
+- Contract outputs/inputs: PreviewRecord, expected revision, Host-injected time → create/load/claim/recordSignature/outcome.
 - Depends on: T03
-- Files: F/src/{lib,task,preview}.rs、F/tests/{public_surface,preview_store}.rs
-- Done when: 私有目錄、檔案權限、鎖、CAS、原子落盤與重開可讀。兩程序競逐只有一方成功，損毀、版本不合、symlink、中途失敗、已 claim 重啟都不放行。未知保留可查 signature，binding bytes 不變。
+- Files: F/src/{lib,task,preview}.rs, F/tests/{public_surface,preview_store}.rs
+- Done when: private directory, file permissions, lock, CAS, atomic persistence, and readability after reopen work. Only one of two racing processes succeeds; corruption, version mismatch, symlink, mid-operation failure, and restart after claim are all rejected. Unknown retains a lookup-able signature; binding bytes are unchanged.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-store`
 
-### T10 確認與執行決策機器（R1、R6–R8、R10–R15）
+### T10 Confirmation and execution decision machine (R1, R6–R8, R10–R15)
 - Contract: no
-- Contract outputs/inputs: 凍結的 request、原紀錄、plan、receipt、離散時鐘與效果答案 → 下一個 task 要求或唯一 terminal report。
-- Depends on: T03、T04
-- Files: C/src/{lib,position_task,position_policy,position_digest,position_execution}.rs、C/tests/{public_surface,position_machine}.rs、fixtures/transactions/position-digest.json
-- Done when: v2 canonical 規格有獨立定值向量，逐欄突變、299999/300000 ms、倒時、限額相等與超一單位均驗。每個機器全格與可達路徑驗證，失敗不得忽略 advance 結果。模擬無簽送邊，簽前換 hash 強制重模擬，簽後無回簽邊。未明授權回拒絕，無插件實作依賴。
+- Contract outputs/inputs: frozen request, original record, plan, receipt, discrete clock, and effect answers → next task request or unique terminal report.
+- Depends on: T03, T04
+- Files: C/src/{lib,position_task,position_policy,position_digest,position_execution}.rs, C/tests/{public_surface,position_machine}.rs, fixtures/transactions/position-digest.json
+- Done when: the v2 canonical spec has independent fixed vectors; per-field mutation, 299999/300000 ms, clock regression, exact cap equality and one unit over cap are all verified. Every machine cell and reachable path is verified; failures must not ignore advance results. Simulation has no sign/send edge; a pre-sign hash change forces re-simulation; there is no post-sign return-signature edge. Missing explicit authorization returns refusal; no plugin implementation dependency.
 - Verify: `cargo test --locked --offline -p kamino-agent-component-write-transaction`
 
-### T11a 版本化解碼與整數運算（R2–R5、R14）
+### T11a Versioned decoding and integer arithmetic (R2–R5, R14)
 - Contract: no
-- Contract outputs/inputs: vendor 的 market、reserve、obligation bytes → 受檢私有欄位與定點工具。
-- Depends on: T02、T03
-- Files: K/src/{layout,fixed}.rs、K/src/tests/vendor_vectors.rs、fixtures/klend/position/layout.json
-- Done when: 表列 vendor 欄位偏移、寬度及單位，覆蓋費率、期限、group、cap、oracle、累計因子。錯版、截短、溢位和捨入各有獨立向量，不改舊查詢輸出。
+- Contract outputs/inputs: vendor market, reserve, obligation bytes → checked private fields and fixed-point utilities.
+- Depends on: T02, T03
+- Files: K/src/{layout,fixed}.rs, K/src/tests/vendor_vectors.rs, fixtures/klend/position/layout.json
+- Done when: the table lists vendor field offsets, widths, and units, covering rates, deadlines, group, caps, oracle, and cumulative factors. Wrong version, truncation, overflow, and rounding each have independent vectors; old query outputs unchanged.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --lib`
 
-### T11b 全倉利息與風險（R2–R5、R14）
+### T11b Full-position interest and risk (R2–R5, R14)
 - Contract: no
-- Contract outputs/inputs: T11a 私有欄位、slot 與鏈上時間 → 全倉刷新數值、前後健康與各項限額。
+- Contract outputs/inputs: T11a private fields, slot, and on-chain time → full-position refresh values, before/after health, and each limit.
 - Depends on: T11a
-- Files: K/src/position_risk.rs、K/tests/position_risk.rs、fixtures/klend/position/risk.json
-- Done when: 驗利息、價格、borrow factor、group、有效 max LTV、liquidation、限額、零分母及相等處不同比較規則。測試 target 直接編譯該私有來源，T11 再登記模組。
+- Files: K/src/position_risk.rs, K/tests/position_risk.rs, fixtures/klend/position/risk.json
+- Done when: verify interest, price, borrow factor, group, effective max LTV, liquidation, caps, zero denominators, and different comparison rules at equality. The test target directly compiles this private source; T11 later registers the module.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_risk`
 
-### T11 KLend 完整選倉與 refresh（含 T11a、T11b 證據，R1–R5、R14）
+### T11 KLend complete position selection and refresh (with T11a, T11b evidence, R1–R5, R14)
 - Contract: no
-- Contract outputs/inputs: confirmed 觀察與原始帳戶 → K 私有 VerifiedPosition、共用 refresh 前綴、健康與費率計算原語。
+- Contract outputs/inputs: confirmed observation and raw accounts → K private VerifiedPosition, shared refresh prefix, health and rate calculation primitives.
 - Depends on: T11b
-- Files: K/src/collateral.rs、K/src/collateral/{snapshot,refresh}.rs、K/tests/position_core.rs、K/tests/position_support/mod.rs、fixtures/klend/position/common.json
-- Done when: 在 collateral.rs 以 path 登記 T11b 的 position_risk.rs，沿用既有 layout/fixed/選倉、ATA、PDA 和指令工具，按 vendor 補足 market、reserve、borrow 配置與時間，核多 reserve、同筆重複、referrer padding、利息、價格、group、閾值、缺欄、過期與緊急模式。禁止複製四份 refresh。為後續獨立 target 提供僅測試用私有模組入口，可用 Rust path 指向同一來源，不導出 helper。原唯讀向量逐項不變。
+- Files: K/src/collateral.rs, K/src/collateral/{snapshot,refresh}.rs, K/tests/position_core.rs, K/tests/position_support/mod.rs, fixtures/klend/position/common.json
+- Done when: in collateral.rs register T11b's position_risk.rs by path, reuse existing layout/fixed/position selection, ATA, PDA, and instruction utilities, fill in vendor market, reserve, borrow config and time, and check multiple reserves, duplicates in the same record, referrer padding, interest, price, group, thresholds, missing fields, expiry, and emergency mode. Do not duplicate refresh four times. Provide a test-only private module entry for later independent targets, pointing by Rust path to the same source without exporting helpers. Existing read-only vectors remain unchanged item by item.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --lib --test position_core --test collateral --test contract`
 
-### T12 Host 模擬流程與效果隔離（R1、R7–R12、R15）
+### T12 Host simulation flow and effect isolation (R1, R7–R12, R15)
 - Contract: no
-- Contract outputs/inputs: T03 ports 與 T10 task 答案 → 可注入 planner 的 Host session。執行能力預設缺席，RealTaskRunner 尚不提供。
+- Contract outputs/inputs: T03 ports and T10 task answers → Host session with injectable planner. Execution capability is absent by default; RealTaskRunner is not provided yet.
 - Depends on: T04–T10
-- Files: H/src/host/{mod,machine,position,position_io}.rs、H/tests/{public_surface,position_flow}.rs
-- Done when: 注入唯一端點、clock、nonce、store、兩種 transport 及 planner，先以 scripted planner 跑通讀取、驗費、模擬、保存與一次輸出。只有 task 結果推進，無簽送能力仍可完整模擬。執行入口由 HostTasks 預設拒絕，只有 T18 可接上正式能力。確認 store 故障不給可用 digest，讀路徑不啟用持倉任務。預先凍結 T17 呼叫的單一 Host task 及 T18 實作的 port。
+- Files: H/src/host/{mod,machine,position,position_io}.rs, H/tests/{public_surface,position_flow}.rs
+- Done when: inject the unique endpoint, clock, nonce, store, two transports, and planner; first run through read, fee verification, simulation, persistence, and single output with a scripted planner. Only task results advance; full simulation works without signing/sending capability. The execution entry is rejected by HostTasks by default; only T18 may connect the official capability. Confirm store failure yields no usable digest; read paths do not enable position tasks. Freeze in advance the single Host task called by T17 and the port implemented by T18.
 - Verify: `cargo test --locked --offline -p kamino-agent-host --test position_flow --test public_surface --test boundaries --test wiring`
 
-### T13 存入（R1、R2、R6、R7、R10、R14）
+### T13 Deposit (R1, R2, R6, R7, R10, R14)
 - Contract: no
-- Contract outputs/inputs: Deposit(N)、VerifiedPosition → existing 或原子建立的完整計劃。
-- Depends on: T05、T11
-- Files: K/src/position_deposit.rs、K/tests/position_deposit.rs、fixtures/klend/position/deposit.json、H/tests/position_cases/deposit.rs
-- Done when: 從既有 collateral 規劃重用驗證及 builder。既有倉、零倉 metadata 有／無、PDA 已佔、掃描失敗、來源額度、0 產出、取整、建戶大小與租金都有獨立向量。提交 C1 使用的 CLI 案例，檢查完整交易與零 signer。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test collateral`，CLI 於 T17 C1 重跑。
+- Contract outputs/inputs: Deposit(N), VerifiedPosition → complete plan for an existing or atomically created obligation.
+- Depends on: T05, T11
+- Files: K/src/position_deposit.rs, K/tests/position_deposit.rs, fixtures/klend/position/deposit.json, H/tests/position_cases/deposit.rs
+- Done when: planning from existing collateral reuses verification and the builder. Existing position, zero-position metadata with/without, occupied PDA, scan failure, source quota, zero output, rounding, account creation size, and rent each have independent vectors. Submit the CLI cases used by C1, checking the complete transaction and zero signer.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test collateral`; the CLI reruns at T17 C1.
 
-### T14 提取（R1、R3、R6、R7、R10、R14）
+### T14 Withdraw (R1, R3, R6, R7, R10, R14)
 - Contract: no
-- Contract outputs/inputs: Withdraw(N/All)、VerifiedPosition → 固定 cToken 的提取計劃。
-- Depends on: T05、T11
-- Files: K/src/position_withdraw.rs、K/tests/position_withdraw.rs、fixtures/klend/position/withdraw.json、H/tests/position_cases/withdraw.rs
-- Done when: 部分、全取、拒絕超額、缺 ATA、排隊、cap、最大可提界限與關倉警告。特別驗有債時全取不安全即拒絕，無 MAX 或自動縮量。封包與投影一致。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_withdraw --test collateral`，CLI 於 T17 C2 重跑。
+- Contract outputs/inputs: Withdraw(N/All), VerifiedPosition → withdrawal plan for fixed cToken.
+- Depends on: T05, T11
+- Files: K/src/position_withdraw.rs, K/tests/position_withdraw.rs, fixtures/klend/position/withdraw.json, H/tests/position_cases/withdraw.rs
+- Done when: partial, full withdraw, rejecting excess, missing ATA, queue, cap, maximum withdrawal boundary, and close-position warning are covered. In particular verify that full withdrawal with debt is rejected as unsafe when so, with no MAX or automatic reduction. Packet and projection agree.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_withdraw --test collateral`; the CLI reruns at T17 C2.
 
-### T15 定額償還（R1、R4、R6、R7、R10、R14）
+### T15 Fixed-amount repay (R1, R4, R6, R7, R10, R14)
 - Contract: no
-- Contract outputs/inputs: Repay(N)、指定 reserve 正債 → settle、實扣、penalty、餘債與 RepayV2。
-- Depends on: T05、T11
-- Files: K/src/position_repay.rs、K/tests/position_repay.rs、fixtures/klend/position/repay.json、H/tests/position_cases/repay.rs
-- Done when: 欠 100 還 40/100/101 與小數尾差、累計因子、罰金、最低殘值、無債、代還、錯 mint、餘額不足都核對。解碼每格 meta、discriminator、LE N、完整 refresh，無借款、建倉或額外轉帳。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_repay`，CLI 於 T17 C3 重跑。
+- Contract outputs/inputs: Repay(N), positive debt on the specified reserve → settle, actual debit, penalty, remaining debt, and RepayV2.
+- Depends on: T05, T11
+- Files: K/src/position_repay.rs, K/tests/position_repay.rs, fixtures/klend/position/repay.json, H/tests/position_cases/repay.rs
+- Done when: debt 100 repaid as 40/100/101 plus fractional remainder, cumulative factor, penalty, minimum residual value, no debt, third-party repayment, wrong mint, and insufficient balance are all checked. Decode every meta cell, discriminator, LE N, and complete refresh; no borrowing, position creation, or extra transfer.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_repay`; the CLI reruns at T17 C3.
 
-### T16 淨額借款（R1、R5、R6、R7、R10、R14）
+### T16 Net borrow (R1, R5, R6, R7, R10, R14)
 - Contract: no
-- Contract outputs/inputs: Borrow(N)、有抵押的已驗證倉 → 淨入、費用拆分、增債、前後風險與 BorrowV2。
-- Depends on: T05、T11
-- Files: K/src/position_borrow.rs、K/tests/position_borrow.rs、fixtures/klend/position/borrow.json、H/tests/position_cases/borrow.rs
-- Done when: 首借與加借、空位、referrer、ATA 建戶、費用半整／最小／零、非零費向量、gross 流動性、利用率等號、借款上限、期限、禁借、超 LTV、無抵押、錯目的地均有證據。逐格比對指令並驗淨增恰 N。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_borrow`，CLI 於 T17 C4 重跑。
+- Contract outputs/inputs: Borrow(N), collateralized verified position → net receipt, fee breakdown, debt increase, before/after risk, and BorrowV2.
+- Depends on: T05, T11
+- Files: K/src/position_borrow.rs, K/tests/position_borrow.rs, fixtures/klend/position/borrow.json, H/tests/position_cases/borrow.rs
+- Done when: first borrow and additional borrow, empty slot, referrer, ATA account creation, fee half-rounding/minimum/zero, non-zero fee vector, gross liquidity, utilization equality, borrow cap, deadline, borrowing disabled, over LTV, no collateral, and wrong destination all have evidence. Compare instructions cell by cell and verify the net increase is exactly N.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_borrow`; the CLI reruns at T17 C4.
 
-### T17 逐步登記與 CLI 驗收（R1–R11、R14、R15）
+### T17 Stepwise registration and CLI acceptance (R1–R11, R14, R15)
 - Contract: no
-- Contract outputs/inputs: T12 session、T13–T16 的私有 planner 與案例 → 正式 kamino-agent 模擬入口。
+- Contract outputs/inputs: T12 session, T13–T16 private planners and cases → official kamino-agent simulation entry.
 - Depends on: T12–T16
-- Files: K/src/{lib,position}.rs、K/tests/public_surface.rs、H/src/{main,position_cli}.rs、H/tests/{position_cli,position_modes}.rs
-- Done when: 此 PR 只做入口、靜態登記與測試接線。K 僅輸出一個 PositionPlannerTask，私有 registry 用 exhaustive match，未登記回 UnsupportedOperation。C0 接文法及端點，合法執行仍鎖住。C1 登記 deposit，C2 加 withdraw，C3 加 repay，C4 加 borrow，每個 commit 加入該操作的 H/tests/position_cases 案例並重跑前面全部。使用同一 argv→Host 入口和隔離 transport，驗預設及 --simulate-only × TTY/管線 × text/JSON × 無 socket，獨立解完整交易，查 signer、prompt、send、status 計數都 0。二進位另測 --help、無效模式與未授權執行，不能用真 RPC 測成功。C0–C4 各記 SHA、用例數及結果。
-- Verify: C0 起 `cargo test --locked --offline -p kamino-agent-host --test position_modes --test write_wiring --test acceptance`，C1 起每步 `cargo test --locked --offline -p kamino-agent-host --test position_cli`、`cargo test --locked --offline -p kamino-agent-plugin-klend --test public_surface`。C4 再跑 `cargo test --locked --offline --workspace --all-targets`。
+- Files: K/src/{lib,position}.rs, K/tests/public_surface.rs, H/src/{main,position_cli}.rs, H/tests/{position_cli,position_modes}.rs
+- Done when: this PR only adds the entry, static registration, and test wiring. K exports only one PositionPlannerTask; the private registry uses exhaustive match and returns UnsupportedOperation when unregistered. C0 wires grammar and endpoint while valid execution stays locked. C1 registers deposit, C2 adds withdraw, C3 adds repay, C4 adds borrow; each commit adds that operation's H/tests/position_cases case and reruns all previous tests. Use the same argv→Host entry and isolated transport; verify default and --simulate-only × TTY/pipe × text/JSON × no socket, independently decode the complete transaction, and check signer, prompt, send, and status counts are all 0. Also test the binary with --help, invalid modes, and unauthorized execution; do not use real RPC to test success. Record SHA, case count, and result for each of C0–C4.
+- Verify: from C0, `cargo test --locked --offline -p kamino-agent-host --test position_modes --test write_wiring --test acceptance`; from C1, each step runs `cargo test --locked --offline -p kamino-agent-host --test position_cli`, `cargo test --locked --offline -p kamino-agent-plugin-klend --test public_surface`. At C4 also run `cargo test --locked --offline --workspace --all-targets`.
 
-### T18 共用確認、簽送及追蹤接線（R7、R8、R11–R15）
+### T18 Shared confirmation, signing, sending, and tracking wiring (R7, R8, R11–R15)
 - Contract: no
-- Contract outputs/inputs: T10 要求、T12 執行 port、T17 四命令 → 獨立 signer 與簽送收據，發行政策受 D1 控制。
+- Contract outputs/inputs: T10 requirements, T12 execution port, T17 four commands → independent signer and signing/sending receipts; release policy controlled by D1.
 - Depends on: T17
-- Files: H/src/host/tasks.rs、H/src/host/tasks/{authorization,execution}.rs、H/tests/{position_execute,position_replay,position_tracking}.rs、J/src/{lib,client}.rs、J/tests/{public_surface,signer_client}.rs、crates/host/signer/tests/e2e.rs
-- Done when: 正式配置預設關閉。只有 D1 B 有明文批准才可用受版本審查的正式接線開啟，禁止 URL、環境、測試編譯旗標或任意 HostConfig 提升權限。未批准版仍跑同一執行機器的完全隔離組裝。兩個分開的程序對同一 temp root 成功重驗及競爭，含原時限相等、逐欄變造、重複 claim。查身份、費租、重模擬、簽前換 hash、簽後過期、錯簽、錯回傳簽章、timeout、duplicate、重送 0–2 次、processed、finalized、鏈錯及 unknown 全有次序與精確 bytes 計數。保留無 key/control 依賴，J 以任務封裝 prepare_sign_request，舊 Host 直接呼叫與 signer e2e 測試同步遷移。v1 的 RealTaskRunner 裸 sign/submit/resend 入口不得給新版執行權，將其固定拒絕，v2 只經受檢 port。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-signer-client`，`cargo test --locked --offline -p kamino-agent-host --test position_execute --test position_replay --test position_tracking --test write_boundaries --test signer_boundary_audit --test position_cli`
+- Files: H/src/host/tasks.rs, H/src/host/tasks/{authorization,execution}.rs, H/tests/{position_execute,position_replay,position_tracking}.rs, J/src/{lib,client}.rs, J/tests/{public_surface,signer_client}.rs, crates/host/signer/tests/e2e.rs
+- Done when: official configuration is off by default. Only with explicit D1 B approval may the version-reviewed official wiring enable it; URL, environment, test build flags, or arbitrary HostConfig must not escalate permission. The unapproved build still runs the same execution machine in a fully isolated assembly. Two separate processes successfully re-validate and race on the same temp root, including exact original deadline, per-field tampering, and duplicate claim. Check identity, fee/rent, re-simulation, pre-sign hash change, post-sign expiry, wrong signature, wrong returned signature, timeout, duplicate, resend 0–2 times, processed, finalized, chain error, and unknown all have ordering and exact byte counts. Keep no key/control dependency; J wraps prepare_sign_request in a task, and legacy Host direct calls and signer e2e tests migrate together. The v1 RealTaskRunner bare sign/submit/resend entries must not grant new-version execution authority; pin them to rejection, and v2 goes only through checked ports.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-signer-client`, `cargo test --locked --offline -p kamino-agent-host --test position_execute --test position_replay --test position_tracking --test write_boundaries --test signer_boundary_audit --test position_cli`
 
-### T19 文件、輸出遷移與手動 smoke（R7–R10、R15、R16）
+### T19 Documentation, output migration, and manual smoke (R7–R10, R15, R16)
 - Contract: no
-- Contract outputs/inputs: 實際發行政策、v2 schema 和 CLI → 一致的說明、範例及分階段 smoke 記錄。
+- Contract outputs/inputs: actual release policy, v2 schema, and CLI → consistent descriptions, examples, and staged smoke records.
 - Depends on: T18
-- Files: README.md、docs/signing/{README,limits,signer-host}.md、H/tests/mainnet_smoke.rs、H/tests/position_docs.rs
-- Done when: 文件清楚說明目前批准狀態、公開 RPC 隱私、socket、四個命令、v1 遷移、TTL、過期與查簽章。保留唯讀 smoke，寫入 smoke 必須 ignored 加環境 opt-in，只接模擬能力且不呼叫 signer/send/status。提前拒絕標未完成模擬，程式 err 標模擬失敗，只有真正通過才報成功。不得把手動 smoke 納入 CI 或發布門檻。
-- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_docs --test mainnet_smoke`，`cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --list`。此處不執行 ignored 測試。
+- Files: README.md, docs/signing/{README,limits,signer-host}.md, H/tests/mainnet_smoke.rs, H/tests/position_docs.rs
+- Done when: docs clearly explain current approval status, public RPC privacy, sockets, four commands, v1 migration, TTL, expiry, and signature lookup. Keep the read-only smoke; write smoke must be ignored with environment opt-in, wire only the simulation capability, and never call signer/send/status. Early refusal is marked incomplete simulation, program err is marked simulation failure, and only a real pass reports success. Manual smoke must not be included in CI or a release gate.
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_docs --test mainnet_smoke`, `cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --list`. Ignored tests are not run here.
 
-### T20 主任獨立驗收（R1–R16）
+### T20 Director independent acceptance (R1–R16)
 - Contract: no
-- Contract outputs/inputs: 各 PR SHA、D1–D4 定案與離線指令 → 逐條證據、未證缺口及是否可發布。
+- Contract outputs/inputs: each PR SHA, D1–D4 decisions, and offline commands → item-by-item evidence, unproven gaps, and release readiness.
 - Depends on: T19
-- Files: 主任專用 `plans/20261225T1140Z-position-management/acceptance.md` 或等值 Orca 驗收記錄，無程式變更。工程 worker 不寫 plans。
-- Done when: 主任在禁外網、無真實 key/keychain、乾淨 HOME/XDG、可用離線 Cargo cache 的隔離環境重跑。逐 R 記版本、命令、fixture、輸入、預期、實際、退出碼、trace、判定與缺口。核對四項皆實際模擬，該拒絕的分支並未簽送，外連／真簽／真送數均為 0。檢查 C0–C4 紀錄，未證不得算通過，不因 smoke 未跑阻擋。D1 A 明寫主網僅模擬。
-- Verify: [architecture.md](architecture.md) 第 8 節全部離線命令。另 `git diff --check`，`git status --short --branch`。
+- Files: Director-only `plans/20261225T1140Z-position-management/acceptance.md` or equivalent Orca acceptance record; no program changes. Engineering workers do not write plans.
+- Done when: the Director reruns in an isolated environment with outbound network blocked, no real keys/keychain, clean HOME/XDG, and available offline Cargo cache. Record version, command, fixture, input, expected, actual, exit code, trace, decision, and gap per R. Verify all four actually simulate, rejected branches do not sign/send, and outbound connections/real signatures/real sends are all 0. Check C0–C4 records; unproven items do not pass, and a skipped smoke does not block. D1 A explicitly states mainnet is simulation-only.
+- Verify: all offline commands in [architecture.md](architecture.md) section 8. Also `git diff --check`, `git status --short --branch`.
 
 ---
 
-## 實機回歸修復追加任務（架構設計司修訂，主任核對需求對齊通過；見 amendments）
+## Live regression fix addendum tasks (revised by Director of Architecture Design, requirements alignment checked by Director; see amendments)
 
-以下 Files 沿用 §1 縮寫；測試名為各 crate tests/<名>.rs。P(crate) = `cargo test --locked --offline -p <crate>`。新增公開面同步 lib.rs 與 public_surface，不得開測試旁門。T21 先凍結共同契約，T22–T26 可並行（以 scripted 答案獨驗），T27 接線，T28 主任重驗。tx-output/v2 未對外發布，沿用 v2 並更新 schema/負例/遷移文件。
+The Files below use the §1 abbreviations; tests are each crate's tests/<name>.rs. P(crate) = `cargo test --locked --offline -p <crate>`. New public surface synchronizes lib.rs and public_surface; no test backdoors. T21 freezes shared contracts first, T22–T26 may run in parallel (verified independently with scripted answers), T27 wires, and T28 is Director re-verification. tx-output/v2 was not publicly released; keep v2 and update schema/negative cases/migration docs.
 
-### T21 共同型別與任務（R1、R9、R10、R14、R15）
+### T21 Shared types and tasks (R1, R9, R10, R14, R15)
 - Contract: yes
-- Contract outputs/inputs: D 的受檢 ScanEvidence、AccountDemand、ObservedBatch、PositionSnapshot、PositionFailure；A 對齊 ReadPositionSnapshotTask/PositionPlannerTask/SimulatePositionTransactionTask 型別化輸入輸出；PositionTaskResult<T>（或 ProcessResult<Result<T,PositionError>>）。
-- Files: D/src/position.rs、A/src/contracts.rs、contracts/position/tx-output-v2.schema.json、D/tests/position_data.rs、A/tests/position_contracts.rs。
+- Contract outputs/inputs: D checked ScanEvidence, AccountDemand, ObservedBatch, PositionSnapshot, PositionFailure; A aligned typed inputs/outputs for ReadPositionSnapshotTask/PositionPlannerTask/SimulatePositionTransactionTask; PositionTaskResult<T> (or ProcessResult<Result<T,PositionError>>).
+- Files: D/src/position.rs, A/src/contracts.rs, contracts/position/tx-output-v2.schema.json, D/tests/position_data.rs, A/tests/position_contracts.rs.
 - Depends on: none
-- Done when: 不完整批次不能建構、缺席不能冒充未讀；早拒可在無 wallet/mint 封報、成功不可；錯誤碼可往返；schema 正負例與反序列化更新；分段遷移保持可編譯。
-- Verify: P(kamino-agent-data)、P(kamino-agent-component-task-contract)
+- Done when: incomplete batches cannot be constructed, absence cannot impersonate unread; early refusal can seal a report without wallet/mint while success cannot; error codes round-trip; schema positive/negative cases and deserialization updated; staged migration stays compilable.
+- Verify: P(kamino-agent-data), P(kamino-agent-component-task-contract)
 
-### T22 RPC 觀察（R1、R9、R14）
-- Files: Q/src/{position_read,task}.rs、Q/tests/position_read.rs、fixtures/rpc/position-script.json
+### T22 RPC observation (R1, R9, R14)
+- Files: Q/src/{position_read,task}.rs, Q/tests/position_read.rs, fixtures/rpc/position-script.json
 - Depends on: T21
-- Done when: 保留跨頁異槽拒絕；500→500、500→501、485888222→485888225 成功並保留真實 S/F/B；499、缺 context、低於探索下限、長度不符、截斷、重複、錯 genesis 各有定位；全 null 與無回應可區分；逐包核 endpoint/confirmed/minContextSlot；Q 區分暫時不可用/完整性不足/不支援配置。
+- Done when: keep cross-page different-slot rejection; 500→500, 500→501, 485888222→485888225 succeed and preserve real S/F/B; 499, missing context, below exploration floor, length mismatch, truncation, duplicates, and wrong genesis each have localization; all-null and no-response are distinguishable; check endpoint/confirmed/minContextSlot per packet; Q distinguishes temporarily unavailable/incomplete integrity/unsupported configuration.
 - Verify: P(kamino-agent-plugin-rpc)
 
-### T23 選倉與資產閉包（R1–R5、R14）
-- Files: K/src/{position,position_deposit,position_withdraw,position_repay,position_borrow,position_risk}.rs、K/src/collateral/{snapshot,refresh}.rs、K/src/layout.rs、K/tests/position_*.rs
+### T23 Position selection and asset closure (R1–R5, R14)
+- Files: K/src/{position,position_deposit,position_withdraw,position_repay,position_borrow,position_risk}.rs, K/src/collateral/{snapshot,refresh}.rs, K/src/layout.rs, K/tests/position_*.rs
 - Depends on: T21
-- Done when: K 從 B 重推導完整引用（存借 reserves、oracle/TWAP、mint、token programs、vault、本人 ATA、referrer、Clock、PDA/metadata）；明示非成員、唯一變多、零倉轉有、PDA 佔用、倉消失、換 reserve/oracle、漏非目標債務、錯 ATA、過期價格與未支援配置逐一拒絕；地址穩定金額改變用 B 重算；價格以鏈上時間/真實 oracle 驗證不得用本機時間；自動選倉/新建以 T≥B 重掃覆核（≤32 slots、一次重取）；缺失/超界回 SnapshotIncomplete；四操作完整同批正例。
+- Done when: K re-derives the complete reference from B (deposit/borrow reserves, oracle/TWAP, mint, token programs, vault, own ATA, referrer, Clock, PDA/metadata); explicitly reject non-member, unique becomes multiple, zero position becomes existing, PDA occupied, position disappeared, swapped reserve/oracle, missing non-target debt, wrong ATA, stale price, and unsupported configuration one by one; stable addresses with changed amounts are recomputed from B; prices are verified with on-chain time/real oracle, never local time; automatic selection/creation re-scans and reviews at T≥B (≤32 slots, one refetch); missing/out-of-bounds returns SnapshotIncomplete; complete same-batch positive cases for all four operations.
 - Verify: P(kamino-agent-plugin-klend)
 
-### T24 模擬證據（R7、R9–R12、R14）
-- Files: X/src/{position,rpc}.rs、K/src/{position_core 模擬核驗任務}、X/tests/position_rpc.rs、K/tests/position_core.rs
+### T24 Simulation evidence (R7, R9–R12, R14)
+- Files: X/src/{position,rpc}.rs, K/src/{position_core simulation verification task}, X/tests/position_rpc.rs, K/tests/position_core.rs
 - Depends on: T21
-- Done when: 模擬封包獨立解碼；K 提供必要模擬後帳戶與預期變化（含預期新建/關閉）；X 對支援下限的 blockhash/費用/模擬帶最新下限並驗回應（模擬不早於 B/選擇覆核/blockhash context）；K 驗同次回讀，較新有效、倒退、漏帳、錯差額、建立與關閉各有判定；err=null 但必要證據不足仍拒絕。
-- Verify: P(kamino-agent-plugin-tx-submit)、P(kamino-agent-plugin-klend) --test position_core
+- Done when: simulation packet is independently decoded; K provides required post-simulation accounts and expected changes (including expected creation/close); X supplies the latest floor to blockhash/fee/simulation supporting minContextSlot and verifies responses (simulation not earlier than B/selection review/blockhash context); K verifies the same readback, with decisions for newer-valid, regression, missing account, wrong diff, creation, and close; err=null with insufficient required evidence is still rejected.
+- Verify: P(kamino-agent-plugin-tx-submit), P(kamino-agent-plugin-klend) --test position_core
 
-### T25 單一決策終態（R7、R8、R10–R15）
-- Files: C/src/{position_task,position_policy,position_execution}.rs、C/tests/position_machine.rs
+### T25 Single decision terminal state (R7, R8, R10–R15)
+- Files: C/src/{position_task,position_policy,position_execution}.rs, C/tests/position_machine.rs
 - Depends on: T21
-- Done when: 已解析請求先進 PositionTask；每效果回具階段/固定碼失敗；逐要求注入失敗（含無 mint 損壞預覽）每路徑唯一終態，無拒絕後效果，政策拒絕零讀鏈；狀態映射 refused/needs_preview/simulation_failed/rejected/failed/unknown 正確；未確定送達永不降為未送；模擬重用 K 核驗答案；移除補欄位強行規劃的測試預期。
+- Done when: parsed requests first enter PositionTask; each effect returns failure with stage/fixed code; inject failure per requirement (including damaged preview without mint) so every path has a unique terminal state, no effect after refusal, and policy refusal performs zero chain reads; state mapping refused/needs_preview/simulation_failed/rejected/failed/unknown is correct; uncertain delivery never downgrades to unsent; simulation reuses K verified answers; remove test expectations that fill fields to force planning.
 - Verify: P(kamino-agent-component-write-transaction) --test position_machine
 
-### T26 投影與交付（R15）
-- Files: U/src/position_output.rs、U/tests/{position_cli,write_projection}.rs、H/src/host/mod.rs 的 HostIo、fixtures/transactions/position-output.json、輸出遷移文件
+### T26 Projection and delivery (R15)
+- Files: U/src/position_output.rs, U/tests/{position_cli,write_projection}.rs, HostIo in H/src/host/mod.rs, fixtures/transactions/position-output.json, output migration docs
 - Depends on: T21
-- Done when: 早拒可在無 wallet/mint 時投影完整報告（未知欄位 null + 逐欄唯一 missingReasons）；text/JSON 同源、schema/敏感字串對照；敏感投影拒絕、寫入前失敗、部分寫入、stderr 故障可注入且無第二份文件/洩漏；已封報後投影/寫入失敗保留 report 與送達證據。
+- Done when: early refusal can project a complete report without wallet/mint (unknown fields null + unique missingReasons per field); text/JSON share the same source, schema/sensitive-string comparison; sensitive projection rejection, pre-write failure, partial write, and stderr failure are injectable with no second document/leak; after sealing, projection/write failure retains the report and delivery evidence.
 - Verify: P(kamino-agent-plugin-terminal)
 
-### T27 正式接線（R1、R7–R15）
-- Files: H/src/position_cli.rs、H/src/host/{position,position_io,machine,rpc,tasks}.rs、H/tests/{position_flow,position_endpoint,position_modes,position_cli,position_execute,position_replay,position_tracking}.rs、H/tests/position_support/rpc.rs
+### T27 Official wiring (R1, R7–R15)
+- Files: H/src/position_cli.rs, H/src/host/{position,position_io,machine,rpc,tasks}.rs, H/tests/{position_flow,position_endpoint,position_modes,position_cli,position_execute,position_replay,position_tracking}.rs, H/tests/position_support/rpc.rs
 - Depends on: T22–T26
-- Done when: Host 正常交付只走 Terminal→ProjectReport→WritingOutput→Reported；業務失敗亦恰一份 stdout、stderr 空、exit 1；移除 TaskStopped→Failed 旁路；解析 help/語法先於 store，顯式 wallet 不依賴 binding；移除 FixturePlanner 覆蓋輸入（正式 adapter 只注入 transport/時鐘/store/I/O/隔離 signer）；翻轉以空輸出作成功的舊斷言；四命令×顯式/binding×text/JSON×預設/明示模擬逐案核 stdout/stderr/exit/效果數/資源釋放（含 429、逾時、planner 原碼、費租、投影失敗）；保留 query/binding cli-output/v1 回歸。
+- Done when: normal Host delivery only goes Terminal→ProjectReport→WritingOutput→Reported; business failure also emits exactly one stdout, empty stderr, exit 1; remove the TaskStopped→Failed bypass; parse help/syntax before store, and explicit wallet does not depend on binding; remove FixturePlanner input override (official adapter injects only transport/clock/store/I/O/isolated signer); flip old assertions that treated empty output as success; for four commands × explicit/binding × text/JSON × default/explicit simulation, check stdout/stderr/exit/effect count/resource release per case (including 429, timeout, planner source code, fee/rent, projection failure); retain query/binding cli-output/v1 regression.
 - Verify: P(kamino-agent-host) --test position_flow --test position_endpoint --test position_modes --test position_cli --test position_execute --test position_replay --test position_tracking --test boundaries --test public_surface --test write_boundaries --test signer_boundary_audit --test acceptance --test wiring
 
-### T28 真實向量與主任重驗（R1–R16）
-- Files: 新增 fixtures/rpc/position-mainnet/ 錄製資料及 manifest、H/tests/{position_cli,mainnet_smoke}.rs、H/tests/position_cases/*、主任另記 acceptance.md
+### T28 Real vectors and Director re-verification (R1–R16)
+- Files: add fixtures/rpc/position-mainnet/ recordings and manifest, H/tests/{position_cli,mainnet_smoke}.rs, H/tests/position_cases/*, Director separately records acceptance.md
 - Depends on: T27
-- Done when: 以公開向量（wallet Cv4Yf…、market 7u3He…、obligation FWNcAv…、reserve D6q6…；deposit 1000 及另外三命令合法單位）離線重播錄製真實序列（保留實際 slot、地址順序、公開帳戶 bytes、來源時間、預期，去認證/私密），經正式接線逐案記最後 RPC、決策碼與輸出；另由人員明選 KAMINO_RUN_MAINNET_SMOKE=1 ignored 測試錄製/觀察真實唯讀序列（可選無簽模擬，絕不 execute）；四條成功另以完整可行向量證明有 simulateTransaction、零 signer/send/status；真倉不適用須具名拒絕並標未完成模擬；手動 live 不作發布門檻，離線錄製回歸與局部反例必須通過；主任以隔離禁外網環境跑 fmt/check/workspace all-targets/doc 與 R1–R16 補驗並更新 acceptance.md。
-- Verify: 隔離環境 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`
+- Done when: replay recorded real sequences offline with public vectors (wallet Cv4Yf…, market 7u3He…, obligation FWNcAv…, reserve D6q6…; deposit 1000 and legal units for the other three commands), preserving actual slot, address order, public account bytes, source time, expectations, with credentials/private data removed; record per case the last RPC, decision code, and output through official wiring; also the Director explicitly opts in with KAMINO_RUN_MAINNET_SMOKE=1 on the ignored test to record/observe real read-only sequences (optional unsigned simulation, never execute); the four successes additionally prove with complete feasible vectors that simulateTransaction occurs and signer/send/status are 0; inapplicable real positions must be explicitly rejected and marked incomplete simulation; manual live runs are not a release gate, and offline recording regression and local counterexamples must pass; the Director runs fmt/check/workspace all-targets/doc and R1–R16 supplemental verification in an isolated outbound-blocked environment and updates acceptance.md.
+- Verify: in isolated environment `cargo fmt --all -- --check`, `cargo check --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --doc`
 
-## Scope 定價與只模擬增補（T29–T38）
+## Scope pricing and simulation-only addendum (T29–T38)
 
-董事長於 2026-12-26 選 A，並要求新增 Scope 預言機 plugin，把解碼封裝為 task machine 對外調用。以下 T29–T38 為追加切片，配合 architecture.md §9–§14。原 T01–T28 與 R1–R16、D1–D4 不變。
+On 2026-12-26 the chairman chose A and requested adding a Scope oracle plugin, wrapping decoding as a task machine invoked externally. The following T29–T38 are additional slices, matching architecture.md §9–§14. Original T01–T28, R1–R16, and D1–D4 are unchanged.
 
-路徑 H=crates/host/cli，D=crates/data/shared，A、C=crates/components/{task-contract,write-transaction}，Q、O、K、Sx、X、U=crates/plugins/{rpc,scope,klend,solana-tx,tx-submit,terminal}，F=fixtures/rpc/position-scope-mainnet，G=fixtures/klend/position/scope。Files 為各片可寫邊界，花括號展開，未存在者擬新增。原 fixtures/rpc/position-mainnet/ 四案及 manifest 不改。不改 vendor。
+Path abbreviations H=crates/host/cli, D=crates/data/shared, A, C=crates/components/{task-contract,write-transaction}, Q, O, K, Sx, X, U=crates/plugins/{rpc,scope,klend,solana-tx,tx-submit,terminal}, F=fixtures/rpc/position-scope-mainnet, G=fixtures/klend/position/scope. Files are each slice's writable boundary; expand braces and treat non-existent files as proposed additions. The original four cases and manifest under fixtures/rpc/position-mainnet/ are unchanged. Vendor is unchanged.
 
-Verify 中 P(name) 表示 cargo test --locked --offline -p name，單一 target 加 --test 名稱。W 表示 cargo check --locked --offline --workspace --all-targets。每個列名 target 必須執行非零案例。隔離外網、臨時 HOME/XDG/TMPDIR、使用預備妥的離線 Cargo cache，CARGO_NET_OFFLINE=true，固定時鐘、無真金鑰，手動 smoke 僅限 T38。所有片先列可使錯誤實作失敗的反例，再列成功證據。不得以實機代替本地契約測試。
+In Verify, P(name) means cargo test --locked --offline -p name; add --test <name> for a single target. W means cargo check --locked --offline --workspace --all-targets. Every named target must execute non-zero cases. Use outbound-blocked isolation, temporary HOME/XDG/TMPDIR, prepared offline Cargo cache, CARGO_NET_OFFLINE=true, fixed clock, no real keys; manual smoke is limited to T38. Each slice first lists counterexamples that make wrong implementations fail, then passing evidence. Do not substitute live runs for local contract tests.
 
-### T29 固定公開原件、校正資料及獨立價格向量（R1、R6、R9、R14、R16）
-- Contract: no（evidence 切片）
-- Contract outputs/inputs: 公開原件、校正後預期價格及 B 證據 → T30/T32/T33/T37 的唯讀向量。
-- Depends on: 無。主任已完成 2026-12-26 的一次公開唯讀採集，無須重新採集。
-- Files: F/{README.md,manifest.json,independent-exploration-capture.json,scope-types-and-feed-decode.json,expected-corrected.json,cli/*}、H/tests/position_scope_capture.rs
-- Done when: 來源由主任提供 memory/2026-12-26-scope-capture/ 原件，先掃敏感資料，測試不得依賴個人主目錄。保存原件、來源雜湊、scope-types 1.0.0 指定 commit、主網 owner 與獨立結果。核最末 GMA 請求和 21 個原始回覆與 batch.accounts 相符。以原 bytes 和獨立算術得 architecture §9.1 四列，含 B Clock 1798233425、spot 180/120 秒、emergency 均 0、完整 u128 債務。精確大整數期望值用十進位字串。禁止引用摘要錯值作 oracle。區分原 T28、獨立 GMA、舊 CLI 重跑及未來新 CLI。未取得真成功不得拼接。
-- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_scope_capture`。更換順序、少一筆、lamports 或一個 byte 改變、誤用摘要與時間、截 u128 都應被識別。核錄製無 signer、私鑰、憑證、送出或查交易狀態。
+### T29 Freeze public originals, corrected data, and independent price vectors (R1, R6, R9, R14, R16)
+- Contract: no (evidence slice)
+- Contract outputs/inputs: public originals, corrected expected prices, and B evidence → read-only vectors for T30/T32/T33/T37.
+- Depends on: none. The Director already completed one public read-only capture on 2026-12-26; no recapture needed.
+- Files: F/{README.md,manifest.json,independent-exploration-capture.json,scope-types-and-feed-decode.json,expected-corrected.json,cli/*}, H/tests/position_scope_capture.rs
+- Done when: source originals are provided by the Director from memory/2026-12-26-scope-capture/, scan for sensitive data first, and tests must not depend on personal home directories. Preserve originals, source hash, designated scope-types 1.0.0 commit, mainnet owner, and independent result. Verify the last GMA request and 21 raw responses match batch.accounts. Derive the four rows of architecture §9.1 from raw bytes and independent arithmetic, including B Clock 1798233425, spot 180/120 seconds, emergency all 0, and full u128 debt. Exact big-integer expected values use decimal strings. Do not cite wrong summary values as oracle. Distinguish original T28, independent GMA, old CLI rerun, and future new CLI. Do not splice in anything without real success.
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_scope_capture`. Reordering, missing one entry, lamports or one byte change, misusing summary and time, and truncating u128 must all be detected. Verify recordings contain no signer, secret key, credentials, send, or status query.
 
-### T30 共同資料、權限、任務宣告與插件登記（R1、R6–R11、R14–R16）
+### T30 Shared data, authority, task declarations, and plugin registration (R1, R6–R11, R14–R16)
 - Contract: yes
-- Contract outputs/inputs: 先凍結 architecture §10.1 的五份型別契約、錯因、B 與 T 證據、每輪用途上限、合法和非法樣例。
-- Depends on: 無。以 §9.1 做值域，不依賴插件實作。
-- Files: Cargo.toml、Cargo.lock、O/Cargo.toml、O/src/lib.rs（只建 crate 外殼）、H/Cargo.toml、D/src/{lib,position,oracle}.rs、D/tests/{position_data,oracle_data}.rs、A/src/contracts.rs、A/tests/{contracts,position_contracts,public_surface}.rs、H/tests/{boundaries,write_boundaries,public_surface}.rs、contracts/position/tx-output-v2.schema.json；若需調整原描述符，於本片同步 H/src/{position_cli,host/position}.rs 的型別相容轉接，不開新能力。
-- Done when: 共用物件有私有欄位和受檢建構，保留 executable、來源地址與批次關聯，區分 NoExternalDecode 和缺答案。拒絕重複、越界、錯 B、無效身份、缺用途與偽造反序列化。A 只有 TaskKind、Input、Output、AUTHORITY，新增任務都是 ReadOnly。workspace 登記 O，H 依 O，O 正式依賴只含 kernel/data。依賴檢查涵蓋全部插件雙向、clock、外網、簽送權及公開面。舊契約過渡須可編譯，不能使裸計劃變成已授權計劃。schema 保留 simulated 且 digest/expiresAt 同時為 null。Cargo.lock 只增本地依賴圖，不新增遠端解析。若須重建 lock，僅此片以離線資料更新後再作 locked 驗證。
-- Verify: W；P(kamino-agent-data)；P(kamino-agent-component-task-contract)；P(kamino-agent-host) --test boundaries --test write_boundaries --test public_surface。核 descriptor 實際型別及原共享寫入、preview、簽送權數量不增。
+- Contract outputs/inputs: first freeze architecture §10.1's five type contracts, error causes, B and T evidence, per-round usage ceilings, and legal/illegal examples.
+- Depends on: none. Use §9.1 as the value domain, independent of plugin implementation.
+- Files: Cargo.toml, Cargo.lock, O/Cargo.toml, O/src/lib.rs (crate shell only), H/Cargo.toml, D/src/{lib,position,oracle}.rs, D/tests/{position_data,oracle_data}.rs, A/src/contracts.rs, A/tests/{contracts,position_contracts,public_surface}.rs, H/tests/{boundaries,write_boundaries,public_surface}.rs, contracts/position/tx-output-v2.schema.json; if original descriptors need adjustment, synchronize type-compatible adapters in H/src/{position_cli,host/position}.rs in this slice without adding new capabilities.
+- Done when: shared objects have private fields and checked construction, preserve executable, source address, and batch association, and distinguish NoExternalDecode from missing answer. Reject duplicates, out-of-range, wrong B, invalid identity, missing usage, and forged deserialization. A has only TaskKind, Input, Output, AUTHORITY; new tasks are all ReadOnly. Workspace registers O, H depends on O, and O's official dependencies contain only kernel/data. Dependency checks cover all plugin pair directions, clock, outbound network, signing/sending authority, and public surface. Old contract transitions must compile and must not turn bare plans into authorized plans. Schema retains simulated with digest/expiresAt both null. Cargo.lock only gains local dependency graph entries and adds no remote resolution. If the lockfile must be regenerated, only this slice updates with offline data and then performs locked verification.
+- Verify: W; P(kamino-agent-data); P(kamino-agent-component-task-contract); P(kamino-agent-host) --test boundaries --test write_boundaries --test public_surface. Check actual descriptor types and that original shared write, preview, and signing/sending authority counts do not increase.
 
-### T31 Q 真正的單批 RPC 能力（R1、R9、R14）
+### T31 Q real single-batch RPC capability (R1, R9, R14)
 - Contract: no
-- Contract outputs/inputs: 沿用 position_read.rs:637–742，提供接受原掃描 S 與探索最高槽的 final batch 呼叫，不進第二次隱式掃描。
+- Contract outputs/inputs: reuse position_read.rs:637–742, provide a final batch call accepting original scan S and highest explored slot, without a second implicit scan.
 - Depends on: T30
-- Files: Q/src/{lib,position_read,task}.rs、Q/tests/{position_read,state_machine,public_surface}.rs、Q/tests/fixtures/position_scope_batch/*
-- Done when: 請求 minContextSlot=F，回覆 B≥F，原樣保留地址次序、null、executable、owner、lamports 和 bytes。不得靜默截斷、重排、分批補齊或用探索快取。區分不可用、不完整和明確不支援。無 plugin 內重試、sleep 或換端點。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-rpc --test position_read --test state_machine --test public_surface`。用合成 transport 可獨立驗，T37 再接原件。涵蓋 S<F=B、S<F<B、callerFloor 最大、B<F、截短、全 null、重複、頁面跨槽、限量、不可用、429、缺 context、資料上限和單批超限。逐包核一次 final GMA 和 confirmed。
+- Files: Q/src/{lib,position_read,task}.rs, Q/tests/{position_read,state_machine,public_surface}.rs, Q/tests/fixtures/position_scope_batch/*
+- Done when: request minContextSlot=F, response B≥F, preserve address order, null, executable, owner, lamports, and bytes exactly. Never silently truncate, reorder, backfill in batches, or use exploration cache. Distinguish unavailable, incomplete, and explicitly unsupported. No in-plugin retry, sleep, or endpoint switching.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-rpc --test position_read --test state_machine --test public_surface`. Can be verified independently with synthetic transport; T37 later connects originals. Cover S<F=B, S<F<B, callerFloor maximum, B<F, truncation, all null, duplicates, cross-slot pages, cap, unavailable, 429, missing context, data cap, and single-batch over-limit. Verify exactly one final GMA and confirmed per packet.
 
-### T32 O 新 Scope plugin 及解碼 task machine（R6、R14、R16）
+### T32 O new Scope plugin and decode task machine (R6, R14, R16)
 - Contract: no
-- Contract outputs/inputs: 只公開解碼任務和必要的宣告入口，按 architecture §11 實作 Accepted、CheckingFeed、DecodingEntry、Sealing 與七個互斥終態。
-- Depends on: T29、T30
-- Files: O/src/{lib,task,layout,decode}.rs、O/tests/{decode,state_machine,public_surface}.rs、O/tests/fixtures/*。T30 預留必要離線測試依賴，O 不依賴其他 plugin。
-- Done when: 私有函數處理 28712 bytes、header、40+56×i、十進位數及鏈上時間，無 RPC、Clock 讀取、KLend 規則或簽送。共用表一次處理四個位置，位置由陣列下標決定。全成功才有受檢事實及 SimulationOnly，任一失敗無部分輸出。每次循環消耗一項，終態不可再推進。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-scope`。核真實 13/456/175/462 原值與尾欄全 0，額外測 0/511/512、錯 owner、錯 feed、可執行、截短、未知版、錯 discriminator、零值、無效時間、更新槽超 B、首尾項失敗、重複需求及跨批替換。窮舉表內轉移、非法事件、所有終態與實際 run 回覆。不可由受測程式產自己的期望值。
+- Contract outputs/inputs: expose only the decode task and necessary declaration entry; implement Accepted, CheckingFeed, DecodingEntry, Sealing and seven mutually exclusive terminal states per architecture §11.
+- Depends on: T29, T30
+- Files: O/src/{lib,task,layout,decode}.rs, O/tests/{decode,state_machine,public_surface}.rs, O/tests/fixtures/*. T30 reserves necessary offline test dependencies; O does not depend on other plugins.
+- Done when: private functions handle 28712 bytes, header, 40+56×i, decimal numbers, and on-chain time, without RPC, Clock reads, KLend rules, or signing/sending. The shared table handles four positions at once, with position determined by array index. Only full success yields checked facts and SimulationOnly; any failure yields no partial output. Each cycle consumes one item; terminal states cannot advance.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-scope`. Verify real 13/456/175/462 raw values and all-zero trailing fields; additionally test 0/511/512, wrong owner, wrong feed, executable, truncation, unknown version, wrong discriminator, zero values, invalid time, update slot above B, first/last item failure, duplicate demands, and cross-batch replacement. Exhaust table transitions, illegal events, all terminal states, and actual run responses. The tested program must not generate its own expected values.
 
-### T33 K 依賴閉包、Clock、解碼需求及價格消費（R1、R6、R9、R14）
+### T33 K dependency closure, Clock, decode demands, and price consumption (R1, R6, R9, R14)
 - Contract: no
-- Contract outputs/inputs: 以原 K 來源新增明確批次 port；探索只產生需求，B 重建所有存借、目標及角色，核 Clock 與可選缺席，保存 T，漂移或超界最多整輪重取一次。
-- Depends on: T29、T30。注入腳本批次和共用型別的事實替身，無須等待 T31 或 T32。
-- Files: K/src/{lib,rpc,layout,position,position_risk,position_oracle}.rs、K/src/collateral/snapshot.rs、K/tests/{position_batch,position_risk,position_oracle,public_surface}.rs、G/oracle/*
-- Done when: 拆開帳戶驗證與觀測消費，不能在需求產生前要求 O 答案。K 私有保存 reserve/用途對照，僅支援單段配置。對回傳事實核原輸入、完整位置集、身份、來源限制，按各 reserve 做精確換算與時間、偏差、heuristic、禁用檢查。整倉收窄用途。相容入口無法繞過，原 Pyth 照舊。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_risk --test position_oracle --test public_surface`。實證 B 可獨立掛入價格檢查。測新建、明選、自選、T=B/T>B、32/33 slots、錯選、跨輪舊值、錯 Clock、未來價、上限及多一秒、偏離恰等門檻、指數 36/37、縮放歸零、全零鏈、未支援多段、兩 reserve 共表、只錯非目標、目標不在原倉及錯配 TWAP。
+- Contract outputs/inputs: add an explicit batch port to original K sources; exploration only produces demands; B reconstructs all deposit/borrow, targets, and roles, checks Clock and optional absence, stores T, and refetches the whole round at most once on drift or out-of-bounds.
+- Depends on: T29, T30. Inject scripted batches and shared-type fact doubles; no need to wait for T31 or T32.
+- Files: K/src/{lib,rpc,layout,position,position_risk,position_oracle}.rs, K/src/collateral/snapshot.rs, K/tests/{position_batch,position_risk,position_oracle,public_surface}.rs, G/oracle/*
+- Done when: separate account validation from observation consumption; do not require O answers before demands are produced. K privately keeps reserve/usage mapping and supports only single-segment configuration. Check returned facts against original inputs, complete position set, identity, and source restrictions; perform exact conversion per reserve plus time, deviation, heuristic, and disabled checks. Narrow usage for the whole position. Compatibility entries cannot bypass; original Pyth stays unchanged.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_risk --test position_oracle --test public_surface`. Prove B can independently plug into price checks. Test new creation, explicit selection, automatic selection, T=B/T>B, 32/33 slots, wrong selection, stale values across rounds, wrong Clock, future price, cap and one extra second, deviation exactly at threshold, exponent 36/37, scaling to zero, all-zero chain, unsupported multi-segment, two reserves sharing a table, only non-target wrong, target not in original position, and mismatched TWAP.
 
-### T34 C 只模擬狀態與 U 報告（R7、R8、R10–R15）
+### T34 C simulation-only state and U report (R7, R8, R10–R15)
 - Contract: no
-- Contract outputs/inputs: PositionTask 以單一入口接受計劃及限制；受限成功走獨立轉移，simulated 帶收據、submitted=false、signature/digest/expiresAt=null，無 StorePreview 或預覽到期提示。
-- Depends on: T30。注入受檢規劃答案。
-- Files: C/src/{lib,position_task,position_policy}.rs、C/tests/{position_machine,public_surface}.rs、U/src/position_output.rs、U/tests/{position_cli,write_projection}.rs、fixtures/positions/scope-output/*
-- Done when: 已存在有效確認但重規劃受限時，ExecutionDisabled 早於重模擬、CheckSignerIdentity、ClaimPreview、Sign、Submit、Status。原預覽無效照既有兩條出口。C 掌握效果，U 只投影。中間相容轉接僅限舊的非 Scope 流程，T35 移除正式裸計劃入口。
-- Verify: `cargo test --locked --offline -p kamino-agent-component-write-transaction --test position_machine --test public_surface`，`cargo test --locked --offline -p kamino-agent-plugin-terminal --test position_cli --test write_projection`。以「模式 × 限制 × 原確認狀態 × 觀測結果 × 模擬結果」列可達組合及禁用效果，含有效舊 digest、逾期、缺失、標記遭移除、不受限對照、早拒、模擬失敗、交付失敗與無重複報告。
+- Contract outputs/inputs: PositionTask accepts plan and restrictions through a single entry; restricted success follows an independent transition, simulated carries receipt, submitted=false, signature/digest/expiresAt=null, with no StorePreview or preview-expiry prompt.
+- Depends on: T30. Inject checked planning answers.
+- Files: C/src/{lib,position_task,position_policy}.rs, C/tests/{position_machine,public_surface}.rs, U/src/position_output.rs, U/tests/{position_cli,write_projection}.rs, fixtures/positions/scope-output/*
+- Done when: with an existing valid confirmation but restricted re-planning, ExecutionDisabled precedes re-simulation, CheckSignerIdentity, ClaimPreview, Sign, Submit, Status. Invalid original previews follow the existing two exits. C owns effects and U only projects. Intermediate compatibility adapters are limited to the legacy non-Scope flow; T35 removes the official bare-plan entry.
+- Verify: `cargo test --locked --offline -p kamino-agent-component-write-transaction --test position_machine --test public_surface`, `cargo test --locked --offline -p kamino-agent-plugin-terminal --test position_cli --test write_projection`. Enumerate reachable combinations and forbidden effects over "mode × restriction × original confirmation state × observation result × simulation result", including valid old digest, overdue, missing, marker removed, unrestricted control, early refusal, simulation failure, delivery failure, and no duplicate report.
 
-### T35 H 正式接線與模擬上下文（R1、R7–R15）
+### T35 H official wiring and simulation context (R1, R7–R15)
 - Contract: no
-- Contract outputs/inputs: 正式 adapter 經單端點 Q→K 需求→按型別呼叫 O→K 規劃→C 決策。
-- Depends on: T31、T32、T33、T34。可先按替身開工，正式開放及合併另依賴 T36 通過（先合 T36，再合 T35）。
-- Files: H/src/{position_cli,host/position,host/position_io,host/rpc,host/tasks}.rs、H/tests/{position_harness,position_flow,position_modes,position_endpoint,position_execute,position_scope_wiring,write_wiring}.rs、C/src/position_task.rs（僅移除過渡入口）、H/tests/position_support/*、X/src/position.rs、X/tests/position_rpc.rs。若 T28 舊終點斷言因正式路徑切換需同步遷移，H/tests/{position_cli,position_cases/mainnet}.rs 只改歷史序列驗證，新增整體案例屬 T37。
-- Done when: 逐項核 descriptor，Host 不讀私有欄位或重做政策。傳遞真實 B、T 和 blockhashContextSlot 到編譯、X 模擬和 K 收據驗證。移除逐筆快取冒充 B、旁表 lamports、預讀 block time 與正式裸計劃入口。重取清掉上一輪全部資料；使用真實頁數、缺席和順序。子任務錯誤交唯一 PositionTask，不留假成功或降級入口。
-- Verify: W；`cargo test --locked --offline -p kamino-agent-host --test position_scope_wiring --test position_flow --test position_modes --test position_endpoint --test position_execute --test write_wiring`；`cargo test --locked --offline -p kamino-agent-plugin-tx-submit --test position_rpc`。用 spy 證明探索資料和 B 不同仍以 B 為準，共表一次解碼，無 Scope 時無解碼；T>B 且 blockhash 較新或較舊的請求與驗收下限一致。錯 descriptor、中途失敗及舊確認皆無未授權效果。
+- Contract outputs/inputs: official adapter goes single endpoint Q→K demands→typed O call→K planning→C decision.
+- Depends on: T31, T32, T33, T34. Can start with doubles; official enablement and merge additionally depend on T36 passing (merge T36 first, then T35).
+- Files: H/src/{position_cli,host/position,host/position_io,host/rpc,host/tasks}.rs, H/tests/{position_harness,position_flow,position_modes,position_endpoint,position_execute,position_scope_wiring,write_wiring}.rs, C/src/position_task.rs (only remove transition entry), H/tests/position_support/*, X/src/position.rs, X/tests/position_rpc.rs. If old T28 end-point assertions need synchronized migration because the official path switched, H/tests/{position_cli,position_cases/mainnet}.rs only change historical sequence verification; new complete cases belong to T37.
+- Done when: verify descriptors item by item; Host does not read private fields or redo policy. Pass real B, T, and blockhashContextSlot into compilation, X simulation, and K receipt verification. Remove per-item cache impersonating B, side-table lamports, pre-read block time, and the official bare-plan entry. Refetch clears all data from the previous round; use real page counts, absence, and order. Hand subtask errors to the unique PositionTask; leave no fake success or downgrade entry.
+- Verify: W; `cargo test --locked --offline -p kamino-agent-host --test position_scope_wiring --test position_flow --test position_modes --test position_endpoint --test position_execute --test write_wiring`; `cargo test --locked --offline -p kamino-agent-plugin-tx-submit --test position_rpc`. Use spies to prove exploration data differing from B still defers to B, shared table decodes once, and no decoding occurs without Scope; T>B with newer or older blockhash requests and acceptance floors agree. Wrong descriptor, mid-way failure, and old confirmations all have no unauthorized effect.
 
-### T36 K 全倉刷新、四操作與交易證據（R1–R6、R10、R14）
+### T36 K full-position refresh, four operations, and transaction evidence (R1–R6, R10, R14)
 - Contract: no
-- Contract outputs/inputs: 全部舊存借及新目標各自先通過價格檢查，鏈上和本地刷新角色一致。
-- Depends on: T33。使用受檢事實替身，獨立於 H。
-- Files: K/src/{position,position_core,position_deposit,position_withdraw,position_repay,position_borrow}.rs、K/src/collateral/refresh.rs、K/tests/{position_core,position_deposit,position_withdraw,position_repay,position_borrow}.rs、K/tests/position_support/*、G/actions/*、Sx/tests/position_codec.rs
-- Done when: 四操作消費同一輪刷新值，不能僅調過 refresh 隨後使用舊值。保留每 reserve 一次 RefreshReserve、唯讀 feed 第六個 meta、正確佔位與順序、一次 RefreshObligation、唯一 V2 主指令。無新增 Farm、額外取價指令或拆單。含 Scope 時不因非目標或新建漏掉限制。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_core --test position_deposit --test position_withdraw --test position_repay --test position_borrow`，`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`。驗 R2 存入 floor/ceil、零倉及來源額；R3 部分、全提及健康；R4 定額、無債、超還及尾差；R5 首借及追加、淨額、含費債務和 LTV。涵蓋超過 2^53、u64 邊界、stale、兩種 Farm、緊急、缺價、交易過大與原 Pyth 對照。獨立解碼 message 及 accounts。
+- Contract outputs/inputs: all old deposits/borrows and new targets each pass price checks first; on-chain and local refresh roles agree.
+- Depends on: T33. Use checked fact doubles, independent of H.
+- Files: K/src/{position,position_core,position_deposit,position_withdraw,position_repay,position_borrow}.rs, K/src/collateral/refresh.rs, K/tests/{position_core,position_deposit,position_withdraw,position_repay,position_borrow}.rs, K/tests/position_support/*, G/actions/*, Sx/tests/position_codec.rs
+- Done when: all four operations consume the same round's refreshed values; merely calling refresh then using old values is not allowed. Keep one RefreshReserve per reserve, sixth meta as read-only feed, correct placeholders and order, one RefreshObligation, and a single V2 main instruction. No added Farm operations, extra pricing instructions, or transaction splitting. With Scope present, do not drop restrictions because of a non-target or new creation.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_core --test position_deposit --test position_withdraw --test position_repay --test position_borrow`, `cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`. Verify R2 deposit floor/ceil, zero position and source quota; R3 partial, full withdraw, and health; R4 fixed amount, no debt, over-repay, and residual; R5 first borrow and addition, net amount, fee-inclusive debt, and LTV. Cover >2^53, u64 boundaries, stale, both Farm types, emergency, missing price, oversized transaction, and original Pyth comparison. Independently decode message and accounts.
 
-### T37 四操作正式離線重播、說明及手動驗收入口（R1–R16）
+### T37 Four-operation official offline replay, docs, and manual acceptance entry (R1–R16)
 - Contract: no
-- Contract outputs/inputs: 以 T29 原始最終 GMA 逐包測 Q、O、K；若獨立採集的探索順序有別，分層重播並註明邊界，不把它接在舊 CLI 後。原 T28 保留檔案完整性與歷史前綴回歸。
-- Depends on: T29、T35、T36
-- Files: H/tests/{position_cli,position_replay,position_docs,mainnet_smoke,position_scope_cli}.rs、H/tests/position_cases/{mainnet,scope}.rs、G/cli/*、F/replay/*、README.md、docs/position-scope.md。原件和 T29 預期值不得修改。
-- Done when: 另有四份合法完整合成 RPC 劇本，走正式 Host、真插件、隔離 transport，覆蓋預設和 --simulate-only，明列 synthetic。Scope-only 及非目標 Scope 的執行反例須從正式入口拒絕。文件列出版本限制及無可用確認的輸出。
-- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_scope_cli --test position_cli --test position_replay --test position_docs --test position_execute --test legacy_write_lock --test boundaries`。每次成功模擬恰 1 次、exit 0，實際模擬失敗 1 次、exit 1，早拒 0 次、exit 1，語法錯誤 exit 2。Scope 全部 signer 連線、簽名、send、status、可執行 preview 寫入均 0。核完整 v0 零簽名佔位、confirmed、sigVerify=false、replaceRecentBlockhash=false、fee/rent、B/T 下限、err、後帳戶與唯一 v2 報告。無法取得交易真值時明列缺失，敏感資料不得進輸出。
+- Contract outputs/inputs: test Q, O, K packet by packet with T29 raw final GMA; if independent capture exploration order differs, replay in layers and state the boundary, without chaining it after the old CLI. Keep T28 file integrity and historical prefix regression.
+- Depends on: T29, T35, T36
+- Files: H/tests/{position_cli,position_replay,position_docs,mainnet_smoke,position_scope_cli}.rs, H/tests/position_cases/{mainnet,scope}.rs, G/cli/*, F/replay/*, README.md, docs/position-scope.md. Originals and T29 expected values must not be modified.
+- Done when: additionally provide four legal complete synthetic RPC scripts through the official Host, real plugins, and isolated transport, covering default and --simulate-only, explicitly marked synthetic. Scope-only and non-target Scope execute counterexamples must be rejected from the official entry. Docs list version limits and output with no usable confirmation.
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_scope_cli --test position_cli --test position_replay --test position_docs --test position_execute --test legacy_write_lock --test boundaries`. Each successful simulation runs exactly once with exit 0; actual simulation failure runs once with exit 1; early refusal runs 0 times with exit 1; syntax error exit 2. For Scope, all signer connections, signatures, send, status, and executable preview writes are 0. Verify complete v0 zero-signature placeholders, confirmed, sigVerify=false, replaceRecentBlockhash=false, fee/rent, B/T floor, err, post accounts, and the unique v2 report. When transaction truth cannot be obtained, list gaps explicitly; sensitive data must not enter output.
 
-### T38 主任獨立驗收及逐項判定（R1–R16）
+### T38 Director independent acceptance and per-item decision (R1–R16)
 - Contract: no
-- Contract outputs/inputs: 主任獨立驗收紀錄及去敏觀察附件。
+- Contract outputs/inputs: Director independent acceptance record and de-identified observation attachments.
 - Depends on: T37
-- Files: 主任專用 plans/20261225T1140Z-position-management/{acceptance,amendments,README}.md、plans/README.md；另留去敏觀察附件。若實機取得完整新向量，由主任另存 F/post-integration/ 含原始交換、manifest 與預期結果，沿 T37 測試重播。此片不改實作或舊向量。
-- Done when: 每案記基線、資料來源、B/T、耗時、批次大小、RPC 及效果計數、狀態、退出碼、限制與未證。真價格、合法無簽流程、原真倉四結果分三欄，不能以 ignored 測試通過代證成功。
-- Verify: 隔離下 `cargo fmt --all -- --check`、W、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`。檢查舊原件未變、無真金鑰、無外連、無新主網 execute 行為。非 Scope 確認、提交及不確定結果全用替身。
-- 主任手動觀察: 既有一次採集足作 T29。新版本若按原 R16 另做實機觀察，只由主任顯式 KAMINO_RUN_MAINNET_SMOKE=1，單獨選 H/tests/mainnet_smoke.rs 的 ignored mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing。隔離空 HOME/XDG/TMPDIR，不配 signer，原錢包、market、obligation、D6q6… 明選，公開端點，四命令各 1000，withdraw 用 collateral-base-units，其餘 liquidity-base-units。預設或 --simulate-only，每條命令單獨記錄，不用真鑰、不 execute、不送出、不查狀態。不得把 37Jk… 還款替代原 USDC 例。若未跑或真倉限制阻斷，逐條標「實機成功未證」。若已具備合法條件仍因本案錯誤無法通過，退回對應切片。
+- Files: Director-only plans/20261225T1140Z-position-management/{acceptance,amendments,README}.md, plans/README.md; also retain de-identified observation attachments. If live runs obtain complete new vectors, the Director separately stores them under F/post-integration/ with raw exchanges, manifest, and expected results, replayed along T37 tests. This slice modifies no implementation or old vectors.
+- Done when: record baseline, data source, B/T, duration, batch size, RPC and effect counts, state, exit code, limits, and unproven items per case. Put real prices, legal unsigned flow, and the four original real-position results in three columns; ignored test passes cannot substitute for success evidence.
+- Verify: in isolation `cargo fmt --all -- --check`, W, `cargo test --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --doc`. Check old originals unchanged, no real keys, no outbound connections, no new mainnet execute behavior. Non-Scope confirmation, submission, and uncertain results all use doubles.
+- Director manual observation: the existing single capture suffices for T29. If a new version performs live observation per original R16, only the Director explicitly sets KAMINO_RUN_MAINNET_SMOKE=1 and selects only the ignored mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing in H/tests/mainnet_smoke.rs. Use isolated empty HOME/XDG/TMPDIR, no signer configured, explicitly select original wallet, market, obligation, and D6q6…, public endpoint, four commands at 1000 each, withdraw uses collateral-base-units and the rest liquidity-base-units. Use default or --simulate-only, record each command separately, no real key, no execute, no send, no status query. Do not substitute 37Jk… repayment for the original USDC case. If not run or blocked by a real-position restriction, mark "live success unproven" per item. If valid conditions exist yet the case still fails due to an implementation error, return the corresponding slice.
 
-### T39 修正真實 SPL Mint 帳戶驗證（R1–R6、R14）
+### T39 Fix real SPL Mint account validation (R1–R6, R14)
 - Contract: no
-- Contract outputs/inputs: 沿用 K 既有 mint 驗證契約；只修正對真實標準 SPL Mint 82-byte layout 的判讀，不改其他角色或行為。
-- Depends on: T33、T36
-- Files: crates/plugins/klend/src/collateral/snapshot.rs、crates/plugins/klend/tests/position_support/mod.rs、crates/plugins/klend/tests/{position_batch,position_deposit,position_withdraw,position_repay,position_borrow,position_core}.rs、crates/host/cli/tests/position_support/rpc.rs（只改測試 support 的假 mint fixture 為真實 SPL Mint layout，不改 host 測試邏輯）
-- Done when: T37 發現 production 缺陷——既有 validate_mint_account 把 SPL Mint bytes[0..32] 當 mint address，但真實 SPL Mint base layout 為 82 bytes：0..4 COption mint_authority tag、4..36 mint_authority、36..44 supply、44 decimals、45 is_initialized、46..50 COption freeze_authority tag、50..82 freeze_authority；mint 身分由帳戶地址本身核對，不從 bytes 取 mint address。改為只接受 owner==token program、len==82（Token-2022／extension 維持拒絕）、COption tags 合法（0 或 1）、decimals 符合 reserve、is_initialized==1；其餘不變。所有測試 mint fixture 改為真實 SPL Mint layout；加正例（T29 真實 USDC/cbBTC mint bytes 可通過結構驗證）與反例（錯 owner、len、decimals、未初始化、非法 COption tag、舊假 layout 拒絕）。原 Pyth／Scope／四操作業務行為不變。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_deposit --test position_withdraw --test position_repay --test position_borrow --test position_core`，`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`，`cargo fmt --all -- --check`，`cargo check --locked --offline --workspace --all-targets`，`cargo test --locked --offline --workspace --all-targets` 全綠。T37 於本片合併後 rebase，四份合成 RPC 劇本改用真實 SPL Mint layout（不得再正規化成假 layout），文件同步刪除該項人為正規化說明。
+- Contract outputs/inputs: reuse K's existing mint validation contract; only fix interpretation of the real standard SPL Mint 82-byte layout, without changing other roles or behavior.
+- Depends on: T33, T36
+- Files: crates/plugins/klend/src/collateral/snapshot.rs, crates/plugins/klend/tests/position_support/mod.rs, crates/plugins/klend/tests/{position_batch,position_deposit,position_withdraw,position_repay,position_borrow,position_core}.rs, crates/host/cli/tests/position_support/rpc.rs (only change the test support fake mint fixture to the real SPL Mint layout; do not change host test logic)
+- Done when: T37 found a production defect—legacy validate_mint_account treated SPL Mint bytes[0..32] as the mint address, but the real SPL Mint base layout is 82 bytes: 0..4 COption mint_authority tag, 4..36 mint_authority, 36..44 supply, 44 decimals, 45 is_initialized, 46..50 COption freeze_authority tag, 50..82 freeze_authority; mint identity is verified by the account address itself, not read from bytes. Change to accept only owner==token program, len==82 (Token-2022/extension still rejected), valid COption tags (0 or 1), decimals matching reserve, is_initialized==1; everything else unchanged. Update all test mint fixtures to the real SPL Mint layout; add positive cases (T29 real USDC/cbBTC mint bytes pass structural validation) and negative cases (wrong owner, len, decimals, uninitialized, illegal COption tag, old fake layout rejected). Original Pyth/Scope/four-operation business behavior unchanged.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_deposit --test position_withdraw --test position_repay --test position_borrow --test position_core`, `cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`, `cargo fmt --all -- --check`, `cargo check --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --all-targets` all green. T37 rebases after this slice merges, the four synthetic RPC scripts switch to the real SPL Mint layout (no more normalizing to a fake layout), and docs remove that artificial normalization note.
 
-### T40 公開證據：stale/Farm 補採固化與獨立向量（R1、R14、R16、R17、R18）
+### T40 Public evidence: stale/Farm supplemental capture freeze and independent vectors (R1, R14, R16, R17, R18)
 - Contract: no
-- Depends on: 主任已補採（/Users/tszkinlai/.orca/bots/bot/memory/2026-12-26-scope-capture/farm-batch-capture.json，24 筆；摘要 farm-batch-summary.json），按授權固化。
-- Files: fixtures/rpc/position-farm-mainnet/{README.md,manifest.json,raw/*,expected-corrected.json}、crates/host/cli/tests/position_farm_capture.rs。原 T29/T37/T38 fixtures 不改。
-- Done when: 同一批含 Clock、完整依賴、Farms program、USDC FarmState/UserState、cbBTC FarmState、payer、原 24 帳戶，逐筆保留 null／bytes、順序、owner、executable、slot、時間、SHA-256；獨立核 PDA/bump（USDC UserState 4jbT… bump 254、market authority 9Drv… bump 248）、Farm/User layout、授權、利息及四筆判定；校正 full u128 debt 1511607529512508577549771（低 64 位 7533136453079928267 不得作本金），驗 0/1663 跨越槽價差、USDC 同槽 status=0／cbBTC 跨槽 status=63、三個 stale 位元 111；換錯 seed、錯 layout、截 u128、hash 改動必被識別。
+- Depends on: Director supplemental capture already completed (/Users/tszkinlai/.orca/bots/bot/memory/2026-12-26-scope-capture/farm-batch-capture.json, 24 entries; summary farm-batch-summary.json), frozen per authorization.
+- Files: fixtures/rpc/position-farm-mainnet/{README.md,manifest.json,raw/*,expected-corrected.json}, crates/host/cli/tests/position_farm_capture.rs. Original T29/T37/T38 fixtures remain unchanged.
+- Done when: the same batch includes Clock, complete dependencies, Farms program, USDC FarmState/UserState, cbBTC FarmState, payer, and the original 24 accounts, preserving null/bytes, order, owner, executable, slot, time, and SHA-256 item by item; independently verify PDA/bump (USDC UserState 4jbT… bump 254, market authority 9Drv… bump 248), Farm/User layout, authority, interest, and the four decisions; correct full u128 debt 1511607529512508577549771 (low 64 bits 7533136453079928267 must not be treated as principal); verify 0/1663 cross-slot price difference, USDC same-slot status=0/cbBTC cross-slot status=63, and three stale bits 111; wrong seed, wrong layout, truncated u128, and hash changes must be detected.
 - Verify: `cargo test --locked --offline -p kamino-agent-host --test position_farm_capture`
 
-### T41 私有共約：Farm/stale 需求、待刷新值與失敗表（R1、R8、R14、R17、R18）
+### T41 Private common contract: Farm/stale demands, pending refresh values, and failure table (R1, R8, R14, R17, R18)
 - Contract: no
-- Depends on: 董事長批准 T40–T48 範圍（已批准）
-- Files: crates/plugins/klend/src/position_farm.rs、crates/plugins/klend/src/lib.rs（私有註冊）、crates/plugins/klend/tests/position_farm.rs
-- Done when: 定義由 action、完整倉、目標配置、來源導出的需求、目標及非目標各自的 stale 待刷新值、強制本輪有效價、受檢配對、用途上限及失敗表；無新公開構造器、無公用 Farm DTO/旗標/指令種類/新 TaskKind/schema；四動作 × 目標兩側四種配置 × 非目標四種配置共 64 組純規則覆蓋；來源及舊 API 不被放寬。
+- Depends on: chairman approval of T40–T48 scope (approved)
+- Files: crates/plugins/klend/src/position_farm.rs, crates/plugins/klend/src/lib.rs (private registration), crates/plugins/klend/tests/position_farm.rs
+- Done when: define demands derived from action, complete position, target configuration, and source; target and non-target pending stale refresh values; mandatory current-round valid prices; checked pairing; usage ceiling; and failure table; no new public constructors, no public Farm DTO/flags/instruction kinds/new TaskKind/schema; cover 64 combinations of four actions × four target-side configurations × four non-target configurations with pure rules; sources and old APIs are not loosened.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_farm --test public_surface`
 
-### T42 B 與帳戶：stale/Farm 角色驗證與 executable 集合（R1、R9、R14、R17、R18）
+### T42 B and accounts: stale/Farm role validation and executable set (R1, R9, R14, R17, R18)
 - Contract: no
-- Depends on: T41（真向量於 T40 補驗）
-- Files: crates/plugins/klend/src/collateral/snapshot.rs、crates/plugins/klend/src/layout.rs、crates/plugins/klend/src/position_farm.rs（只加私有 layout 子模組宣告／T42 必要私有連線）、crates/plugins/klend/src/position_farm/layout.rs、crates/plugins/klend/tests/position_batch.rs
-- Done when: 探索與 B 契約一致，側別不要求對側帳戶；核角色、精確 executable 集合（Token Program 與固定 Farms program executable；FarmState/UserState/feed/Clock 等資料戶不可執行；修正 snapshot.rs:1122）；核完整 PDA/bump、Farm/User owner、長度 8336/920、discriminator、delegate/authority、delegated、delegatee=obligation、owner=wallet、stake u128、同批資料；缺戶與未讀分開；stale 位元僅按 action/來源准入，其餘保持原拒絕。
+- Depends on: T41 (real vectors supplemented in T40)
+- Files: crates/plugins/klend/src/collateral/snapshot.rs, crates/plugins/klend/src/layout.rs, crates/plugins/klend/src/position_farm.rs (only add private layout submodule declaration / T42 necessary private wiring), crates/plugins/klend/src/position_farm/layout.rs, crates/plugins/klend/tests/position_batch.rs
+- Done when: exploration and B contracts agree, and one side does not require accounts from the other side; verify roles, exact executable set (Token Program and fixed Farms program executable; FarmState/UserState/feed/Clock data accounts non-executable; fix snapshot.rs:1122); verify complete PDA/bump, Farm/User owner, lengths 8336/920, discriminator, delegate/authority, delegated, delegatee=obligation, owner=wallet, stake u128, and same-batch data; separate missing account from unread; stale bits admitted only by action/source; everything else keeps original rejection.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_farm`
 
-### T43 利息與健康：以明確新價刷新、修正 repay 操作前風險（R2–R5、R14、R15、R17）
+### T43 Interest and health: refresh with explicit new prices, fix repay pre-operation risk (R2–R5, R14, R15, R17)
 - Contract: no
 - Depends on: T41
-- Files: crates/plugins/klend/src/position_risk.rs、crates/plugins/klend/src/collateral/refresh.rs、crates/plugins/klend/src/position_repay.rs（風險輸入）、crates/plugins/klend/tests/position_risk.rs
-- Done when: 目標及非目標 stale Scope reserve 各自先取得明確有效價、刷新以明確新價計息、驗後置條件才刷新 obligation；禁止同槽 None 配舊滿旗標；驗 LastUpdate.slot=B、timestamp=Clock、stale 清除、ALL_CHECKS、因子合法；零時間增量不跳驗價；K/position_repay.rs:632 操作前風險改用 refresh 後的 health_after（非 B 原緩存 health_before）；B 舊彙總刻意相反亦不改當輪決策；其餘價格/風險拒絕不變。
+- Files: crates/plugins/klend/src/position_risk.rs, crates/plugins/klend/src/collateral/refresh.rs, crates/plugins/klend/src/position_repay.rs (risk input), crates/plugins/klend/tests/position_risk.rs
+- Done when: target and non-target stale Scope reserves each first obtain an explicit valid price; refresh accrues interest with the explicit new price; postconditions pass before refreshing obligation; prohibit same-slot None paired with old full flags; verify LastUpdate.slot=B, timestamp=Clock, stale cleared, ALL_CHECKS, valid factors; zero time delta does not skip price verification; K/position_repay.rs:632 pre-operation risk uses refreshed health_after (not B's original cached health_before); deliberately opposite old B summaries do not change this round's decision; other price/risk rejections unchanged.
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_risk --test position_repay`
 
-### T44 指令：V2 Farm meta 自動同步與四操作交易證據（R2–R6、R10、R14、R17、R18）
+### T44 Instructions: V2 Farm meta automatic sync and four-operation transaction evidence (R2–R6, R10, R14, R17, R18)
 - Contract: no
 - Depends on: T41
-- Files: crates/plugins/klend/src/position_deposit.rs、crates/plugins/klend/src/position_withdraw.rs、crates/plugins/klend/src/position_borrow.rs、crates/plugins/klend/src/position_farm.rs（只加私有 metas 子模組宣告）、crates/plugins/klend/src/position_farm/metas.rs、crates/plugins/klend/tests/{position_deposit,position_withdraw,position_repay,position_borrow}.rs、crates/plugins/solana-tx/tests/position_codec.rs
-- Done when: 同槽失效及非目標失效皆不可省 RefreshReserve；V2 主操作按側別加正確 UserState/FarmState/Farms program 兩格或佔位（deposit/withdraw Collateral 索引 14/15/16；repay/borrow Debt 索引 9/10/12 或 12/13/14，配置空時兩 readonly KLend ID 佔位＋Farms program），保留末尾 deposit reserves；無 V1 額外 Farm refresh、無單邊/對調/額外戶/錯旗標；借還目標 debt farm 空時不受 collateral 配置影響；核完整前綴與 V2、交易 1232/1233 bytes、獨立解碼地址/讀寫/簽名/實扣/順序。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test position_withdraw --test position_repay --test position_borrow`；`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`
+- Files: crates/plugins/klend/src/position_deposit.rs, crates/plugins/klend/src/position_withdraw.rs, crates/plugins/klend/src/position_borrow.rs, crates/plugins/klend/src/position_farm.rs (only add private metas submodule declaration), crates/plugins/klend/src/position_farm/metas.rs, crates/plugins/klend/tests/{position_deposit,position_withdraw,position_repay,position_borrow}.rs, crates/plugins/solana-tx/tests/position_codec.rs
+- Done when: neither same-slot failure nor non-target failure may omit RefreshReserve; the V2 main operation adds the correct side's UserState/FarmState/Farms program cells or placeholders (deposit/withdraw Collateral indices 14/15/16; repay/borrow Debt indices 9/10/12 or 12/13/14; when configuration is empty, two readonly KLend ID placeholders + Farms program), retaining trailing deposit reserves; no extra V1 Farm refresh, no one-sided/swapped/extra account/wrong flag; repay/borrow target debt farm empty is unaffected by collateral configuration; verify complete prefix and V2, transaction 1232/1233 bytes, independently decode addresses/read-write/signatures/actual debit/order.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test position_withdraw --test position_repay --test position_borrow`; `cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`
 
-### T45 收據：FarmState/UserState post 回讀與持倉證據（R3、R7、R10、R14、R17、R18）
+### T45 Receipts: FarmState/UserState post readback and position evidence (R3, R7, R10, R14, R17, R18)
 - Contract: no
 - Depends on: T41
-- Files: crates/plugins/klend/src/position_core.rs、crates/plugins/klend/tests/position_core.rs（如採加強版 post executable 驗證才另加 crates/plugins/tx-submit/src/rpc.rs、crates/plugins/tx-submit/tests/position_rpc.rs）
-- Done when: B 與計劃導出完整清單，同一次 post 核 FarmState/UserState 列 Existing、owner/身分/authority/存活/非零 lamports/固定欄、User 最終 stake 與實際 post obligation 相符及與報價交叉核；Farm 總量兩欄一致、按 B 舊 user 與 post user 有符號差額核總量增減；stake 不變容許 CPI 略過；獎勵可更新不整頁比對；關倉先確認條件及關閉再驗 user 歸零；非目標 fresh 與 V2 再標 stale 分辨；原 T24 全部證據保留；偽成功、缺戶、總量錯一、其他人改 vault 拒絕。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_core`（若採加強版另 `cargo test --locked --offline -p kamino-agent-plugin-tx-submit --test position_rpc`）
+- Files: crates/plugins/klend/src/position_core.rs, crates/plugins/klend/tests/position_core.rs (only add crates/plugins/tx-submit/src/rpc.rs and crates/plugins/tx-submit/tests/position_rpc.rs if the strengthened post executable verification is adopted)
+- Done when: B and the plan derive the complete list; in the same post readback verify FarmState/UserState listed as Existing, owner/identity/authority/liveness/non-zero lamports/fixed fields, User final stake matching actual post obligation and cross-checked with quote; the two Farm total fields agree, and total increase/decrease is checked against the signed diff between B old user and post user; unchanged stake may skip CPI; rewards may update legitimately so whole-page equality is not required; for close, verify conditions first and user zeroed after close; distinguish non-target fresh from V2 marked stale again; retain all original T24 evidence; reject fake success, missing account, total off by one, or another party changing vault.
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_core` (if strengthened, also `cargo test --locked --offline -p kamino-agent-plugin-tx-submit --test position_rpc`)
 
-### T46 正式接通：受檢入口收窄與只模擬（R1–R15、R17、R18）
+### T46 Official enablement: checked-entry narrowing and simulation-only (R1–R15, R17, R18)
 - Contract: no
-- Depends on: T42、T43、T44、T45
-- Files: crates/plugins/klend/src/position.rs、crates/plugins/klend/src/position_oracle.rs、crates/plugins/klend/src/{lib,position_deposit,position_withdraw,position_repay,position_borrow}.rs（讀取/規劃入口必要接線）、crates/host/cli/tests/position_scope_wiring.rs、crates/components/write-transaction/tests/position_machine.rs
-- Done when: 雙 reserve stale 加舊倉／已質押組合只進受檢入口；由來源上限與擴充能力取最嚴格 usage，無法降級或提升用途；NoExternalDecode 不繞過擴充能力；舊裸 plan 入口拒絕受限輸入；舊有效確認讀出受限計劃回 ExecutionDisabled 早於任何效果；非 Scope 舊流程與 R11–R13 不變；四操作正式接線證明成功模擬、早拒、逾時/失敗後 signer/簽名/send/status/preview 寫入為 0；不可有半套功能上線（未完成前維持原拒絕）。
-- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_oracle`；`cargo test --locked --offline -p kamino-agent-component-write-transaction --test position_machine --test public_surface`；`cargo test --locked --offline -p kamino-agent-host --test position_scope_wiring --test position_modes --test position_execute --test boundaries`
+- Depends on: T42, T43, T44, T45
+- Files: crates/plugins/klend/src/position.rs, crates/plugins/klend/src/position_oracle.rs, crates/plugins/klend/src/{lib,position_deposit,position_withdraw,position_repay,position_borrow}.rs (necessary read/planning entry wiring), crates/host/cli/tests/position_scope_wiring.rs, crates/components/write-transaction/tests/position_machine.rs
+- Done when: the double-reserve stale plus old position / already-staked combination enters only the checked entry; take the strictest usage from source ceiling and extension capabilities, with no downgrade or upgrade; NoExternalDecode does not bypass extension capabilities; old bare plan entry rejects restricted inputs; old valid confirmation reading a restricted plan returns ExecutionDisabled before any effect; non-Scope legacy flow and R11–R13 unchanged; official four-operation wiring proves successful simulation, early refusal, timeout/failure leave signer/signature/send/status/preview writes at 0; no half-enabled feature may ship (keep original rejection until complete).
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_oracle`; `cargo test --locked --offline -p kamino-agent-component-write-transaction --test position_machine --test public_surface`; `cargo test --locked --offline -p kamino-agent-host --test position_scope_wiring --test position_modes --test position_execute --test boundaries`
 
-### T47 離線驗收準備：真補採、合成四操作、重播與手動 smoke（R1–R19）
+### T47 Offline acceptance preparation: true supplemental capture, four synthetic operations, replay, and manual smoke (R1–R19)
 - Contract: no
-- Depends on: T40、T46
-- Files: fixtures/rpc/position-farm-mainnet/replay/*、fixtures/klend/position/scope/farm-cli/*、crates/host/cli/tests/{position_scope_cli,position_replay,position_docs,mainnet_smoke}.rs、README.md、docs/position-scope.md（或新增 docs/position-stale-farm.md）
-- Done when: 原有 T28/T29/T37/T38 歷史原件保留；補採真 bytes 與合成模擬回覆分區標記，真實與合成互不冒充；另驗四筆可行案例（原提取 1000、原目標另存 100 等；合成 legal 四操作），預設與 --simulate-only 各成功模擬恰 1 次、exit0、simulated、submitted=false、digest/expiresAt/signature/nextAction null、warnings SimulationOnly、無 preview、signer/send/status 0；早拒 0 次 simulate exit1、模擬失敗 1 次 exit1、語法錯誤 exit2；Scope/stale/Farm 受限計劃舊有效確認 --execute 正式入口 ExecutionDisabled 零效果；ignored mainnet_smoke 入口可明選 operation/amount、保存真結果與計數，必須明確檢查 simulated/exit0/無 signer/send/status，不以 cargo exit0 代替；文件列明 stale/Farm 支援範圍、無 Init、debt farm 拒絕、只模擬、主網成功未證。
-- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_replay --test position_scope_cli --test position_docs --test legacy_write_lock`；另 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets` 全綠。
+- Depends on: T40, T46
+- Files: fixtures/rpc/position-farm-mainnet/replay/*, fixtures/klend/position/scope/farm-cli/*, crates/host/cli/tests/{position_scope_cli,position_replay,position_docs,mainnet_smoke}.rs, README.md, docs/position-scope.md (or new docs/position-stale-farm.md)
+- Done when: original T28/T29/T37/T38 historical originals are retained; supplemental true bytes and synthetic simulation responses are marked in separate partitions, real and synthetic never impersonate each other; additionally verify four feasible cases (original withdraw 1000, original target separate deposit 100, etc.; synthetic legal four operations), default and --simulate-only each succeed with exactly 1 simulate, exit0, simulated, submitted=false, digest/expiresAt/signature/nextAction null, warnings SimulationOnly, no preview, signer/send/status 0; early refusal 0 simulate exit1, simulation failure 1 simulate exit1, syntax error exit2; Scope/stale/Farm restricted plans with an old valid confirmation --execute from the official entry return ExecutionDisabled with zero effect; the ignored mainnet_smoke entry may explicitly select operation/amount, save real results and counts, and must explicitly check simulated/exit0/no signer/send/status, never substituting cargo exit0; docs list stale/Farm support scope, no Init, debt farm rejection, simulation-only, and unproven mainnet success.
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_replay --test position_scope_cli --test position_docs --test legacy_write_lock`; also `cargo fmt --all -- --check`, `cargo check --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --all-targets` all green.
 
-### T48 主任獨立驗收及主網里程碑（R16–R19）
+### T48 Director independent acceptance and mainnet milestone (R16–R19)
 - Contract: no
-- Depends on: T47、董事長定案（已批准）
-- Files: 主任專用 plans/20261225T1140Z-position-management/{acceptance,amendments,README}.md、plans/README.md、主任去敏證據附件（memory 不入 repo）。不改 production 或舊向量。
-- Done when: 隔離禁外網重跑 fmt/check/workspace all-targets/doc 全綠；逐條記三個 stale 位元、四筆 Scope 事實、Farm 差額、輸入、版本、最後 RPC、實際狀態及限制；主網由主任手動 KAMINO_RUN_MAINNET_SMOKE=1 只讀無簽模擬（公開 mainnet-beta、隔離空 HOME/XDG/TMPDIR、無 signer/金鑰、原四地址、先用極小額：原 withdraw-collateral 1000 collateral 與另存 deposit-collateral 100 liquidity；不 execute/send/status），需至少一筆同錢包/市場/倉/USDC 目標存提經配置抵押 Farm 無簽模擬成功（err=null Passed、完整回讀、report simulated exit0、零 signer/簽名/send/status/preview、無確認憑證、確認提存差額）才設 R19 達標並可 unlock item 310 知識庫；若實機當輪 stale 自然為 0 如實記錄、歷史 stale 用離線證明；其餘原四案按實機逐案判定；門檻未過維持知識庫暫緩，不得以借還/刷新/早拒/離線成功/唯讀採集代替。
-- Verify: 隔離下 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`；主任主網手動觀察只選 ignored `mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing`（明設 operation/amount 與空環境，不設真金鑰）。輸出逐案保存於主任 memory 並於 acceptance §9 記明。
+- Depends on: T47, chairman decision (approved)
+- Files: Director-only plans/20261225T1140Z-position-management/{acceptance,amendments,README}.md, plans/README.md, Director de-identified evidence attachments (memory not committed to repo). No production or old vector changes.
+- Done when: in outbound-blocked isolation rerun fmt/check/workspace all-targets/doc all green; record the three stale bits, four Scope facts, Farm diffs, inputs, versions, last RPC, actual state, and limits item by item; mainnet is manually run by the Director with KAMINO_RUN_MAINNET_SMOKE=1 as read-only unsigned simulation (public mainnet-beta, isolated empty HOME/XDG/TMPDIR, no signer/key, original four addresses, first use very small amounts: original withdraw-collateral 1000 collateral and separate deposit-collateral 100 liquidity; no execute/send/status), requiring at least one successful unsigned simulation for the same wallet/market/position/USDC target deposit or withdraw through a configured collateral Farm (err=null Passed, complete readback, report simulated exit0, zero signer/signature/send/status/preview, no confirmation credential, verify deposit/withdraw difference) before R19 is met and item 310 knowledge base may be unlocked; if in the live round stale is naturally 0, record it truthfully and prove historical stale offline; decide the remaining original four cases per live run; if the gate is not met, keep the knowledge base paused and never substitute borrow/repay/refresh/early refusal/offline success/read-only capture.
+- Verify: in isolation `cargo fmt --all -- --check`, `cargo check --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --all-targets`, `cargo test --locked --offline --workspace --doc`; the Director's manual mainnet observation selects only the ignored `mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing` (explicitly set operation/amount and empty environment, no real keys). Save output per case in Director memory and record it in acceptance §9.

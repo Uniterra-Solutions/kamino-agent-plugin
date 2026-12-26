@@ -1,12 +1,11 @@
 # metrics
 
-`kamino-agent-plugin-metrics` 封裝 Metrics API 五個真實端點（obligation PnL、vault PnL、vault metrics、liquidity user PnL、strategy metrics），加上來源品質、catalog unit 匹配、pending／not-applicable／缺失原因與任務狀態機。只查詢、只支援 `mainnet-beta`，不捏造數字或默認期間；只依賴 `kernel`、`data`。
+`kamino-agent-plugin-metrics` wraps the five real Metrics API endpoints (obligation PnL, vault PnL, vault metrics, liquidity user PnL, strategy metrics), plus source quality, catalog unit matching, pending/not-applicable/missing reasons, and the task state machine. It is query-only, supports only `mainnet-beta`, never fabricates numbers or defaults periods; depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`MetricsTask`／`metrics_flow`（`src/task.rs`）、`collect_metrics_task`、`classify_metrics_outcome`、`evidence_outcome`；外部 HTTP 埠由 Host 注入（`http_source.rs` 的 `resolve`／`endpoint_url`）。
-- 表格保留任務分類、收集主流程與 endpoint 解析；深層 JSON parser 與逐欄位翻譯 helper 已 prune。
-
+- Public: `MetricsTask`/`metrics_flow` (`src/task.rs`), `collect_metrics_task`, `classify_metrics_outcome`, `evidence_outcome`; external HTTP port injected by Host (`resolve`/`endpoint_url` in `http_source.rs`).
+- Tables retain task classification, collection main flow, and endpoint parsing; deep JSON parsers and per-field translation helpers have been pruned.
 
 <!-- study:begin -->
 

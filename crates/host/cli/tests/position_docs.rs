@@ -130,14 +130,14 @@ fn stale_p0_statements_and_legacy_authorization_are_absent_or_rejected() {
     // Counterexamples first: removed P0/TTY/single-digest statements must not
     // survive anywhere in the currently maintained CLI/signing docs.
     for stale in [
-        "P0 不提供真主網送出流程",
-        "P0 **不提供真實主網寫入流程或測試**",
-        "P0 無真主網寫入",
-        "P0 不提供真主網送出流程或測試",
-        "TTY 文字模式須輸入完整 digest 才繼續",
-        "第一階段（或 TTY 文字模式）讀取公開 signer identity",
-        "報告為 `tx-output/v1`",
-        "舊 `--confirm-digest <hex>` 重建相同意圖",
+        "P0 does not provide a real mainnet send flow",
+        "P0 **does not provide a real mainnet write flow or tests**",
+        "P0 has no real mainnet writes",
+        "P0 does not provide a real mainnet send flow or tests",
+        "TTY text mode requires entering the full digest to continue",
+        "Stage 1 (or TTY text mode) reads the public signer identity",
+        "the report is `tx-output/v1`",
+        "legacy `--confirm-digest <hex>` reconstructs the same intent",
     ] {
         assert!(
             !all_docs.contains(stale),
@@ -226,7 +226,7 @@ fn stale_p0_statements_and_legacy_authorization_are_absent_or_rejected() {
     assert_eq!(defaulted.rpc_url(), DEFAULT_RPC);
     assert!(all_docs.contains("tx-preview/v1"));
     assert!(all_docs.contains("tx-output/v2"));
-    assert!(all_docs.contains("舊 digest"));
+    assert!(all_docs.contains("old digest"));
 }
 
 #[test]
@@ -266,19 +266,21 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
             "{label} missing simulate-only mode"
         );
         assert!(
-            text.contains("D2 A") || text.contains("舊式 TTY"),
+            text.contains("D2 A") || text.contains("legacy TTY"),
             "{label} missing D2 A legacy invalidation"
         );
         assert!(
-            text.contains("不簽名") && text.contains("不送出"),
+            text.contains("do not sign") && text.contains("do not send"),
             "{label} missing default simulate no-sign/no-send statement"
         );
         assert!(
-            text.contains("300000 ms") && text.contains("300 秒") && text.contains("expiresAt"),
+            text.contains("300000 ms")
+                && text.contains("300 seconds")
+                && text.contains("expiresAt"),
             "{label} missing 300000 ms TTL/expiry"
         );
         assert!(
-            text.contains("倒時") || text.contains("時鐘倒退"),
+            text.contains("clock regression") || text.contains("backward time"),
             "{label} missing clock regression rejection"
         );
         assert!(
@@ -301,15 +303,15 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         "D2 A",
         "D3 A",
         "D4 A",
-        "首借新 reserve",
-        "首借",
-        "定額",
-        "不支援 `repay --all`",
-        "舊式 TTY 確認與單一 `--confirm-digest`",
-        "舊 v1 digest",
-        "公開錢包地址",
-        "交易意圖",
-        "不開啟 signer socket",
+        "first borrow of a new reserve",
+        "first borrow",
+        "fixed-amount",
+        "`repay --all` is unsupported",
+        "legacy TTY confirmation and single `--confirm-digest`",
+        "old v1 digest",
+        "public wallet address",
+        "transaction intent",
+        "do not open the signer socket",
         "--simulate-only",
     ] {
         assert!(all_docs.contains(required), "docs missing {required:?}");
@@ -321,15 +323,15 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         "--rpc-url",
         "KAMINO_RPC_URL",
         "trim",
-        "空白候選跳過",
-        "首個非空候選若無效",
-        "不降級",
-        "只供查詢",
+        "blank candidates are skipped",
+        "the first non-empty candidate, if invalid",
+        "without falling back",
+        "are only for read-only",
         "KAMINO_PORTFOLIO_URL",
         "KAMINO_METRICS_URL",
         "--portfolio-url",
         "--metrics-url",
-        "同一不可變端點",
+        "same immutable endpoint",
     ] {
         assert!(
             all_docs.contains(required),
@@ -341,12 +343,12 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     for required in [
         "--signer-socket",
         "KAMINO_SIGNER_SOCKET",
-        "優先於",
+        "takes precedence over",
         "execute-only",
         "control socket",
         "sign socket",
-        "不連 control socket",
-        "不接收金鑰",
+        "never the control socket",
+        "receives no key paths",
         "GetIdentity",
         "SignMessage",
     ] {
@@ -374,7 +376,7 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         "--help",
         "-h",
         "18446744073709551614",
-        "只支援 `mainnet-beta`",
+        "only `mainnet-beta` is supported",
     ] {
         assert!(
             all_docs.contains(required),
@@ -386,15 +388,15 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     for required in [
         "kamino-write-confirmation/v2",
         "SHA-256",
-        "政策版本 `2`",
+        "policy version `2`",
         "300000 ms",
-        "300 秒",
+        "300 seconds",
         "issuedAt + 300000 ms",
         "expiresAt",
-        "倒時",
-        "時鐘倒退",
+        "clock regression",
+        "backward time",
         "PreviewExpiresIn300Seconds",
-        "不重設 TTL",
+        "no TTL reset",
     ] {
         assert!(
             all_docs.contains(required),
@@ -411,12 +413,12 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         "err=null",
         "processed",
         "submitted=null",
-        "保留本地 signature",
-        "不得自動重簽",
+        "local signature retained",
+        "never automatically re-sign",
         "tx-preview/v1",
         "tx-output/v2",
-        "只有 `status=confirmed` 可入帳",
-        "unknown` 先以報告 `signature`",
+        "Only `status=confirmed` may be booked",
+        "for `unknown`, first query `getSignatureStatuses` with the report `signature`",
     ] {
         assert!(
             all_docs.contains(required),
@@ -849,9 +851,9 @@ fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
     }
     // Docs state exact status -> exit mapping.
     for required in [
-        "`simulated` 與 `confirmed` 為 `0`",
-        "`refused`、`simulation_failed`、`needs_preview`、`failed`、`rejected`、`unknown` 為 `1`",
-        "語法錯誤為 `2`",
+        "`simulated` and `confirmed` are `0`",
+        "`refused`, `simulation_failed`, `needs_preview`, `failed`, `rejected`, and `unknown` are `1`",
+        "syntax/errors use `2`",
     ] {
         assert!(readme.contains(required), "README missing {required}");
     }
@@ -939,11 +941,11 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
     // defines the observation labels.
     for required in [
         "KAMINO_RUN_MAINNET_SMOKE=1",
-        "不得納入 CI 或發布門檻",
+        "must not be included in CI or a release gate",
         "status=incomplete_simulation",
         "status=simulation_failed",
-        "只有 `SimulationOutcome::Passed`",
-        "不讀金鑰、不連 signer、不簽名、不送出",
+        "only `SimulationOutcome::Passed`",
+        "no key reads, no signer connection, no signing, no sending",
     ] {
         assert!(
             docs.contains(required),
@@ -971,7 +973,7 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
     let docs = read_repo("docs/position-scope.md");
     assert!(!docs.trim().is_empty());
     for required in [
-        "Scope 單段 spot 與單段 TWAP",
+        "Scope single-segment spot and single-segment TWAP",
         "scope-types 1.0.0",
         "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
         "28,712",
@@ -987,41 +989,41 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "no stored preview digest",
         "no preview expiry",
         "no executable next action in this outcome",
-        "無法取得交易真值",
-        "明列缺失",
+        "transaction truth cannot be obtained",
+        "lists gaps explicitly",
         "stale",
         "Farm",
-        "無債",
+        "no debt",
         "T48",
-        "主網**無簽模擬**",
+        "mainnet **unsigned simulation**",
         "withdraw-collateral --collateral-base-units 1000",
         "deposit-collateral --liquidity-base-units 100",
         "InsufficientAmount",
         "NoDebt",
         "NetValueRemainingTooSmall",
-        "真簽名／送出／上鏈未證",
-        "非 Scope 舊路徑",
+        "Real signing/sending/on-chain inclusion is unproven",
+        "non-Scope legacy path",
         "production constructor",
-        "Scope 或 stale／Farm 受限計劃",
-        "主網無簽模擬成功不等於真送出已驗",
+        "all Scope or stale/Farm restricted plans",
+        "successful mainnet unsigned simulation does not mean real sending is verified",
         "synthetic: true",
         "position-scope-mainnet/replay",
         "T29",
-        "Q／O／K",
+        "Q/O/K",
         "ObligationStale",
         "T28",
-        "不連網",
-        "不讀真金鑰",
+        "no network",
+        "no real keys",
         "KAMINO_RUN_MAINNET_SMOKE=1",
-        "不得當成成功模擬",
-        "只讀取所求位置",
+        "must not be treated as a successful simulation",
+        "requested position `i`",
         "scope-types",
         "--simulate-only",
         "--execute --confirm-digest <64 hex>",
         "getMultipleAccounts",
         "getSlot",
         "getBlockTime",
-        "真實 SPL Mint base layout",
+        "real SPL Mint base-layout",
     ] {
         assert!(
             docs.contains(required),
@@ -1032,39 +1034,39 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         readme.contains("docs/position-scope.md"),
         "README must link docs/position-scope.md"
     );
-    assert!(readme.contains("Scope 預言機定價與只模擬模式"));
+    assert!(readme.contains("Scope oracle pricing and simulation-only mode"));
     assert!(readme.contains("SimulationOnly"));
     assert!(readme.contains("ExecutionDisabled"));
-    assert!(readme.contains("20 個 crate"));
+    assert!(readme.contains("20 crates"));
     for required in [
         "T48",
-        "主網**無簽模擬**",
+        "mainnet **unsigned simulation**",
         "withdraw-collateral --collateral-base-units 1000",
         "deposit-collateral --liquidity-base-units 100",
         "InsufficientAmount",
         "NoDebt",
         "NetValueRemainingTooSmall",
-        "主網真簽名／送出／上鏈仍未證",
-        "非 Scope 舊路徑",
+        "Mainnet real signing/sending/on-chain inclusion is still unproven",
+        "non-Scope legacy path",
         "production constructor",
-        "Scope 或 stale／Farm 受限計劃",
-        "主網無簽模擬成功（T48）不等於真簽名／送出已驗",
+        "Scope or stale/Farm restricted plans",
+        "Successful mainnet unsigned simulation (T48) is not verified real signing/sending.",
     ] {
         assert!(
             readme.contains(required),
             "README missing T48/D1 B rule {required:?}"
         );
     }
-    assert!(!readme.contains("真實主網成功模擬仍未證"));
+    assert!(!readme.contains("real mainnet successful simulation remains unproven"));
     // Scope docs must not resurrect removed P0/TTY single-digest rules.
     for stale in [
-        "P0 不提供真主網送出流程",
-        "TTY 文字模式須輸入完整 digest 才繼續",
-        "報告為 `tx-output/v1`",
-        "正規化為 KLend 快照需要的 mint layout",
+        "P0 does not provide a real mainnet send flow",
+        "TTY text mode requires entering the full digest to continue",
+        "the report is `tx-output/v1`",
+        "normalized to the mint layout required by the KLend snapshot",
         "mint layout normalized",
-        "真實主網成功模擬仍未證",
-        "主網成功仍未證",
+        "real mainnet successful simulation remains unproven",
+        "mainnet success remains unproven",
     ] {
         assert!(!docs.contains(stale), "stale rule in Scope docs: {stale}");
     }
@@ -1222,38 +1224,38 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
     assert!(!docs.trim().is_empty());
     assert!(readme.contains("docs/position-stale-farm.md"));
     assert!(scope_docs.contains("position-stale-farm.md"));
-    assert!(scope_docs.contains("stale／Farm 只模擬擴充"));
+    assert!(scope_docs.contains("stale/Farm simulation-only extension"));
     for required in [
-        "既有倉的 Scope 只模擬路徑",
+        "Scope simulation-only path for existing positions",
         "SimulationOnly",
         "ExecutionDisabled",
         "stale",
         "Farm",
-        "明示 stale 刷新安全條件",
-        "單段 Scope",
-        "禁止同槽無價回退",
+        "Explicit stale refresh safety conditions",
+        "single-segment Scope",
+        "no same-slot no-price rollback",
         "ALL_CHECKS",
         "RefreshObligation",
-        "V2 主操作",
-        "UserState 已存在",
-        "不做 Init",
-        "目標 debt farm",
-        "非目標 stale Scope",
-        "不支援獨立 Farm 操作",
-        "無支援獨立 Farm 操作",
+        "V2 main instruction",
+        "UserState must already exist",
+        "does no Init",
+        "target debt farm",
+        "Non-target stale Scope",
+        "Standalone Farm operations are unsupported",
+        "no standalone Farm support",
         "T48",
-        "主網**無簽模擬**",
+        "mainnet **unsigned simulation**",
         "withdraw-collateral --collateral-base-units 1000",
         "deposit-collateral --liquidity-base-units 100",
         "InsufficientAmount",
         "NoDebt",
         "NetValueRemainingTooSmall",
-        "真簽名／送出／上鏈未證",
-        "非 Scope 舊路徑",
+        "Real signing/sending/on-chain inclusion is unproven",
+        "non-Scope legacy path",
         "production constructor",
-        "Scope 或 stale／Farm 受限計劃",
-        "主網無簽模擬成功不等於真送出已驗",
-        "真實與合成互不冒充",
+        "all Scope or stale/Farm restricted plans",
+        "successful mainnet unsigned simulation does not mean real sending is verified",
+        "real and synthetic never impersonate each other",
         "synthetic: true",
         "syntheticSimulationResponse",
         "explorationResponsesSynthetic",
@@ -1275,7 +1277,7 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "KAMINO_SMOKE_COLLATERAL_BASE_UNITS=1000",
         "KAMINO_SMOKE_OPERATION=deposit",
         "KAMINO_SMOKE_LIQUIDITY_BASE_UNITS=100",
-        "不得納入 CI 或發布門檻",
+        "must not be included in CI or a release gate",
         "exit0",
         "cargo test",
     ] {
@@ -1285,12 +1287,12 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         );
     }
     for stale_claim in [
-        "已完成主網成功模擬",
-        "T47 執行主網 RPC",
-        "T47 已證明主網成功",
-        "真實主網成功模擬仍未證",
-        "主網成功仍未證",
-        "stale 與 Farm 不需 FarmState 回讀",
+        "mainnet successful simulation completed",
+        "T47 runs mainnet RPC",
+        "T47 proved mainnet success",
+        "real mainnet successful simulation remains unproven",
+        "mainnet success remains unproven",
+        "stale and Farm do not require FarmState readback",
     ] {
         assert!(
             !docs.contains(stale_claim),

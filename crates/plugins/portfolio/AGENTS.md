@@ -1,13 +1,12 @@
 # portfolio
 
-`kamino-agent-plugin-portfolio` 封裝 Portfolio 外部 I/O 邊界：單一 `GET /portfolio/{wallet}` 一次回應八個 sections，解析原始 JSON、逐 section 轉譯、保留部分／失敗缺口與 issues，並以任務狀態機（`portfolio_task`）回報。只依賴 `kernel`、`data`。
+`kamino-agent-plugin-portfolio` wraps the Portfolio external I/O boundary: a single `GET /portfolio/{wallet}` returns eight sections at once, parses raw JSON, translates each section, preserves partial/failure gaps and issues, and reports via the task state machine (`portfolio_task`). Depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開入口：`PortfolioTask`／`portfolio_flow`（`src/task.rs`）、`PortfolioReader`／`HttpPortfolioSource`（`src/reader.rs`、`http.rs`）。HTTP 埠由 Host 注入，插件不互相依賴。
-- 查詢路徑只讀、只支援 `mainnet-beta`；HTTP 失敗、404、429、壞 JSON、section errors、stream-held 都保留為部分或失敗缺口，不當成空集合。
-- 表格保留 task outcome 分類、reader 主流程與 wire 解析／section 映射的可觀察分支；深層 ISO8601／JSON tokenizer helper 已 prune。
-
+- Public entries: `PortfolioTask`/`portfolio_flow` (`src/task.rs`), `PortfolioReader`/`HttpPortfolioSource` (`src/reader.rs`, `http.rs`). The HTTP port is injected by Host; plugins do not depend on each other.
+- Query path is read-only and supports only `mainnet-beta`; HTTP failure, 404, 429, bad JSON, section errors, and stream-held are preserved as partial or failed gaps and never treated as empty sets.
+- Tables retain task outcome classification, reader main flow, and observable branches of wire parsing/section mapping; deep ISO8601/JSON tokenizer helpers have been pruned.
 
 <!-- study:begin -->
 

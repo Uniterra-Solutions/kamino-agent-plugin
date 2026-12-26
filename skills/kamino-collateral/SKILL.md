@@ -1,9 +1,10 @@
 ---
 name: kamino-collateral
 description: "Manage Kamino collateral with kamino-agent deposit-collateral and withdraw-collateral only: simulate-only by default, Vanilla obligation creation on deposit, withdraw amount or --all closing warning, mainnet-beta-only inputs, Scope/SimulationOnly boundaries, and explicit digest confirmation for real execution. Use when depositing or withdrawing collateral on an existing Kamino obligation."
+license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-agent CLI on PATH. Signed execution additionally requires an unlocked independent kamino-signer."
 metadata:
-  author: "LaiTszKin"
+  author: "Uniterra Solutions"
   version: "0.1.0"
   tags: "kamino-agent, collateral, deposit, withdraw, solana, simulate-only"
   related-skills: "kamino-account-binding, kamino-debt, kamino-signer, kamino-portfolio"

@@ -1,243 +1,243 @@
-# Kamino Agent Plugin｜CLI 架構驗收與任務提案
+# Kamino Agent Plugin | CLI architecture acceptance and task proposal
 
-配合 20261217T1514Z-wallet-positions 架構設計。依董事長裁決，一個本機設定和網路只綁一址，換綁前確認，對齊 Portfolio → Positions 的全部持倉及適用欄位。以下用 P 表示這一項追加裁決，不重新編號 R1–R8。這是設計估算，未派工。路徑為預計寫入範圍，驗證命令供實作後執行，尚無這些測試目標。
+Coordinates with the 20261217T1514Z-wallet-positions architecture design. Per the chairman's ruling, one local configuration and network binds one address, confirmation is required before rebinding, and the scope aligns all positions and applicable fields of Portfolio → Positions. P denotes this additional ruling below without renumbering R1–R8. This is a design estimate, not yet dispatched. Paths are expected write ranges; verification commands run after implementation, and these test targets do not exist yet.
 
-## 工程次序
+## Engineering order
 
-T1 集中定義跨任務契約並驗證可用，之後 T2–T8 七項可並行，各自只寫自己的實作和測試。T9 組裝與聯合驗收。T1 先建立模組宣告、可編譯的空實作位置與所有套件依賴，後續功能任務各自填入，無須競改模組清單或鎖檔。未知畫面欄位需先以樣本釐清，不以任務完成數代替產品驗收。
+T1 centrally defines and validates cross-task contracts; then the seven tasks T2–T8 may run in parallel, each writing only its own implementation and tests. T9 assembles and runs joint acceptance. T1 first creates module declarations, compilable empty implementation locations, and all package dependencies; subsequent feature tasks fill them in without racing on module lists or lockfiles. Unknown UI fields must first be clarified with samples; task completion count does not substitute for product acceptance.
 
-| R 或裁決 | 實作與驗證任務 | 獨立判定依據 |
+| R or ruling | Implementation and verification tasks | Independent decision basis |
 |---|---|---|
-| R1 | T1、T2、T8、T9 | 重開保持完整地址，同機其他設定及網路為空，不查鏈也能綁 |
-| R2 | T1、T2、T8、T9 | 同址無寫入，新地址確認後才生效，取消及提交前失敗保留原值，敏感樣本不出現在檔案、輸出或日誌 |
-| R3 | T1、T2、T7、T9 | 未綁、已解除時查詢次數為零，沒有舊結果 |
-| R4 | T1、T3、T4、T6、T9 | 指定資料恰為 A1、A2、A3 各一次，跨頁、停收、其他錢包、標籤重排及重複不改變集合 |
-| R5 | T1、T4、T6、T9 | 手算 1、2.25、0.000000001 與定點邊界，逐明細核對 mint、reserve、方向及單位 |
-| R6 | T1、T3、T6、T7、T8、T9 | 完整空、完整非空、部分失敗、完全失敗及無法證明覆蓋的空清單分別有固定預期 |
-| R7 | T1、T2、T3、T4、T5、T6、T7、T9 | 換綁交錯、過期、價格異步、缺參數及不同 slot，驗證每筆歸屬、時點及原因 |
-| R8 | T1、T8、T9 | 同一初始設定和來源，兩種模式語義一致，JSON 可獨立解析，無簽名或送交易 |
-| P | T1、T3、T4、T5、T6、T7、T8、T9 | 四組畫面欄名、七區段及提款單逐筆對照，每個欄位可追溯來源和單位，未知不當零 |
+| R1 | T1, T2, T8, T9 | Reopen keeps full address; other configs/networks on the same machine empty; binding works without chain access |
+| R2 | T1, T2, T8, T9 | Same address no write; new address only after confirmation; cancel and pre-commit failure keep old value; sensitive samples absent from files/output/logs |
+| R3 | T1, T2, T7, T9 | Query count zero when unbound or cleared; no old result |
+| R4 | T1, T3, T4, T6, T9 | Fixed data yields exactly A1, A2, A3 once each; cross-page, stopped deposits, other wallets, label reordering, and duplicates do not change the set |
+| R5 | T1, T4, T6, T9 | Hand-check 1, 2.25, 0.000000001 and fixed-point boundaries; verify mint, reserve, direction, and unit per row |
+| R6 | T1, T3, T6, T7, T8, T9 | Complete empty, complete non-empty, partial failure, total failure, and unprovable coverage empty list each have fixed expectations |
+| R7 | T1, T2, T3, T4, T5, T6, T7, T9 | Interleaved rebind, stale, price async, missing params, different slots; verify per-row ownership, timestamp, reason |
+| R8 | T1, T8, T9 | Same initial config and sources, both modes match semantically, JSON independently parseable, no signing or sending |
+| P | T1, T3, T4, T5, T6, T7, T8, T9 | Four UI column groups, seven sections plus withdraw tickets compared row by row; every field traceable to source/unit; unknown not zero |
 
-## T1　共用宣告和預期樣本
+## T1 Shared declarations and expected samples
 
-- Requirements: R1–R8、P
+- Requirements: R1–R8, P
 - Contract: yes
-- Contract inputs: plans/20261217T1514Z-wallet-positions/requirements.md、董事長兩次裁決、既有 Cargo.toml 與 vendor/README.md、官方契約
-- Contract outputs: 下表全部
+- Contract inputs: plans/20261217T1514Z-wallet-positions/requirements.md, two chairman rulings, existing Cargo.toml and vendor/README.md, official contracts
+- Contract outputs: all in the table below
 - Depends on: none
-- Files: 根目錄 Cargo.toml、Cargo.lock、crates/{cli,core}/Cargo.toml、crates/core/src/lib.rs、crates/cli/src/lib.rs、下表路徑、crates/core/tests/contracts.rs。只在本階段初始化其餘模組空檔
-- Done when: 宣告可匯入，正反樣本與所有任務替身均可用。每列頁面清單有適用條件、單位及核對來源。未驗證的畫面欄位明列待核，不能以空白清單冒充驗收成功
+- Files: root Cargo.toml, Cargo.lock, crates/{cli,core}/Cargo.toml, crates/core/src/lib.rs, crates/cli/src/lib.rs, table paths below, crates/core/tests/contracts.rs. Only initialize remaining module empty files in this phase
+- Done when: declarations are importable, positive/negative samples and all task doubles usable. Each UI list row has applicability, unit, and verification source. Unverified UI fields listed explicitly as pending; an empty list cannot impersonate acceptance success
 - Verify: cargo test --locked -p kamino-agent-core --test contracts
 
-| 唯一定義位置 | 輸出與寫入權 | 讀取任務 |
+| Single definition location | Output and write authority | Read tasks |
 |---|---|---|
-| crates/core/src/kernel/ | machine!、data!，缺格、不可達、重複目標及型別拒絕檢查 | T2–T9 |
-| crates/core/src/data/ | Scope、Binding、Revision、QueryTarget、PositionKey、Observation、Coverage、Report、錯誤與結果分類 | T2–T9 |
-| crates/core/src/contracts/ | 抽象任務宣告、輸入輸出、條件寫入、外部取證、欄位需求、流程結果。Host 唯一取得共用寫入授權 | T2–T9 |
-| contracts/positions/ | 畫面欄位版本、來源對照、設定與 JSON 版本、缺值及單位定義 | T2、T3、T5–T9 |
-| fixtures/positions/ | 合成資料、可公開去識別樣本、手算答案、故障表、預期事件序列 | T2–T9 |
+| crates/core/src/kernel/ | `machine!`, `data!`, missing cell, unreachable, duplicate target, and type rejection checks | T2–T9 |
+| crates/core/src/data/ | Scope, Binding, Revision, QueryTarget, PositionKey, Observation, Coverage, Report, errors, and result classifications | T2–T9 |
+| crates/core/src/contracts/ | Abstract task declarations, input/output, conditional write, external evidence, field requirements, flow results. Host uniquely obtains shared write authority | T2–T9 |
+| contracts/positions/ | UI field version, source mapping, config and JSON versions, missing-value and unit definitions | T2, T3, T5–T9 |
+| fixtures/positions/ | Synthetic data, public de-identified samples, hand-calculated answers, fault table, expected event sequences | T2–T9 |
 
-## T2　綁定及本機一致性
+## T2 Binding and local consistency
 
-- Requirements: R1、R2、R3、R7
+- Requirements: R1, R2, R3, R7
 - Contract: no
-- Contract inputs: T1 的設定、條件寫入、輸入確認與目標契約
+- Contract inputs: T1 config, conditional write, input confirmation, and target contracts
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/core/src/binding/、crates/cli/src/store/、crates/cli/tests/binding.rs
-- Done when: 取得單一綁定或變更提案。對 A→B 同時 A→C、解除再重綁、舊版本、損壞設定及提交中斷逐次驗狀態，舊確認不能覆蓋新值
+- Files: crates/core/src/binding/, crates/cli/src/store/, crates/cli/tests/binding.rs
+- Done when: obtains a single binding or change proposal. Verify state at each step for simultaneous A→B and A→C, delete-then-rebind, old version, corrupt config, and interrupted commit; old confirmation cannot overwrite new value
 - Verify: cargo test --locked -p kamino-agent-cli --test binding
 
-## T3　跨產品資料讀取
+## T3 Cross-product data reads
 
-- Requirements: R4、R6、R7、P
+- Requirements: R4, R6, R7, P
 - Contract: no
-- Contract inputs: T1 的取證、區段、權益鍵及故障樣本
+- Contract inputs: T1 evidence, sections, equity keys, and fault samples
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/cli/src/portfolio/、crates/cli/tests/portfolio.rs
-- Done when: 七區段及提款單可各自回傳明細與證據。缺區段、未知產品、同步落後、失效票及待提款流暫停時保留已知資訊，錯誤不可被空陣列吞掉
+- Files: crates/cli/src/portfolio/, crates/cli/tests/portfolio.rs
+- Done when: seven sections and withdraw tickets each return details and evidence. Missing section, unknown product, lagging sync, invalid ticket, and paused withdrawal stream keep known info; errors cannot be swallowed by empty arrays
 - Verify: cargo test --locked -p kamino-agent-cli --test portfolio
 
-## T4　KLend 帳戶列舉及金額
+## T4 KLend account enumeration and amounts
 
-- Requirements: R4、R5、R7、P
+- Requirements: R4, R5, R7, P
 - Contract: no
-- Contract inputs: T1 的帳戶證據、精確數量、手算向量與模擬 RPC
+- Contract inputs: T1 account evidence, exact quantities, hand vectors, and simulated RPC
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/cli/src/klend/、crates/cli/tests/klend.rs
-- Done when: 跨市場核對 owner、帳戶、儲備與金額。無效布局、利率倒退、溢位及跨時點不可證資料有明確缺口。無 f64 或交易指令依賴於數值路徑
+- Files: crates/cli/src/klend/, crates/cli/tests/klend.rs
+- Done when: cross-market verify owner, accounts, reserves, and amounts. Invalid layout, rate regression, overflow, and cross-timestamp unprovable data have explicit gaps. No f64 or transaction-instruction dependency on the numeric path
 - Verify: cargo test --locked -p kamino-agent-cli --test klend
 
-## T5　補讀畫面指標
+## T5 Supplemental UI metrics
 
-- Requirements: R7、P
+- Requirements: R7, P
 - Contract: no
-- Contract inputs: T1 的欄位版本、權益鍵、金額與比率口徑
+- Contract inputs: T1 field versions, equity keys, amounts, and ratio definitions
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/cli/src/metrics/、crates/cli/tests/metrics.rs
-- Done when: 輸入指定身分與欄位，交回損益、收益率及計價證據。歷史截斷、負數、零值、無定義、未知期間和局部失敗各有預期答案
+- Files: crates/cli/src/metrics/, crates/cli/tests/metrics.rs
+- Done when: given identity and fields, returns P&L, yields, and pricing evidence. History truncation, negative, zero, undefined, unknown period, and partial failure each have expected answers
 - Verify: cargo test --locked -p kamino-agent-cli --test metrics
 
-## T6　歸屬、去重與前端欄位對照
+## T6 Ownership, dedup, and UI field mapping
 
-- Requirements: R4、R5、R6、R7、P
+- Requirements: R4, R5, R6, R7, P
 - Contract: no
-- Contract inputs: T1 的權益鍵、欄位清單、資料矛盾及缺口模型
+- Contract inputs: T1 equity keys, field list, data contradictions, and gap model
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/core/src/reconcile/、crates/core/tests/reconcile.rs
-- Done when: 產出唯一明細及顯示分組。排列、重複、同名不同 mint、雙來源同帳戶、金庫底層借款、待提款及同一份額已質押皆不錯算。未映射欄位要能被測試查出
+- Files: crates/core/src/reconcile/, crates/core/tests/reconcile.rs
+- Done when: produces unique details and display groups. Ordering, duplicates, same-name different mint, two-source same account, vault underlying borrows, withdraw tickets, and already-staked same shares are all computed correctly. Unmapped fields are detectable by tests
 - Verify: cargo test --locked -p kamino-agent-core --test reconcile
 
-## T7　查詢與完整性任務
+## T7 Query and completeness task
 
-- Requirements: R3、R6、R7、P
+- Requirements: R3, R6, R7, P
 - Contract: no
-- Contract inputs: T1 的任務結果、凍結目標、證據、缺口與報告
+- Contract inputs: T1 task results, frozen target, evidence, gaps, and report
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/core/src/query/、crates/core/tests/query.rs
-- Done when: 固定輸入只產生一份報告。用腳本機器逐步窮舉成功、中斷、未知、取消與遲到結果。空集合、時點與缺口符合判定表
+- Files: crates/core/src/query/, crates/core/tests/query.rs
+- Done when: fixed input produces only one report. Use scripted machines to exhaustively walk success, interruption, unknown, cancel, and late results. Empty set, timestamps, and gaps match the decision table
 - Verify: cargo test --locked -p kamino-agent-core --test query
 
-## T8　終端輸入與兩種輸出
+## T8 Terminal input and two outputs
 
-- Requirements: R1、R2、R6、R8、P
+- Requirements: R1, R2, R6, R8, P
 - Contract: no
-- Contract inputs: T1 的唯讀命令、確認、安全錯誤、頁面與 JSON 格式
+- Contract inputs: T1 read-only commands, confirmation, safe errors, UI and JSON formats
 - Contract outputs: none
 - Depends on: T1
-- Files: crates/cli/src/terminal/、crates/cli/tests/terminal.rs
-- Done when: 同一報告投影成文字及單一 JSON 文件，精確金額、欄位狀態與警示一致，無效輸入、解析器錯誤與提示均不洩漏原文
+- Files: crates/cli/src/terminal/, crates/cli/tests/terminal.rs
+- Done when: the same report projects to text and a single JSON document with matching exact amounts, field states, and warnings; invalid input, parser errors, and prompts never leak raw text
 - Verify: cargo test --locked -p kamino-agent-cli --test terminal
 
-## T9　Host 組裝與驗收
+## T9 Host assembly and acceptance
 
-- Requirements: R1–R8、P
+- Requirements: R1–R8, P
 - Contract: no
-- Contract inputs: T1 全部宣告、T2–T8 的任務實作
+- Contract inputs: all T1 declarations, T2–T8 task implementations
 - Contract outputs: none
-- Depends on: T1、T2、T3、T4、T5、T6、T7、T8
-- Files: crates/cli/src/main.rs、crates/cli/src/host/、crates/cli/tests/wiring.rs、crates/cli/tests/acceptance.rs
-- Done when: Host 替身只斷言順序、傳值與唯一寫入權。另以離線 CLI 樣本核對 R1–R8 和 P。所有前端適用欄位有對照依據，不能用固定回傳未知通過正常樣本。未證項逐項報告
+- Depends on: T1, T2, T3, T4, T5, T6, T7, T8
+- Files: crates/cli/src/main.rs, crates/cli/src/host/, crates/cli/tests/wiring.rs, crates/cli/tests/acceptance.rs
+- Done when: Host doubles assert only order, value passing, and single write authority. Also verify R1–R8 and P with offline CLI samples. All applicable UI fields have mapping basis; a fixed return of unknown cannot pass normal samples. Report unverified items one by one
 - Verify: cargo test --locked -p kamino-agent-cli --test wiring --test acceptance
 
-## 驗證深度與發布證據
+## Verification depth and release evidence
 
-先用小模型枚舉 2 個網路、2 個地址、1 次查詢期間 1 次並行變更、0–2 頁、0–2 個有關帳戶、1 次重複或亂序回答、各邊界 1 次故障。分機器走到各自終態或同等狀態，記錄每條可達邊及未走到的格。等價鍵包含目標、已消耗的回答、已知身分集合及缺口，不可只按階段剪枝。R4 的三帳戶另以規格固定案例核對。額外以排列與重複性質測試擴大數量，以刪掉最後一頁、顛倒借款因子、清掉缺口、漏一個頁面欄位的變異確認測試會失敗。所有時間使用可控時鐘，不靠 sleep 或真主網。
+First use a small model to enumerate 2 networks, 2 addresses, 1 query with 1 concurrent change, 0–2 pages, 0–2 related accounts, 1 duplicate or out-of-order reply, and 1 fault per boundary. Walk machines to their terminals or equivalent, recording reachable edges and unvisited cells. Equivalent keys include target, consumed replies, known identity set, and gaps; do not prune by stage alone. Verify the three-account R4 case separately with a specification-fixed case. Expand counts with permutation and duplicate property tests, and confirm tests fail under mutations dropping the last page, reversing borrow factors, clearing gaps, or omitting a page field. All time uses controllable clocks, not sleep or real mainnet.
 
-完成後在專案根目錄執行 cargo fmt --all -- --check、cargo check --workspace --locked、cargo clippy --workspace --all-targets --locked -- -D warnings、cargo test --workspace --locked。保留各測試數目、欄位差異表、未證項與失敗樣本。實際主網延遲與即時畫面數值漂移僅作觀察，離線固定資料的欄位覆蓋與正確性必須可重現。
+After completion run from the project root: `cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`. Keep test counts, field difference table, unverified items, and failure samples. Real mainnet latency and live UI value drift are observations only; offline fixed-data field coverage and correctness must be reproducible.
 
 ---
 
-## 第二輪　2026-12-18 實測缺口修補（T10–T16，依 P0→P1→P2）
+## Round 2 2026-12-18 measured gap fixes (T10–T16, in P0→P1→P2 order)
 
-對應 `amendments.md` A1–A5 與 `architecture.md` §9。此輪不變更版本號；除 A5 的 page_version（field catalog 有變更時依 `versions.json` 升）外，不改任何 manifest/schema 版本。每個 PR 只做一個可獨立驗收的主題，P0 先合併、P1 其後、P2 最後；預設測試全程離線，真實 API 回應只作錄製 fixture replay，主網 smoke 只作 opt-in ignore 測試。
+Maps to `amendments.md` A1–A5 and `architecture.md` §9. This round does not change version numbers; except A5 page_version (bump per `versions.json` when field catalog changes), no manifest/schema version changes. Each PR handles one independently acceptable topic; P0 merges first, then P1, then P2; default tests are fully offline, real API responses are only recorded fixture replay, and mainnet smoke is opt-in ignored tests only.
 
-### 真實 API contract fixture 規格（T10、T13、T15 共用）
+### Real API contract fixture specification (shared by T10, T13, T15)
 
-- 目錄：`fixtures/positions/contracts/`；每個 fixture 一個檔，命名 `<source>-<endpoint>-<date>.json`（例如 `portfolio-wallet-2026-12-18.json`、`metrics-obligation-pnl-2026-12-18.json`），並有 `manifest.json` 記錄 `source_url`、`http_status`、`captured_at`（UTC）、`endpoint`、公開錢包／公開地址說明、是否去識別；不存任何密鑰或認證 headers。
-- fixture 內容是 2026-12-18 從 `https://api.kamino.finance` 實測回傳的原始 JSON shape（不手改成合成的 `records` 陣列）；必要時只做去識別（公開錢包與公開鏈上地址可保留並註明），不得改欄位名、巢狀結構或值型別。
-- 測試以固定 `HttpTransport` 回放 fixture，並斷言真實 URL path/query、HTTP 2xx、parser 欄位、section/record 數量、缺值/錯誤碼映射；同時斷言不含舊 stub 路徑（`/v1/portfolio`、`/mainnet-beta/.../positions`、`/borrow/user-and-loans-data/obligation-pnl`、`/earn/...`、`/liquidity/...`）。
+- Directory: `fixtures/positions/contracts/`; one file per fixture named `<source>-<endpoint>-<date>.json` (e.g. `portfolio-wallet-2026-12-18.json`, `metrics-obligation-pnl-2026-12-18.json`), plus `manifest.json` recording `source_url`, `http_status`, `captured_at` (UTC), `endpoint`, public wallet/address notes, and de-identification state; no keys or auth headers stored.
+- Fixture content is the raw JSON shape returned from measured `https://api.kamino.finance` responses on 2026-12-18 (not hand-edited into synthetic `records` arrays); de-identify only when necessary (public wallet and public on-chain addresses may be retained and noted), never change field names, nesting, or value types.
+- Tests replay fixtures with a fixed `HttpTransport` and assert real URL path/query, HTTP 2xx, parser fields, section/record counts, missing/error-code mapping; also assert old stub paths (`/v1/portfolio`, `/mainnet-beta/.../positions`, `/borrow/user-and-loans-data/obligation-pnl`, `/earn/...`, `/liquidity/...`) are absent.
 
-### T10　Portfolio 真實端點與 wire 契約（P0-1、P0-2）
+### T10 Portfolio real endpoint and wire contract (P0-1, P0-2)
 
-- Requirements: 實測缺口 P0-1、P0-2（amendments A2）
-- Contract: no（插件外部任務宣告形狀不變；移除已廢 pagination/cursor 屬 plugin 內部狀態）
+- Requirements: measured gaps P0-1, P0-2 (amendments A2)
+- Contract: no (plugin external task declaration shape unchanged; removing obsolete pagination/cursor is plugin-internal state)
 - Depends on: none
-- Files: `crates/plugins/portfolio/src/{lib.rs,reader.rs,wire.rs,json.rs,task.rs}`、`crates/plugins/portfolio/tests/**`、`fixtures/positions/contracts/portfolio-wallet-2026-12-18.json`、`fixtures/positions/contracts/manifest.json`、受影響的 host live replay tests、README 中 Portfolio 端點說明（最終文件由 T16 收斂）
-- 內容:
-  - `PortfolioConfig::default` base `https://api.kamino.finance`；`section_url` 改為單一 `GET {base}/portfolio/{wallet}`；刪除 `max_pages`/cursor/next_cursor/分頁中斷的舊路徑與無用結果類別；Portfolio 任務狀態機調整為單次請求→翻譯/檢查 sections→終止分類（不把新需求塞進舊分頁狀態）。
-  - 真實 wire：頂層 `timestamp`（ISO-8601 → Timestamp）、`sections` map（八 key；`indexed`、`positionsRefreshedOn`、`pricesRefreshedOn`、`errors`、`appliedSlot`）、頂層八個 arrays；錯誤碼 `klend-withdraw-ticket-rate-unavailable`→RateUnavailable、`klend-withdraw-ticket-price-unavailable`→PriceUnavailable、`klend-withdraw-ticket-stream-held`→StreamHeld，其他非空 errors 保留為缺口；`indexed:false` + `appliedSlot` + 無 errors 可證該 section 空；缺 key/缺 appliedSlot/HTTP 失敗/shape 不符為缺口。回應無 `wallet` 欄位，不以 body wallet 猜配。
-  - 八類 record 翻譯：lending/multiply/leverage 用 `market`+`obligation`（tag→classification、netValue→USD、ltv→Ratio、netApy/baseApy/farmRewardsApy/assetYieldApy→APY 欄位、leverage→multiply.leverage、deposits/borrows token objects→line 及 USD/quantity；multiply/leverage 的 depositMint/borrowMint 保留）；earn/privateCredit 以 vault（+product_label/name）為 key，tokenMint/symbol/vault name/amount/netValue/shares；liquidity 以 strategy+shareMint 為 key，shares/netValue/tokenA/tokenB objects；staking 以 farm+mint 為 key，amount/value/symbol；withdrawTickets 以 ticket 為 key，reserve/tokenMint/vault/product/collateralAmount/amount/netValue/apy/invalid/createdOn；未知頂層產品保留 supplemental 缺口。
-- Done when: 真實 fixture 離線 replay 得到 8 個 `SectionEvidence`（2 個 lending obligations，其餘 indexed:false 但有 appliedSlot 的 section 證空）、所有欄位 observation 有正確 key/unit/line/source，舊 URL/分頁/合成 records 假設及測試全部移除；HTTP 404/500/429/timeout 與 section errors 都被歸為 gap 而不是空。
-- Verify: `cargo test --locked -p kamino-agent-plugin-portfolio`（含 contract replay、failure injection、public surface、contract）
+- Files: `crates/plugins/portfolio/src/{lib.rs,reader.rs,wire.rs,json.rs,task.rs}`, `crates/plugins/portfolio/tests/**`, `fixtures/positions/contracts/portfolio-wallet-2026-12-18.json`, `fixtures/positions/contracts/manifest.json`, affected host live replay tests, README Portfolio endpoint notes (final docs converged by T16)
+- Content:
+  - `PortfolioConfig::default` base `https://api.kamino.finance`; `section_url` becomes single `GET {base}/portfolio/{wallet}`; delete old `max_pages`/cursor/next_cursor/pagination-interruption path and unused result classes; Portfolio task state machine becomes single request → translate/check sections → terminal classification (do not stuff new requirements into old pagination states).
+  - Real wire: top-level `timestamp` (ISO-8601 → Timestamp), `sections` map (eight keys; `indexed`, `positionsRefreshedOn`, `pricesRefreshedOn`, `errors`, `appliedSlot`), and top-level eight arrays; error codes `klend-withdraw-ticket-rate-unavailable`→RateUnavailable, `klend-withdraw-ticket-price-unavailable`→PriceUnavailable, `klend-withdraw-ticket-stream-held`→StreamHeld, other non-empty errors retained as gaps; `indexed:false` + `appliedSlot` + no errors proves that section empty; missing key/missing appliedSlot/HTTP failure/shape mismatch are gaps. Response has no `wallet` field; never guess pairing from body wallet.
+  - Eight record translations: lending/multiply/leverage use `market`+`obligation` (tag→classification, netValue→USD, ltv→Ratio, netApy/baseApy/farmRewardsApy/assetYieldApy→APY fields, leverage→multiply.leverage, deposits/borrows token objects→line and USD/quantity; multiply/leverage depositMint/borrowMint retained); earn/privateCredit keyed by vault (+product_label/name), tokenMint/symbol/vault name/amount/netValue/shares; liquidity keyed by strategy+shareMint, shares/netValue/tokenA/tokenB objects; staking keyed by farm+mint, amount/value/symbol; withdrawTickets keyed by ticket, reserve/tokenMint/vault/product/collateralAmount/amount/netValue/apy/invalid/createdOn; unknown top-level products remain supplemental gaps.
+- Done when: real fixture offline replay yields 8 `SectionEvidence` (2 lending obligations; other sections with indexed:false and appliedSlot prove empty), all field observations have correct key/unit/line/source, old URL/pagination/synthetic-records assumptions and tests removed; HTTP 404/500/429/timeout and section errors classified as gaps not empty.
+- Verify: `cargo test --locked -p kamino-agent-plugin-portfolio` (including contract replay, failure injection, public surface, contract)
 
-### T11　預設主網 RPC 端點（P0-3）
+### T11 Default mainnet RPC endpoint (P0-3)
 
-- Requirements: 實測缺口 P0-3（amendments A3）
+- Requirements: measured gap P0-3 (amendments A3)
 - Contract: no
-- Depends on: T10（共用 host live replay 測試檔，避免重複改寫；可改為同一 host PR 前置）
-- Files: `crates/host/cli/src/{main.rs,host/mod.rs,host/tasks.rs}`、`crates/host/cli/src/host/rpc.rs`（如有需要只加常數）、`crates/host/cli/tests/{acceptance.rs,wiring.rs}`、README 使用說明（最終文件由 T16 收斂）
-- 內容: `DEFAULT_MAINNET_RPC_URL = https://api.mainnet-beta.solana.com`；`HostConfig::standard()` 的 rpc_url 設為此預設；flag > `KAMINO_RPC_URL` > 預設；空白覆寫不覆蓋成空；devnet/testnet 仍零請求 `UnsupportedNetwork`；預設 RPC 失敗不默換其他端點。
-- Done when: 不帶 `--rpc-url`/env 的 mainnet query 會向預設 URL 送出 KLend RPC；devnet/testnet 仍零請求；舊「missing endpoint is unsupported」測試改為預設端點與明示覆寫測試；host config/CLI 測試齊。
+- Depends on: T10 (shared host live replay test file to avoid duplicate rewriting; may be treated as same host PR prerequisite)
+- Files: `crates/host/cli/src/{main.rs,host/mod.rs,host/tasks.rs}`, `crates/host/cli/src/host/rpc.rs` (add constant only if needed), `crates/host/cli/tests/{acceptance.rs,wiring.rs}`, README usage notes (final docs converged by T16)
+- Content: `DEFAULT_MAINNET_RPC_URL = https://api.mainnet-beta.solana.com`; `HostConfig::standard()` sets rpc_url to this default; flag > `KAMINO_RPC_URL` > default; blank override does not become empty; devnet/testnet still zero-request `UnsupportedNetwork`; default RPC failure never silently switches endpoints.
+- Done when: mainnet query without `--rpc-url`/env sends KLend RPC to default URL; devnet/testnet still zero requests; old "missing endpoint is unsupported" test changed to default endpoint and explicit override tests; host config/CLI tests complete.
 - Verify: `cargo test --locked -p kamino-agent-host`
 
-### T12　存款換算時點修訂（P0-4）
+### T12 Deposit conversion timing revision (P0-4)
 
-- Requirements: 實測缺口 P0-4（amendments A1）
+- Requirements: measured gap P0-4 (amendments A1)
 - Contract: no
-- Depends on: none（可與 T10 並行；只改 klend 與其 tests）
-- Files: `crates/plugins/klend/src/read.rs`、`crates/plugins/klend/src/tests/**`、`crates/plugins/klend/tests/**`、對應 fixtures
-- 內容: 存款換算移除 `obligation_slot == reserve_slot` 要求；保留 reserve 已載入、program/market owner 驗證、`reserve_slot >= obligation_slot` 時序檢查；`reserve_slot > obligation_slot` 可換算，observation slot/data_time 取 reserve 時點，account evidence 保留 obligation slot；借款 chronological 規則不變；`reserve_slot < obligation_slot`、缺 slot、reserve 失敗仍為相應 gap 非零。
-- Done when: 實測般 obligation slot 477622556/471859185 與 reserve 483052381 的 fixture 存款成功換算成精確標的數量（手算向量）；兩者相等仍成功；reserve 較舊/缺值/market 錯仍缺；借款倒退仍 stale；無 f64、無新 host 端點邏輯。
+- Depends on: none (parallel with T10; only touches klend and its tests)
+- Files: `crates/plugins/klend/src/read.rs`, `crates/plugins/klend/src/tests/**`, `crates/plugins/klend/tests/**`, corresponding fixtures
+- Content: deposit conversion removes `obligation_slot == reserve_slot` requirement; keeps reserve loaded, program/market owner validation, and `reserve_slot >= obligation_slot` ordering check; `reserve_slot > obligation_slot` converts, observation slot/data_time uses reserve timestamp, account evidence retains obligation slot; borrow chronological rule unchanged; `reserve_slot < obligation_slot`, missing slot, reserve failure remain corresponding gaps not zero.
+- Done when: measured-like obligation slot 477622556/471859185 and reserve 483052381 fixture deposits successfully convert to exact underlying amount (hand vector); equality still succeeds; older reserve/missing/wrong market still gap; borrow regression still stale; no f64, no new host endpoint logic.
 - Verify: `cargo test --locked -p kamino-agent-plugin-klend`
 
-### T13　Metrics 真端點、預設來源與標準查詢計劃（P1-5）
+### T13 Metrics real endpoints, default source, and standard query plan (P1-5)
 
-- Requirements: 實測缺口 P1-5（amendments A3、A4）；P1-7 的真實 metrics fixture 由本任務提交，smoke 在 T15
-- Contract: yes（`data/shared` 新增 `ObservationPeriod::Current`；component `QueryPlan` 的 metrics requirement 形狀變更；plugins metrics/portfolio 外部任務宣告保持不變）
-- Depends on: T10、T11
-- Files: `crates/data/shared/src/{shapes.rs,contracts.rs}`（型別/期間）、`crates/components/positions-query/src/query/{session.rs,query_task.rs}`、`crates/plugins/metrics/src/{lib.rs,http_source.rs,task.rs}`、`crates/plugins/metrics/tests/**`、`crates/host/cli/src/{main.rs,host/mod.rs,host/tasks.rs}`、`fixtures/positions/contracts/metrics-*-2026-12-18.json`、`fixtures/positions/contracts/manifest.json`
-- 內容:
-  - `MetricsConfig::default` base `https://api.kamino.finance`；`--metrics-url`/`KAMINO_METRICS_URL` 覆寫；mainnet-only、非 mainnet 零請求。
-  - 五類真端點與 parser：obligation PNL（`/v2/kamino-market/{market}/obligations/{obligation}/pnl`，`usd`/`invested`/`accountingVersion=2`/`status`/`reasons`/`truncatedHistory`）、vault PNL（`/kvaults/users/{wallet}/vaults/{vault}/pnl`，`totalPnl`/`totalCostBasis`/`queuedValue` 多幣別）、vault metrics（`/kvaults/vaults/{vault}/metrics`，`apy`/`apyTheoretical`/窗口 apy 與明細）、liquidity user PNL（`/v2/strategies/{strategy}/shareholders/{wallet}/pnl?env=mainnet-beta`，`totalPnl`/`totalCostBasis` 多幣別）、strategy metrics（`/strategies/{strategy}/metrics?env=mainnet-beta`，`profitAndLoss`/`sharePrice`/`totalValueLocked`/`apy`/`kaminoApy`）。所有舊 stub 路徑和舊 response 欄位測試移除。
-  - 期間/品質：新增 `Current` 表示 vault/strategy snapshot APY；obligation/vault/liquidity total PnL 用 `SinceInception`；truncatedHistory/partial/unavailable/null/absent/notApplicable 保留品質與 gap；不得默認 Unknown 期間或補零；obligation `accountingVersion != 2` → 缺口。
-  - 標準 query plan：不再只是一個全域 `required_metrics_fields`；按 equity key 類別列出 required metrics 與每欄位 pricing（例如 Multiply obligation→`multiply.pnl`［Usd/SinceInception］；Earn vault→`earn.pnl_usd`［Usd/SinceInception］、`earn.apy`［Ratio/Current］；Liquidity strategy→`liquidity.strategy_pnl`［Usd/SinceInception］、`liquidity.yield_rate`［Ratio/Current］、`liquidity.rewards_apy`［Ratio/Current］；Lending/Portfolio 已有 APY 由 Portfolio 欄位供應），非適用 key 不派發、不因 NotProvided 變成缺口；保留既有 pending 欄位明示不發明。
-- Done when: 真實 fixture replay 覆蓋五個端點成功、品質/缺值/期間/HTTP 404/429/timeout；預設配置會實際派發 required metrics（以 scripted transport 斷言 URL/欄位/pricing）；非適用 key 零 metrics 請求；workspace 無 `UnknownPeriod` 默認或舊 stub URL。
+- Requirements: measured gap P1-5 (amendments A3, A4); real metrics fixture for P1-7 submitted by this task, smoke in T15
+- Contract: yes (`data/shared` adds `ObservationPeriod::Current`; component `QueryPlan` metrics requirement shape changes; plugins metrics/portfolio external task declarations unchanged)
+- Depends on: T10, T11
+- Files: `crates/data/shared/src/{shapes.rs,contracts.rs}` (types/periods), `crates/components/positions-query/src/query/{session.rs,query_task.rs}`, `crates/plugins/metrics/src/{lib.rs,http_source.rs,task.rs}`, `crates/plugins/metrics/tests/**`, `crates/host/cli/src/{main.rs,host/mod.rs,host/tasks.rs}`, `fixtures/positions/contracts/metrics-*-2026-12-18.json`, `fixtures/positions/contracts/manifest.json`
+- Content:
+  - `MetricsConfig::default` base `https://api.kamino.finance`; `--metrics-url`/`KAMINO_METRICS_URL` override; mainnet-only, non-mainnet zero requests.
+  - Five real endpoints and parsers: obligation PNL (`/v2/kamino-market/{market}/obligations/{obligation}/pnl`, `usd`/`invested`/`accountingVersion=2`/`status`/`reasons`/`truncatedHistory`), vault PNL (`/kvaults/users/{wallet}/vaults/{vault}/pnl`, multi-currency `totalPnl`/`totalCostBasis`/`queuedValue`), vault metrics (`/kvaults/vaults/{vault}/metrics`, `apy`/`apyTheoretical`/windowed apy and details), liquidity user PNL (`/v2/strategies/{strategy}/shareholders/{wallet}/pnl?env=mainnet-beta`, multi-currency `totalPnl`/`totalCostBasis`), strategy metrics (`/strategies/{strategy}/metrics?env=mainnet-beta`, `profitAndLoss`/`sharePrice`/`totalValueLocked`/`apy`/`kaminoApy`). All old stub paths and old response-field tests removed.
+  - Period/quality: add `Current` for vault/strategy snapshot APY; obligation/vault/liquidity total PnL uses `SinceInception`; truncatedHistory/partial/unavailable/null/absent/notApplicable retain quality and gap; never default Unknown period or fill zero; obligation `accountingVersion != 2` → gap.
+  - Standard query plan: no longer a single global `required_metrics_fields`; list required metrics and per-field pricing by equity key class (e.g. Multiply obligation→`multiply.pnl` [Usd/SinceInception]; Earn vault→`earn.pnl_usd` [Usd/SinceInception], `earn.apy` [Ratio/Current]; Liquidity strategy→`liquidity.strategy_pnl` [Usd/SinceInception], `liquidity.yield_rate` [Ratio/Current], `liquidity.rewards_apy` [Ratio/Current]; Lending/Portfolio existing APY supplied by Portfolio fields), non-applicable keys not dispatched and not gaps due to NotProvided; keep existing pending fields explicit without inventing numbers.
+- Done when: real fixture replay covers five endpoint successes, quality/missing/period/HTTP 404/429/timeout; default config actually dispatches required metrics (scripted transport asserts URL/fields/pricing); non-applicable keys zero metrics requests; workspace has no `UnknownPeriod` defaulting or old stub URLs.
 - Verify: `cargo test --locked -p kamino-agent-plugin-metrics -p kamino-agent-component-positions-query -p kamino-agent-host`
 
-### T14　真實欄位投影、分組與 KLend 去重／衝突（P1-6）
+### T14 Real field projection, grouping, and KLend dedup/conflict (P1-6)
 
-- Requirements: 實測缺口 P1-6（amendments A5）
-- Contract: yes（`Observation` 增加同值佐證來源集合；`contracts/positions/field-catalog.json` 更新已證欄位；必要時依 versions.json 升 page_version；Report JSON 保持可解析）
-- Depends on: T10、T13
-- Files: `crates/data/shared/src/shapes.rs`（Observation provenance）、`contracts/positions/{field-catalog.json,source-map.json,versions.json}`、`crates/plugins/portfolio/src/wire.rs`（如 T10 未定案的欄位對照補齊）、`crates/plugins/terminal/src/render.rs` 及 tests、`crates/components/position-reconcile/src/**`、`crates/components/positions-query/src/query/{seal.rs,session.rs}`、`crates/host/cli/tests/acceptance.rs`、fixtures
-- 內容:
-  - 以真實 fixture 驗證 lending/multiply/leverage/earn/privateCredit/liquidity/staking/withdrawTickets 的所有可映射欄位：USD（netValue、tokens value、staking value、ticket netValue）、LTV/maxLtv/liquidationLtv、APY（netApy/baseApy/farmRewardsApy/assetYieldApy 及 metrics PnL/APY）、quotes/多 mint/同名不同 mint；catalog 已由真實 API/文件證實者升 verified、unit/source/note 對齊，未證者保持 pending；page_version 按 versions.json 規則更新（若 catalog 有變）。
-  - PositionKey/record 規則：KLend Lending 與 Portfolio Lending 同 obligation 同 key 合併；Portfolio Multiply/Leverage 與 KLend Lending 同 obligation（同 market+obligation）合併為一個 PositionRecord（Portfolio section 分類優先，保留 KLend 鏈上數量欄位）；同 key+line+field 若 value/unit 相同（精確 decimal 比較）合併一筆並記錄所有來源（provenance），若不同保留兩筆 Observation 並列 ConflictingObservation/Issue；不以 last-wins 覆蓋。
-  - 投影：group 按八類+supplemental、position_count 只在該組可證完整時顯示；文字與 JSON 輸出所有欄位（含 exact decimal/ratio 百分比/缺值原因/衝突）一致；測試覆蓋全部八組、USD/LTV/APY、KLend/Portfolio 同值去重、值衝突分列、同名不同 mint、pending/deposit USD/borrow USD。
-- Done when: 真實 Portfolio fixture + KLend fixture 端到端報告：2 個 lending obligations 各自只有一個紀錄（鏈上 deposit_quantity 與 Portfolio USD/LTV/APY 共存），8 組投影正確，同值兩來源只一個 observation 且 sources 含兩者，矛盾值兩筆+conflict issue，pending 欄位不冒充 verified。
+- Requirements: measured gap P1-6 (amendments A5)
+- Contract: yes (`Observation` adds same-value corroborating source set; `contracts/positions/field-catalog.json` updates proven fields; bump page_version per versions.json if needed; Report JSON stays parseable)
+- Depends on: T10, T13
+- Files: `crates/data/shared/src/shapes.rs` (Observation provenance), `contracts/positions/{field-catalog.json,source-map.json,versions.json}`, `crates/plugins/portfolio/src/wire.rs` (complete field mappings if unfinished in T10), `crates/plugins/terminal/src/render.rs` and tests, `crates/components/position-reconcile/src/**`, `crates/components/positions-query/src/query/{seal.rs,session.rs}`, `crates/host/cli/tests/acceptance.rs`, fixtures
+- Content:
+  - Using real fixtures verify all mappable fields of lending/multiply/leverage/earn/privateCredit/liquidity/staking/withdrawTickets: USD (netValue, token values, staking value, ticket netValue), LTV/maxLtv/liquidationLtv, APY (netApy/baseApy/farmRewardsApy/assetYieldApy and metrics PnL/APY), quotes/multiple mints/same-name different mint; catalog fields proven by real API/docs move to verified with aligned unit/source/note, unverified stay pending; page_version updates per versions.json rules (if catalog changes).
+  - PositionKey/record rules: KLend Lending and Portfolio Lending on the same obligation and key merge; Portfolio Multiply/Leverage and KLend Lending on the same obligation (same market+obligation) merge into one PositionRecord (Portfolio section classification priority, retaining KLend on-chain quantity fields); same key+line+field with identical value/unit (exact decimal compare) merges into one and records all sources (provenance), different retains two Observations side by side with ConflictingObservation/Issue; never last-wins.
+  - Projection: group by eight categories + supplemental, position_count shown only when that group is provably complete; text and JSON output all fields identically (including exact decimal/ratio percentages/missing reasons/conflicts); tests cover all eight groups, USD/LTV/APY, KLend/Portfolio same-value dedup, value conflict listing, same-name different mint, pending/deposit USD/borrow USD.
+- Done when: real Portfolio fixture + KLend fixture end-to-end report: 2 lending obligations each have only one record (on-chain deposit_quantity coexists with Portfolio USD/LTV/APY), 8-group projection correct, same-value two sources yield one observation with both sources, contradictory values yield two rows + conflict issue, pending fields do not impersonate verified.
 - Verify: `cargo test --locked -p kamino-agent-component-position-reconcile -p kamino-agent-component-positions-query -p kamino-agent-plugin-terminal -p kamino-agent-host`
 
-### T15　真實 API contract tests 與可選主網 smoke（P1-7）
+### T15 Real API contract tests and optional mainnet smoke (P1-7)
 
-- Requirements: 實測缺口 P1-7；fixtures 已由 T10/T13 提交
+- Requirements: measured gap P1-7; fixtures already submitted by T10/T13
 - Contract: no
-- Depends on: T10、T13
-- Files: `fixtures/positions/contracts/**`（manifest/完整性與 shape check tests 可在此新增）、`crates/plugins/portfolio/tests/contract.rs`/`record_replay.rs`、`crates/plugins/metrics/tests/contract.rs`/`http_source.rs`、`crates/host/cli/tests/acceptance.rs`、新增 `crates/host/cli/tests/mainnet_smoke.rs`
-- 內容:
-  - 離線 contract suite：以真實 fixtures 驗證 Portfolio 單一 URL／sections map／8 arrays、Metrics 五個端點 URL/query/shape/欄位；assert 無舊 stub path；fixture manifest 驗 capture metadata；fail-closed 缺 fixture/壞 shape。
-  - Opt-in 主網 smoke：`#[ignore = "requires network; ..."]` test，受 `KAMINO_RUN_MAINNET_SMOKE=1`（及可選 `KAMINO_SMOKE_WALLET`）控制；用真實 `ureq` transport 對一個公開錢包執行查詢，只斷言 HTTP 200、可解析、無舊 URL/404、報告不為 SettingError，不設延遲/數值 parity 門檻；預設 `cargo test` 不執行、CI 不執行，不作發布門檻；README/doc 說明運行方式（T16 完成文件）。
-  - 加入 regression guard：任何測試/程式不得再出現舊 stub URL 字串（以 grep/AST 或常數測試檢查），防止之後重生 stub。
-- Done when: 預設 `cargo test --workspace --locked` 全過且完全不連網；`cargo test -p kamino-agent-host --test mainnet_smoke -- --ignored` 只作手動 opt-in 並清楚 skip/報錯；fixture manifest 與 replay 一致；CI 不含網路。
-- Verify: `cargo test --locked --workspace --all-targets` 及文件化的 opt-in smoke 命令
+- Depends on: T10, T13
+- Files: `fixtures/positions/contracts/**` (manifest/integrity and shape check tests may be added here), `crates/plugins/portfolio/tests/contract.rs`/`record_replay.rs`, `crates/plugins/metrics/tests/contract.rs`/`http_source.rs`, `crates/host/cli/tests/acceptance.rs`, new `crates/host/cli/tests/mainnet_smoke.rs`
+- Content:
+  - Offline contract suite: validate Portfolio single URL/sections map/8 arrays and Metrics five endpoint URL/query/shape/fields with real fixtures; assert no old stub paths; fixture manifest checks capture metadata; fail-closed on missing fixture/bad shape.
+  - Opt-in mainnet smoke: `#[ignore = "requires network; ..."]` test gated by `KAMINO_RUN_MAINNET_SMOKE=1` (and optional `KAMINO_SMOKE_WALLET`); query one public wallet with real `ureq` transport, assert only HTTP 200, parseable, no old URL/404, report not SettingError, with no latency/value parity threshold; default `cargo test` does not run it, CI does not run it, not a release gate; README/docs explain how to run (T16 completes docs).
+  - Add regression guard: no test/program may contain old stub URL strings (checked by grep/AST or constant test), preventing stub resurrection.
+- Done when: default `cargo test --workspace --locked` passes fully and makes no network connections; `cargo test -p kamino-agent-host --test mainnet_smoke -- --ignored` is manual opt-in only with clear skip/error; fixture manifest matches replay; CI contains no network.
+- Verify: `cargo test --locked --workspace --all-targets` and documented opt-in smoke command
 
-### T16　bind 輸出分型與 README 端點文件（P2-8、P2-9）
+### T16 bind output typing and README endpoint docs (P2-8, P2-9)
 
-- Requirements: 實測缺口 P2-8、P2-9
+- Requirements: measured gaps P2-8, P2-9
 - Contract: no
-- Depends on: T11、T13、T14（文件與已定案預設一致）
-- Files: `crates/plugins/terminal/src/render.rs` 及 `src/render/tests.rs`、`README.md`、`crates/host/cli/src/main.rs` usage 如需要
-- 內容:
-  - `status_summary(report)` 依 `CommandKind`（Bind/Rebind/ViewBinding/Unbind/Query）與 binding state 分型：bind/rebind/view/unbind 只描述綁定/解除結果，不得出現 positions/no positions/scope empty 措辭；Query 保留既有 complete/partial/error 持倉措辭；JSON 輸出不變（只文字修正）。加測試覆蓋所有 CommandKind 與 bound/unbound/cleared/rebind/error。
-  - README 補：`--rpc-url`/`--portfolio-url`/`--metrics-url`、`KAMINO_RPC_URL`/`KAMINO_PORTFOLIO_URL`/`KAMINO_METRICS_URL`、預設值、覆寫優先序、mainnet-only、非 mainnet 零請求、Portfolio 真實端點 `/portfolio/{wallet}`、Metrics 五個真端點、主網 smoke 的 opt-in 命令、未證項目；與程式/預設逐字一致。
-- Done when: bind 文字輸出不再含 `Result: complete — no positions found...`；五個 CommandKind 文字測試全過；README 的每個 endpoint/env/default/flag 有對應測試或 grep 檢查；JSON schema 無破壞。
+- Depends on: T11, T13, T14 (docs match finalized defaults)
+- Files: `crates/plugins/terminal/src/render.rs` and `src/render/tests.rs`, `README.md`, `crates/host/cli/src/main.rs` usage if needed
+- Content:
+  - `status_summary(report)` branches by `CommandKind` (Bind/Rebind/ViewBinding/Unbind/Query) and binding state: bind/rebind/view/unbind describe only binding/clear results, never positions/no positions/scope empty wording; Query keeps existing complete/partial/error position wording; JSON output unchanged (text fix only). Add tests covering all CommandKind and bound/unbound/cleared/rebind/error.
+  - README adds `--rpc-url`/`--portfolio-url`/`--metrics-url`, `KAMINO_RPC_URL`/`KAMINO_PORTFOLIO_URL`/`KAMINO_METRICS_URL`, defaults, override precedence, mainnet-only, non-mainnet zero requests, Portfolio real endpoint `/portfolio/{wallet}`, Metrics five real endpoints, mainnet smoke opt-in command, unverified items; matches program/defaults verbatim.
+- Done when: bind text output no longer contains `Result: complete — no positions found...`; five CommandKind text tests pass; every README endpoint/env/default/flag has a matching test or grep check; JSON schema unchanged.
 - Verify: `cargo test --locked -p kamino-agent-plugin-terminal -p kamino-agent-host`
 
-### PR 拆分、依賴與驗收（P0 → P1 → P2）
+### PR split, dependencies, and acceptance (P0 → P1 → P2)
 
-| PR | 任務 | 優先 | 範圍與 crate | 依賴（base） | 獨立驗收（PR 必跑） | 涉及的 contract / fixture |
+| PR | Tasks | Priority | Scope and crates | Dependency (base) | Independent acceptance (required per PR) | Contract/fixture involved |
 | --- | --- | --- | --- | --- | --- | --- |
-| PR1 | T10 | P0 | Portfolio plugin 真端點＋真實 wire parser＋八 section/record 翻譯；移除分頁 | main（與 T12 並行；PR2 依 PR1） | `cargo test -p kamino-agent-plugin-portfolio`；真實 Portfolio fixture replay；無舊 URL/分頁 | 真實 `portfolio-wallet-2026-12-18.json` |
-| PR2 | T11 | P0 | Host 預設 RPC URL、flag/env 覆寫、非 mainnet 不變 | PR1（host acceptance 檔） | `cargo test -p kamino-agent-host`；預設 URL/覆寫/零請求 | host config/CLI tests |
-| PR3 | T12 | P0 | KLend 存款查詢時匯率與 slot 時序判定 | main（可與 PR1 並行） | `cargo test -p kamino-agent-plugin-klend`；slot 477622556/471859185 換算向量 | klend fixtures + amendments A1 |
-| PR4 | T13 | P1 | Metrics 真端點/預設/期間；QueryPlan 每 key required metrics；data `Current` 期間 | PR1、PR2 | `cargo test -p kamino-agent-plugin-metrics -p kamino-agent-component-positions-query -p kamino-agent-host` | 真實 metrics 5 端點 fixtures + manifest |
-| PR5 | T14 | P1 | 真實欄位投影/八組、同 obligation 去重/同值 provenance/衝突、catalog 更新與 page_version | PR1、PR4 | `cargo test -p kamino-agent-component-position-reconcile -p kamino-agent-component-positions-query -p kamino-agent-plugin-terminal -p kamino-agent-host` | catalog/source-map/versions + 端到端 fixtures |
-| PR6 | T15 | P1 | 真實 API contract suite、舊 URL guard、opt-in 主網 smoke | PR1、PR4 | `cargo test --workspace --locked`；opt-in ignored smoke 手動命令 | manifest + smoke test |
-| PR7 | T16 | P2 | bind 文字摘要分型、README flags/env/defaults | PR2、PR4、PR5 | `cargo test -p kamino-agent-plugin-terminal -p kamino-agent-host`；README 一致性 | 無 schema 變更 |
+| PR1 | T10 | P0 | Portfolio plugin real endpoint + real wire parser + eight section/record translation; remove pagination | main (parallel with T12; PR2 depends on PR1) | `cargo test -p kamino-agent-plugin-portfolio`; real Portfolio fixture replay; no old URL/pagination | Real `portfolio-wallet-2026-12-18.json` |
+| PR2 | T11 | P0 | Host default RPC URL, flag/env overrides, non-mainnet unchanged | PR1 (host acceptance file) | `cargo test -p kamino-agent-host`; default URL/override/zero requests | host config/CLI tests |
+| PR3 | T12 | P0 | KLend deposit query-time rate and slot ordering | main (parallel with PR1) | `cargo test -p kamino-agent-plugin-klend`; slot 477622556/471859185 conversion vector | klend fixtures + amendments A1 |
+| PR4 | T13 | P1 | Metrics real endpoints/defaults/periods; QueryPlan required metrics per key; data `Current` period | PR1, PR2 | `cargo test -p kamino-agent-plugin-metrics -p kamino-agent-component-positions-query -p kamino-agent-host` | real metrics 5 endpoint fixtures + manifest |
+| PR5 | T14 | P1 | Real field projection/eight groups, same obligation dedup/same-value provenance/conflicts, catalog update and page_version | PR1, PR4 | `cargo test -p kamino-agent-component-position-reconcile -p kamino-agent-component-positions-query -p kamino-agent-plugin-terminal -p kamino-agent-host` | catalog/source-map/versions + end-to-end fixtures |
+| PR6 | T15 | P1 | Real API contract suite, old URL guard, opt-in mainnet smoke | PR1, PR4 | `cargo test --workspace --locked`; opt-in ignored smoke manual command | manifest + smoke test |
+| PR7 | T16 | P2 | bind text summary typing, README flags/env/defaults | PR2, PR4, PR5 | `cargo test -p kamino-agent-plugin-terminal -p kamino-agent-host`; README consistency | no schema change |
 
-**執行順序**：P0（PR1/PR3 可並行 → PR2）全部合併後才開始 P1（PR4 → PR5 → PR6）；P2（PR7）最後。每個 PR 自己都必須通過 workspace 閘門（fmt、check/clippy -D warnings、test）及自己的 Verify；PR 描述列出對應 T/requirements（P0-1…P2-9）及測試結果。
+**Execution order**: all P0 (PR1/PR3 parallel → PR2) merged before starting P1 (PR4 → PR5 → PR6); P2 (PR7) last. Each PR must pass workspace gates (fmt, check/clippy -D warnings, test) and its own Verify; the PR description lists mapped T/requirements (P0-1…P2-9) and test results.

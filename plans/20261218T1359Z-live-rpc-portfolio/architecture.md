@@ -1,35 +1,35 @@
-# 設計摘要
+# Design summary
 
-## 四元
+## Four elements
 
-| 四元 | 內容 | 狀態 |
+| Four elements | Content | State |
 | --- | --- | --- |
-| 物件 | 端點設定、帳戶過濾查詢（program id、filters、游標）、原始鏈上帳戶、HTTP 請求和回應 | 純資料 |
-| 操作 | 私有純函數：組 JSON-RPC 請求、錯誤碼／截斷映射、base64 解碼、抽 context slot、游標分類、Portfolio 欄位對照 | 無狀態 |
-| 任務 | RPC 交換任務（新插件）、KLend／Portfolio／metrics 讀取任務（換注入來源） | 只持本次進度；逾時重試不進任務或 Host 狀態表 |
-| 行動者 | Host：設定、單一時鐘、排程逾時重試、組裝與逆序釋放 | 按既有 `machine!` 表推進，排程在表外 |
+| Object | Endpoint settings, account filter queries (program id, filters, cursor), raw on-chain accounts, HTTP requests and responses | Pure data |
+| Operation | Private pure functions: build JSON-RPC requests, error code/truncation mapping, base64 decoding, extract context slot, cursor classification, Portfolio field mapping | Stateless |
+| Task | RPC exchange task (new plugin), KLend/Portfolio/metrics read tasks (injected source swapped) | Holds only this run's progress; timeout/retry does not enter task or Host state table |
+| Actor | Host: configuration, single clock, scheduling timeout/retry, assembly, reverse-order release | Advances per existing `machine!` table; scheduling outside the table |
 
-## 五層
+## Five layers
 
-| 層 | 內容 | 不可出現 |
+| Layer | Content | Must not appear |
 | --- | --- | --- |
-| kernel | 不改 | 業務名詞、狀態集 |
-| data | 新增純資料形狀：`ChainAccount { address, owner, data, slot }`、`AccountFilter { offset, value }`；其餘重用 | 行為、HTTP 客戶端型別、網址 |
-| components | 不改；空且完整（帶 slot）＝已證空集合；失敗或截斷不可變成空 | RPC、method、offset、port、端點、重試 |
-| plugins | 新 `plugin-rpc`：通用 JSON-RPC 交換任務（`rpc_exchange_flow`）＋注入傳輸埠 `RpcTransport`；`klend` 插件保留 layout offset 64 與過濾建立、解碼、換算；`portfolio`、`metrics` 用各自注入傳輸埠；插件互不命名 | Host 或其他插件的實作、完整性判定、排程狀態 |
-| host | 只 mainnet 端點設定、真實 HTTP 客戶端組裝、Host runner 表外逾時重試退避、把 RPC 回答按值轉成 klend 來源宣告、逆序生命週期 | 業務規則、layout offset、狀態機中的等待／重試、默換主網 |
+| kernel | Unchanged | Business nouns, state sets |
+| data | New pure data shapes: `ChainAccount { address, owner, data, slot }`, `AccountFilter { offset, value }`; the rest reused | Behavior, HTTP client types, URLs |
+| components | Unchanged; empty and complete (with slot) = proven empty set; failure or truncation must not become empty | RPC, method, offset, port, endpoint, retry |
+| plugins | New `plugin-rpc`: generic JSON-RPC exchange task (`rpc_exchange_flow`) + injected transport port `RpcTransport`; `klend` plugin keeps layout offset 64 and filter construction, decoding, arithmetic; `portfolio`, `metrics` use their injected transport ports; plugins never name each other | Host or other plugin implementations, completeness decisions, scheduling state |
+| host | Mainnet-only endpoint config, real HTTP client assembly, Host runner timeout/retry/backoff outside the table, converting RPC answers by value into KLend source declarations, reverse-order lifecycle | Business rules, layout offsets, waiting/retry in state machines, silent mainnet switching |
 
-## 共用宣告
+## Shared declarations
 
-- `data/shared`: `ChainAccount`、`AccountFilter`。
-- `plugins/klend`: 來源查詢改為 `AccountScanQuery { program_id, filters, cursor }` 加 `owner` 過濾（由 klend 插件以私有 offset 建立 filter）；`ScanPage` 各終態帶 `context_slot: Option<Slot>`；`get_account` 回傳 `ChainAccount` 並帶 slot。
-- `plugins/rpc`: 任務輸入 `RpcCallRequest`（url、`RpcQuery`）；`RpcQuery::ProgramAccounts { program_id, filters, data_slice, cursor }`、`RpcQuery::AccountInfo { address }`；回答 `RpcCallOutcome { result_class, context_slot, accounts, next_cursor, stop_reason }`。
-- `task-contract`: `TaskKind::CallRpc`（唯讀）。
-- 根 `Cargo.toml`: 加入選定的阻塞式 HTTP 客戶端（含 TLS）與新 crate 路徑；只有 T1 修改根 manifest 與 lockfile。
+- `data/shared`: `ChainAccount`, `AccountFilter`.
+- `plugins/klend`: source query changes to `AccountScanQuery { program_id, filters, cursor }` with `owner` filtering (the klend plugin builds the filter with a private offset); each `ScanPage` terminal state carries `context_slot: Option<Slot>`; `get_account` returns `ChainAccount` with slot.
+- `plugins/rpc`: task input `RpcCallRequest` (url, `RpcQuery`); `RpcQuery::ProgramAccounts { program_id, filters, data_slice, cursor }`, `RpcQuery::AccountInfo { address }`; answer `RpcCallOutcome { result_class, context_slot, accounts, next_cursor, stop_reason }`.
+- `task-contract`: `TaskKind::CallRpc` (read-only).
+- Root `Cargo.toml`: add the chosen blocking HTTP client (with TLS) and new crate paths; only T1 modifies the root manifest and lockfile.
 
-## 判定
+## Decisions
 
-- 只有「成功、完整、帶 context slot」的過濾掃描才是空集合；節點錯誤、限流、截斷、缺 slot 皆為缺口，永不變成空。
-- 逾時、重試、退避由 Host 排程參數執行並重新派發任務，不進任何狀態機。
-- 網路設定只映射 mainnet-beta；devnet/testnet 回報 `Unsupported`。
-- 真實 HTTP 客戶端由 Host 提供，介面以注入埠表達；測試用腳本替身、擷取回放與故障注入。
+- Only a filtered scan that is "successful, complete, with context slot" is an empty set; node errors, rate limits, truncation, and missing slot are gaps and never become empty.
+- Timeout, retry, and backoff are executed by Host scheduling parameters which re-dispatch tasks and do not enter any state machine.
+- Network config maps only mainnet-beta; devnet/testnet report `Unsupported`.
+- The real HTTP client is provided by Host behind an injected port; tests use scripted doubles, capture replay, and fault injection.

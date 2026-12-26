@@ -1,9 +1,10 @@
 ---
 name: kamino-account-binding
 description: "Manage the local read-only wallet binding for kamino-agent with bind, view/show, and unbind/clear, including --config/--network scope isolation, the local binding file location, and the rule that --wallet on write commands overrides the binding without changing it. Use when setting, inspecting, or clearing the public wallet address used for read-only queries."
+license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-agent CLI on PATH."
 metadata:
-  author: "LaiTszKin"
+  author: "Uniterra Solutions"
   version: "0.1.0"
   tags: "kamino-agent, wallet, binding, config, read-only"
   related-skills: "kamino-portfolio, kamino-collateral, kamino-debt"

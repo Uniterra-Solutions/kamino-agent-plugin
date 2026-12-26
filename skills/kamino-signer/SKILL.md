@@ -1,9 +1,10 @@
 ---
 name: kamino-signer
 description: "Operate the independent kamino-signer host used for explicit kamino-agent execution: serve, unlock, lock, status, encrypted key and Unix socket permissions, idle timeout and lockout limits, and the --execute --confirm-digest confirmation gate. Use when starting, locking, unlocking, or checking the signer before a confirmed kamino-agent transaction."
+license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-signer binary and OpenSSL 1.1.1+ with Ed25519 support; local Unix sockets only."
 metadata:
-  author: "LaiTszKin"
+  author: "Uniterra Solutions"
   version: "0.1.0"
   tags: "kamino-signer, signer, unlock, lock, ed25519, security"
   related-skills: "kamino-collateral, kamino-debt, kamino-agent-install"

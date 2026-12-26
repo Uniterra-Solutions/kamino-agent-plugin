@@ -1,13 +1,12 @@
 # wallet-binding
 
-`kamino-agent-component-wallet-binding` 擁有一位址驗證、綁定決策與 host-facing `BindingTask` 任務狀態機；不做任何 I/O，Store 讀寫與確認由 Host 注入其他任務結果。依賴 `kernel`、`data`、`task-contract`。
+`kamino-agent-component-wallet-binding` owns address validation, binding decisions, and the host-facing `BindingTask` task state machine; it does no I/O, and Store reads/writes and confirmations are injected by the Host as results from other tasks. It depends on `kernel`, `data`, and `task-contract`.
 
-## 入口與契約
+## Entries and contracts
 
-- `BindingTask`／`BindingTaskSession`／`BindingTaskInput`／`BindingTaskOutcome`、`AddressValidationTask`，以及 `binding_flow` 狀態機；狀態機宣告在 `src/binding_task.rs` 的 `machine!`（掃描器未展開此 DSL，轉移見原始碼與 `binding_flow`）。
-- 決策：`decide_binding`（bind/view/unbind、revision 衝突、確認請求）、`answer_confirmation`、`finish_binding`；錯誤映射 `issue_from_safe_error`。
-- 對外只暴露任務機器與 session，內部 `address`／`binding`／`results` 模組私有（compile_fail 驗證）。
-
+- `BindingTask`/`BindingTaskSession`/`BindingTaskInput`/`BindingTaskOutcome`, `AddressValidationTask`, and the `binding_flow` state machine; declarations are in `src/binding_task.rs` `machine!` (the scanner does not expand this DSL; see source and `binding_flow` for transitions).
+- Decisions: `decide_binding` (bind/view/unbind, revision conflicts, confirmation requests), `answer_confirmation`, `finish_binding`; error mapping `issue_from_safe_error`.
+- Only the task machine and session are public; internal `address`/`binding`/`results` modules are private (compile_fail verified).
 
 <!-- study:begin -->
 

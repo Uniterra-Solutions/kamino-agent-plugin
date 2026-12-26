@@ -1,14 +1,13 @@
 # write-transaction
 
-`kamino-agent-component-write-transaction` 擁有寫入授權與執行政策：意圖驗證、v2 確認 digest（`kamino-write-confirmation/v2`）、預覽/一次性 claim／TTL／時鐘倒退、費用/租金/風險界限、單次簽名驗簽、送出/重送相同凍結 bytes、狀態查詢與終態規則；另有舊版 v1 `ConfirmationTask`／`ExecutionTask`。無 I/O、無時鐘，時間與 slot 由 Host 以離散事件注入。依賴 `kernel`、`data`、`task-contract`。
+`kamino-agent-component-write-transaction` owns write authorization and execution policy: intent validation, v2 confirmation digest (`kamino-write-confirmation/v2`), preview/one-time claim/TTL/clock regression, fee/rent/risk limits, single-sign verification, sending/resending the same frozen bytes, status lookup and terminal rules; it also has legacy v1 `ConfirmationTask`/`ExecutionTask`. No I/O, no clock; time and slots are injected by the Host as discrete events. It depends on `kernel`, `data`, and `task-contract`.
 
-## 入口與契約
+## Entries and contracts
 
-- v2：`PositionTask`、`PositionPolicySession`／`PositionPolicyDecision`、`PositionPreview`、`PositionExecutionAuthority`、`position_confirmation_flow`、`position_policy_flow`、`position_execution_flow`（`src/position_task.rs`、`position_policy.rs`、`position_execution.rs`）。
-- v1：`ConfirmationTask`／`ExecutionTask`、`write_intent_flow`、`write_execution_flow`（`src/write_task.rs`）。
-- 關鍵分支：`PositionTask::start`／`accept_plan`／`simulation_ready`／`load_original`／`resimulation_ready`／`claim`／`signature_verified`／`frozen`／`broadcast_*`／`status_*`；政策 `decide`／`validate_plan`；意圖 `validate_intent`；digest canonical payload `canonical_payload`。
-- `machine!` 轉移表不在掃描器 rows 內；表格列舉函式內可觀察護欄與決策，狀態機入口以上述 flow 與原始碼為準。
-
+- v2: `PositionTask`, `PositionPolicySession`/`PositionPolicyDecision`, `PositionPreview`, `PositionExecutionAuthority`, `position_confirmation_flow`, `position_policy_flow`, `position_execution_flow` (`src/position_task.rs`, `position_policy.rs`, `position_execution.rs`).
+- v1: `ConfirmationTask`/`ExecutionTask`, `write_intent_flow`, `write_execution_flow` (`src/write_task.rs`).
+- Key branches: `PositionTask::start`/`accept_plan`/`simulation_ready`/`load_original`/`resimulation_ready`/`claim`/`signature_verified`/`frozen`/`broadcast_*`/`status_*`; policy `decide`/`validate_plan`; intent `validate_intent`; digest canonical payload `canonical_payload`.
+- `machine!` transition tables are not in the scanner rows; tables list observable guards and decisions inside functions, and state-machine entries follow the flows above and source.
 
 <!-- study:begin -->
 

@@ -1,12 +1,11 @@
 # task-contract
 
-`kamino-agent-component-task-contract` 只宣告元件層共用抽象任務、寫入授權與結果分類型別；不含執行期判斷輔助函式。它依賴 `kernel` 與 `data`，供 components 的 binding/query/reconcile 等 crate 共用宣告。
+`kamino-agent-component-task-contract` only declares component-layer shared abstract tasks, write authority, and result classification types; it contains no runtime judgement helpers. It depends on `kernel` and `data` and is shared by components crates such as binding/query/reconcile.
 
-## 入口與契約
+## Entries and contracts
 
-- `src/contracts.rs` 定義 task descriptor、write authority 與結果相關宣告。
-- 本 crate 沒有可掃描的函式分支（工具輸出 `branches: 0`）；對外契約是型別宣告本身，並由各 component crate 的 compile_fail doctest 與邊界測試約束。
-
+- `src/contracts.rs` defines task descriptors, write authority, and result-related declarations.
+- This crate has no scanable function branches (tool output `branches: 0`); the external contract is the type declarations themselves, constrained by each component crate's compile_fail doctests and boundary tests.
 
 <!-- study:begin -->
 

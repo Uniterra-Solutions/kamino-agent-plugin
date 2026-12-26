@@ -21,7 +21,7 @@
       },
       "expected_raw_atoms": "1000000",
       "expected": "1",
-      "note": "净流动性 1,250,000 / supply 1,000,000 * 800,000 cert = 1,000,000 atoms / 10^6 = 1"
+      "note": "Net liquidity 1,250,000 / supply 1,000,000 * 800,000 cert = 1,000,000 atoms / 10^6 = 1"
     },
     {
       "id": "2",

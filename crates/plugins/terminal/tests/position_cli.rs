@@ -765,7 +765,7 @@ fn number_matrix_accepts_exact_decimal_domain_and_rejects_invalid_text_without_e
         "18446744073709551616",
         "999999999999999999999999999",
         "١",
-        "１２",
+        "१२",
         "abc",
         "1_000",
     ];

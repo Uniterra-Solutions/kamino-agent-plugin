@@ -1,13 +1,12 @@
 # host-signer
 
-`kamino-agent-host-signer`（binary `kamino-signer`）是獨立 Signer Host：`serve`／`unlock`／`lock`／`status`，分離的 Unix sign socket（`GetIdentity`／`SignMessage`）與 control socket（`Unlock`／`Lock`／`Status`），快取解鎖狀態機（Locked／Unlocked、idle timeout 預設 300s 1..=86400、explicit lock／SIGTERM／SIGINT／key 檔 inode/mtime/size 變更即清除 EVP_PKEY）、解鎖失敗次數與冷卻（預設 5 次／30s）、peer UID 檢查、0700/0600 socket 權限與審計；不依賴 CLI Host，不支援 OS keychain 或硬體錢包（provider `hardware` 僅保留 enum/錯誤碼 fail-closed）。
+`kamino-agent-host-signer` (binary `kamino-signer`) is the independent Signer Host: `serve`/`unlock`/`lock`/`status`, separated Unix sign socket (`GetIdentity`/`SignMessage`) and control socket (`Unlock`/`Lock`/`Status`), cached unlock state machine (Locked/Unlocked, idle timeout default 300s 1..=86400, explicit lock/SIGTERM/SIGINT/key-file inode/mtime/size change clears EVP_PKEY), unlock failure count and cooldown (default 5 attempts/30s), peer UID check, 0700/0600 socket permissions and audit; does not depend on CLI Host, does not support OS keychain or hardware wallet (provider `hardware` keeps only enum/error codes and fails closed).
 
-## 入口與契約
+## Entries and contracts
 
-- binary／命令：`src/main.rs`（`run_serve`／`run_unlock`／`run_lock`／`run_status`）；伺服器：`src/server.rs`（`serve`、sign/control 連線處理、`unlock_command`／`lock_command`／`status_command`）；引擎：`src/engine.rs`（`validate`／`unlock`／`sign`／`tick`／`Locked`/`Unlocked` 狀態機）。
-- Passphrase 只從 `--passphrase-fd <n>` 或 `/dev/tty`（關 echo）讀取，經 control socket 送一次，不接受 argv／env／檔案字串；兩端立即 zeroize，嘗試 mlock。
-- 掃描器未展開本倉 `machine!`；表格保留 CLI 參數／啟動、連線處理與引擎狀態轉移的可觀察分支。
-
+- Binary/commands: `src/main.rs` (`run_serve`/`run_unlock`/`run_lock`/`run_status`); server: `src/server.rs` (`serve`, sign/control connection handling, `unlock_command`/`lock_command`/`status_command`); engine: `src/engine.rs` (`validate`/`unlock`/`sign`/`tick`/`Locked`/`Unlocked` state machine).
+- Passphrase is read only from `--passphrase-fd <n>` or `/dev/tty` (echo disabled), sent once over the control socket, never accepted as argv/env/file string; immediately zeroized at both ends and attempts mlock.
+- The scanner does not expand this repository's `machine!`; tables retain observable branches of CLI args/startup, connection handling, and engine state transitions.
 
 <!-- study:begin -->
 

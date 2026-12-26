@@ -1,13 +1,12 @@
 # kernel-form
 
-`kamino-agent-kernel` 是五層架構最底層的形式層：只提供 `machine!` 與 `data!` 兩個宣告式巨集、`MachineSpec`／`DataSpec`／`KernelError` 等形式型別及編譯期驗證，完全不含產品名詞、業務狀態或 I/O。它不依賴任何 workspace crate。
+`kamino-agent-kernel` is the bottom form layer of the five-layer architecture: it provides only the two declarative macros `machine!` and `data!`, form types such as `MachineSpec`/`DataSpec`/`KernelError`, and compile-time validation, containing no product nouns, business states, or I/O. It depends on no workspace crate.
 
-## 入口與契約
+## Entries and contracts
 
-- 巨集：`machine!`（表驅動任務狀態機，衍生 State/Event/step/spec 與 compile-time 檢查）、`data!`（有界資料形狀與欄位可見性）。
-- 驗證：`validate_machine`、`validate_machine_const`、`validate_data`；錯誤由 `KernelError` 回報。
-- 本倉的 `machine!` 宣告語法（`initial`／`states`／`terminal`／`events`／`open`／`transitions`）不是掃描工具內建展開的舊式 `machine X; table { … }` 文法；工具在 limits 報 `machine_tables: 0` 且不產生 transition-cell rows。各 crate 的狀態機轉移以該 crate 的 `src/task.rs`／`src/*_task.rs` 為準，並在根 `AGENTS.md` 索引。
-
+- Macros: `machine!` (table-driven task state machine deriving State/Event/step/spec and compile-time checks), `data!` (bounded data shapes and field visibility).
+- Validation: `validate_machine`, `validate_machine_const`, `validate_data`; errors reported by `KernelError`.
+- This repository's `machine!` declaration syntax (`initial`/`states`/`terminal`/`events`/`open`/`transitions`) is not the legacy `machine X; table { … }` grammar built into the scanner; the tool reports `machine_tables: 0` in limits and generates no transition-cell rows. State-machine transitions are defined by each crate's `src/task.rs`/`src/*_task.rs` and indexed in the root `AGENTS.md`.
 
 <!-- study:begin -->
 

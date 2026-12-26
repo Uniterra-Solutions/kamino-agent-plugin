@@ -1,13 +1,12 @@
 # scope
 
-`kamino-agent-plugin-scope` 是只讀、無狀態的 Scope OraclePrices 解碼插件：讀取單一 `OraclePrices` 帳戶的指定 entry 索引，驗 owner、長度 28,712 bytes、discriminator `598076dd0648b492`、feed 身分與精確覆蓋，輸出受檢價格事實（`OracleFacts`）與 `SimulationOnly` 用量上限。只依賴 `kernel`、`data`；不含時鐘、網路、簽名或持久化。
+`kamino-agent-plugin-scope` is the read-only stateless Scope OraclePrices decode plugin: reads a specified entry index of a single `OraclePrices` account, verifies owner, length 28,712 bytes, discriminator `598076dd0648b492`, feed identity, and exact coverage, and outputs checked price facts (`OracleFacts`) and the `SimulationOnly` usage ceiling. Depends only on `kernel` and `data`; contains no clock, network, signing, or persistence.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開契約：`DecodeScopePricesTask`、`scope_decode_flow`（`src/task.rs` 的 `machine!`，狀態 Accepted→CheckingFeed→DecodingEntry→Sealing→Decoded／InvalidRequest／Incomplete／WrongFeed／UnsupportedFormat／MissingPrice／InvalidData）；私有 `decode.rs`／`layout.rs` 實作 `run_decode`、exact coverage 與 entry 讀取。
-- 只支援本倉已核實的單段 spot／TWAP 形狀；多段、Switchboard、同 reserve 混配或未核實 feed 一律 fail-closed。價格時效只取自同一最終批次 B 的 Clock。
-- 掃描器未展開本倉 `machine!`；表格列舉 `run_decode` 與 layout 解碼的可觀察分支（feed 身份、長度、discriminator、entry 缺失、值／時戳非法、覆蓋不符）。
-
+- Public contract: `DecodeScopePricesTask`, `scope_decode_flow` (`machine!` in `src/task.rs`, states Accepted→CheckingFeed→DecodingEntry→Sealing→Decoded/InvalidRequest/Incomplete/WrongFeed/UnsupportedFormat/MissingPrice/InvalidData); private `decode.rs`/`layout.rs` implement `run_decode`, exact coverage, and entry reads.
+- Only the single-segment spot/TWAP shapes verified by this repository are supported; multi-segment, Switchboard, mixed sources on the same reserve, or unverified feeds always fail closed. Price freshness comes only from the Clock in the same final batch B.
+- The scanner does not expand this repository's `machine!`; tables list observable branches of `run_decode` and layout decoding (feed identity, length, discriminator, missing entry, invalid value/timestamp, coverage mismatch).
 
 <!-- study:begin -->
 

@@ -1,13 +1,12 @@
 # klend
 
-`kamino-agent-plugin-klend` 是 KLend 領域插件：以私有 reader／decoder 驗證真實 SPL Mint layout、reserve/obligation/farm 帳戶與 oracle（Pyth 舊路徑及單段 Scope），計算利息／健康／LTV／費用／限額，規劃 deposit、withdraw、repay、borrow 的單筆 v0 交易（含明示 stale 刷新與 V2 collateral Farm 同步），並建立／驗證 T24 模擬證據與 post 回讀收據。只依賴 `kernel`、`data`。
+`kamino-agent-plugin-klend` is the KLend domain plugin: with private readers/decoders it validates real SPL Mint layout, reserve/obligation/farm accounts, and oracles (legacy Pyth path and single-segment Scope), computes interest/health/LTV/fees/limits, plans single v0 transactions for deposit, withdraw, repay, and borrow (including explicit stale refresh and V2 collateral Farm sync), and builds/verifies T24 simulation evidence and post readback receipts. It depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開任務與 planner：`PositionPlannerTask`（`read_position_snapshot`、`describe_position_oracles`、`plan_position_input`、`read_observed`、`plan_position`、`build_simulation_evidence`、`validate_simulation_evidence`）、`KlendCollateralTask`（discovery／target／plan）、`KlendTask`、`KlendSimulationClassifier`、`SimulationEvidence`；狀態機 `klend_read_flow`（`src/task.rs`，`machine!`）。
-- 硬限制：只支援 `mainnet-beta` 與固定 KLend program；單筆 v0 ≤ 1,232 bytes；不拆單、不支援未驗證 ALT、opaque KTX、額外 signer；新倉只允許 deposit 的 Vanilla obligation；Scope／stale／Farm 擴充一律 `SimulationOnly`；目標 debt farm 非空、缺 Farm UserState、Init、獨立 Farm 操作拒絕；真實 SPL Mint base layout（82 bytes，mint 身分取帳戶地址）已修正。
-- 掃描器未展開本倉 `machine!`；表格聚焦公開 planner／read／discover 入口與其錯誤分支，內部大量數學／解碼 helper rows 已 prune 並記於 branch-map `ignored`。
-
+- Public tasks and planner: `PositionPlannerTask` (`read_position_snapshot`, `describe_position_oracles`, `plan_position_input`, `read_observed`, `plan_position`, `build_simulation_evidence`, `validate_simulation_evidence`), `KlendCollateralTask` (discovery/target/plan), `KlendTask`, `KlendSimulationClassifier`, `SimulationEvidence`; state machine `klend_read_flow` (`src/task.rs`, `machine!`).
+- Hard limits: only `mainnet-beta` and fixed KLend program; single v0 ≤ 1,232 bytes; no splitting, no unverified ALT, opaque KTX, or extra signer; new positions only allow Vanilla obligation creation via deposit; Scope/stale/Farm extensions are always `SimulationOnly`; non-empty target debt farm, missing Farm UserState, Init, and standalone Farm operations are rejected; real SPL Mint base layout (82 bytes, mint identity from account address) has been fixed.
+- The scanner does not expand this repository's `machine!`; tables focus on public planner/read/discover entries and their error branches, and many internal math/decode helper rows have been pruned and recorded in branch-map `ignored`.
 
 <!-- study:begin -->
 
