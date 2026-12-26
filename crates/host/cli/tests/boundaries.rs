@@ -312,9 +312,11 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         "store",
         "terminal",
         "rpc",
+        "scope",
         "solana-tx",
         "tx-submit",
         "signer-client",
+        "openssl-signer",
     ];
     for plugin in plugin_names {
         let crate_dir = format!("crates/plugins/{plugin}");
@@ -432,9 +434,11 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         "store",
         "terminal",
         "rpc",
+        "scope",
         "solana-tx",
         "tx-submit",
         "signer-client",
+        "openssl-signer",
     ] {
         let crate_dir = format!("crates/plugins/{plugin}");
         let cargo =
@@ -600,6 +604,7 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         "crates/plugins/store/src",
         "crates/plugins/terminal/src",
         "crates/plugins/rpc/src",
+        "crates/plugins/scope/src",
         "crates/plugins/solana-tx/src",
         "crates/plugins/tx-submit/src",
         "crates/plugins/signer-client/src",
@@ -708,6 +713,10 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         "crates/plugins/terminal",
         "crates/plugins/signer-client",
         "crates/plugins/rpc",
+        "crates/plugins/scope",
+        "crates/plugins/metrics",
+        "crates/plugins/portfolio",
+        "crates/plugins/openssl-signer",
     ];
     let all_plugin_names = [
         "klend",
@@ -717,6 +726,7 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         "terminal",
         "signer-client",
         "rpc",
+        "scope",
         "metrics",
         "portfolio",
         "openssl-signer",
@@ -860,6 +870,7 @@ fn position_management_machines_keep_no_new_scheduling_words() {
         "crates/plugins/terminal/src",
         "crates/plugins/signer-client/src",
         "crates/plugins/rpc/src",
+        "crates/plugins/scope/src",
     ] {
         for (path, text) in sources(relative) {
             let code = strip_comments(&text);
@@ -987,4 +998,203 @@ fn legacy_prepare_sign_request_call_sites_do_not_grow_before_t18() {
             .any(|site| site.starts_with("crates/host/signer/src/")),
         "Signer Host must not call prepare_sign_request directly"
     );
+}
+
+#[test]
+fn t30_scope_plugin_is_registered_with_only_kernel_and_data_formal_dependencies() {
+    let root = workspace_root();
+    let workspace = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(
+        workspace.contains("kamino-agent-plugin-scope = { path = \"crates/plugins/scope\" }"),
+        "workspace dependencies must register the Scope plugin path"
+    );
+    let host_manifest = fs::read_to_string(root.join("crates/host/cli/Cargo.toml")).unwrap();
+    assert!(
+        host_manifest.contains("kamino-agent-plugin-scope.workspace = true"),
+        "Host must depend on the Scope plugin at the assembly point"
+    );
+    let scope_manifest = fs::read_to_string(root.join("crates/plugins/scope/Cargo.toml")).unwrap();
+    assert!(scope_manifest.contains("name = \"kamino-agent-plugin-scope\""));
+    let normal = normal_dependency_lines(&scope_manifest);
+    let allowed = [
+        "kamino-agent-data.workspace = true",
+        "kamino-agent-kernel.workspace = true",
+    ];
+    assert_eq!(
+        normal, allowed,
+        "Scope formal dependencies must contain only kernel and data"
+    );
+    for forbidden in [
+        "kamino-agent-host",
+        "anchor-lang",
+        "anchor",
+        "scope-types",
+        "scope_types",
+        "ureq",
+        "reqwest",
+        "hyper",
+        "tokio",
+        "openssl",
+        "kamino-agent-plugin-klend",
+        "kamino-agent-plugin-rpc",
+        "kamino-agent-plugin-solana-tx",
+        "kamino-agent-plugin-tx-submit",
+        "kamino-agent-plugin-store",
+        "kamino-agent-plugin-terminal",
+        "kamino-agent-plugin-signer-client",
+        "kamino-agent-component-write-transaction",
+    ] {
+        assert!(
+            !scope_manifest.contains(forbidden),
+            "Scope manifest must not name {forbidden}"
+        );
+    }
+    let scope_lib =
+        fs::read_to_string(root.join("crates/plugins/scope/src/lib.rs")).expect("read scope shell");
+    assert!(!scope_lib.contains("kamino_agent_plugin"));
+    assert!(!scope_lib.contains("kamino_agent_host"));
+}
+
+#[test]
+fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
+    let root = workspace_root();
+    let mut manifests = vec![
+        "crates/data/shared/Cargo.toml".to_string(),
+        "crates/components/task-contract/Cargo.toml".to_string(),
+        "crates/components/wallet-binding/Cargo.toml".to_string(),
+        "crates/components/positions-query/Cargo.toml".to_string(),
+        "crates/components/position-reconcile/Cargo.toml".to_string(),
+        "crates/components/write-transaction/Cargo.toml".to_string(),
+    ];
+    for entry in fs::read_dir(root.join("crates/plugins")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            manifests.push(
+                path.strip_prefix(&root)
+                    .unwrap()
+                    .join("Cargo.toml")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    // Only the Host may name a network client crate; lower layers declare
+    // transport traits/ports and receive injected requests.
+    for relative in &manifests {
+        let manifest = fs::read_to_string(root.join(relative)).unwrap();
+        for line in normal_dependency_lines(&manifest) {
+            for forbidden in ["ureq", "reqwest", "hyper", "tokio", "curl"] {
+                assert!(
+                    !line.contains(forbidden),
+                    "{relative} names external network dependency {forbidden}: {line}"
+                );
+            }
+            if relative != "crates/plugins/openssl-signer/Cargo.toml" {
+                assert!(
+                    !line.contains("openssl"),
+                    "{relative} must not depend on OpenSSL"
+                );
+            }
+        }
+    }
+    for relative in [
+        "crates/data/shared/src",
+        "crates/components/task-contract/src",
+        "crates/components/wallet-binding/src",
+        "crates/components/positions-query/src",
+        "crates/components/position-reconcile/src",
+        "crates/components/write-transaction/src",
+        "crates/plugins/klend/src",
+        "crates/plugins/metrics/src",
+        "crates/plugins/portfolio/src",
+        "crates/plugins/store/src",
+        "crates/plugins/terminal/src",
+        "crates/plugins/rpc/src",
+        "crates/plugins/scope/src",
+        "crates/plugins/solana-tx/src",
+        "crates/plugins/tx-submit/src",
+        "crates/plugins/signer-client/src",
+    ] {
+        for (path, text) in sources(relative) {
+            for token in [
+                "std::net",
+                "TcpStream",
+                "UdpSocket",
+                "ureq::",
+                "reqwest::",
+                "hyper::",
+                "tokio::",
+            ] {
+                assert!(
+                    !text.contains(token),
+                    "{} must not open external network access via {token:?}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn t30_exclusive_authority_counts_do_not_grow() {
+    let contracts = fs::read_to_string(
+        workspace_root().join("crates/components/task-contract/src/contracts.rs"),
+    )
+    .unwrap();
+    for (authority, task, label) in [
+        (
+            "HostExclusiveSharedWrite",
+            "StoreBindingTask",
+            "shared write",
+        ),
+        (
+            "HostExclusivePreviewWrite",
+            "PreviewStoreTask",
+            "preview write",
+        ),
+    ] {
+        assert_eq!(
+            contracts
+                .matches(&format!("WriteAuthority::{authority}"))
+                .count(),
+            2,
+            "{label} must remain one enum variant plus one task declaration"
+        );
+        assert!(contracts.contains(&format!("pub struct {task};")));
+    }
+    for (authority, task, label) in [
+        ("SignExactDigest", "SignMessageTask", "exact sign"),
+        (
+            "ExternalTransactionBroadcast",
+            "SubmitTransactionTask",
+            "broadcast",
+        ),
+    ] {
+        assert_eq!(
+            contracts
+                .matches(&format!(
+                    "const AUTHORITY: WriteAuthority = WriteAuthority::{authority};"
+                ))
+                .count(),
+            1,
+            "{label} declaration must remain unique"
+        );
+        assert!(contracts.contains(&format!("pub struct {task};")));
+    }
+    // Every new T30 task is explicitly ReadOnly.
+    for task in [
+        "ReadPositionSnapshotTask",
+        "ReadPositionBatchTask",
+        "DescribePositionOraclesTask",
+        "DecodeScopePricesTask",
+        "PositionPlannerTask",
+    ] {
+        let marker = format!("impl TaskContract for {task} {{");
+        let start = contracts.find(&marker).expect("task impl present");
+        let block = &contracts[start..start + 400.min(contracts.len() - start)];
+        assert!(
+            block.contains("const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;"),
+            "{task} must be read-only"
+        );
+    }
 }
