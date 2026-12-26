@@ -1120,19 +1120,52 @@ fn recorded_mainnet_four_commands_replay_named_refusal_zero_effects_and_exact_ou
                 case.id
             );
             let methods = run.replay.methods();
+            // T28 historical recordings contain the pre-T35 getSlot/
+            // getBlockTime Host preamble which the formal single-batch read
+            // no longer issues. The recorded prefix must still replay in its
+            // original order; after it, only the historical compatibility
+            // tail (post-capture optional reads and the single final batch) is
+            // allowed. Complete new scripts belong to T37.
             let recorded_methods: Vec<String> = case
                 .exchanges
                 .iter()
+                .filter(|exchange| !matches!(exchange.method.as_str(), "getSlot" | "getBlockTime"))
                 .map(|exchange| exchange.method.clone())
                 .collect();
-            assert_eq!(methods, recorded_methods, "{}", case.id);
+            assert!(
+                methods.len() >= recorded_methods.len(),
+                "{}: recorded historical prefix must be consumed",
+                case.id
+            );
+            assert_eq!(
+                &methods[..recorded_methods.len()],
+                recorded_methods.as_slice(),
+                "{}",
+                case.id
+            );
+            assert!(
+                methods[recorded_methods.len()..]
+                    .iter()
+                    .all(|method| matches!(
+                        method.as_str(),
+                        "getAccountInfo" | "getMultipleAccounts"
+                    )),
+                "{}: only historical compatibility tail may follow the recording",
+                case.id
+            );
             assert_eq!(
                 run.replay.remaining_exchanges(),
                 0,
                 "all recorded exchanges consumed"
             );
             let trace = run.replay.trace();
-            let last = trace.last().expect("last recorded RPC");
+            let historical_last = recorded_methods
+                .len()
+                .checked_sub(1)
+                .expect("recorded methods");
+            let last = trace
+                .get(historical_last)
+                .expect("historical last recorded RPC");
             assert_eq!(
                 last.method,
                 case.expected["lastRpcMethod"]

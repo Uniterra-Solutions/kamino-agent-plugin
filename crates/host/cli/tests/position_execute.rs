@@ -38,8 +38,9 @@ use kamino_agent_data::contracts::{
     ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
 };
 use kamino_agent_data::position::{
-    PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
-    PositionTaskResult, PreviewState,
+    PlannedPosition, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
+    PositionPlanningInput, PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult,
+    PreviewState,
 };
 use kamino_agent_data::shapes::{
     AccountId, Binding, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
@@ -64,7 +65,7 @@ use position_cli::{
 };
 use position_support::rpc::{
     fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
-    push_observed_read_preamble, scripted_observed_snapshot, scripted_post_accounts,
+    scripted_observed_snapshot, scripted_post_accounts,
 };
 use position_support::*;
 
@@ -177,8 +178,6 @@ fn accounts_json(plan: &PositionPlan, lamports_base: u64, data: &str) -> Vec<Val
 
 fn push_read(rpc: &ScriptedRpc, _plan: &PositionPlan) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
-    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
 }
 
 fn push_compile_and_sim(
@@ -251,13 +250,16 @@ impl ScriptedPlanner {
 }
 
 impl PositionPlannerPort for ScriptedPlanner {
-    fn plan_position(
+    fn plan_position_input(
         &mut self,
         task: TaskDescriptor,
-        _input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan> {
+        _input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
         self.descriptors.borrow_mut().push(task);
-        PositionTaskResult::Completed(self.plan.clone())
+        PositionTaskResult::Completed(PlannedPosition::new(
+            self.plan.clone(),
+            PositionPlanUsage::ExecuteAllowed,
+        ))
     }
 
     fn read_observed(
@@ -1345,8 +1347,6 @@ fn execute_reloads_revalidates_replans_resimulates_signs_once_and_confirms() {
     // exact message before signing; the preview digest bound neither hash.
     rpc.assert_methods(&[
         "getGenesisHash",
-        "getSlot",
-        "getBlockTime",
         "getLatestBlockhash",
         "getFeeForMessage",
         "getMinimumBalanceForRentExemption",
@@ -1496,8 +1496,6 @@ fn failed_resimulation_after_fresh_blockhash_stops_before_signer_and_send() {
     assert_no_send_or_status(&rpc);
     rpc.assert_methods(&[
         "getGenesisHash",
-        "getSlot",
-        "getBlockTime",
         "getLatestBlockhash",
         "getFeeForMessage",
         "getMinimumBalanceForRentExemption",
@@ -1619,7 +1617,7 @@ fn script_real_read_and_simulate(
     rpc.set_account_lookup(lookup.clone(), program_accounts.clone());
     let (_snapshot, plan, _evidence, required) =
         fixture_plan_evidence(&request, &lookup, &program_accounts);
-    push_observed_read_preamble(rpc, FIXED_SLOT, 1_700_000_000);
+    rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
     rpc.push_http_json(
         "getLatestBlockhash",
         200,

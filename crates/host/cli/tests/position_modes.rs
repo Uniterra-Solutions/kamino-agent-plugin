@@ -21,8 +21,8 @@ use kamino_agent_component_task_contract::contracts::{
 };
 use kamino_agent_data::contracts::OutputMode;
 use kamino_agent_data::position::{
-    PositionAction, PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot,
-    PositionStatus, PositionTaskResult,
+    PlannedPosition, PositionAction, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
+    PositionPlanningInput, PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult,
 };
 use kamino_agent_data::shapes::{AccountId, RequestId, Timestamp};
 use kamino_agent_data::write::ConfirmationDigest;
@@ -146,8 +146,6 @@ fn read_accounts(plan: &PositionPlan, data: &str) -> Vec<Value> {
 
 fn push_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent: u64) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
-    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
     rpc.push_http_json(
         "getLatestBlockhash",
         200,
@@ -197,13 +195,16 @@ impl ScriptedPlanner {
 }
 
 impl PositionPlannerPort for ScriptedPlanner {
-    fn plan_position(
+    fn plan_position_input(
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        _input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan> {
+        _input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
         self.descriptors.borrow_mut().push(task);
-        PositionTaskResult::Completed(self.plan.clone())
+        PositionTaskResult::Completed(PlannedPosition::new(
+            self.plan.clone(),
+            PositionPlanUsage::ExecuteAllowed,
+        ))
     }
 
     fn read_observed(
@@ -351,8 +352,6 @@ fn simulate_and_simulate_only_are_identical_across_text_json_tty_pipe_and_missin
                 rpc.methods(),
                 vec![
                     "getGenesisHash",
-                    "getSlot",
-                    "getBlockTime",
                     "getLatestBlockhash",
                     "getFeeForMessage",
                     "getMinimumBalanceForRentExemption",

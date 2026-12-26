@@ -13,13 +13,18 @@ use std::io;
 use std::time::Duration;
 
 use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::position::PositionError;
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Network, Slot, Timestamp, WalletAddress};
-use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use kamino_agent_data::position::{
+    ObservedBatch, PositionBatchInput, PositionError, PositionTaskResult,
+};
+use kamino_agent_data::shapes::{AccountId, ChainAccount, Network, Slot, WalletAddress};
+use kamino_agent_plugin_klend::{
+    AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
+};
 use kamino_agent_plugin_rpc::{
-    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
-    PositionReadResultClass, PositionReadTask, RpcCallOutcome, RpcCallRequest, RpcHttpRequest,
-    RpcHttpResponse, RpcQuery, RpcResultClass, RpcTask, RpcTransport, RpcTransportError,
+    PositionBatchOutcome, PositionBatchTask, PositionReadEndpoint, PositionReadError,
+    PositionReadOutcome, PositionReadRequest, PositionReadResultClass, PositionReadTask,
+    RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass,
+    RpcTask, RpcTransport, RpcTransportError,
 };
 use kamino_agent_plugin_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
@@ -546,30 +551,15 @@ impl HostPositionReader {
         Ok(address)
     }
 
-    pub(super) fn block_time(&self) -> Result<Timestamp, PositionError> {
-        let slot = self
-            .raw_rpc_result("getSlot", json!([{"commitment": "confirmed"}]))?
-            .as_u64()
-            .ok_or(PositionError::SnapshotIncomplete)?;
-        let seconds = self
-            .raw_rpc_result("getBlockTime", json!([slot]))?
-            .as_i64()
-            .ok_or(PositionError::SnapshotIncomplete)?;
-        if seconds < 0 {
-            return Err(PositionError::SnapshotIncomplete);
-        }
-        let millis = seconds
-            .checked_mul(1000)
-            .ok_or(PositionError::SnapshotIncomplete)?;
-        Ok(Timestamp::from_millis(millis))
-    }
-
     pub(super) fn account_source(&self) -> HostPositionAccountSource<'_> {
         HostPositionAccountSource {
             reader: self,
             cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
-            lamports: std::cell::RefCell::new(std::collections::BTreeMap::new()),
         }
+    }
+
+    pub(super) fn batch_source(&self) -> HostPositionBatchSource<'_> {
+        HostPositionBatchSource { reader: self }
     }
 
     pub(super) fn read(&self, request: &PositionReadRequest) -> PositionReadOutcome {
@@ -601,19 +591,55 @@ impl HostPositionReader {
     }
 }
 
-/// Borrowing KLend account source backed by the same single read transport
-/// and bounded retry policy used by the position reader. It caches one raw
-/// account answer per scan round so K's exploration and final readback share
-/// the same observation, while retaining lamports for the observed snapshot.
+/// Exploration account source backed by the same single read transport and
+/// bounded retry policy used by the position reader. Its per-scan cache only
+/// deduplicates exploration calls inside one round; it is never used to fill
+/// the final batch snapshot, whose accounts come exclusively from Q's single
+/// confirmed getMultipleAccounts response.
 pub(super) struct HostPositionAccountSource<'a> {
     reader: &'a HostPositionReader,
     cache: std::cell::RefCell<std::collections::BTreeMap<String, AccountResponse>>,
-    lamports: std::cell::RefCell<std::collections::BTreeMap<String, u64>>,
 }
 
-impl HostPositionAccountSource<'_> {
-    pub(super) fn lamports(&self, address: &AccountId) -> Option<u64> {
-        self.lamports.borrow().get(address.as_str()).copied()
+/// Final single-batch port backed by Q's PositionBatchTask over the same
+/// immutable endpoint and transport. Only transient failures are retried
+/// within the Host policy bound; no endpoint fallback, splitting or cache fill
+/// exists.
+pub(super) struct HostPositionBatchSource<'a> {
+    reader: &'a HostPositionReader,
+}
+
+impl KlendBatchSource for HostPositionBatchSource<'_> {
+    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
+        let max_attempts = self.reader.retry_policy.max_attempts();
+        let mut attempt = 1usize;
+        loop {
+            let outcome = PositionBatchTask::new(self.reader.transport.as_ref())
+                .run(&self.reader.endpoint, &input);
+            if !is_retryable_position_batch(&outcome) || attempt >= max_attempts {
+                return outcome.task_result();
+            }
+            let delay = self.reader.retry_policy.retry_delay(attempt - 1);
+            self.reader.sleeper.sleep(delay);
+            attempt += 1;
+        }
+    }
+}
+
+fn is_retryable_position_batch(outcome: &PositionBatchOutcome) -> bool {
+    match outcome.result_class {
+        PositionReadResultClass::Complete
+        | PositionReadResultClass::Refused
+        | PositionReadResultClass::Unsupported
+        | PositionReadResultClass::StoppedDuplicateCursor => false,
+        PositionReadResultClass::UnavailableTimeout => true,
+        PositionReadResultClass::StoppedByBudget => {
+            matches!(outcome.error, Some(PositionReadError::RateLimited))
+        }
+        PositionReadResultClass::Failed => matches!(
+            outcome.error,
+            Some(PositionReadError::TransportFailed | PositionReadError::ServerFailed)
+        ),
     }
 }
 
@@ -684,12 +710,12 @@ impl HostPositionAccountSource<'_> {
         if value.is_null() {
             return AccountResponse::NotFound { context_slot };
         }
-        let Some(lamports) = value.get("lamports").and_then(Value::as_u64) else {
+        if value.get("lamports").and_then(Value::as_u64).is_none() {
             return AccountResponse::Failed {
                 reason: StopReason::SourceFailed,
                 context_slot,
             };
-        };
+        }
         let Some(owner) = value.get("owner").and_then(Value::as_str) else {
             return AccountResponse::Failed {
                 reason: StopReason::SourceFailed,
@@ -713,9 +739,6 @@ impl HostPositionAccountSource<'_> {
                 context_slot,
             };
         };
-        self.lamports
-            .borrow_mut()
-            .insert(address.as_str().to_string(), lamports);
         AccountResponse::Found(ChainAccount {
             address: address.clone(),
             owner: AccountId::new(owner.to_string()),
@@ -806,6 +829,10 @@ impl HostPositionTransports {
 
     pub(super) fn account_source(&self) -> HostPositionAccountSource<'_> {
         self.reader.account_source()
+    }
+
+    pub(super) fn batch_source(&self) -> HostPositionBatchSource<'_> {
+        self.reader.batch_source()
     }
 
     pub(super) fn tx_config(&self) -> Result<TxSubmitConfig, PositionError> {
