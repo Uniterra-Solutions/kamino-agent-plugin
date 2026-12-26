@@ -24,16 +24,20 @@ use kamino_agent_data::write::{
     RentBound, RentEstimate,
 };
 
-use position_borrow::{BORROW_V2_DISCRIMINATOR, BorrowPlanContext, BorrowPlanRequest, plan_borrow};
+use position_borrow::{
+    BORROW_V2_DISCRIMINATOR, BorrowPlanContext, BorrowPlanRequest, plan_borrow,
+    plan_borrow_refreshed,
+};
 use position_support::collateral::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote,
 };
+use position_support::collateral::refresh::refresh_position;
 use position_support::collateral::snapshot::{
     PositionVerifyRequest, VerifiedPosition, verify_position,
 };
 use position_support::{
-    Json, ScriptedAccounts, address_by_role, decode_hex, fixture_accounts_by_role, patch_bytes,
-    source_from_roles, write_u64,
+    Json, ScriptedAccounts, address_by_role, configure_scope_reserve_data, decode_hex,
+    fixture_accounts_by_role, patch_bytes, scope_observations, source_from_roles, write_u64,
 };
 
 const MAX_POSITION_AMOUNT: u64 = 18_446_744_073_709_551_614;
@@ -756,4 +760,128 @@ fn t16_accept_vectors_quotes_fees_risk_and_borrow_instruction() {
         }
         assert_eq!(signers, BTreeSet::from([role_address(&fixture, "wallet")]));
     }
+}
+
+#[test]
+fn t36_scope_borrow_uses_refreshed_round_and_sixth_feed_meta() {
+    let fixture = fixture();
+    let actions = position_support::load_json(
+        "../../../fixtures/klend/position/scope/actions/t36_scope_actions.json",
+    );
+    let feed = actions.get("scopeFeed").as_str().to_string();
+    let mut roles = fixture_accounts_by_role(&fixture);
+    let mut reserve_addresses = Vec::new();
+    for account in roles.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let target = address_by_role(&fixture, "reserve_target");
+    let clock = clock(&fixture);
+    let mut env = verified_case(&fixture, roles, &target, true, None);
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    // Negative: stale Scope twap observation is rejected before planning.
+    let stale = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+    );
+    assert!(matches!(
+        refresh_position(&env.verified, &stale),
+        Err(position_support::collateral::position_risk::RiskError::PriceNotValid)
+    ));
+    let refresh = refresh_position(&env.verified, &observations).unwrap();
+    let case = fixture.get("accept").get("first_borrow_fee_vector");
+    let net = case.get("net_liquidity").as_u64();
+    let request = plan_request(
+        &fixture,
+        &target,
+        default_bounds(),
+        observations,
+        BorrowPlanContext {
+            wallet_sol_balance: Some(1_000_000_000),
+            ata_rent: None,
+        },
+    );
+    let plan = plan_borrow_refreshed(
+        &mut env.source,
+        &env.verified,
+        &refresh,
+        NetLiquidityN::new(net).unwrap(),
+        &request,
+    )
+    .unwrap();
+    let instructions = plan.instructions();
+    let kinds: Vec<InstructionKind> = instructions
+        .iter()
+        .map(|instruction| instruction.kind())
+        .collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshReserve)
+            .count(),
+        env.verified.reserves().len()
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::BorrowV2)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::BorrowV2));
+    assert!(!kinds.iter().any(|kind| matches!(
+        kind,
+        InstructionKind::DepositCollateralV2
+            | InstructionKind::WithdrawCollateralV2
+            | InstructionKind::RepayV2
+            | InstructionKind::InitObligation
+            | InstructionKind::InitUserMetadata
+    )));
+    for instruction in instructions {
+        if instruction.kind() != InstructionKind::RefreshReserve {
+            continue;
+        }
+        let metas = instruction.accounts();
+        assert_eq!(metas.len(), 6);
+        assert!(!metas[2].is_writable() && !metas[2].is_signer());
+        assert!(!metas[3].is_writable() && !metas[3].is_signer());
+        assert!(!metas[4].is_writable() && !metas[4].is_signer());
+        assert_eq!(metas[5].address().as_str(), feed.as_str());
+        assert!(!metas[5].is_writable() && !metas[5].is_signer());
+    }
+    let last_refresh = instructions
+        .iter()
+        .filter(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .last()
+        .unwrap();
+    assert_eq!(
+        last_refresh.accounts()[0].address().as_str(),
+        target.as_str()
+    );
 }

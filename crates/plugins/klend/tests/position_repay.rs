@@ -30,9 +30,9 @@ use collateral::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, RiskError,
     check_post_repay_invariants,
 };
-use collateral::refresh::validate_instruction_sequence;
+use collateral::refresh::{refresh_position, validate_instruction_sequence};
 use collateral::snapshot::{PositionVerifyRequest, VerifiedPosition, verify_position};
-use position_repay::{calculate_early_repay_penalty, plan_repay};
+use position_repay::{calculate_early_repay_penalty, plan_repay, plan_repay_refreshed};
 use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 
 const REPAY_DISCRIMINATOR: [u8; 8] = [116, 174, 213, 76, 180, 53, 210, 144];
@@ -927,4 +927,138 @@ fn t15_repay_penalty_helper_matches_vendor_vector() {
     .expect("penalty calculation");
     assert_eq!(penalty, penalty_vector.get("expected_penalty").as_u64());
     assert!(penalty > 0);
+}
+
+fn t36_write_pubkey(data: &mut [u8], offset: usize, text: &str) {
+    let key = Pubkey::from_str(text).unwrap();
+    data[offset..offset + 32].copy_from_slice(&key.to_bytes());
+}
+
+fn t36_write_u64(data: &mut [u8], offset: usize, value: u64) {
+    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn t36_configure_scope_reserve(data: &mut [u8], feed: &str) {
+    for offset in [5160usize, 5192, 5224] {
+        data[offset..offset + 32].fill(0);
+    }
+    t36_write_pubkey(data, 5112, feed);
+    for (offset, index) in [(5144usize, 13u16), (5152, 456u16)] {
+        data[offset..offset + 2].copy_from_slice(&index.to_le_bytes());
+        for i in 1..4 {
+            data[offset + i * 2..offset + i * 2 + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+    }
+    t36_write_u64(data, 5088, 300);
+    t36_write_u64(data, 5096, 180);
+    t36_write_u64(data, 5104, 240);
+    t36_write_u64(data, 5064, 0);
+    t36_write_u64(data, 5072, 0);
+    t36_write_u64(data, 5080, 0);
+    data[5256] = 0;
+}
+
+#[test]
+fn t36_scope_repay_uses_refreshed_round_and_sixth_feed_meta() {
+    let fixture = repay_fixture();
+    let vector = fixture
+        .get("accept")
+        .as_arr()
+        .iter()
+        .find(|case| case.get("id").as_str() == "repay_40")
+        .expect("repay_40 vector");
+    let feed = "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH".to_string();
+    let mut accounts = base_accounts(&fixture);
+    apply_patches(&mut accounts, vector);
+    let mut reserve_addresses = Vec::new();
+    for account in accounts.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            t36_configure_scope_reserve(&mut account.data, &feed);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let clock = clock_for(&fixture, 0);
+    let target = role_address(&fixture, "target_reserve");
+    let verified = verify_for_target(&fixture, &accounts, &target, clock).unwrap();
+    let quote = OracleQuote {
+        value: 1_000_000,
+        exponent: 6,
+        timestamp: clock.unix_timestamp,
+        confidence: None,
+        available: true,
+    };
+    let observation = OracleObservation {
+        kind: OracleKind::Scope,
+        address: feed.clone(),
+        twap_address: None,
+        price: quote.clone(),
+        twap: Some(quote),
+        full_verification: true,
+    };
+    let mut observations = BTreeMap::new();
+    for address in &reserve_addresses {
+        observations.insert(address.clone(), vec![observation.clone()]);
+    }
+    // Negative: missing Scope observation is rejected.
+    assert!(refresh_position(&verified, &BTreeMap::new()).is_err());
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    let mut source = ScriptedAccounts::new(accounts, &[]);
+    let plan = plan_repay_refreshed(&mut source, &verified, &refresh, 40).unwrap();
+    let kinds: Vec<InstructionKind> = plan
+        .instructions
+        .iter()
+        .map(|instruction| instruction.kind())
+        .collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshReserve)
+            .count(),
+        verified.reserves().len()
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RepayV2)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::RepayV2));
+    assert!(!kinds.iter().any(|kind| matches!(
+        kind,
+        InstructionKind::DepositCollateralV2
+            | InstructionKind::WithdrawCollateralV2
+            | InstructionKind::BorrowV2
+    )));
+    for instruction in &plan.instructions {
+        if instruction.kind() != InstructionKind::RefreshReserve {
+            continue;
+        }
+        let metas = instruction.accounts();
+        assert_eq!(metas.len(), 6);
+        assert!(!metas[2].is_writable() && !metas[2].is_signer());
+        assert!(!metas[3].is_writable() && !metas[3].is_signer());
+        assert!(!metas[4].is_writable() && !metas[4].is_signer());
+        assert_eq!(metas[5].address().as_str(), feed.as_str());
+        assert!(!metas[5].is_writable() && !metas[5].is_signer());
+    }
+    let last_refresh = plan
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .last()
+        .unwrap();
+    assert_eq!(
+        last_refresh.accounts()[0].address().as_str(),
+        target.as_str()
+    );
 }

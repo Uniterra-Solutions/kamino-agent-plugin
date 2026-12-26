@@ -34,7 +34,7 @@ use super::collateral::position_risk::{
     current_borrow_rate_sf, health_metrics, liquidity_fraction_to_market_value_sf,
     multiply_cumulative_factor,
 };
-use super::collateral::refresh::{build_single_v2_instructions, refresh_position};
+use super::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use super::collateral::snapshot::VerifiedPosition;
 use super::fixed::{
     SCALE_EXPONENT, SCALE_SF, WideUint, bps_to_sf, percent_to_sf, sf_mul, sf_to_ceil_u64,
@@ -406,6 +406,7 @@ fn validate_group_shape(refreshed: &PositionRefresh) -> Result<(), PositionError
 
 fn repay_v2_instruction(
     verified: &VerifiedPosition,
+    obligation: &DecodedObligation,
     reserve: &DecodedReserve,
     owner: &Pubkey,
     source_liquidity: &Pubkey,
@@ -444,7 +445,7 @@ fn repay_v2_instruction(
         meta(&market_authority, false, false)?,
         meta(&farms_program, false, false)?,
     ];
-    for deposit in &verified.obligation.deposits {
+    for deposit in &obligation.deposits {
         let key = parse_pubkey_text(&deposit.reserve)?;
         accounts.push(meta(&key, false, true)?);
     }
@@ -465,6 +466,16 @@ pub(crate) fn plan_repay(
     cap: u64,
     observations: &BTreeMap<String, Vec<OracleObservation>>,
 ) -> Result<RepayPlan, PositionError> {
+    let refreshed = refresh_position(verified, observations).map_err(map_risk)?;
+    plan_repay_refreshed(source, verified, &refreshed, cap)
+}
+
+pub(crate) fn plan_repay_refreshed(
+    source: &mut dyn KlendAccountSource,
+    verified: &VerifiedPosition,
+    refreshed: &PositionRefresh,
+    cap: u64,
+) -> Result<RepayPlan, PositionError> {
     if cap == 0 || cap == u64::MAX {
         return Err(write_code(WriteErrorCode::InvalidAmount));
     }
@@ -472,8 +483,7 @@ pub(crate) fn plan_repay(
         return Err(contract());
     }
 
-    let refreshed = refresh_position(verified, observations).map_err(map_risk)?;
-    validate_group_shape(&refreshed)?;
+    validate_group_shape(refreshed)?;
 
     let target_address = verified.target_reserve.as_str();
     let target = refreshed
@@ -579,13 +589,15 @@ pub(crate) fn plan_repay(
 
     let main = repay_v2_instruction(
         verified,
+        &refreshed.obligation,
         &target.reserve,
         &owner,
         &loaded_source.address,
         cap,
     )?;
-    let instructions = build_single_v2_instructions(verified, Vec::new(), main)
-        .map_err(PositionError::from_write)?;
+    let instructions =
+        build_single_v2_instructions_refreshed(verified, refreshed, Vec::new(), main)
+            .map_err(PositionError::from_write)?;
 
     let new_total_no_bf_debt_sf = refreshed
         .obligation

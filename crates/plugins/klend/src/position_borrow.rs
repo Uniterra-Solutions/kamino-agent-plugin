@@ -25,13 +25,13 @@ use kamino_agent_data::write::{
 use solana_pubkey::Pubkey;
 
 use crate::collateral::position_risk::{
-    HealthMetrics, OracleObservation, RatioUndefined, RiskError, borrow_factor_sf,
+    HealthMetrics, OracleObservation, PositionRefresh, RatioUndefined, RiskError, borrow_factor_sf,
     check_below_obligation_allowed_borrow_value, check_below_reserve_utilization_limit,
     check_borrow_possible, check_post_borrow_invariants, freely_available_liquidity_amount,
     health_metrics, liquidity_fraction_to_market_value_sf, remaining_borrow_capacity_sf,
     remaining_borrow_value_sf, remaining_withdrawal_caps_amount,
 };
-use crate::collateral::refresh::{build_single_v2_instructions, refresh_position};
+use crate::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use crate::collateral::snapshot::VerifiedPosition;
 use crate::collateral::{ReservePdaScheme, derive_lending_market_authority, derive_reserve_pdas};
 use crate::layout::{DecodedObligation, DecodedReserve};
@@ -602,6 +602,17 @@ pub(crate) fn plan_borrow(
     net_liquidity: NetLiquidityN,
     request: &BorrowPlanRequest,
 ) -> Result<PositionPlan, PositionError> {
+    let refreshed = refresh_position(verified, &request.observations).map_err(map_risk)?;
+    plan_borrow_refreshed(source, verified, &refreshed, net_liquidity, request)
+}
+
+pub(crate) fn plan_borrow_refreshed(
+    source: &mut dyn KlendAccountSource,
+    verified: &VerifiedPosition,
+    refreshed: &PositionRefresh,
+    net_liquidity: NetLiquidityN,
+    request: &BorrowPlanRequest,
+) -> Result<PositionPlan, PositionError> {
     use WriteErrorCode as WE;
     if request.reserve != verified.target_reserve {
         return Err(PositionError::from_write(WE::ReserveNotFound));
@@ -619,7 +630,6 @@ pub(crate) fn plan_borrow(
         return Err(PositionError::from_write(WE::InvalidAmount));
     }
 
-    let refreshed = refresh_position(verified, &request.observations).map_err(map_risk)?;
     let target_entry = refreshed
         .reserves
         .iter()
@@ -770,7 +780,7 @@ pub(crate) fn plan_borrow(
     )
     .map_err(map_risk)?;
     let borrow_factor =
-        borrow_factor_sf(reserve, verified.obligation.elevation_group != 0).map_err(map_risk)?;
+        borrow_factor_sf(reserve, refreshed.obligation.elevation_group != 0).map_err(map_risk)?;
     let adjusted_asset_mv = mul_sf_floor(asset_mv, borrow_factor)?;
     let new_total_bf_debt = refreshed
         .obligation
@@ -896,11 +906,12 @@ pub(crate) fn plan_borrow(
         &token_program,
         &destination_ata,
         referrer_meta,
-        &verified.obligation,
+        &refreshed.obligation,
         net,
     )?;
-    let instructions = build_single_v2_instructions(verified, instructions, borrow_ix)
-        .map_err(|code| PositionError::from_write(code))?;
+    let instructions =
+        build_single_v2_instructions_refreshed(verified, refreshed, instructions, borrow_ix)
+            .map_err(|code| PositionError::from_write(code))?;
     ensure_plan_size(&instructions, 1)?;
 
     // Quote and risk views.

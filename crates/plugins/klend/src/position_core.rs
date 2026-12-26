@@ -507,6 +507,7 @@ fn build_simulation_evidence_inner(
     let mut init_obligation = None;
     let mut create_ata = None;
     let mut refreshed_reserves: Vec<AccountId> = Vec::new();
+    let mut refresh_reserve_count = 0usize;
     for instruction in plan.instructions() {
         match instruction.kind() {
             InstructionKind::InitUserMetadata => {
@@ -522,22 +523,103 @@ fn build_simulation_evidence_inner(
                 create_ata = Some(meta.address().clone());
             }
             InstructionKind::RefreshReserve => {
-                let meta = instruction.accounts().first().ok_or_else(contract_error)?;
+                refresh_reserve_count += 1;
+                // Every RefreshReserve carries exactly six metas in KLend
+                // order: reserve, market, Pyth/placeholder, Switchboard
+                // price/placeholder, Switchboard TWAP/placeholder, Scope
+                // feed/placeholder. Only the reserve is writable; no signer,
+                // Clock, Farm or extra oracle update meta is allowed.
+                if instruction.accounts().len() != 6 {
+                    return Err(contract_error());
+                }
+                let metas = instruction.accounts();
+                let meta = &metas[0];
+                if !meta.is_writable() || meta.is_signer() {
+                    return Err(contract_error());
+                }
                 if !refreshed_reserves
                     .iter()
                     .any(|address| address == meta.address())
                 {
                     refreshed_reserves.push(meta.address().clone());
                 }
+                let reserve_account = by_address
+                    .get(meta.address().as_str())
+                    .copied()
+                    .ok_or_else(incomplete_error)?;
+                let reserve =
+                    decode_reserve(reserve_account.data()).map_err(|_| incomplete_error())?;
+                let expected: [AccountId; 5] = [
+                    plan.market().clone(),
+                    reserve
+                        .pyth_oracle
+                        .as_deref()
+                        .map(AccountId::new)
+                        .unwrap_or_else(|| program.clone()),
+                    reserve
+                        .switchboard_price_oracle
+                        .as_deref()
+                        .map(AccountId::new)
+                        .unwrap_or_else(|| program.clone()),
+                    reserve
+                        .switchboard_twap_oracle
+                        .as_deref()
+                        .map(AccountId::new)
+                        .unwrap_or_else(|| program.clone()),
+                    reserve
+                        .scope_prices
+                        .as_deref()
+                        .map(AccountId::new)
+                        .unwrap_or_else(|| program.clone()),
+                ];
+                for (actual, wanted) in metas[1..].iter().zip(expected.iter()) {
+                    if actual.address() != wanted || actual.is_signer() || actual.is_writable() {
+                        return Err(contract_error());
+                    }
+                }
             }
-            _ => {}
+            InstructionKind::RefreshObligation => {}
+            InstructionKind::ComputeBudget
+            | InstructionKind::DepositCollateralV2
+            | InstructionKind::WithdrawCollateralV2
+            | InstructionKind::RepayV2
+            | InstructionKind::BorrowV2 => {}
         }
     }
     if !refreshed_reserves
         .iter()
         .any(|address| address == plan.reserve())
     {
-        refreshed_reserves.push(plan.reserve().clone());
+        return Err(contract_error());
+    }
+    // Every obligation deposit/borrow reserve (deduplicated in deposit then
+    // borrow order) plus the target must appear in exactly one RefreshReserve
+    // each, in that order.
+    let mut expected_reserves: Vec<AccountId> = Vec::new();
+    if let Some(obligation_address) = snapshot.obligation() {
+        let account = by_address
+            .get(obligation_address.as_str())
+            .copied()
+            .ok_or_else(incomplete_error)?;
+        let obligation = decode_obligation(account.data()).map_err(|_| incomplete_error())?;
+        for deposit in &obligation.deposits {
+            let address = AccountId::new(deposit.reserve.clone());
+            if &address == plan.reserve() || expected_reserves.contains(&address) {
+                continue;
+            }
+            expected_reserves.push(address);
+        }
+        for borrow in &obligation.borrows {
+            let address = AccountId::new(borrow.reserve.clone());
+            if &address == plan.reserve() || expected_reserves.contains(&address) {
+                continue;
+            }
+            expected_reserves.push(address);
+        }
+    }
+    expected_reserves.push(plan.reserve().clone());
+    if refreshed_reserves != expected_reserves || refresh_reserve_count != expected_reserves.len() {
+        return Err(contract_error());
     }
 
     let (

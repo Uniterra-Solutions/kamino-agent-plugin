@@ -16,8 +16,9 @@ use solana_pubkey::Pubkey;
 
 use super::super::layout::{DecodedMarket, DecodedObligation, DecodedReserve};
 use super::position_risk::{
-    HealthMetrics, OracleObservation, PositionRefresh, PositionReserve, PriceStatusFlags,
-    ReserveLimits, RiskError, refresh_obligation, refresh_reserve_with_oracles, reserve_limits,
+    ChainClock, HealthMetrics, OracleObservation, PositionRefresh, PositionReserve,
+    PriceStatusFlags, ReserveLimits, RiskError, refresh_obligation, refresh_reserve_with_oracles,
+    reserve_limits,
 };
 use super::snapshot::{VerifiedPosition, VerifiedReferrerTokenState};
 use super::{
@@ -285,6 +286,46 @@ pub(crate) fn build_position_prefix(
     )
 }
 
+/// Shared refresh prefix built from the one refreshed obligation and reserve
+/// set consumed by the same planning round. The instruction shape (ComputeBudget,
+/// optional init/ATA, every reserve once, RefreshObligation, one V2 main) is
+/// identical to the stored-position builder.
+pub(crate) fn build_position_prefix_refreshed(
+    verified: &VerifiedPosition,
+    refresh: &PositionRefresh,
+    pre_refresh_instructions: Vec<InstructionPlan>,
+) -> Result<Vec<InstructionPlan>, WriteErrorCode> {
+    let market_key = parse_pubkey(&verified.market_address)?;
+    let obligation_key = parse_pubkey(&verified.obligation_address)?;
+    build_refresh_prefix_parts(
+        &verified.program_id,
+        &market_key,
+        &obligation_key,
+        Some(&refresh.obligation),
+        &refresh.reserves,
+        &verified.referrer_states,
+        verified.target_reserve.as_str(),
+        pre_refresh_instructions,
+    )
+}
+
+/// Build the single-V2 sequence from the refreshed round values.
+pub(crate) fn build_single_v2_instructions_refreshed(
+    verified: &VerifiedPosition,
+    refresh: &PositionRefresh,
+    pre_refresh_instructions: Vec<InstructionPlan>,
+    main_instruction: InstructionPlan,
+) -> Result<Vec<InstructionPlan>, WriteErrorCode> {
+    if !is_v2_main_kind(main_instruction.kind()) {
+        return Err(contract());
+    }
+    let mut instructions =
+        build_position_prefix_refreshed(verified, refresh, pre_refresh_instructions)?;
+    instructions.push(main_instruction);
+    validate_instruction_sequence(&instructions)?;
+    Ok(instructions)
+}
+
 /// Build the prefix plus the single final V2 main instruction and enforce the
 /// one-transaction allowed instruction sequence.
 pub(crate) fn build_single_v2_instructions(
@@ -385,6 +426,11 @@ pub(crate) fn refresh_position(
             &verified.clock,
             reserve_observations,
         )?;
+        if !PriceStatusFlags::from_bits_truncate(refreshed.reserve.price_status)
+            .contains(PriceStatusFlags::ALL_CHECKS)
+        {
+            return Err(RiskError::PriceNotValid);
+        }
         refreshed_reserves.push(refreshed);
     }
     let refreshed = refresh_obligation(
@@ -395,6 +441,34 @@ pub(crate) fn refresh_position(
     )?;
     if (refreshed.obligation.price_status & PriceStatusFlags::ALL_CHECKS.bits())
         != PriceStatusFlags::ALL_CHECKS.bits()
+    {
+        return Err(RiskError::PriceNotValid);
+    }
+    for entry in &refreshed.reserves {
+        if !PriceStatusFlags::from_bits_truncate(entry.reserve.price_status)
+            .contains(PriceStatusFlags::ALL_CHECKS)
+        {
+            return Err(RiskError::PriceNotValid);
+        }
+    }
+    Ok(refreshed)
+}
+
+/// Refresh one not-yet-existing target reserve (Vanilla create) using the same
+/// oracle observation and complete price-flag checks as existing reserves.
+pub(crate) fn refresh_create_reserve(
+    address: &str,
+    reserve: &DecodedReserve,
+    market: &DecodedMarket,
+    clock: &ChainClock,
+    observations: &[OracleObservation],
+) -> Result<PositionReserve, RiskError> {
+    if reserve.emergency_mode {
+        return Err(RiskError::InvalidOracleConfig);
+    }
+    let refreshed = refresh_reserve_with_oracles(address, reserve, market, clock, observations)?;
+    if !PriceStatusFlags::from_bits_truncate(refreshed.reserve.price_status)
+        .contains(PriceStatusFlags::ALL_CHECKS)
     {
         return Err(RiskError::PriceNotValid);
     }

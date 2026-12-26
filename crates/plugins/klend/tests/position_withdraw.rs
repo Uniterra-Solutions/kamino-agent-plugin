@@ -27,14 +27,17 @@ use kamino_agent_data::write::{
 use position_support::collateral::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote,
 };
+use position_support::collateral::refresh::refresh_position;
 use position_support::collateral::snapshot::{
     PositionVerifyRequest, VerifiedPosition, verify_position,
 };
 use position_support::{
-    Json, address_by_role, common_fixture, decode_base64, fixture_accounts_by_role,
-    source_from_roles, write_u64,
+    Json, address_by_role, common_fixture, configure_scope_reserve_data, decode_base64,
+    fixture_accounts_by_role, scope_observations, source_from_roles, write_u64,
 };
-use position_withdraw::{WithdrawPlanRequest, WithdrawRentContext, plan_withdraw};
+use position_withdraw::{
+    WithdrawPlanRequest, WithdrawRentContext, plan_withdraw, plan_withdraw_with_refresh,
+};
 use solana_pubkey::Pubkey;
 
 const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";
@@ -1128,4 +1131,119 @@ fn t14_withdraw_rejects_then_accepts() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn t36_scope_withdraw_uses_refreshed_round_and_sixth_feed_meta() {
+    let common = common_fixture();
+    let fixture = withdraw_fixture();
+    let vectors = position_support::load_json(
+        "../../../fixtures/klend/position/scope/actions/t36_scope_actions.json",
+    );
+    let feed = vectors.get("scopeFeed").as_str().to_string();
+    let vector = &fixture.get("accept").as_arr()[0];
+    let target_role = fixture_target_role(&fixture);
+    let target_address = address_by_role(&common, target_role);
+    let mut roles = fixture_accounts_by_role(&common);
+    let mut reserve_addresses = Vec::new();
+    for account in roles.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let clock = fixture_clock(&common);
+    let request_verify = PositionVerifyRequest {
+        program_id: AccountId::new(common.get("program_id").as_str()),
+        market: AccountId::new(common.get("roles").get("market").as_str()),
+        wallet: WalletAddress::parse(common.get("roles").get("wallet").as_str()).unwrap(),
+        obligation: AccountId::new(common.get("roles").get("obligation").as_str()),
+        target_reserve: AccountId::new(target_address.clone()),
+        observed_slot: slot_of(&common),
+        min_context_slot: Some(slot_of(&common)),
+        clock,
+        target_requires_referrer_state: false,
+    };
+    let mut source = source_from_roles(&roles);
+    let verified = verify_position(&mut source, &request_verify).unwrap();
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    // Negative: stale Scope twap observation is rejected by refresh.
+    let stale = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+        1_000_000,
+        6,
+        clock.unix_timestamp.saturating_sub(1_000),
+    );
+    assert!(matches!(
+        refresh_position(&verified, &stale),
+        Err(position_support::collateral::position_risk::RiskError::PriceNotValid)
+    ));
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    let mut request = request_for(&common, &fixture, vector, clock, target_role);
+    request.observations = observations;
+    let plan = plan_withdraw_with_refresh(&verified, &refresh, &request).unwrap();
+    let kinds: Vec<InstructionKind> = plan
+        .instructions()
+        .iter()
+        .map(|instruction| instruction.kind())
+        .collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    let refresh_instructions: Vec<_> = plan
+        .instructions()
+        .iter()
+        .filter(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .collect();
+    assert_eq!(refresh_instructions.len(), verified.reserves().len());
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::WithdrawCollateralV2)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::WithdrawCollateralV2));
+    assert!(!kinds.iter().any(|kind| matches!(
+        kind,
+        InstructionKind::DepositCollateralV2 | InstructionKind::RepayV2 | InstructionKind::BorrowV2
+    )));
+    for instruction in &refresh_instructions {
+        let metas = instruction.accounts();
+        assert_eq!(metas.len(), 6);
+        assert!(!metas[2].is_writable() && !metas[2].is_signer());
+        assert!(!metas[3].is_writable() && !metas[3].is_signer());
+        assert!(!metas[4].is_writable() && !metas[4].is_signer());
+        assert_eq!(metas[5].address().as_str(), feed.as_str());
+        assert!(!metas[5].is_writable() && !metas[5].is_signer());
+    }
+    assert_eq!(
+        refresh_instructions.last().unwrap().accounts()[0]
+            .address()
+            .as_str(),
+        target_address.as_str()
+    );
+    // The legacy wrapper refreshes the same observation round once and matches
+    // the refreshed production plan.
+    let legacy = plan_withdraw(&verified, &request).unwrap();
+    assert_eq!(legacy.instructions(), plan.instructions());
 }

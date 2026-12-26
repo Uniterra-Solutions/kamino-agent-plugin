@@ -829,42 +829,49 @@ fn plan_deposit(
         rent,
         quote_bounds: None,
     };
-    let deposit_plan =
-        position_deposit::plan_deposit(&verified, &plan_request).map_err(write_error)?;
     let observations = match &verified_existing {
         Some(position) => Some(observations_for(position, clock)?),
         None => None,
     };
-    finish_deposit_plan(
+    let refresh = match &verified_existing {
+        Some(position) => Some(
+            refresh_position(position, observations.as_ref().expect("observations"))
+                .map_err(map_risk)?,
+        ),
+        None => None,
+    };
+    let deposit_plan = if refresh.is_some() {
+        position_deposit::plan_deposit_with_refresh(&verified, refresh.as_ref(), &plan_request)
+            .map_err(write_error)?
+    } else {
+        position_deposit::plan_deposit(&verified, &plan_request).map_err(write_error)?
+    };
+    finish_deposit_plan_with_refresh(
         request,
         policy,
         wallet,
         requested,
         deposit_plan,
-        verified_existing.as_ref(),
+        refresh.as_ref(),
         &market,
         &reserve,
-        observations.as_ref(),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish_deposit_plan(
+fn finish_deposit_plan_with_refresh(
     request: &PositionRequest,
     policy: PositionPolicy,
     wallet: WalletAddress,
     requested: u64,
     deposit_plan: position_deposit::DepositPlan,
-    verified_existing: Option<&VerifiedPosition>,
+    refresh: Option<&PositionRefresh>,
     market: &crate::layout::DecodedMarket,
     reserve: &crate::layout::DecodedReserve,
-    observations: Option<&BTreeMap<String, Vec<OracleObservation>>>,
 ) -> Result<PositionPlan, PositionError> {
     let reserve_address = deposit_plan.reserve.clone();
-    let (collateral_before, debt_before, risk) = match verified_existing {
-        Some(position) => {
-            let refresh = refresh_position(position, observations.expect("observations"))
-                .map_err(map_risk)?;
+    let (collateral_before, debt_before, risk) = match refresh {
+        Some(refresh) => {
             let target_debt = target_debt_decimal(
                 &refresh.obligation,
                 reserve_address.as_str(),
@@ -1177,24 +1184,25 @@ fn plan_deposit_with_selection(
         _ => return Err(contract()),
     };
     let mut source = SnapshotSource::from_snapshot(snapshot)?;
-    let (verified, reserve, market, verified_existing, observations) = match selection {
+    let (verified, reserve, market, refresh_for_finish) = match selection {
         ObservedSelection::Existing(ObservedVerifiedPosition {
             position,
             observations,
             ..
         }) => {
-            let target = position
-                .reserve(request.reserve().as_str())
+            let refresh = refresh_position_checked(&position, &observations)?;
+            let target = refresh
+                .reserves
+                .iter()
+                .find(|entry| entry.address == request.reserve().as_str())
                 .ok_or_else(|| write_error(WriteErrorCode::ReserveNotFound))?;
             let reserve = target.reserve.clone();
             let market = position.market.clone();
-            refresh_position_checked(&position, &observations)?;
             (
-                position_deposit::VerifiedDepositPosition::Existing(position.clone()),
+                position_deposit::VerifiedDepositPosition::Existing(position),
                 reserve,
                 market,
-                Some(position),
-                Some(observations),
+                Some(refresh),
             )
         }
         ObservedSelection::CreateNew(ObservedCreatePosition {
@@ -1212,13 +1220,27 @@ fn plan_deposit_with_selection(
             ..
         }) => {
             let program_id = parse_pubkey_text(klend_program_text().as_str())?;
+            let target_address = target_reserve_address.as_str().to_string();
+            let target_observations = observations
+                .get(&target_address)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let refreshed_target = crate::collateral::refresh::refresh_create_reserve(
+                &target_address,
+                &target_reserve,
+                &market,
+                &clock,
+                target_observations,
+            )
+            .map_err(map_observed_risk)?
+            .reserve;
             let verified_create = position_deposit::VerifiedCreateDeposit {
                 program_id,
                 market_address,
                 market: market.clone(),
                 wallet: selected_wallet,
                 target_reserve_address,
-                target_reserve: target_reserve.clone(),
+                target_reserve: refreshed_target.clone(),
                 obligation_address,
                 user_metadata_address,
                 create_user_metadata,
@@ -1227,10 +1249,9 @@ fn plan_deposit_with_selection(
             };
             (
                 position_deposit::VerifiedDepositPosition::CreateNew(verified_create),
-                target_reserve,
+                refreshed_target,
                 market,
                 None,
-                Some(observations),
             )
         }
     };
@@ -1261,18 +1282,21 @@ fn plan_deposit_with_selection(
         rent,
         quote_bounds: None,
     };
-    let deposit_plan =
-        position_deposit::plan_deposit(&verified, &plan_request).map_err(write_error)?;
-    finish_deposit_plan(
+    let deposit_plan = position_deposit::plan_deposit_with_refresh(
+        &verified,
+        refresh_for_finish.as_ref(),
+        &plan_request,
+    )
+    .map_err(write_error)?;
+    finish_deposit_plan_with_refresh(
         request,
         policy,
         wallet,
         requested,
         deposit_plan,
-        verified_existing.as_ref(),
+        refresh_for_finish.as_ref(),
         &market,
         &reserve,
-        observations.as_ref(),
     )
 }
 
@@ -1356,10 +1380,12 @@ fn plan_withdraw_with_selection(
     };
     let position = observed.position;
     let observations = observed.observations;
-    refresh_position_checked(&position, &observations)?;
+    let refresh = refresh_position_checked(&position, &observations)?;
     let mut source = SnapshotSource::from_snapshot(snapshot)?;
-    let target = position
-        .reserve(request.reserve().as_str())
+    let target = refresh
+        .reserves
+        .iter()
+        .find(|entry| entry.address == request.reserve().as_str())
         .ok_or_else(|| write_error(WriteErrorCode::ReserveNotFound))?;
     let token_program = validated_token_program(&target.reserve)?;
     let mint = parse_pubkey_text(&target.reserve.mint)?;
@@ -1396,7 +1422,8 @@ fn plan_withdraw_with_selection(
         destination_account,
         rent,
     };
-    position_withdraw::plan_withdraw(&position, &withdraw_request).map_err(write_error)
+    position_withdraw::plan_withdraw_with_refresh(&position, &refresh, &withdraw_request)
+        .map_err(write_error)
 }
 
 fn plan_repay_observed(
@@ -1436,14 +1463,16 @@ fn plan_repay_with_selection(
     };
     let position = observed.position;
     let observations = observed.observations;
-    refresh_position_checked(&position, &observations)?;
+    let refresh = refresh_position_checked(&position, &observations)?;
     let mut source = SnapshotSource::from_snapshot(snapshot)?;
-    let plan = position_repay::plan_repay(&mut source, &position, cap, &observations)?;
-    let target = position
-        .reserve(request.reserve().as_str())
+    let plan = position_repay::plan_repay_refreshed(&mut source, &position, &refresh, cap)?;
+    let target = refresh
+        .reserves
+        .iter()
+        .find(|entry| entry.address == request.reserve().as_str())
         .ok_or_else(|| write_error(WriteErrorCode::ReserveNotFound))?;
     let decimals = target.reserve.mint_decimals;
-    let collateral = position
+    let collateral = refresh
         .obligation
         .deposits
         .iter()
@@ -1549,7 +1578,7 @@ fn plan_borrow_with_selection(
     };
     let position = observed.position;
     let observations = observed.observations;
-    refresh_position_checked(&position, &observations)?;
+    let refresh = refresh_position_checked(&position, &observations)?;
     let mut source = SnapshotSource::from_snapshot(snapshot)?;
     let bounds = QuoteBounds::new(0, MAX_POSITION_AMOUNT).map_err(|_| contract())?;
     let context = position_borrow::BorrowPlanContext {
@@ -1571,7 +1600,7 @@ fn plan_borrow_with_selection(
         observations,
         context,
     };
-    position_borrow::plan_borrow(&mut source, &position, net, &borrow_request)
+    position_borrow::plan_borrow_refreshed(&mut source, &position, &refresh, net, &borrow_request)
 }
 
 // Keep the unused aliases and refresh type intentionally referenced so the
