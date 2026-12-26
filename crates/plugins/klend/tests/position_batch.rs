@@ -183,9 +183,12 @@ fn derive_user_metadata_pda(wallet_text: &str) -> String {
     .to_string()
 }
 
-fn mint_data(mint: &str, decimals: u8, supply: u64) -> Vec<u8> {
+fn mint_data(_mint: &str, decimals: u8, supply: u64) -> Vec<u8> {
+    // Real standard SPL Mint base layout: COption mint_authority tag 0 at
+    // 0..4, authority bytes 4..36, supply 36..44, decimals 44,
+    // is_initialized 45, COption freeze_authority tag 0 at 46..50, authority
+    // bytes 50..82. The mint identity is the account address, not its bytes.
     let mut data = vec![0u8; 82];
-    write_pubkey_text(&mut data, 0, mint);
     write_u64(&mut data, 36, supply);
     data[44] = decimals;
     data[45] = 1;
@@ -739,6 +742,173 @@ fn t23_rejects_missing_oracle_mint_vault_unsupported_configuration_and_bad_ata()
     );
     let snapshot = build_snapshot(&common, &bad_ata, &spec, &target);
     assert!(position::PositionPlannerTask.plan(&req, &snapshot).is_err());
+}
+
+#[test]
+fn t39_real_spl_mint_layout_accepts_t29_bytes_and_rejects_malformed_mints() {
+    const T29_USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const T29_CBBTC_MINT: &str = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij";
+
+    let common = common_fixture();
+    let slot = fixture_slot(&common);
+    let token_program = token_program_id();
+    let token_owner = token_program_text();
+    let usdc_key = Pubkey::from_str(T29_USDC_MINT).unwrap();
+    let cbbtc_key = Pubkey::from_str(T29_CBBTC_MINT).unwrap();
+    let usdc_bytes =
+        position_support::t29_capture_account_data(T29_USDC_MINT).expect("T29 capture USDC mint");
+    let cbbtc_bytes =
+        position_support::t29_capture_account_data(T29_CBBTC_MINT).expect("T29 capture cbBTC mint");
+    assert_eq!(usdc_bytes.len(), 82);
+    assert_eq!(cbbtc_bytes.len(), 82);
+    let mint_account = |address: &str, data: Vec<u8>| ChainAccount {
+        address: AccountId::new(address),
+        owner: AccountId::new(token_owner.clone()),
+        data,
+        slot: Some(slot),
+    };
+    let usdc_account = mint_account(T29_USDC_MINT, usdc_bytes.clone());
+    let cbbtc_account = mint_account(T29_CBBTC_MINT, cbbtc_bytes.clone());
+
+    // Positive: exact real T29 USDC (decimals 6) and cbBTC (decimals 8)
+    // standard SPL Mint base-layout bytes pass structural mint validation.
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(&usdc_account, &token_program, 6, &usdc_key),
+        Ok(())
+    );
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(&cbbtc_account, &token_program, 8, &cbbtc_key),
+        Ok(())
+    );
+
+    // Positive: COption mint/freeze authority tags may be 0 or 1; identity is
+    // the account address, not the data bytes.
+    let mut some_tags = usdc_bytes.clone();
+    some_tags[0..4].copy_from_slice(&1u32.to_le_bytes());
+    some_tags[4..36].copy_from_slice(&[0x11; 32]);
+    some_tags[46..50].copy_from_slice(&1u32.to_le_bytes());
+    some_tags[50..82].copy_from_slice(&[0x22; 32]);
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(
+            &mint_account(T29_USDC_MINT, some_tags),
+            &token_program,
+            6,
+            &usdc_key
+        ),
+        Ok(())
+    );
+
+    // Positive integration: replacing the fixture USDC mint with the exact
+    // T29 bytes keeps the observed batch plan valid.
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    let spec = SnapshotSpec::full(&common);
+    let req = request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    accounts
+        .get_mut(T29_USDC_MINT)
+        .expect("base fixture USDC mint")
+        .data = usdc_bytes.clone();
+    assert!(
+        position::PositionPlannerTask
+            .plan(&req, &build_snapshot(&common, &accounts, &spec, &target))
+            .is_ok(),
+        "observed plan must accept T29 real USDC mint bytes"
+    );
+
+    // Counterexamples: wrong owner / wrong length (including Token-2022
+    // extension length) remain UnsupportedConfiguration.
+    let mut wrong_owner = usdc_account.clone();
+    wrong_owner.owner = AccountId::new(Pubkey::new_from_array([0x55; 32]).to_string());
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(&wrong_owner, &token_program, 6, &usdc_key),
+        Err(PositionError::UnsupportedConfiguration)
+    );
+    for len in [81usize, 83, 165] {
+        let mut data = usdc_bytes.clone();
+        data.resize(len, 0);
+        assert_eq!(
+            collateral::snapshot::validate_mint_account(
+                &mint_account(T29_USDC_MINT, data),
+                &token_program,
+                6,
+                &usdc_key
+            ),
+            Err(PositionError::UnsupportedConfiguration),
+            "wrong mint data length {len}"
+        );
+    }
+
+    // Wrong decimals, uninitialized, invalid COption tags (both ranges), and
+    // the old fake layout (mint address in bytes 0..32) are SnapshotIncomplete.
+    let mut wrong_decimals = usdc_bytes.clone();
+    wrong_decimals[44] = 5;
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(
+            &mint_account(T29_USDC_MINT, wrong_decimals),
+            &token_program,
+            6,
+            &usdc_key
+        ),
+        Err(PositionError::SnapshotIncomplete)
+    );
+    let mut uninitialized = usdc_bytes.clone();
+    uninitialized[45] = 0;
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(
+            &mint_account(T29_USDC_MINT, uninitialized),
+            &token_program,
+            6,
+            &usdc_key
+        ),
+        Err(PositionError::SnapshotIncomplete)
+    );
+    for (label, offset) in [("mint_authority", 0usize), ("freeze_authority", 46usize)] {
+        for tag in [2u32, 3, 4, u32::MAX] {
+            let mut bad_tag = usdc_bytes.clone();
+            bad_tag[offset..offset + 4].copy_from_slice(&tag.to_le_bytes());
+            assert_eq!(
+                collateral::snapshot::validate_mint_account(
+                    &mint_account(T29_USDC_MINT, bad_tag),
+                    &token_program,
+                    6,
+                    &usdc_key
+                ),
+                Err(PositionError::SnapshotIncomplete),
+                "{label} invalid COption tag {tag}"
+            );
+        }
+    }
+    let mut old_fake = vec![0u8; 82];
+    old_fake[..32].copy_from_slice(usdc_key.as_ref());
+    write_u64(&mut old_fake, 36, 1_000_000_000_000);
+    old_fake[44] = 6;
+    old_fake[45] = 1;
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(
+            &mint_account(T29_USDC_MINT, old_fake),
+            &token_program,
+            6,
+            &usdc_key
+        ),
+        Err(PositionError::SnapshotIncomplete)
+    );
+    // Wrong account address identity is also rejected even with valid bytes.
+    assert_eq!(
+        collateral::snapshot::validate_mint_account(
+            &mint_account(T29_CBBTC_MINT, usdc_bytes),
+            &token_program,
+            6,
+            &usdc_key
+        ),
+        Err(PositionError::SnapshotIncomplete)
+    );
 }
 
 #[test]

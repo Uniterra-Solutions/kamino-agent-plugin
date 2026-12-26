@@ -484,3 +484,22 @@ pub(crate) fn configure_all_scope_reserves(
     addresses.dedup();
     addresses
 }
+
+/// Load one raw account payload from the T29 public Scope capture final GMA
+/// batch. The original fixture is read-only test input, never modified.
+pub(crate) fn t29_capture_account_data(address: &str) -> Option<Vec<u8>> {
+    let capture = load_json(
+        "../../../fixtures/rpc/position-scope-mainnet/independent-exploration-capture.json",
+    );
+    capture
+        .get("batch")
+        .get("accounts")
+        .as_arr()
+        .iter()
+        .find(|account| account.get("pubkey").as_str() == address)
+        .map(|account| {
+            base64::engine::general_purpose::STANDARD
+                .decode(account.get("dataB64").as_str())
+                .expect("T29 capture account base64")
+        })
+}
