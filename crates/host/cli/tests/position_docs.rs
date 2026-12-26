@@ -1180,3 +1180,263 @@ fn scope_synthetic_replay_and_original_fixture_integrity_are_explicit() {
         assert_eq!(case["exchanges"].as_array().unwrap().len(), 12);
     }
 }
+
+#[test]
+fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
+    let docs = read_repo("docs/position-stale-farm.md");
+    let scope_docs = read_repo("docs/position-scope.md");
+    let readme = read_repo("README.md");
+    assert!(!docs.trim().is_empty());
+    assert!(readme.contains("docs/position-stale-farm.md"));
+    assert!(scope_docs.contains("position-stale-farm.md"));
+    assert!(scope_docs.contains("stale／Farm 只模擬擴充"));
+    for required in [
+        "既有倉的 Scope 只模擬路徑",
+        "SimulationOnly",
+        "ExecutionDisabled",
+        "stale",
+        "Farm",
+        "明示 stale 刷新安全條件",
+        "單段 Scope",
+        "禁止同槽無價回退",
+        "ALL_CHECKS",
+        "RefreshObligation",
+        "V2 主操作",
+        "UserState 已存在",
+        "不做 Init",
+        "目標 debt farm",
+        "非目標 stale Scope",
+        "不支援獨立 Farm 操作",
+        "無支援獨立 Farm 操作",
+        "主網成功仍未證",
+        "真實與合成互不冒充",
+        "synthetic: true",
+        "syntheticSimulationResponse",
+        "explorationResponsesSynthetic",
+        "position-farm-mainnet/replay",
+        "fixtures/rpc/position-farm-mainnet/raw/farm-batch-capture.json",
+        "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6",
+        "T40",
+        "T47",
+        "T28",
+        "T29",
+        "T37",
+        "T38",
+        "getMultipleAccounts",
+        "getAccountInfo",
+        "simulateTransaction",
+        "preview_files=0",
+        "KAMINO_RUN_MAINNET_SMOKE=1",
+        "KAMINO_SMOKE_OPERATION=withdraw",
+        "KAMINO_SMOKE_COLLATERAL_BASE_UNITS=1000",
+        "KAMINO_SMOKE_OPERATION=deposit",
+        "KAMINO_SMOKE_LIQUIDITY_BASE_UNITS=100",
+        "不得納入 CI 或發布門檻",
+        "exit0",
+        "cargo test",
+    ] {
+        assert!(
+            docs.contains(required),
+            "docs/position-stale-farm.md missing required rule {required:?}"
+        );
+    }
+    for stale_claim in [
+        "已完成主網成功模擬",
+        "T47 執行主網 RPC",
+        "T47 已證明主網成功",
+        "stale 與 Farm 不需 FarmState 回讀",
+    ] {
+        assert!(
+            !docs.contains(stale_claim),
+            "stale mainnet/claim in position-stale-farm docs: {stale_claim}"
+        );
+    }
+
+    let t40 = read_json("fixtures/rpc/position-farm-mainnet/manifest.json");
+    let t40_raw_sha = t40["originals"]["raw/farm-batch-capture.json"]["sha256"]
+        .as_str()
+        .expect("T40 raw capture SHA");
+    assert_eq!(
+        t40_raw_sha,
+        "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6"
+    );
+    let manifest = read_json("fixtures/klend/position/scope/farm-cli/manifest.json");
+    assert_eq!(manifest["synthetic"], Value::Bool(true));
+    assert_eq!(manifest["fixtureSet"], "klend/position/scope/farm-cli");
+    assert_eq!(manifest["baseCaptureSha256"], t40_raw_sha);
+    assert_eq!(
+        manifest["rawCaptureSummarySha256"],
+        "bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2"
+    );
+    let cases = manifest["cases"].as_array().expect("farm manifest cases");
+    assert_eq!(cases.len(), 4);
+    let mut commands = Vec::new();
+    for case in cases {
+        assert_eq!(case["synthetic"], Value::Bool(true));
+        let id = case["id"].as_str().expect("case id");
+        let command = case["command"].as_str().expect("command");
+        commands.push(command.to_string());
+        let fixture_key = case["fixture"].as_str().expect("fixture path");
+        assert_eq!(
+            fixture_key,
+            format!("rpc/position-farm-mainnet/replay/{id}.json")
+        );
+        let fixture = read_json(&format!("fixtures/{fixture_key}"));
+        assert_eq!(fixture["synthetic"], Value::Bool(true));
+        assert_eq!(fixture["caseId"], id);
+        assert_eq!(fixture["expected"]["status"], "simulated");
+        assert_eq!(fixture["expected"]["exitCode"], 0);
+        assert_eq!(fixture["expected"]["submitted"], false);
+        assert_eq!(fixture["expected"]["simulateTransactionCalls"], 1);
+        assert_eq!(fixture["expected"]["signerContacts"], 0);
+        assert_eq!(fixture["expected"]["sendTransactionCalls"], 0);
+        assert_eq!(fixture["expected"]["signatureStatusCalls"], 0);
+        assert_eq!(fixture["expected"]["previewFiles"], 0);
+        assert_eq!(fixture["expected"]["warning"], "SimulationOnly");
+        assert_eq!(fixture["syntheticSimulationResponse"], Value::Bool(true));
+        assert_eq!(fixture["explorationResponsesSynthetic"], Value::Bool(true));
+        assert_eq!(fixture["baseCaptureSha256"], t40_raw_sha);
+        assert!(
+            fixture["trueRawBytes"]
+                .as_str()
+                .unwrap()
+                .contains("unchanged T40 raw capture bytes")
+        );
+        assert!(
+            fixture["simulationResponseNote"]
+                .as_str()
+                .unwrap()
+                .contains("synthetic")
+        );
+        let argv = fixture["argv"].as_array().expect("argv");
+        assert!(argv.iter().any(|arg| arg == "--json"));
+        assert!(
+            argv.iter()
+                .any(|arg| arg == case["amount"].as_str().unwrap())
+        );
+        let exchanges = fixture["exchanges"].as_array().expect("exchanges");
+        let mut simulate = 0usize;
+        let mut batch = 0usize;
+        for exchange in exchanges {
+            let method = exchange["method"].as_str().expect("method");
+            assert!(matches!(
+                exchange["transport"].as_str(),
+                Some("read" | "tx")
+            ));
+            assert!(!matches!(
+                method,
+                "sendTransaction" | "getSignatureStatuses" | "getSlot" | "getBlockTime"
+            ));
+            if method == "simulateTransaction" {
+                simulate += 1;
+                assert_eq!(exchange["transport"], "tx");
+                assert_eq!(exchange["params"][1]["sigVerify"], false);
+                assert_eq!(exchange["params"][1]["replaceRecentBlockhash"], false);
+                assert_eq!(exchange["params"][1]["commitment"], "confirmed");
+                assert_eq!(
+                    exchange["params"][1]["minContextSlot"],
+                    fixture["slots"]["blockhashContextSlot"]
+                );
+                assert_eq!(exchange["result"]["value"]["err"], Value::Null);
+            }
+            if method == "getMultipleAccounts" {
+                batch += 1;
+                assert_eq!(exchange["transport"], "read");
+                assert_eq!(exchange["params"][1]["commitment"], "confirmed");
+                assert_eq!(exchange["params"][1]["encoding"], "base64");
+                assert_eq!(
+                    exchange["params"][1]["minContextSlot"],
+                    fixture["slots"]["F"]
+                );
+                assert_eq!(exchange["result"]["context"]["slot"], fixture["slots"]["B"]);
+            }
+            if method == "getLatestBlockhash" {
+                assert_eq!(
+                    exchange["params"][0]["minContextSlot"],
+                    fixture["slots"]["B"]
+                );
+            }
+        }
+        assert_eq!(simulate, 1, "{id}: exactly one synthetic simulate");
+        assert_eq!(batch, 1, "{id}: exactly one final batch");
+    }
+    for command in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+    ] {
+        assert!(commands.iter().any(|item| item == command));
+    }
+    let refusals = manifest["refusalCases"].as_array().expect("refusal cases");
+    assert_eq!(refusals.len(), 3);
+    assert!(refusals.iter().any(|case| case["id"] == "early-refusal"
+        && case["exitCode"] == 1
+        && case["simulateTransactionCalls"] == 0));
+    assert!(refusals.iter().any(|case| case["id"] == "simulation-failed"
+        && case["exitCode"] == 1
+        && case["simulateTransactionCalls"] == 1));
+    assert!(refusals.iter().any(|case| case["id"] == "syntax-error"
+        && case["exitCode"] == 2
+        && case["simulateTransactionCalls"] == 0));
+    for history in [
+        "t28OriginalRecordings",
+        "t29Originals",
+        "t37Originals",
+        "t38Originals",
+        "t40Raw",
+    ] {
+        assert!(
+            manifest["history"][history]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "T47 manifest missing history {history}"
+        );
+    }
+
+    // Original capture hash evidence still guarded by the independent source tests.
+    let farm_capture = read_repo("crates/host/cli/tests/position_farm_capture.rs");
+    assert!(
+        farm_capture.contains("c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6")
+    );
+    assert!(
+        farm_capture.contains("bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2")
+    );
+    let scope_capture = read_repo("crates/host/cli/tests/position_scope_capture.rs");
+    assert!(
+        scope_capture.contains("3af1bfbe6f86ae18947fc61a4b483fbb37126425b85b66d7641be8071c92536e")
+    );
+    assert!(
+        read_repo("crates/host/cli/tests/position_scope_cli.rs")
+            .contains("t47_stale_farm_four_action_replay_default_and_simulate_only")
+    );
+    assert!(
+        read_repo("crates/host/cli/tests/position_replay.rs")
+            .contains("t47_t40_true_bytes_and_synthetic_simulation_replay_are_partitioned")
+    );
+
+    // Mainnet smoke explicitly checks and prints simulation success criteria,
+    // rather than treating cargo exit 0 as success.
+    let smoke = read_repo("crates/host/cli/tests/mainnet_smoke.rs");
+    for required in [
+        "mainnet simulation smoke checks:",
+        "checks_passed=",
+        "preview_files=",
+        "hosted_exit_code",
+        "report.signature().is_none()",
+        "report.confirmation_digest().is_none()",
+        "report.expires_at().is_none()",
+        "report.next_action().is_none()",
+        "SimulationOnly",
+        "KAMINO_SMOKE_OPERATION",
+        "KAMINO_SMOKE_COLLATERAL_BASE_UNITS",
+        "KAMINO_SMOKE_LIQUIDITY_BASE_UNITS",
+        "cargo exit 0 is",
+        "T47 does not run this ignored test",
+    ] {
+        assert!(
+            smoke.contains(required),
+            "mainnet_smoke missing explicit T47 check {required:?}"
+        );
+    }
+}

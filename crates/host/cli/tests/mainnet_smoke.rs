@@ -39,7 +39,9 @@ use solana_pubkey::Pubkey;
 #[path = "../src/position_cli.rs"]
 mod position_cli;
 
-use position_cli::{CliTerminal, ProductionHostDependencies, run_production_with};
+use position_cli::{
+    CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
+};
 
 const DEFAULT_SMOKE_WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 
@@ -273,6 +275,12 @@ fn mainnet_smoke_query_returns_parsed_report_without_stub_failures() {
 // KAMINO_RPC_URL. Optional: KAMINO_SMOKE_OPERATION=deposit|withdraw|repay|borrow
 // (default all four), KAMINO_SMOKE_LIQUIDITY_BASE_UNITS (default 1000),
 // KAMINO_SMOKE_COLLATERAL_BASE_UNITS (default 1000) or KAMINO_SMOKE_ALL=1.
+// T47 examples: KAMINO_SMOKE_OPERATION=withdraw
+// KAMINO_SMOKE_COLLATERAL_BASE_UNITS=1000, or deposit with
+// KAMINO_SMOKE_LIQUIDITY_BASE_UNITS=100. The smoke explicitly checks and
+// prints simulated/exit0/submitted=false/null signature,digest,expiry,
+// nextAction/SimulationOnly/no preview/no signer/send/status; cargo exit 0 is
+// not treated as success evidence and T47 does not run this ignored test.
 // ---------------------------------------------------------------------------
 
 const DEFAULT_SMOKE_MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -496,6 +504,25 @@ fn smoke_operations() -> Vec<String> {
     }
 }
 
+fn smoke_preview_file_count(root: &std::path::Path) -> usize {
+    fn walk(dir: &std::path::Path, count: &mut usize) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_dir() => walk(&path, count),
+                Ok(metadata) if metadata.file_type().is_file() => *count += 1,
+                _ => {}
+            }
+        }
+    }
+    let mut count = 0usize;
+    walk(root, &mut count);
+    count
+}
+
 #[test]
 #[ignore = "requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1"]
 fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
@@ -551,86 +578,196 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
             },
         );
         let called: Vec<String> = methods.borrow().clone();
-        assert!(
-            !called.iter().any(|method| method == "sendTransaction"),
+        let send_calls = called
+            .iter()
+            .filter(|method| method.as_str() == "sendTransaction")
+            .count();
+        let status_calls = called
+            .iter()
+            .filter(|method| method.as_str() == "getSignatureStatuses")
+            .count();
+        let simulate_calls = called
+            .iter()
+            .filter(|method| method.as_str() == "simulateTransaction")
+            .count();
+        assert_eq!(
+            send_calls, 0,
             "simulation smoke must never call sendTransaction"
         );
-        assert!(
-            !called.iter().any(|method| method == "getSignatureStatuses"),
+        assert_eq!(
+            status_calls, 0,
             "simulation smoke must never call getSignatureStatuses"
         );
+        let preview_files = smoke_preview_file_count(&temp.path);
+        let observed_exit_code: i64;
+        let mut observed_simulated = false;
         match terminal {
             CliTerminal::Exit {
                 code,
                 stdout: _,
                 stderr: _,
             } => {
+                observed_exit_code = i64::from(code);
                 print_incomplete_simulation("parse", &format!("syntax_or_help_exit_{code}"));
+                println!(
+                    "mainnet simulation smoke checks: operation={} simulated=false exit_code={} status=incomplete_simulation preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed=false",
+                    operation, code, preview_files, send_calls, status_calls, simulate_calls
+                );
             }
-            CliTerminal::Hosted(outcome) => match (outcome.status, outcome.report.as_ref()) {
-                (HostStatus::Reported, Some(report)) => match report.status() {
-                    PositionStatus::Simulated => {
-                        let passed = matches!(
-                            report.simulation().map(|receipt| receipt.outcome()),
-                            Some(SimulationOutcome::Passed { .. })
-                        );
-                        if passed {
-                            assert!(
-                                called.iter().any(|method| method == "simulateTransaction"),
-                                "passed simulation smoke must have called simulateTransaction"
+            CliTerminal::Hosted(outcome) => {
+                let exit_code = hosted_exit_code(&outcome);
+                observed_exit_code = i64::from(exit_code);
+                match (outcome.status, outcome.report.as_ref()) {
+                    (HostStatus::Reported, Some(report)) => match report.status() {
+                        PositionStatus::Simulated => {
+                            let passed = matches!(
+                                report.simulation().map(|receipt| receipt.outcome()),
+                                Some(SimulationOutcome::Passed { .. })
+                            );
+                            if passed {
+                                let warnings = report.warnings();
+                                let checks = exit_code == 0
+                                    && report.submitted() == Some(false)
+                                    && report.signature().is_none()
+                                    && report.confirmation_digest().is_none()
+                                    && report.expires_at().is_none()
+                                    && report.next_action().is_none()
+                                    && report.error().is_none()
+                                    && warnings.iter().any(|warning| warning == "SimulationOnly")
+                                    && preview_files == 0
+                                    && send_calls == 0
+                                    && status_calls == 0
+                                    && simulate_calls == 1;
+                                observed_simulated = checks;
+                                println!(
+                                    "mainnet simulation smoke checks: operation={} simulated={} exit_code={} status=simulated submitted={} signature=null confirmationDigest=null expiresAt=null nextAction=null warnings={:?} preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed={}",
+                                    operation,
+                                    checks,
+                                    exit_code,
+                                    report.submitted() == Some(false),
+                                    warnings,
+                                    preview_files,
+                                    send_calls,
+                                    status_calls,
+                                    simulate_calls,
+                                    checks
+                                );
+                                assert!(
+                                    checks,
+                                    "explicit mainnet simulation smoke checks failed: operation={} exit_code={} status={:?} submitted={:?} preview_files={} send_calls={} status_calls={} simulate_calls={} warnings={:?}",
+                                    operation,
+                                    exit_code,
+                                    report.status(),
+                                    report.submitted(),
+                                    preview_files,
+                                    send_calls,
+                                    status_calls,
+                                    simulate_calls,
+                                    warnings
+                                );
+                                assert!(
+                                    simulate_calls == 1,
+                                    "passed simulation smoke must have called simulateTransaction exactly once"
+                                );
+                                println!(
+                                    "mainnet simulation smoke ok: operation={} wallet={} market={} obligation={} reserve={} status=passed exit_code={} simulated=true submitted=false signature=null confirmationDigest=null expiresAt=null nextAction=null warnings={:?} preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} rpc_methods={called:?} (no signature, no send)",
+                                    operation,
+                                    wallet.as_str(),
+                                    market.as_str(),
+                                    obligation.as_str(),
+                                    reserve.as_str(),
+                                    exit_code,
+                                    warnings,
+                                    preview_files,
+                                    send_calls,
+                                    status_calls,
+                                    simulate_calls
+                                );
+                            } else {
+                                print_simulation_failed("missing_passed_receipt", None);
+                                println!(
+                                    "mainnet simulation smoke checks: operation={} simulated=false exit_code={} status=simulation_failed simulated_receipt_missing preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed=false",
+                                    operation,
+                                    exit_code,
+                                    preview_files,
+                                    send_calls,
+                                    status_calls,
+                                    simulate_calls
+                                );
+                            }
+                        }
+                        PositionStatus::SimulationFailed => {
+                            if let Some(SimulationOutcome::Failed {
+                                error,
+                                units_consumed,
+                            }) = report.simulation().map(|receipt| receipt.outcome())
+                            {
+                                print_simulation_failed(error.as_str(), *units_consumed);
+                            } else {
+                                print_simulation_failed(
+                                    report
+                                        .error()
+                                        .map(|error| error.code())
+                                        .unwrap_or("SimulationFailed"),
+                                    None,
+                                );
+                            }
+                            println!(
+                                "mainnet simulation smoke checks: operation={} simulated=false exit_code={} status=simulation_failed preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed=false",
+                                operation,
+                                exit_code,
+                                preview_files,
+                                send_calls,
+                                status_calls,
+                                simulate_calls
+                            );
+                        }
+                        other => {
+                            print_incomplete_simulation(
+                                "host_decision",
+                                &format!(
+                                    "status={} error={}",
+                                    other.as_str(),
+                                    report.error().map(|error| error.code()).unwrap_or("none")
+                                ),
                             );
                             println!(
-                                "mainnet simulation smoke ok: operation={} wallet={} market={} obligation={} reserve={} status=passed rpc_methods={called:?} (no signature, no send)",
+                                "mainnet simulation smoke checks: operation={} simulated=false exit_code={} status=incomplete_simulation host_status={} error={} preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed=false",
                                 operation,
-                                wallet.as_str(),
-                                market.as_str(),
-                                obligation.as_str(),
-                                reserve.as_str()
-                            );
-                        } else {
-                            print_simulation_failed("missing_passed_receipt", None);
-                        }
-                    }
-                    PositionStatus::SimulationFailed => {
-                        if let Some(SimulationOutcome::Failed {
-                            error,
-                            units_consumed,
-                        }) = report.simulation().map(|receipt| receipt.outcome())
-                        {
-                            print_simulation_failed(error.as_str(), *units_consumed);
-                        } else {
-                            print_simulation_failed(
-                                report
-                                    .error()
-                                    .map(|error| error.code())
-                                    .unwrap_or("SimulationFailed"),
-                                None,
-                            );
-                        }
-                    }
-                    other => {
-                        print_incomplete_simulation(
-                            "host_decision",
-                            &format!(
-                                "status={} error={}",
+                                exit_code,
                                 other.as_str(),
-                                report.error().map(|error| error.code()).unwrap_or("none")
-                            ),
+                                report.error().map(|error| error.code()).unwrap_or("none"),
+                                preview_files,
+                                send_calls,
+                                status_calls,
+                                simulate_calls
+                            );
+                        }
+                    },
+                    _ => {
+                        print_incomplete_simulation("host_outcome", "output_or_contract_failure");
+                        println!(
+                            "mainnet simulation smoke checks: operation={} simulated=false exit_code={} status=incomplete_simulation preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed=false",
+                            operation,
+                            exit_code,
+                            preview_files,
+                            send_calls,
+                            status_calls,
+                            simulate_calls
                         );
                     }
-                },
-                _ => {
-                    print_incomplete_simulation("host_outcome", "output_or_contract_failure");
                 }
-            },
+            }
         }
         println!(
-            "mainnet simulation smoke observation summary: operation={} rpc_methods={called:?} simulate_calls={} signer_contacts=0 send_calls=0 status_calls=0",
+            "mainnet simulation smoke observation summary: operation={} exit_code={} simulated={} rpc_methods={called:?} preview_files={} simulate_calls={} signer_contacts=0 send_calls={} status_calls={}",
             operation,
-            called
-                .iter()
-                .filter(|method| method.as_str() == "simulateTransaction")
-                .count()
+            observed_exit_code,
+            observed_simulated,
+            preview_files,
+            simulate_calls,
+            send_calls,
+            status_calls
         );
     }
 }

@@ -1372,3 +1372,200 @@ fn t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli() {
     // the shared feed from that same B, and K consumed that same batch; the
     // capture's independent exploration order is not spliced into old T28 CLI.
 }
+
+#[test]
+fn t47_t40_true_bytes_and_synthetic_simulation_replay_are_partitioned() {
+    let raw_capture: Value = serde_json::from_str(
+        &fs::read_to_string(fixture_path(
+            "rpc/position-farm-mainnet/raw/farm-batch-capture.json",
+        ))
+        .expect("read T40 raw capture"),
+    )
+    .expect("T40 raw JSON");
+    let raw_manifest: Value = serde_json::from_str(
+        &fs::read_to_string(fixture_path("rpc/position-farm-mainnet/manifest.json"))
+            .expect("read T40 manifest"),
+    )
+    .expect("T40 manifest JSON");
+    let raw_sha = raw_manifest["originals"]["raw/farm-batch-capture.json"]["sha256"]
+        .as_str()
+        .expect("T40 raw capture SHA");
+    assert_eq!(
+        raw_sha,
+        "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6"
+    );
+    assert_eq!(
+        raw_manifest["originals"]["raw/farm-batch-summary.json"]["sha256"],
+        "bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2"
+    );
+    let raw_exchanges = raw_capture["exchanges"].as_array().expect("raw exchanges");
+    let raw_gma = raw_exchanges
+        .iter()
+        .find(|exchange| exchange["method"] == "getMultipleAccounts")
+        .expect("T40 raw gma");
+    let raw_addresses = raw_gma["params"][0]
+        .as_array()
+        .expect("T40 raw gma addresses");
+    let raw_values = raw_gma["response"]["result"]["value"]
+        .as_array()
+        .expect("T40 raw gma values");
+    let raw_by_address: std::collections::BTreeMap<String, Value> = raw_addresses
+        .iter()
+        .zip(raw_values)
+        .map(|(address, value)| {
+            (
+                address.as_str().expect("raw address").to_string(),
+                value.clone(),
+            )
+        })
+        .collect();
+    let raw_gpa_result = raw_exchanges
+        .iter()
+        .find(|exchange| exchange["method"] == "getProgramAccounts")
+        .expect("T40 raw gpa")["response"]["result"]
+        .clone();
+    let raw_genesis = raw_exchanges
+        .iter()
+        .find(|exchange| exchange["method"] == "getGenesisHash")
+        .expect("T40 raw genesis")["response"]["result"]
+        .clone();
+
+    let manifest: Value = serde_json::from_str(
+        &fs::read_to_string(fixture_path("klend/position/scope/farm-cli/manifest.json"))
+            .expect("read T47 manifest"),
+    )
+    .expect("T47 manifest JSON");
+    assert_eq!(manifest["synthetic"], Value::Bool(true));
+    assert_eq!(manifest["fixtureSet"], "klend/position/scope/farm-cli");
+    assert_eq!(manifest["baseCaptureSha256"], raw_sha);
+    assert_eq!(
+        manifest["history"]["t28OriginalRecordings"],
+        "fixtures/rpc/position-mainnet/ preserved unchanged"
+    );
+    assert!(fixture_path("rpc/position-scope-mainnet/replay/deposit.json").is_file());
+    assert!(fixture_path("rpc/position-mainnet/cases/deposit_1000.json").is_file());
+    let t37_manifest: Value = serde_json::from_str(
+        &fs::read_to_string(fixture_path("klend/position/scope/cli/manifest.json"))
+            .expect("read T37 manifest"),
+    )
+    .expect("T37 manifest JSON");
+    assert_eq!(t37_manifest["synthetic"], Value::Bool(true));
+    assert_eq!(t37_manifest["cases"].as_array().unwrap().len(), 4);
+
+    let cases = manifest["cases"].as_array().expect("T47 cases");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let fixture_key = case["fixture"].as_str().expect("fixture key");
+        let fixture: Value = serde_json::from_str(
+            &fs::read_to_string(fixture_path(fixture_key)).expect("read T47 replay fixture"),
+        )
+        .expect("T47 replay JSON");
+        assert_eq!(fixture["synthetic"], Value::Bool(true));
+        assert_eq!(fixture["expected"]["status"], "simulated");
+        assert_eq!(fixture["expected"]["exitCode"], 0);
+        assert_eq!(fixture["expected"]["submitted"], false);
+        assert_eq!(fixture["expected"]["previewFiles"], 0);
+        assert_eq!(fixture["expected"]["signerContacts"], 0);
+        assert_eq!(fixture["expected"]["sendTransactionCalls"], 0);
+        assert_eq!(fixture["expected"]["signatureStatusCalls"], 0);
+        assert_eq!(fixture["baseCaptureSha256"], raw_sha);
+        assert_eq!(fixture["syntheticSimulationResponse"], Value::Bool(true));
+        assert_eq!(fixture["explorationResponsesSynthetic"], Value::Bool(true));
+        assert!(
+            fixture["simulationResponseNote"]
+                .as_str()
+                .expect("simulation note")
+                .contains("synthetic")
+        );
+        assert!(
+            fixture["trueRawBytes"]
+                .as_str()
+                .expect("true raw note")
+                .contains("unchanged T40 raw capture bytes")
+        );
+        let adjusted: std::collections::BTreeSet<String> = fixture["syntheticAdjustments"]
+            .as_array()
+            .expect("synthetic adjustments")
+            .iter()
+            .filter_map(|entry| entry["account"].as_str())
+            .map(str::to_string)
+            .collect();
+        let exchanges = fixture["exchanges"].as_array().expect("replay exchanges");
+        let genesis = exchanges
+            .iter()
+            .find(|exchange| exchange["method"] == "getGenesisHash")
+            .expect("replay genesis");
+        assert_eq!(genesis["result"], raw_genesis);
+        let gpa = exchanges
+            .iter()
+            .find(|exchange| exchange["method"] == "getProgramAccounts")
+            .expect("replay gpa");
+        assert_eq!(gpa["result"], raw_gpa_result);
+        let mut gma_count = 0usize;
+        let mut simulate_count = 0usize;
+        for exchange in exchanges {
+            let method = exchange["method"].as_str().expect("method");
+            assert!(matches!(
+                exchange["transport"].as_str(),
+                Some("read" | "tx")
+            ));
+            assert!(!matches!(
+                method,
+                "sendTransaction" | "getSignatureStatuses" | "getSlot" | "getBlockTime"
+            ));
+            match method {
+                "getAccountInfo" => {
+                    let address = exchange["params"][0].as_str().expect("account address");
+                    if !adjusted.contains(address) {
+                        assert_eq!(
+                            exchange["result"]["value"], raw_by_address[address],
+                            "exploration account bytes must remain true T40 raw bytes for {address}"
+                        );
+                    }
+                    assert_eq!(
+                        exchange["result"]["context"]["slot"],
+                        fixture["slots"]["scanSlot"]
+                    );
+                }
+                "getMultipleAccounts" => {
+                    gma_count += 1;
+                    assert_eq!(
+                        exchange["params"][1]["minContextSlot"],
+                        fixture["slots"]["F"]
+                    );
+                    assert_eq!(exchange["result"]["context"]["slot"], fixture["slots"]["B"]);
+                    let addresses = exchange["params"][0].as_array().unwrap();
+                    let values = exchange["result"]["value"].as_array().unwrap();
+                    assert_eq!(addresses.len(), values.len());
+                    for (address, value) in addresses.iter().zip(values) {
+                        let address = address.as_str().unwrap();
+                        if !adjusted.contains(address) {
+                            assert_eq!(
+                                value, &raw_by_address[address],
+                                "final B bytes must remain true T40 raw bytes for {address}"
+                            );
+                        }
+                    }
+                }
+                "simulateTransaction" => {
+                    simulate_count += 1;
+                    assert_eq!(exchange["transport"], "tx");
+                    assert_eq!(
+                        exchange["result"]["context"]["slot"],
+                        fixture["slots"]["blockhashContextSlot"]
+                    );
+                    assert_eq!(exchange["result"]["value"]["err"], Value::Null);
+                    assert!(
+                        !exchange["result"]["value"]["accounts"]
+                            .as_array()
+                            .unwrap()
+                            .is_empty()
+                    );
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(gma_count, 1, "one final batch per replay case");
+        assert_eq!(simulate_count, 1, "one synthetic simulate per replay case");
+    }
+}
