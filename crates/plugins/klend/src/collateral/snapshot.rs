@@ -27,6 +27,12 @@ use super::super::layout::{
     DecodeError, DecodedMarket, DecodedReserve, MARKET_DISCRIMINATOR, RESERVE_DISCRIMINATOR,
     decode_market, decode_obligation, decode_pyth_price_update, decode_reserve,
     decode_user_metadata,
+    farm_layout::{
+        FARMS_PROGRAM_DATA_LEN, FarmEvidence, FarmSide, VerifiedFarmState, VerifiedUserState,
+        decode_farm_state, decode_user_state, derive_market_authority, derive_user_state,
+        farms_program_key, farms_program_owner_key, validate_farm_state_relations,
+        validate_user_state_relations,
+    },
 };
 use super::super::rpc::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
@@ -253,7 +259,18 @@ fn load_from_source(source: &mut dyn KlendAccountSource, address: &AccountId) ->
 
 fn verify_with_loader<F>(
     request: &PositionVerifyRequest,
+    load: F,
+) -> Result<VerifiedPosition, WriteErrorCode>
+where
+    F: FnMut(&AccountId) -> LoadedAccount,
+{
+    verify_with_loader_mode(request, load, false)
+}
+
+fn verify_with_loader_mode<F>(
+    request: &PositionVerifyRequest,
     mut load: F,
+    allow_observed_extension: bool,
 ) -> Result<VerifiedPosition, WriteErrorCode>
 where
     F: FnMut(&AccountId) -> LoadedAccount,
@@ -308,7 +325,7 @@ where
     if obligation.lending_market != request.market.as_str() {
         return Err(WriteErrorCode::ObligationMarketMismatch);
     }
-    if obligation.stale {
+    if obligation.stale && !allow_observed_extension {
         return Err(WriteErrorCode::ObligationStale);
     }
     if obligation.pending_owner != Pubkey::default().to_string()
@@ -384,16 +401,16 @@ where
         if decoded.emergency_mode {
             return Err(WriteErrorCode::ReserveEmergencyMode);
         }
-        if decoded.stale {
+        if decoded.stale && !allow_observed_extension {
             return Err(WriteErrorCode::ReserveStale);
         }
-        if decoded.market_price_sf == 0 {
+        if decoded.market_price_sf == 0 && !allow_observed_extension {
             return Err(WriteErrorCode::SimulationFailed);
         }
-        if decoded.farm_collateral.is_some() {
+        if decoded.farm_collateral.is_some() && !allow_observed_extension {
             return Err(WriteErrorCode::CollateralStakedInFarm);
         }
-        if decoded.farm_debt.is_some() {
+        if decoded.farm_debt.is_some() && !allow_observed_extension {
             return Err(WriteErrorCode::UnsupportedOperation);
         }
         let reserve_key = parse_pubkey(&account_address)?;
@@ -521,6 +538,23 @@ pub(crate) fn verify_confirmed_position(
     })
 }
 
+fn verify_confirmed_position_observed_extension(
+    observation: &ConfirmedObservation,
+    request: &PositionVerifyRequest,
+) -> Result<VerifiedPosition, WriteErrorCode> {
+    if observation.context_slot != request.observed_slot {
+        return Err(contract());
+    }
+    verify_with_loader_mode(
+        request,
+        |address| match observation.accounts.get(address.as_str()) {
+            Some(account) => LoadedAccount::Found(account.clone()),
+            None => LoadedAccount::Missing,
+        },
+        true,
+    )
+}
+
 // ---------------------- observed-batch closure (T23) ----------------------
 
 /// Maximum slot span allowed between the complete scan slot S, the exploration
@@ -537,6 +571,7 @@ pub(crate) struct ObservedVerifiedPosition {
     pub(crate) position: VerifiedPosition,
     pub(crate) observations: BTreeMap<String, Vec<OracleObservation>>,
     pub(crate) scope_roles: Vec<ScopeRole>,
+    pub(crate) farm: FarmEvidence,
     pub(crate) scan_slot: Slot,
     pub(crate) floor_slot: Slot,
     pub(crate) batch_slot: Slot,
@@ -953,21 +988,86 @@ fn observations_from_batch(
 /// Pyth reserves produce their observations; Scope reserves validate the
 /// single-segment config and record private role mappings without consuming
 /// prices before an OracleDecodeAnswer is supplied.
+#[allow(clippy::too_many_arguments)]
 fn validate_reserve_references(
     snapshot: &PositionSnapshot,
     program_id: &Pubkey,
     market: &AccountId,
     wallet: &WalletAddress,
+    obligation_address: &AccountId,
+    obligation_stale: bool,
     target_reserve: &AccountId,
     reserves: &[PositionReserve],
     batch_slot: Slot,
+    existing: bool,
+    action_side: Option<FarmSide>,
 ) -> Result<ReserveReferences, PositionError> {
     let strict = snapshot_has_strict_clock(snapshot) || snapshot_has_scope_reserve(snapshot);
     let mut observations: BTreeMap<String, Vec<OracleObservation>> = BTreeMap::new();
     let mut scope_roles: Vec<ScopeRole> = Vec::new();
     let mut token_programs: BTreeSet<AccountId> = BTreeSet::new();
     let market_key = parse_pubkey(market).map_err(observed_verify_error)?;
-    let _ = market_key;
+    let extension = plan_extension(
+        obligation_stale,
+        obligation_address,
+        target_reserve,
+        reserves,
+        existing,
+        action_side,
+    )?;
+    let mut farm = FarmEvidence {
+        extension_active: extension.active,
+        ..FarmEvidence::default()
+    };
+    if extension.active {
+        ensure_distinct_farm_addresses(
+            &extension,
+            reserves,
+            target_reserve,
+            market,
+            obligation_address,
+            wallet,
+        )?;
+        let farms_program = farms_program_key();
+        farm.farms_program = Some(validate_farms_program_account(snapshot)?);
+        let wallet_key = Pubkey::new_from_array(wallet.bytes());
+        farm.payer_wallet = Some(validate_payer_wallet_account(snapshot, wallet)?);
+        let obligation_key = parse_pubkey(obligation_address).map_err(observed_verify_error)?;
+        let market_authority = derive_market_authority(program_id, &market_key).0;
+        if let Some(farm_state_text) = &extension.target_farm_state {
+            let verified_farm_state = validate_farm_state_account(
+                snapshot,
+                farm_state_text,
+                &market_authority,
+                &farms_program,
+            )?;
+            let user_state_text = extension
+                .target_user_state
+                .as_deref()
+                .ok_or_else(snapshot_incomplete)?;
+            let verified_user_state = validate_user_state_account(
+                snapshot,
+                user_state_text,
+                &verified_farm_state.address,
+                &wallet_key,
+                &obligation_key,
+                &farms_program,
+            )?;
+            farm.target_farm_state = Some(verified_farm_state);
+            farm.target_user_state = Some(verified_user_state);
+        } else if extension.target_user_state.is_some() {
+            return Err(snapshot_incomplete());
+        }
+        for farm_state_text in &extension.non_target_farm_states {
+            let verified_farm_state = validate_farm_state_account(
+                snapshot,
+                farm_state_text,
+                &market_authority,
+                &farms_program,
+            )?;
+            farm.non_target_farm_states.push(verified_farm_state);
+        }
+    }
     for entry in reserves {
         let reserve_key = parse_pubkey_text(&entry.address).map_err(observed_verify_error)?;
         let reserve = &entry.reserve;
@@ -1118,16 +1218,24 @@ fn validate_reserve_references(
         for token in &token_programs {
             require_batch_account(snapshot, token, batch_slot)?;
         }
+        let farms_program_address = farm
+            .farms_program
+            .map(|program| AccountId::new(program.to_string()));
         for account in snapshot.accounts() {
-            let should_be_executable = token_programs.contains(account.address());
-            if account.executable() != should_be_executable {
+            let required_program = token_programs.contains(account.address())
+                || farms_program_address.as_ref() == Some(account.address());
+            if account.executable() != required_program {
                 return Err(snapshot_incomplete());
             }
+        }
+        if let Some(program) = &farms_program_address {
+            require_batch_account(snapshot, program, batch_slot)?;
         }
     }
     Ok(ReserveReferences {
         observations,
         scope_roles,
+        farm,
     })
 }
 
@@ -1135,6 +1243,290 @@ fn validate_reserve_references(
 struct ReserveReferences {
     observations: BTreeMap<String, Vec<OracleObservation>>,
     scope_roles: Vec<ScopeRole>,
+    farm: FarmEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ExtensionPlan {
+    active: bool,
+    target_farm_state: Option<String>,
+    target_user_state: Option<String>,
+    non_target_farm_states: Vec<String>,
+}
+
+impl ExtensionPlan {
+    fn inactive() -> Self {
+        Self::default()
+    }
+
+    fn dependency_addresses(
+        &self,
+        wallet: &WalletAddress,
+    ) -> Result<Vec<AccountId>, PositionError> {
+        if !self.active {
+            return Ok(Vec::new());
+        }
+        let mut addresses = Vec::new();
+        addresses.push(AccountId::new(farms_program_key().to_string()));
+        addresses.push(AccountId::new(
+            Pubkey::new_from_array(wallet.bytes()).to_string(),
+        ));
+        if let Some(farm_state) = &self.target_farm_state {
+            addresses.push(AccountId::new(farm_state.clone()));
+        }
+        if let Some(user_state) = &self.target_user_state {
+            addresses.push(AccountId::new(user_state.clone()));
+        }
+        for farm_state in &self.non_target_farm_states {
+            addresses.push(AccountId::new(farm_state.clone()));
+        }
+        Ok(addresses)
+    }
+}
+
+/// Single private stale/Farm admission contract shared by exploration demand
+/// and final B validation (architecture §15.1–§15.2 / T41 rules).
+fn plan_extension(
+    obligation_stale: bool,
+    obligation_address: &AccountId,
+    target_reserve: &AccountId,
+    reserves: &[PositionReserve],
+    existing: bool,
+    action_side: Option<FarmSide>,
+) -> Result<ExtensionPlan, PositionError> {
+    let target = reserves
+        .iter()
+        .find(|entry| entry.address == target_reserve.as_str())
+        .ok_or_else(snapshot_incomplete)?;
+    let mut scope_by_address: BTreeMap<String, bool> = BTreeMap::new();
+    for entry in reserves {
+        let single_segment = reserve_scope_config(&entry.reserve)
+            .ok()
+            .flatten()
+            .is_some();
+        scope_by_address.insert(entry.address.clone(), single_segment);
+    }
+    let has_scope = scope_by_address.values().any(|single| *single);
+    let base_eligible = existing && action_side.is_some() && has_scope;
+
+    // Preserve the old stale rejection codes outside the restricted branch.
+    if obligation_stale && !base_eligible {
+        return Err(observed_verify_error(WriteErrorCode::ObligationStale));
+    }
+    for entry in reserves {
+        if !entry.reserve.stale {
+            continue;
+        }
+        let single_segment = scope_by_address
+            .get(&entry.address)
+            .copied()
+            .unwrap_or(false);
+        if !base_eligible || !single_segment {
+            return Err(observed_verify_error(WriteErrorCode::ReserveStale));
+        }
+    }
+
+    let target_collateral = target.reserve.farm_collateral.as_deref();
+    let target_debt = target.reserve.farm_debt.as_deref();
+    let non_target_any_farm = reserves.iter().any(|entry| {
+        entry.address != target_reserve.as_str()
+            && (entry.reserve.farm_collateral.is_some() || entry.reserve.farm_debt.is_some())
+    });
+
+    if !base_eligible {
+        if target_debt.is_some() {
+            return Err(PositionError::UnsupportedConfiguration);
+        }
+        if target_collateral.is_some() {
+            return Err(observed_verify_error(
+                WriteErrorCode::CollateralStakedInFarm,
+            ));
+        }
+        for entry in reserves
+            .iter()
+            .filter(|entry| entry.address != target_reserve.as_str())
+        {
+            if entry.reserve.farm_collateral.is_some() {
+                return Err(observed_verify_error(
+                    WriteErrorCode::CollateralStakedInFarm,
+                ));
+            }
+            if entry.reserve.farm_debt.is_some() {
+                return Err(PositionError::UnsupportedConfiguration);
+            }
+        }
+        return Ok(ExtensionPlan::inactive());
+    }
+
+    // Target debt Farm configuration is rejected for every action.
+    if target_debt.is_some() {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
+
+    let active = obligation_stale
+        || reserves.iter().any(|entry| entry.reserve.stale)
+        || target_collateral.is_some()
+        || target_debt.is_some()
+        || non_target_any_farm;
+    if !active {
+        return Ok(ExtensionPlan::inactive());
+    }
+
+    let side = action_side.expect("base eligibility requires an action side");
+    let target_farm_state = match side {
+        FarmSide::Collateral => target_collateral.map(ToString::to_string),
+        FarmSide::Debt => None,
+    };
+    let target_user_state = match &target_farm_state {
+        Some(farm_state_text) => {
+            let farm_state_key =
+                parse_pubkey_text(farm_state_text).map_err(observed_verify_error)?;
+            let obligation_key = parse_pubkey(obligation_address).map_err(observed_verify_error)?;
+            let (user_state, _) =
+                derive_user_state(&farms_program_key(), &farm_state_key, &obligation_key);
+            Some(user_state.to_string())
+        }
+        None => None,
+    };
+    let mut non_target_farm_states = Vec::new();
+    for entry in reserves
+        .iter()
+        .filter(|entry| entry.address != target_reserve.as_str())
+    {
+        let configured = match side {
+            FarmSide::Collateral => entry.reserve.farm_collateral.as_deref(),
+            FarmSide::Debt => entry.reserve.farm_debt.as_deref(),
+        };
+        if let Some(farm_state) = configured {
+            non_target_farm_states.push(farm_state.to_string());
+        }
+    }
+    Ok(ExtensionPlan {
+        active: true,
+        target_farm_state,
+        target_user_state,
+        non_target_farm_states,
+    })
+}
+
+fn batch_present_account<'a>(
+    snapshot: &'a PositionSnapshot,
+    address: &AccountId,
+) -> Result<&'a PositionAccountSnapshot, PositionError> {
+    // Explicit null (`ObservedAccount::Absent`) and an unread/missing entry are
+    // both rejected as incomplete evidence; a failed read never becomes null.
+    let entry = snapshot
+        .batch()
+        .entry(address)
+        .ok_or_else(snapshot_incomplete)?;
+    let account = entry.account().ok_or_else(snapshot_incomplete)?;
+    if account.address() != address {
+        return Err(snapshot_incomplete());
+    }
+    Ok(account)
+}
+
+fn validate_farms_program_account(snapshot: &PositionSnapshot) -> Result<Pubkey, PositionError> {
+    let key = farms_program_key();
+    let address = AccountId::new(key.to_string());
+    let account = batch_present_account(snapshot, &address)?;
+    if account.owner().as_str() != farms_program_owner_key().to_string()
+        || !account.executable()
+        || account.data().len() != FARMS_PROGRAM_DATA_LEN
+    {
+        return Err(snapshot_incomplete());
+    }
+    Ok(key)
+}
+
+fn validate_payer_wallet_account(
+    snapshot: &PositionSnapshot,
+    wallet: &WalletAddress,
+) -> Result<Pubkey, PositionError> {
+    let key = Pubkey::new_from_array(wallet.bytes());
+    let address = AccountId::new(key.to_string());
+    let account = batch_present_account(snapshot, &address)?;
+    if account.executable() {
+        return Err(snapshot_incomplete());
+    }
+    Ok(key)
+}
+
+fn validate_farm_state_account(
+    snapshot: &PositionSnapshot,
+    address_text: &str,
+    market_authority: &Pubkey,
+    farms_program: &Pubkey,
+) -> Result<VerifiedFarmState, PositionError> {
+    let address = AccountId::new(address_text.to_string());
+    let account = batch_present_account(snapshot, &address)?;
+    if account.owner().as_str() != farms_program.to_string() || account.executable() {
+        return Err(snapshot_incomplete());
+    }
+    let key = parse_pubkey(&address).map_err(observed_verify_error)?;
+    let facts = decode_farm_state(account.data()).map_err(|_| snapshot_incomplete())?;
+    validate_farm_state_relations(&facts, &key, market_authority, farms_program)
+        .map_err(|_| snapshot_incomplete())
+}
+
+fn validate_user_state_account(
+    snapshot: &PositionSnapshot,
+    address_text: &str,
+    expected_farm_state: &Pubkey,
+    expected_owner: &Pubkey,
+    obligation: &Pubkey,
+    farms_program: &Pubkey,
+) -> Result<VerifiedUserState, PositionError> {
+    let address = AccountId::new(address_text.to_string());
+    let account = batch_present_account(snapshot, &address)?;
+    if account.owner().as_str() != farms_program.to_string() || account.executable() {
+        return Err(snapshot_incomplete());
+    }
+    let key = parse_pubkey(&address).map_err(observed_verify_error)?;
+    let facts = decode_user_state(account.data()).map_err(|_| snapshot_incomplete())?;
+    validate_user_state_relations(
+        &facts,
+        &key,
+        expected_farm_state,
+        expected_owner,
+        obligation,
+        farms_program,
+    )
+    .map_err(|_| snapshot_incomplete())
+}
+
+fn ensure_distinct_farm_addresses(
+    plan: &ExtensionPlan,
+    reserves: &[PositionReserve],
+    target_reserve: &AccountId,
+    market: &AccountId,
+    obligation: &AccountId,
+    wallet: &WalletAddress,
+) -> Result<(), PositionError> {
+    let mut sensitive: BTreeSet<String> = BTreeSet::new();
+    sensitive.insert(farms_program_key().to_string());
+    sensitive.insert(target_reserve.as_str().to_string());
+    sensitive.insert(market.as_str().to_string());
+    sensitive.insert(obligation.as_str().to_string());
+    sensitive.insert(Pubkey::new_from_array(wallet.bytes()).to_string());
+    for entry in reserves {
+        sensitive.insert(entry.address.clone());
+    }
+    let mut farm_addresses = BTreeSet::new();
+    let mut all = Vec::new();
+    if let Some(farm_state) = &plan.target_farm_state {
+        all.push(farm_state.clone());
+    }
+    if let Some(user_state) = &plan.target_user_state {
+        all.push(user_state.clone());
+    }
+    all.extend(plan.non_target_farm_states.iter().cloned());
+    for address in all {
+        if sensitive.contains(&address) || !farm_addresses.insert(address) {
+            return Err(PositionError::UnsupportedConfiguration);
+        }
+    }
+    Ok(())
 }
 
 fn precheck_existing_closure(
@@ -1197,6 +1589,7 @@ fn verify_observed_existing(
     snapshot: &PositionSnapshot,
     obligation: &AccountId,
     clock: ChainClock,
+    action_side: Option<FarmSide>,
 ) -> Result<ObservedVerifiedPosition, PositionError> {
     let batch_slot = snapshot.batch().slot();
     let obligation_account = require_batch_account(snapshot, obligation, batch_slot)?;
@@ -1238,22 +1631,31 @@ fn verify_observed_existing(
         clock,
         target_requires_referrer_state: request.target_requires_referrer_state,
     };
-    let verified =
-        verify_confirmed_position(&observation, &verify_request).map_err(observed_verify_error)?;
+    let verified = if action_side.is_some() {
+        verify_confirmed_position_observed_extension(&observation, &verify_request)
+    } else {
+        verify_confirmed_position(&observation, &verify_request)
+    }
+    .map_err(observed_verify_error)?;
     let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
     let references = validate_reserve_references(
         snapshot,
         &program_id,
         request.market,
         request.wallet,
+        &verified.obligation_address,
+        verified.obligation.stale,
         request.target_reserve,
         &verified.reserves,
         batch_slot,
+        true,
+        action_side,
     )?;
     Ok(ObservedVerifiedPosition {
         position: verified,
         observations: references.observations,
         scope_roles: references.scope_roles,
+        farm: references.farm,
         scan_slot: snapshot.scan().scan_slot(),
         floor_slot: snapshot.batch().min_context_slot(),
         batch_slot,
@@ -1264,6 +1666,7 @@ fn verify_observed_create(
     request: &ObservedSelectionRequest<'_>,
     snapshot: &PositionSnapshot,
     clock: ChainClock,
+    action_side: Option<FarmSide>,
 ) -> Result<ObservedCreatePosition, PositionError> {
     let batch_slot = snapshot.batch().slot();
     let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
@@ -1363,9 +1766,13 @@ fn verify_observed_create(
         &program_id,
         request.market,
         request.wallet,
+        &obligation_address,
+        false,
         request.target_reserve,
         &reserves,
         batch_slot,
+        false,
+        action_side,
     )?;
     Ok(ObservedCreatePosition {
         market_address: request.market.clone(),
@@ -1391,6 +1798,13 @@ fn verify_observed_create(
 pub(crate) fn verify_observed_selection(
     request: &ObservedSelectionRequest<'_>,
 ) -> Result<ObservedSelection, PositionError> {
+    verify_observed_selection_with_side(request, None)
+}
+
+pub(crate) fn verify_observed_selection_with_side(
+    request: &ObservedSelectionRequest<'_>,
+    action_side: Option<FarmSide>,
+) -> Result<ObservedSelection, PositionError> {
     let snapshot = request.snapshot;
     let clock = validate_observed_snapshot(snapshot)?;
     if snapshot.wallet() != request.wallet
@@ -1415,7 +1829,7 @@ pub(crate) fn verify_observed_selection(
         {
             return Err(snapshot_incomplete());
         }
-        let existing = verify_observed_existing(request, snapshot, requested, clock)?;
+        let existing = verify_observed_existing(request, snapshot, requested, clock, action_side)?;
         return Ok(ObservedSelection::Existing(existing));
     }
 
@@ -1441,7 +1855,7 @@ pub(crate) fn verify_observed_selection(
         {
             return Err(snapshot_incomplete());
         }
-        let existing = verify_observed_existing(request, snapshot, member, clock)?;
+        let existing = verify_observed_existing(request, snapshot, member, clock, action_side)?;
         return Ok(ObservedSelection::Existing(existing));
     }
 
@@ -1469,7 +1883,7 @@ pub(crate) fn verify_observed_selection(
             }
         }
     }
-    let created = verify_observed_create(request, snapshot, clock)?;
+    let created = verify_observed_create(request, snapshot, clock, action_side)?;
     Ok(ObservedSelection::CreateNew(created))
 }
 
@@ -2149,6 +2563,7 @@ fn explore_batch_input(
     scan_pages: u32,
     scanned: &[ChainAccount],
     selected: Option<&AccountId>,
+    action_side: Option<FarmSide>,
 ) -> Result<PositionBatchInput, PositionError> {
     let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
     let wallet_key = Pubkey::new_from_array(request.wallet.bytes());
@@ -2205,6 +2620,7 @@ fn explore_batch_input(
         if !reserve_addresses.contains(&target_text) {
             reserve_addresses.push(target_text.clone());
         }
+        let mut decoded_reserves = Vec::with_capacity(reserve_addresses.len());
         for address_text in &reserve_addresses {
             let address = AccountId::new(address_text.clone());
             let account = collector.fetch_required(&address, &mut slot)?;
@@ -2212,6 +2628,10 @@ fn explore_batch_input(
             if decoded.lending_market != request.market.as_str() {
                 return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
             }
+            decoded_reserves.push(PositionReserve {
+                address: address_text.clone(),
+                reserve: decoded.clone(),
+            });
             explore_reserve_roles(
                 &mut collector,
                 request,
@@ -2238,6 +2658,19 @@ fn explore_batch_input(
                 let derived = derive_referrer_token_state(&program_id, &referrer, &reserve_key)
                     .map_err(observed_verify_error)?;
                 collector.require_demand(&account_of(&derived));
+            }
+        }
+        let extension = plan_extension(
+            obligation.stale,
+            obligation_address,
+            &request.target_reserve,
+            &decoded_reserves,
+            true,
+            action_side,
+        )?;
+        if extension.active {
+            for address in extension.dependency_addresses(&request.wallet)? {
+                collector.fetch_optional(&address, &mut slot)?;
             }
         }
     } else {
@@ -2345,6 +2778,7 @@ fn selection_dependency_addresses(
     wallet: &WalletAddress,
     target_reserve: &AccountId,
     target_requires_referrer_state: bool,
+    action_side: Option<FarmSide>,
 ) -> Result<BTreeSet<String>, PositionError> {
     let mut derived = BTreeSet::new();
     derived.insert(SYSVAR_CLOCK_ADDRESS.to_string());
@@ -2381,6 +2815,17 @@ fn selection_dependency_addresses(
                     derived.insert(account_of(&state).as_str().to_string());
                 }
             }
+            let extension = plan_extension(
+                position.obligation.stale,
+                &position.obligation_address,
+                target_reserve,
+                position.reserves(),
+                true,
+                action_side,
+            )?;
+            for address in extension.dependency_addresses(wallet)? {
+                derived.insert(address.as_str().to_string());
+            }
         }
         ObservedSelection::CreateNew(created) => {
             derived.insert(created.market_address.as_str().to_string());
@@ -2408,6 +2853,7 @@ fn read_batch_round(
     source: &mut dyn KlendAccountSource,
     batch_source: &mut dyn KlendBatchSource,
     request: &ObservedSnapshotReadRequest,
+    action_side: Option<FarmSide>,
 ) -> BatchRoundAttempt {
     let (scan_slot, scan_pages, scanned) = match scan_observed_obligations(source, request) {
         Ok(value) => value,
@@ -2424,6 +2870,7 @@ fn read_batch_round(
         scan_pages,
         &scanned,
         selected.as_ref(),
+        action_side,
     ) {
         Ok(input) => input,
         Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
@@ -2480,15 +2927,18 @@ fn read_batch_round(
     if validate_observed_snapshot(&snapshot).is_err() {
         return BatchRoundAttempt::Retry;
     }
-    let selection = match verify_observed_selection(&ObservedSelectionRequest {
-        snapshot: &snapshot,
-        wallet: &request.wallet,
-        market: &request.market,
-        requested_obligation: request.requested_obligation.as_ref(),
-        target_reserve: &request.target_reserve,
-        target_requires_referrer_state: request.target_requires_referrer_state,
-        allow_create_new: request.allow_create_new,
-    }) {
+    let selection = match verify_observed_selection_with_side(
+        &ObservedSelectionRequest {
+            snapshot: &snapshot,
+            wallet: &request.wallet,
+            market: &request.market,
+            requested_obligation: request.requested_obligation.as_ref(),
+            target_reserve: &request.target_reserve,
+            target_requires_referrer_state: request.target_requires_referrer_state,
+            allow_create_new: request.allow_create_new,
+        },
+        action_side,
+    ) {
         Ok(selection) => selection,
         Err(PositionError::SnapshotIncomplete) => return BatchRoundAttempt::Retry,
         Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
@@ -2498,6 +2948,7 @@ fn read_batch_round(
         &request.wallet,
         &request.target_reserve,
         request.target_requires_referrer_state,
+        action_side,
     ) {
         Ok(derived) => derived,
         Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
@@ -2589,8 +3040,9 @@ pub(crate) fn read_observed_snapshot_batch(
         block_time: None,
         observed_at,
     };
+    let action_side = Some(FarmSide::for_action(request.action()));
     for _ in 0..2 {
-        match read_batch_round(source, batch_source, &old_request) {
+        match read_batch_round(source, batch_source, &old_request, action_side) {
             BatchRoundAttempt::Done(snapshot) => {
                 return PositionTaskResult::Completed(snapshot);
             }
