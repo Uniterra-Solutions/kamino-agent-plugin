@@ -1,0 +1,302 @@
+//! Private KLend Scope oracle demand, fact validation and quote conversion.
+//!
+//! K retains its own private `(reserve, spot/twap) -> (feed, index)` mapping,
+//! constructs one complete Scope decode demand from the same batch B, verifies
+//! every returned fact against B's raw account bytes and maps each reserve to
+//! its spot and TWAP observations. Missing, forged, cross-batch, duplicate or
+//! extra facts are rejected before any price is consumed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kamino_agent_data::oracle::{
+    OracleDecodeAnswer, OracleDecodeFailureReason, OracleDecodeInput, OracleFacts, OracleFeedView,
+    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, OracleWork, SCOPE_ORACLE_OWNER,
+    SCOPE_PRICE_ENTRY_BYTES, SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_DISCRIMINATOR,
+    SCOPE_PRICES_HEADER_BYTES,
+};
+use kamino_agent_data::position::{
+    PositionAction, PositionError, PositionPlanUsage, PositionRequest, PositionSnapshot,
+};
+use kamino_agent_data::shapes::{AccountId, Network, WalletAddress};
+use kamino_agent_data::write::WriteErrorCode;
+
+use crate::collateral::position_risk::{
+    OracleKind, OracleObservation, OracleQuote, ScopeRole, scope_quote,
+};
+use crate::collateral::snapshot::{
+    ObservedSelection, ObservedSelectionRequest, verify_observed_selection,
+};
+
+fn snapshot_incomplete() -> PositionError {
+    PositionError::SnapshotIncomplete
+}
+
+fn price_invalid() -> PositionError {
+    PositionError::PriceInvalid
+}
+
+fn map_failure_reason(reason: OracleDecodeFailureReason) -> PositionError {
+    match reason {
+        OracleDecodeFailureReason::InvalidRequest => {
+            PositionError::from_write(WriteErrorCode::ContractViolation)
+        }
+        OracleDecodeFailureReason::Incomplete => PositionError::SnapshotIncomplete,
+        OracleDecodeFailureReason::UnsupportedFormat => PositionError::UnsupportedConfiguration,
+        OracleDecodeFailureReason::WrongFeed
+        | OracleDecodeFailureReason::MissingPrice
+        | OracleDecodeFailureReason::InvalidData => PositionError::PriceInvalid,
+    }
+}
+
+fn validate_request_snapshot_identity(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+) -> Result<WalletAddress, PositionError> {
+    let wallet = request
+        .wallet()
+        .cloned()
+        .ok_or(PositionError::UnsupportedConfiguration)?;
+    if request.scope() != snapshot.scope() || &wallet != snapshot.wallet() {
+        return Err(snapshot_incomplete());
+    }
+    if request.market() != snapshot.market() {
+        return Err(snapshot_incomplete());
+    }
+    if request.reserve() != snapshot.target_reserve() {
+        return Err(snapshot_incomplete());
+    }
+    if let Some(obligation) = request.obligation()
+        && snapshot.obligation() != Some(obligation)
+    {
+        return Err(snapshot_incomplete());
+    }
+    Ok(wallet)
+}
+
+fn selection_scope_roles(selection: &ObservedSelection) -> Vec<ScopeRole> {
+    match selection {
+        ObservedSelection::Existing(observed) => observed.scope_roles.clone(),
+        ObservedSelection::CreateNew(created) => created.scope_roles.clone(),
+    }
+}
+
+fn selection_observations(
+    selection: &ObservedSelection,
+) -> BTreeMap<String, Vec<OracleObservation>> {
+    match selection {
+        ObservedSelection::Existing(observed) => observed.observations.clone(),
+        ObservedSelection::CreateNew(created) => created.observations.clone(),
+    }
+}
+
+/// Describe the oracle work for one bound request and B snapshot. Pyth-only
+/// closures return `NoExternalDecode`; any Scope role builds one complete
+/// decode input over unique feed views and the union of requested indices.
+pub(crate) fn describe_oracles(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+) -> Result<OracleWork, PositionError> {
+    let wallet = validate_request_snapshot_identity(request, snapshot)?;
+    let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
+    let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
+    let selection = verify_observed_selection(&ObservedSelectionRequest {
+        snapshot,
+        wallet: &wallet,
+        market: request.market(),
+        requested_obligation: request.obligation(),
+        target_reserve: request.reserve(),
+        target_requires_referrer_state,
+        allow_create_new,
+    })?;
+    let scope_roles = selection_scope_roles(&selection);
+    if scope_roles.is_empty() {
+        return Ok(OracleWork::NoExternalDecode);
+    }
+    let mut feeds: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
+    for role in &scope_roles {
+        let indices = feeds.entry(role.feed.clone()).or_default();
+        indices.insert(role.spot_index);
+        indices.insert(role.twap_index);
+    }
+    let mut views = Vec::with_capacity(feeds.len());
+    for (feed, indices) in feeds {
+        let feed_address = AccountId::new(feed);
+        if WalletAddress::parse(feed_address.as_str()).is_err() {
+            return Err(PositionError::UnsupportedConfiguration);
+        }
+        let entry = snapshot
+            .batch()
+            .entry(&feed_address)
+            .ok_or_else(snapshot_incomplete)?;
+        let account = entry.account().ok_or_else(snapshot_incomplete)?;
+        if account.address() != &feed_address {
+            return Err(snapshot_incomplete());
+        }
+        let mut price_indices = Vec::with_capacity(indices.len());
+        for index in indices {
+            price_indices.push(
+                OraclePriceIndex::new(index)
+                    .map_err(|_| PositionError::UnsupportedConfiguration)?,
+            );
+        }
+        let view = OracleFeedView::new(
+            feed_address.clone(),
+            account.address().clone(),
+            account.owner().clone(),
+            account.executable(),
+            account.data().to_vec(),
+            price_indices,
+        )
+        .map_err(|_| snapshot_incomplete())?;
+        views.push(view);
+    }
+    let input = OracleDecodeInput::new(snapshot.chain().network(), snapshot.batch().slot(), views)
+        .map_err(|_| PositionError::UnsupportedConfiguration)?;
+    Ok(OracleWork::DecodeScopePrices(input))
+}
+
+fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
+    let raw: [u8; 8] = data.get(offset..offset + 8)?.try_into().ok()?;
+    Some(u64::from_le_bytes(raw))
+}
+
+fn verify_fact_against_batch(
+    snapshot: &PositionSnapshot,
+    fact: &OraclePriceFact,
+) -> Result<(), PositionError> {
+    if fact.value() == 0
+        || fact.unix_timestamp() == 0
+        || fact.last_updated_slot().get() > snapshot.batch().slot().get()
+        || fact.batch_slot() != snapshot.batch().slot()
+        || fact.usage() != PositionPlanUsage::SimulationOnly
+    {
+        return Err(price_invalid());
+    }
+    let feed_address = fact.feed().clone();
+    let entry = snapshot
+        .batch()
+        .entry(&feed_address)
+        .ok_or_else(price_invalid)?;
+    let account = entry.account().ok_or_else(price_invalid)?;
+    if account.address() != &feed_address
+        || account.owner().as_str() != SCOPE_ORACLE_OWNER
+        || account.executable()
+        || account.data().len() != SCOPE_PRICES_ACCOUNT_BYTES
+        || account.data()[..8] != SCOPE_PRICES_DISCRIMINATOR
+    {
+        return Err(price_invalid());
+    }
+    let offset =
+        SCOPE_PRICES_HEADER_BYTES + SCOPE_PRICE_ENTRY_BYTES * usize::from(fact.index().get());
+    let data = account.data();
+    let value = read_u64_le(data, offset).ok_or_else(price_invalid)?;
+    let exponent = read_u64_le(data, offset + 8).ok_or_else(price_invalid)?;
+    let last_updated_slot = read_u64_le(data, offset + 16).ok_or_else(price_invalid)?;
+    let unix_timestamp = read_u64_le(data, offset + 24).ok_or_else(price_invalid)?;
+    if value != fact.value()
+        || exponent != fact.exponent()
+        || last_updated_slot != fact.last_updated_slot().get()
+        || unix_timestamp != fact.unix_timestamp()
+    {
+        return Err(price_invalid());
+    }
+    Ok(())
+}
+
+fn validate_decoded_facts(
+    snapshot: &PositionSnapshot,
+    scope_roles: &[ScopeRole],
+    facts: &OracleFacts,
+) -> Result<BTreeMap<(String, u16), OracleQuote>, PositionError> {
+    if facts.network() != Network::MainnetBeta
+        || facts.batch_slot() != snapshot.batch().slot()
+        || facts.usage() != PositionPlanUsage::SimulationOnly
+    {
+        return Err(price_invalid());
+    }
+    let mut expected = BTreeSet::new();
+    let mut reserve_roles = BTreeSet::new();
+    for role in scope_roles {
+        if !reserve_roles.insert(role.reserve_address.clone()) {
+            return Err(PositionError::UnsupportedConfiguration);
+        }
+        expected.insert((role.feed.clone(), role.spot_index));
+        expected.insert((role.feed.clone(), role.twap_index));
+    }
+    if facts.facts().len() != expected.len() {
+        return Err(price_invalid());
+    }
+    let mut actual = BTreeSet::new();
+    let mut quotes = BTreeMap::new();
+    for fact in facts.facts() {
+        let key = (fact.feed().as_str().to_string(), fact.index().get());
+        if !expected.contains(&key) || !actual.insert(key.clone()) {
+            return Err(price_invalid());
+        }
+        verify_fact_against_batch(snapshot, fact)?;
+        let quote = scope_quote(fact.value(), fact.exponent(), fact.unix_timestamp())
+            .map_err(|_| price_invalid())?;
+        quotes.insert(key, quote);
+    }
+    if actual != expected {
+        return Err(price_invalid());
+    }
+    Ok(quotes)
+}
+
+/// Resolve the oracle evidence supplied to planning into the complete
+/// per-reserve observation map and the strict per-round usage ceiling.
+pub(crate) fn resolve_oracle_evidence(
+    snapshot: &PositionSnapshot,
+    selection: &ObservedSelection,
+    evidence: &OraclePlanEvidence,
+) -> Result<(BTreeMap<String, Vec<OracleObservation>>, PositionPlanUsage), PositionError> {
+    let scope_roles = selection_scope_roles(selection);
+    let has_scope = !scope_roles.is_empty();
+    let mut observations = selection_observations(selection);
+    match evidence {
+        OraclePlanEvidence::NoExternalDecode => {
+            if has_scope {
+                return Err(PositionError::UnsupportedConfiguration);
+            }
+            Ok((observations, PositionPlanUsage::ExecuteAllowed))
+        }
+        OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Failed(failure)) => {
+            if !has_scope {
+                return Err(PositionError::UnsupportedConfiguration);
+            }
+            Err(map_failure_reason(failure.reason()))
+        }
+        OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)) => {
+            if !has_scope {
+                return Err(price_invalid());
+            }
+            let quotes = validate_decoded_facts(snapshot, &scope_roles, facts)?;
+            for role in &scope_roles {
+                let spot = quotes
+                    .get(&(role.feed.clone(), role.spot_index))
+                    .cloned()
+                    .ok_or_else(price_invalid)?;
+                let twap = quotes
+                    .get(&(role.feed.clone(), role.twap_index))
+                    .cloned()
+                    .ok_or_else(price_invalid)?;
+                if observations.contains_key(&role.reserve_address) {
+                    return Err(price_invalid());
+                }
+                observations.insert(
+                    role.reserve_address.clone(),
+                    vec![OracleObservation {
+                        kind: OracleKind::Scope,
+                        address: role.feed.clone(),
+                        twap_address: None,
+                        price: spot,
+                        twap: Some(twap),
+                        full_verification: true,
+                    }],
+                );
+            }
+            Ok((observations, PositionPlanUsage::SimulationOnly))
+        }
+    }
+}
