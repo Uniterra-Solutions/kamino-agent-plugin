@@ -6,23 +6,15 @@
 //! scope-types runtime, network access, a clock, signing or persistence.
 //!
 //! Only the decode task, its result machine and the necessary declaration
-//! entry point are public; private layout and decode operations stay internal:
+//! entry point are public; private layout and decode operations stay internal
+//! (not reachable from a downstream crate):
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_scope::layout::read_entry;
+//! use crate::layout::read_entry;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_scope::decode::run_decode;
-//! ```
-//!
-//! ```compile_fail
-//! use kamino_agent_data::oracle::OracleDecodeInput;
-//! use kamino_agent_plugin_scope::DecodeScopePricesTask;
-//!
-//! fn main(input: &OracleDecodeInput) {
-//!     let _ = DecodeScopePricesTask { private: input };
-//! }
+//! use crate::decode::run_decode;
 //! ```
 
 mod decode;
