@@ -350,7 +350,7 @@ Verify 中 P(name) 表示 cargo test --locked --offline -p name，單一 target 
 ### T42 B 與帳戶：stale/Farm 角色驗證與 executable 集合（R1、R9、R14、R17、R18）
 - Contract: no
 - Depends on: T41（真向量於 T40 補驗）
-- Files: crates/plugins/klend/src/collateral/snapshot.rs、crates/plugins/klend/src/layout.rs、crates/plugins/klend/src/position_farm/layout.rs、crates/plugins/klend/tests/position_batch.rs
+- Files: crates/plugins/klend/src/collateral/snapshot.rs、crates/plugins/klend/src/layout.rs、crates/plugins/klend/src/position_farm.rs（只加私有 layout 子模組宣告／T42 必要私有連線）、crates/plugins/klend/src/position_farm/layout.rs、crates/plugins/klend/tests/position_batch.rs
 - Done when: 探索與 B 契約一致，側別不要求對側帳戶；核角色、精確 executable 集合（Token Program 與固定 Farms program executable；FarmState/UserState/feed/Clock 等資料戶不可執行；修正 snapshot.rs:1122）；核完整 PDA/bump、Farm/User owner、長度 8336/920、discriminator、delegate/authority、delegated、delegatee=obligation、owner=wallet、stake u128、同批資料；缺戶與未讀分開；stale 位元僅按 action/來源准入，其餘保持原拒絕。
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_farm`
 
@@ -364,7 +364,7 @@ Verify 中 P(name) 表示 cargo test --locked --offline -p name，單一 target 
 ### T44 指令：V2 Farm meta 自動同步與四操作交易證據（R2–R6、R10、R14、R17、R18）
 - Contract: no
 - Depends on: T41
-- Files: crates/plugins/klend/src/position_deposit.rs、crates/plugins/klend/src/position_withdraw.rs、crates/plugins/klend/src/position_borrow.rs、crates/plugins/klend/src/position_farm/metas.rs、crates/plugins/klend/tests/{position_deposit,position_withdraw,position_repay,position_borrow}.rs、crates/plugins/solana-tx/tests/position_codec.rs
+- Files: crates/plugins/klend/src/position_deposit.rs、crates/plugins/klend/src/position_withdraw.rs、crates/plugins/klend/src/position_borrow.rs、crates/plugins/klend/src/position_farm.rs（只加私有 metas 子模組宣告）、crates/plugins/klend/src/position_farm/metas.rs、crates/plugins/klend/tests/{position_deposit,position_withdraw,position_repay,position_borrow}.rs、crates/plugins/solana-tx/tests/position_codec.rs
 - Done when: 同槽失效及非目標失效皆不可省 RefreshReserve；V2 主操作按側別加正確 UserState/FarmState/Farms program 兩格或佔位（deposit/withdraw Collateral 索引 14/15/16；repay/borrow Debt 索引 9/10/12 或 12/13/14，配置空時兩 readonly KLend ID 佔位＋Farms program），保留末尾 deposit reserves；無 V1 額外 Farm refresh、無單邊/對調/額外戶/錯旗標；借還目標 debt farm 空時不受 collateral 配置影響；核完整前綴與 V2、交易 1232/1233 bytes、獨立解碼地址/讀寫/簽名/實扣/順序。
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test position_withdraw --test position_repay --test position_borrow`；`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`
 
