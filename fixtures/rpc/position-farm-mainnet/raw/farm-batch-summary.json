@@ -1,0 +1,236 @@
+{
+ "capturedAt": "2026-12-26T11:42:58Z",
+ "slots": {
+  "S": 486184375,
+  "B": 486184378,
+  "getSlot": 486184373
+ },
+ "accounts": {
+  "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r": {
+   "owner": "11111111111111111111111111111111",
+   "executable": false,
+   "lamports": 104811734,
+   "dataLen": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF": {
+   "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+   "executable": false,
+   "lamports": 495636867,
+   "dataLen": 4664,
+   "sha256": "3e8c8ea325a55714e8d8eb77a01db026191097b232a3b9bf3be1bf167e4b1578"
+  },
+  "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh": {
+   "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+   "executable": false,
+   "lamports": 17637760,
+   "dataLen": 3344,
+   "sha256": "ac9fead86ee0f0e707cefc90eaedd19014ce46f0e790ea2471dd3b646c03ea69"
+  },
+  "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59": {
+   "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+   "executable": false,
+   "lamports": 70914159,
+   "dataLen": 8624,
+   "sha256": "9bde2cbe29bb257f1b8e5a139268f2c7a0ca8bf6ddcb58140721dbad67b9360d"
+  },
+  "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK": {
+   "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+   "executable": false,
+   "lamports": 60913945,
+   "dataLen": 8624,
+   "sha256": "985bc0cd9148bed4ed036ce1ea3d85e0c8710ec5b2a9605835b6ea0a874c70b5"
+  },
+  "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr": {
+   "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+   "executable": true,
+   "lamports": 1141440,
+   "dataLen": 36,
+   "sha256": "f4aba07704156a828ec27a590398cc17b3227924465d012c6b2edf3163af05b3"
+  },
+  "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh": {
+   "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+   "executable": false,
+   "lamports": 58909679,
+   "dataLen": 8336,
+   "sha256": "675431f50124f082ccddda244a293acb091c1df6c49ec0af897a12bfa3b5eead"
+  },
+  "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs": {
+   "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+   "executable": false,
+   "lamports": 58909471,
+   "dataLen": 8336,
+   "sha256": "e75e2206c2674cf32a63ec8f78d7cd83ddfcffd553837593e0bfbdd9e4ed65c7"
+  },
+  "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp": {
+   "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+   "executable": false,
+   "lamports": 5323840,
+   "dataLen": 920,
+   "sha256": "4a9eebb71c45eeecf4ebe8b0747fab33605a3df4f73379a454e98a117e28a0ec"
+  },
+  "SysvarC1ock11111111111111111111111111111111": {
+   "owner": "Sysvar1111111111111111111111111111111111111",
+   "executable": false,
+   "lamports": 1169280,
+   "dataLen": 40,
+   "sha256": "94f42e83d1295d8769feebce2c62eef9b8ccb1bac78d28cf943b486d11ae9d8e"
+  },
+  "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH": {
+   "owner": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+   "executable": false,
+   "lamports": 200726443,
+   "dataLen": 28712,
+   "sha256": "926cd76031e6010930578bcf8e704ded6b74900510b907c78aafe245cc717182"
+  },
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 564857690633,
+   "dataLen": 82,
+   "sha256": "c4db71d1732d9597f948107203536061e2e665f1d9eb5197a0603705b8d968b3"
+  },
+  "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 216579402,
+   "dataLen": 82,
+   "sha256": "0449dac1079aba6ffab2fce2cff7161766d5d8e58a92b4e10fee9011b036c375"
+  },
+  "B8V6WVjPxW1UGwVDfxH2d2r8SyT4cqn7dQRK6XneVa7D": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 1461800,
+   "dataLen": 82,
+   "sha256": "c0d64ec93321f364c217f9d6a6e0082d3f8268e2703bf6cc142fdd440777fc63"
+  },
+  "B3ieCZaTUp8qM9zbPqH2WDhzWpwrvHB2Q2aWB25DW97U": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 1461600,
+   "dataLen": 82,
+   "sha256": "d4e3d8919f536031a0b35faa66e7c7320357f201f53a3c62d13601f1e1eb08a3"
+  },
+  "Bgq7trRgVMeq33yt235zM2onQ4bRDBsY5EWiTetF4qw6": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039481,
+   "dataLen": 165,
+   "sha256": "7691ac04f6b079af6e9e6400befd4c11a20627bf10ed28f24935921c4468230a"
+  },
+  "BbDUrk1bVtSixgQsPLBJFZEF7mwGstnD5joA1WzYvYFX": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039280,
+   "dataLen": 165,
+   "sha256": "7e4cd6649b3353982519950e28a1f29f2b9faae341c46e183bec54fa7291a0dc"
+  },
+  "3DzjXRfxRm6iejfyyMynR4tScddaanrePJ1NJU2XnPPL": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039480,
+   "dataLen": 165,
+   "sha256": "5da17ecfe4a09c2cd0d6d19c0fdbefa5511d6d1b762e37dc29cc5ed4e0a7b566"
+  },
+  "BcPpdmg4vxXSenvkp12XbVp6XnzwKChnzfNa6cQXLW96": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039280,
+   "dataLen": 165,
+   "sha256": "5c7ba3cdfa8a7da22a3ee4a92e5d4c4ecc6ffd909cb927a52f3cc9d66a200e78"
+  },
+  "7NSusA45pkEApHBVqS5CqnWW9WR98uEUT6d5hDPdgD8A": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039280,
+   "dataLen": 165,
+   "sha256": "7b3b97acba659bf65c10e5b7d6c4b8ae0aacb2c94411fc4293351cd160c694ea"
+  },
+  "hY6yiVepYxxv6dpzayYQ9LnhkX7yrFFpep3oxFRKRgi": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039280,
+   "dataLen": 165,
+   "sha256": "d77d2812c309b32a4e156d823200ffeb7d13834b3b61685b286a89f23120bb04"
+  },
+  "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 2039280,
+   "dataLen": 165,
+   "sha256": "bc84503f5e382c77cf5d3e6da6c743dad1833fd50fbab3740090921b306e9ac0"
+  },
+  "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG": {
+   "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+   "executable": false,
+   "lamports": 1488440,
+   "dataLen": 165,
+   "sha256": "66ab4892103d70fcb50e64fa1e787e5dbb64b5ddf7d5acd573158effb8c313ec"
+  },
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA": {
+   "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+   "executable": true,
+   "lamports": 326409566,
+   "dataLen": 36,
+   "sha256": "5b31219b7bc4060b1638b933be5f50df3400109acfef12408a196d57ad119748"
+  }
+ },
+ "obligation": {
+  "stale": 1,
+  "lastUpdateSlot": 477622556,
+  "lastUpdateTimestamp": 1796440665,
+  "depositAmount": 1091015138,
+  "borrowAmountSf": 7533136453079928267
+ },
+ "usdcReserve": {
+  "stale": 1,
+  "emergencyByte": 0,
+  "scopeFeed": "2acbbac74936e252223af2e24b8d6801c70c0e375a5fe9b406fb9ac599139b2a",
+  "scopeSpot": [
+   13,
+   65535,
+   65535,
+   65535
+  ],
+  "scopeTwap": [
+   456,
+   65535,
+   65535,
+   65535
+  ],
+  "collateralFarm": "ff21b6871e314c96e0848ba15117ec8cef8433b5a594ff2b88798b7e6d37b84e",
+  "debtFarm": null
+ },
+ "debtReserve": {
+  "stale": 1,
+  "emergencyByte": 0,
+  "scopeFeed": "2acbbac74936e252223af2e24b8d6801c70c0e375a5fe9b406fb9ac599139b2a",
+  "scopeSpot": [
+   175,
+   65535,
+   65535,
+   65535
+  ],
+  "scopeTwap": [
+   462,
+   65535,
+   65535,
+   65535
+  ],
+  "collateralFarm": "79de207d21efcce3278a947b79dd89acbf2e0c10ad0b1cb8d724c819ac94c160",
+  "debtFarm": null
+ },
+ "usdcUserState": {
+  "present": true,
+  "len": 920,
+  "first8hex": "48b155f94ca7ba7e"
+ },
+ "usdcFarmState": {
+  "present": true,
+  "len": 8336,
+  "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr"
+ },
+ "walletLamports": 104811734,
+ "userStateRawB64": "SLFV+Uynun58WQIAAAAAAP8htoceMUyW4ISLoVEX7IzvhDO1pZT/K4h5i35tN7hOsQhZK2RKlvlrUu5Pmn2k4/NmrkrcN/ZJ2hGckE3xoaEBAAAAAAAAAGxPDUdMHRQ8KgheHAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFor+GoAAAAAWiv4agAAAABaK/hqAAAAAFor+GoAAAAAWiv4agAAAABaK/hqAAAAAFor+GoAAAAAWiv4agAAAABaK/hqAAAAAFor+GoAAAAA4pEHQQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP4AAAAAAAAA14nkD7EWfPddPV9rBV6q9y0ssDccdhdYacf9boDMxyKNsg9rAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+ "exchangeCount": 4
+}
