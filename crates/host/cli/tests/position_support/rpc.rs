@@ -762,10 +762,11 @@ fn observed_chain_account(address: &str, owner: &str, data: Vec<u8>, slot: u64) 
     }
 }
 
-fn observed_mint_data(mint: &str, decimals: u8, supply: u64) -> Vec<u8> {
+fn observed_mint_data(_mint: &str, decimals: u8, supply: u64) -> Vec<u8> {
+    // Real standard SPL Mint base layout (COption mint_authority tag 0 at
+    // 0..4, supply 36..44, decimals 44, is_initialized 45, freeze tag 0 at
+    // 46..50). Mint identity comes from the account address.
     let mut data = vec![0u8; 82];
-    let mint_bytes = bs58::decode(mint).into_vec().expect("mint pubkey");
-    data[..32].copy_from_slice(&mint_bytes);
     data[36..44].copy_from_slice(&supply.to_le_bytes());
     data[44] = decimals;
     data[45] = 1;

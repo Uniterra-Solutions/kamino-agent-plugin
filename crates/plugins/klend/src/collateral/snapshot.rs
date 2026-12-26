@@ -783,7 +783,7 @@ pub(crate) fn validate_observed_snapshot(
     })
 }
 
-fn validate_mint_account(
+pub(crate) fn validate_mint_account(
     account: &ChainAccount,
     token_program: &Pubkey,
     expected_decimals: u8,
@@ -793,12 +793,31 @@ fn validate_mint_account(
         return Err(PositionError::UnsupportedConfiguration);
     }
     if account.data.len() != MINT_BASE_LEN {
-        // Extensions (transfer fee, permanent delegate, hooks, ...) are not
+        // Standard SPL Mint base layout is exactly 82 bytes; Token-2022
+        // extensions (transfer fee, permanent delegate, hooks, ...) are not
         // supported and must not be guessed at.
         return Err(PositionError::UnsupportedConfiguration);
     }
-    let mint = Pubkey::try_from(&account.data[..32]).map_err(|_| snapshot_incomplete())?;
-    if mint != *expected_address {
+    // Mint identity is the account address, already matched by the caller's
+    // observed batch entry; standard SPL Mint bytes do not contain the mint
+    // address. Bytes 0..36 hold COption<Pubkey> mint_authority, 36..44 supply,
+    // 44 decimals, 45 is_initialized, 46..82 COption<Pubkey> freeze_authority.
+    if account.address.as_str() != expected_address.to_string() {
+        return Err(snapshot_incomplete());
+    }
+    let mint_authority_tag = u32::from_le_bytes([
+        account.data[0],
+        account.data[1],
+        account.data[2],
+        account.data[3],
+    ]);
+    let freeze_authority_tag = u32::from_le_bytes([
+        account.data[46],
+        account.data[47],
+        account.data[48],
+        account.data[49],
+    ]);
+    if !matches!(mint_authority_tag, 0 | 1) || !matches!(freeze_authority_tag, 0 | 1) {
         return Err(snapshot_incomplete());
     }
     if account.data[44] != expected_decimals || account.data[45] != 1 {
