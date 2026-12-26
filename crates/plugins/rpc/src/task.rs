@@ -173,6 +173,62 @@ kamino_agent_kernel::machine! {
     }
 }
 
+kamino_agent_kernel::machine! {
+    /// Single final getMultipleAccounts batch: validate retained request ->
+    /// one confirmed RPC exchange -> decode all accounts -> terminal. No
+    /// scanning, retry, sleep, endpoint switch or scheduling state lives here.
+    pub position_batch_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Sending, Receiving, Decoding, Finalizing }
+        terminal {
+            Complete, Unsupported, Refused, StoppedByBudget,
+            StoppedDuplicateCursor, Unavailable, Failed
+        }
+        events {
+            Accept, RequestValid, RequestInvalid,
+            Send, TransportTimedOut, TransportFailed,
+            Receive, HttpRefused, UnsupportedQuery,
+            Decode, DecodeFailed, BudgetExhausted,
+            ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+            ReachDuplicateCursor, ReachUnavailable, ReachFailed
+        }
+        open { Accepted, Validating, Sending, Receiving, Decoding, Finalizing }
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Sending,
+                RequestInvalid => Finalizing,
+            }
+            Sending {
+                Send => Receiving,
+                TransportTimedOut => Receiving,
+                TransportFailed => Receiving,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRefused => Decoding,
+                UnsupportedQuery => Decoding,
+            }
+            Decoding {
+                Decode => Finalizing,
+                DecodeFailed => Finalizing,
+                BudgetExhausted => Finalizing,
+            }
+            Finalizing {
+                ReachComplete => Complete,
+                ReachUnsupported => Unsupported,
+                ReachRefused => Refused,
+                ReachBudget => StoppedByBudget,
+                ReachDuplicateCursor => StoppedDuplicateCursor,
+                ReachUnavailable => Unavailable,
+                ReachFailed => Failed,
+            }
+        }
+    }
+}
+
 kamino_agent_kernel::data! {
     /// Terminal result classes exposed by the complete position read task.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

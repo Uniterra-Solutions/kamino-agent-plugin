@@ -65,11 +65,13 @@ use serde::{Deserialize, Serialize};
 
 pub use exchange::RpcTask;
 pub use position_read::{
-    PositionReadAccount, PositionReadBatchEntry, PositionReadEndpoint, PositionReadError,
-    PositionReadOutcome, PositionReadRequest, PositionReadTask,
+    PositionBatchOutcome, PositionBatchTask, PositionReadAccount, PositionReadBatchEntry,
+    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
+    PositionReadTask,
 };
 pub use task::{
-    PositionReadResultClass, RpcResultClass, RpcTaskOutcome, position_read_flow, rpc_exchange_flow,
+    PositionReadResultClass, RpcResultClass, RpcTaskOutcome, position_batch_flow,
+    position_read_flow, rpc_exchange_flow,
 };
 
 data! {
