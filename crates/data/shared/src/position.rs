@@ -13,6 +13,7 @@ use std::str::FromStr;
 use kamino_agent_kernel::data;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::oracle::*;
 use crate::shapes::*;
 use crate::write::*;
 
@@ -54,6 +55,18 @@ pub const MAX_PREVIEW_PAYLOAD_BYTES: usize = 64 * 1_024;
 
 /// Maximum account data bytes represented in a snapshot or simulation diff.
 pub const MAX_ACCOUNT_DATA_BYTES: usize = 10 * 1_024 * 1_024;
+
+data! {
+    /// Maximum effect allowed for one planning round. A proven absence of any
+    /// external Scope dependency is required before execution is permitted;
+    /// scope-derived facts are always strictly `SimulationOnly`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PositionPlanUsage {
+        SimulationOnly,
+        ExecuteAllowed,
+    }
+}
 
 fn invalid(message: &'static str) -> SafeError {
     SafeError::new(SafeErrorCode::InvalidInput, message)
@@ -545,6 +558,53 @@ impl TryFrom<RawPositionRequest> for PositionRequest {
             raw.action,
             raw.mode,
         )
+    }
+}
+
+data! {
+    /// Bound read request for one position snapshot round: the checked request
+    /// plus the caller's explicit minimum context floor. Endpoint, clock and
+    /// transport are injected by the Host execution context, not here.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawPositionReadInput")]
+    pub struct PositionReadInput {
+        request: PositionRequest,
+        caller_floor: Option<Slot>,
+    }
+}
+
+impl PositionReadInput {
+    pub fn new(request: PositionRequest, caller_floor: Option<Slot>) -> Result<Self, SafeError> {
+        if caller_floor.is_some_and(|floor| floor.get() == 0) {
+            return Err(invalid("caller floor slot must be non-zero when present"));
+        }
+        Ok(Self {
+            request,
+            caller_floor,
+        })
+    }
+
+    pub fn request(&self) -> &PositionRequest {
+        &self.request
+    }
+
+    pub fn caller_floor(&self) -> Option<Slot> {
+        self.caller_floor
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPositionReadInput {
+    request: PositionRequest,
+    caller_floor: Option<Slot>,
+}
+
+impl TryFrom<RawPositionReadInput> for PositionReadInput {
+    type Error = SafeError;
+
+    fn try_from(raw: RawPositionReadInput) -> Result<Self, Self::Error> {
+        Self::new(raw.request, raw.caller_floor)
     }
 }
 
@@ -1212,22 +1272,126 @@ impl TryFrom<RawObservedBatch> for ObservedBatch {
 }
 
 data! {
-    /// One raw on-chain account snapshot at the snapshot slot.
+    /// Input for the single final batch read: retained complete scan evidence
+    /// S, the highest exploration slot, the caller floor and the unique ordered
+    /// account demand. The floor equals max(callerFloor, S, explorationHighSlot)
+    /// and is validated again when the observed batch is constructed.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawPositionBatchInput")]
+    pub struct PositionBatchInput {
+        scan: ScanEvidence,
+        exploration_high_slot: Option<Slot>,
+        caller_floor: Option<Slot>,
+        demand: AccountDemand,
+    }
+}
+
+impl PositionBatchInput {
+    pub fn new(
+        scan: ScanEvidence,
+        exploration_high_slot: Option<Slot>,
+        caller_floor: Option<Slot>,
+        demand: AccountDemand,
+    ) -> Result<Self, SafeError> {
+        if exploration_high_slot.is_some_and(|slot| slot.get() == 0) {
+            return Err(invalid(
+                "exploration high slot must be non-zero when present",
+            ));
+        }
+        if caller_floor.is_some_and(|slot| slot.get() == 0) {
+            return Err(invalid("caller floor slot must be non-zero when present"));
+        }
+        if demand.caller_floor() != caller_floor {
+            return Err(invalid(
+                "batch input caller floor disagrees with the account demand",
+            ));
+        }
+        Ok(Self {
+            scan,
+            exploration_high_slot,
+            caller_floor,
+            demand,
+        })
+    }
+
+    pub fn scan(&self) -> &ScanEvidence {
+        &self.scan
+    }
+
+    pub fn exploration_high_slot(&self) -> Option<Slot> {
+        self.exploration_high_slot
+    }
+
+    pub fn caller_floor(&self) -> Option<Slot> {
+        self.caller_floor
+    }
+
+    pub fn demand(&self) -> &AccountDemand {
+        &self.demand
+    }
+
+    /// Minimum context floor F = max(callerFloor, scan slot S, exploration high).
+    pub fn min_context_slot(&self) -> Slot {
+        let caller = self.caller_floor.map_or(0, Slot::get);
+        let exploration = self.exploration_high_slot.map_or(0, Slot::get);
+        Slot(caller.max(self.scan.scan_slot().get()).max(exploration))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPositionBatchInput {
+    scan: ScanEvidence,
+    exploration_high_slot: Option<Slot>,
+    caller_floor: Option<Slot>,
+    demand: AccountDemand,
+}
+
+impl TryFrom<RawPositionBatchInput> for PositionBatchInput {
+    type Error = SafeError;
+
+    fn try_from(raw: RawPositionBatchInput) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.scan,
+            raw.exploration_high_slot,
+            raw.caller_floor,
+            raw.demand,
+        )
+    }
+}
+
+data! {
+    /// One raw on-chain account snapshot at the snapshot slot, retaining the
+    /// account's executable flag alongside address, owner, lamports and bytes.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawPositionAccountSnapshot")]
     pub struct PositionAccountSnapshot {
         address: AccountId,
         owner: AccountId,
         lamports: u64,
+        executable: bool,
         data: Vec<u8>,
     }
 }
 
 impl PositionAccountSnapshot {
+    /// Compatibility constructor for non-executable account snapshots; newer
+    /// callers use [`PositionAccountSnapshot::with_executable`].
     pub fn new(
         address: AccountId,
         owner: AccountId,
         lamports: u64,
+        data: Vec<u8>,
+    ) -> Result<Self, SafeError> {
+        Self::with_executable(address, owner, lamports, false, data)
+    }
+
+    /// Checked constructor retaining the observed executable flag.
+    pub fn with_executable(
+        address: AccountId,
+        owner: AccountId,
+        lamports: u64,
+        executable: bool,
         data: Vec<u8>,
     ) -> Result<Self, SafeError> {
         require_canonical_address(&address)?;
@@ -1239,6 +1403,7 @@ impl PositionAccountSnapshot {
             address,
             owner,
             lamports,
+            executable,
             data,
         })
     }
@@ -1255,6 +1420,10 @@ impl PositionAccountSnapshot {
         self.lamports
     }
 
+    pub fn executable(&self) -> bool {
+        self.executable
+    }
+
     pub fn data(&self) -> &[u8] {
         &self.data
     }
@@ -1266,6 +1435,8 @@ struct RawPositionAccountSnapshot {
     address: AccountId,
     owner: AccountId,
     lamports: u64,
+    #[serde(default)]
+    executable: bool,
     data: Vec<u8>,
 }
 
@@ -1273,7 +1444,13 @@ impl TryFrom<RawPositionAccountSnapshot> for PositionAccountSnapshot {
     type Error = SafeError;
 
     fn try_from(raw: RawPositionAccountSnapshot) -> Result<Self, Self::Error> {
-        Self::new(raw.address, raw.owner, raw.lamports, raw.data)
+        Self::with_executable(
+            raw.address,
+            raw.owner,
+            raw.lamports,
+            raw.executable,
+            raw.data,
+        )
     }
 }
 
@@ -1291,6 +1468,7 @@ data! {
         evidence: PositionCompletenessEvidence,
         scan: ScanEvidence,
         batch: ObservedBatch,
+        selection_review_slot: Option<Slot>,
         wallet: WalletAddress,
         market: AccountId,
         obligation: Option<AccountId>,
@@ -1368,7 +1546,7 @@ impl PositionSnapshot {
     }
 
     /// Full constructor retaining scan slot S, floor F and batch slot B as
-    /// separate real values.
+    /// separate real values, without a selection review slot T.
     #[allow(clippy::too_many_arguments)]
     pub fn with_observed(
         scope: Scope,
@@ -1379,6 +1557,33 @@ impl PositionSnapshot {
         market: AccountId,
         obligation: Option<AccountId>,
         target_reserve: AccountId,
+    ) -> Result<Self, SafeError> {
+        Self::with_observed_review(
+            scope,
+            chain,
+            scan,
+            batch,
+            wallet,
+            market,
+            obligation,
+            target_reserve,
+            None,
+        )
+    }
+
+    /// Full constructor retaining S, F, B and the optional selection review
+    /// slot T (`T >= B` when present; explicit selection omits T).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_observed_review(
+        scope: Scope,
+        chain: PositionChainContext,
+        scan: ScanEvidence,
+        batch: ObservedBatch,
+        wallet: WalletAddress,
+        market: AccountId,
+        obligation: Option<AccountId>,
+        target_reserve: AccountId,
+        selection_review_slot: Option<Slot>,
     ) -> Result<Self, SafeError> {
         if scope.config_id.0.is_empty() {
             return Err(invalid("scope config id is required"));
@@ -1405,6 +1610,16 @@ impl PositionSnapshot {
         }
         if batch.min_context_slot().get() < scan.scan_slot().get() {
             return Err(invalid("batch floor is below the scan slot"));
+        }
+        if let Some(review) = selection_review_slot {
+            if review.get() == 0 {
+                return Err(invalid("selection review slot must be non-zero"));
+            }
+            if review.get() < batch.slot().get() {
+                return Err(invalid(
+                    "selection review slot must be at or after the batch slot",
+                ));
+            }
         }
         let mut accounts = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -1451,6 +1666,7 @@ impl PositionSnapshot {
             evidence,
             scan,
             batch,
+            selection_review_slot,
             wallet,
             market,
             obligation,
@@ -1481,6 +1697,12 @@ impl PositionSnapshot {
 
     pub fn batch(&self) -> &ObservedBatch {
         &self.batch
+    }
+
+    /// Selection review slot T when an automatic selection or creation review
+    /// rescanned at or after B; explicit selection leaves this absent.
+    pub fn selection_review_slot(&self) -> Option<Slot> {
+        self.selection_review_slot
     }
 
     pub fn absent_accounts(&self) -> Vec<&AccountId> {
@@ -1519,6 +1741,8 @@ struct RawPositionSnapshot {
     scan: Option<ScanEvidence>,
     #[serde(default)]
     batch: Option<ObservedBatch>,
+    #[serde(default)]
+    selection_review_slot: Option<Slot>,
     wallet: WalletAddress,
     market: AccountId,
     obligation: Option<AccountId>,
@@ -1535,7 +1759,7 @@ impl TryFrom<RawPositionSnapshot> for PositionSnapshot {
         }
         match (raw.scan, raw.batch) {
             (Some(scan), Some(batch)) => {
-                let snapshot = Self::with_observed(
+                let snapshot = Self::with_observed_review(
                     raw.scope,
                     raw.chain,
                     scan,
@@ -1544,6 +1768,7 @@ impl TryFrom<RawPositionSnapshot> for PositionSnapshot {
                     raw.market,
                     raw.obligation,
                     raw.target_reserve,
+                    raw.selection_review_slot,
                 )?;
                 if snapshot.evidence != raw.evidence {
                     return Err(invalid("snapshot evidence disagrees with scan and batch"));
@@ -1553,16 +1778,23 @@ impl TryFrom<RawPositionSnapshot> for PositionSnapshot {
                 }
                 Ok(snapshot)
             }
-            (None, None) => Self::new(
-                raw.scope,
-                raw.chain,
-                raw.evidence,
-                raw.wallet,
-                raw.market,
-                raw.obligation,
-                raw.target_reserve,
-                raw.accounts,
-            ),
+            (None, None) => {
+                if raw.selection_review_slot.is_some() {
+                    return Err(invalid(
+                        "selection review slot requires observed scan and batch evidence",
+                    ));
+                }
+                Self::new(
+                    raw.scope,
+                    raw.chain,
+                    raw.evidence,
+                    raw.wallet,
+                    raw.market,
+                    raw.obligation,
+                    raw.target_reserve,
+                    raw.accounts,
+                )
+            }
             _ => Err(invalid(
                 "snapshot scan and batch evidence must both be present or both absent",
             )),
@@ -2929,6 +3161,118 @@ impl TryFrom<RawPositionPlan> for PositionPlan {
             return Err(invalid("plan rent total does not match rent entries"));
         }
         Ok(plan)
+    }
+}
+
+data! {
+    /// Checked planning answer: the existing position plan plus the explicit
+    /// per-round usage ceiling. A bare `PositionPlan` never upgrades itself to
+    /// an authorized plan; the ceiling must be supplied and cannot be
+    /// deserialized from JSON.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct PlannedPosition {
+        plan: PositionPlan,
+        usage: PositionPlanUsage,
+    }
+}
+
+impl PlannedPosition {
+    pub fn new(plan: PositionPlan, usage: PositionPlanUsage) -> Self {
+        Self { plan, usage }
+    }
+
+    pub fn plan(&self) -> &PositionPlan {
+        &self.plan
+    }
+
+    pub fn usage(&self) -> PositionPlanUsage {
+        self.usage
+    }
+}
+
+impl<'de> Deserialize<'de> for PlannedPosition {
+    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
+        Err(<D::Error as serde::de::Error>::custom(
+            "planned positions are built in-process and cannot be forged through JSON",
+        ))
+    }
+}
+
+data! {
+    /// Single planning input: the bound request, the same observed snapshot and
+    /// explicit oracle evidence (`NoExternalDecode` or this round's complete
+    /// `OracleDecodeAnswer`). There is no default or absent answer state, and
+    /// decoded facts must match the snapshot batch slot B.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct PositionPlanningInput {
+        request: PositionRequest,
+        snapshot: PositionSnapshot,
+        oracle: OraclePlanEvidence,
+    }
+}
+
+impl PositionPlanningInput {
+    pub fn new(
+        request: PositionRequest,
+        snapshot: PositionSnapshot,
+        oracle: OraclePlanEvidence,
+    ) -> Result<Self, SafeError> {
+        if request.scope() != snapshot.scope() {
+            return Err(invalid("planning request scope disagrees with snapshot"));
+        }
+        match request.wallet() {
+            Some(wallet) if wallet == snapshot.wallet() => {}
+            _ => return Err(invalid("planning request wallet disagrees with snapshot")),
+        }
+        if request.market() != snapshot.market() {
+            return Err(invalid("planning request market disagrees with snapshot"));
+        }
+        if request.reserve() != snapshot.target_reserve() {
+            return Err(invalid("planning request reserve disagrees with snapshot"));
+        }
+        if let Some(obligation) = request.obligation() {
+            if snapshot.obligation() != Some(obligation) {
+                return Err(invalid(
+                    "planning request obligation disagrees with snapshot",
+                ));
+            }
+        }
+        if let OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)) = &oracle {
+            if facts.network() != snapshot.chain().network()
+                || facts.batch_slot() != snapshot.batch().slot()
+            {
+                return Err(invalid(
+                    "oracle facts batch disagrees with snapshot batch slot",
+                ));
+            }
+        }
+        Ok(Self {
+            request,
+            snapshot,
+            oracle,
+        })
+    }
+
+    pub fn request(&self) -> &PositionRequest {
+        &self.request
+    }
+
+    pub fn snapshot(&self) -> &PositionSnapshot {
+        &self.snapshot
+    }
+
+    pub fn oracle(&self) -> &OraclePlanEvidence {
+        &self.oracle
+    }
+}
+
+impl<'de> Deserialize<'de> for PositionPlanningInput {
+    fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
+        Err(<D::Error as serde::de::Error>::custom(
+            "position planning inputs are built in-process from bound evidence",
+        ))
     }
 }
 

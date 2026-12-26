@@ -1600,6 +1600,9 @@
       },
       "then": {
         "properties": {
+          "expiresAt": {
+            "type": "null"
+          },
           "missingReasons": {
             "type": "array",
             "contains": {
@@ -1636,6 +1639,9 @@
       },
       "then": {
         "properties": {
+          "confirmationDigest": {
+            "type": "null"
+          },
           "missingReasons": {
             "type": "array",
             "contains": {
