@@ -1,0 +1,28 @@
+{
+  "note": "Synthetic offline T32 boundary vectors for the Scope OraclePrices layout; not a mainnet capture.",
+  "owner": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+  "discriminatorHex": "598076dd0648b492",
+  "accountBytes": 28712,
+  "headerBytes": 40,
+  "entryBytes": 56,
+  "arrayLength": 512,
+  "batchSlot": 485943898,
+  "entries": [
+    {
+      "index": 0,
+      "value": "11",
+      "exp": 0,
+      "lastUpdatedSlot": 1,
+      "unixTimestamp": 1,
+      "trailingIndex": 0
+    },
+    {
+      "index": 511,
+      "value": "18446744073709551615",
+      "exp": 36,
+      "lastUpdatedSlot": 485943898,
+      "unixTimestamp": 1798233425,
+      "trailingIndex": 0
+    }
+  ]
+}
