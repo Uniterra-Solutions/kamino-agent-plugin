@@ -6,7 +6,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: install-skills.sh --agent <pi|opencode|muse|dsh|workbuddy|all>
+usage: install-skills.sh --agent <pi|opencode|muse|dsh|workbuddy|orca|all>
                          [--agent <agent> ...] [--link|--copy] [--overwrite]
                          [--target-dir <dir>] [--repo <checkout>]
 
@@ -18,7 +18,8 @@ Agents and default target directories:
   muse       $HOME/.agents/skills
   dsh        ${DSH_HOME:-$HOME/.dsh}/skills
   workbuddy  $HOME/.codebuddy/skills
-  all        Select pi, opencode, muse, dsh, and workbuddy
+  orca       $HOME/.agents/skills (shared agent skills directory read by Orca)
+  all        Select pi, opencode, muse, dsh, workbuddy, and orca
 
 Options:
   --agent <name>       Agent runtime to install for; repeatable, or use all.
@@ -33,6 +34,8 @@ Options:
   -h, --help           Show this help.
 
 Existing entries pointing at or matching the checkout are left untouched.
+muse and orca both default to $HOME/.agents/skills, so selecting both is
+idempotent and reports the shared entries as already installed for the second.
 This script never edits agent settings, never uses sudo, and never reads or
 writes keys, passphrases, or OS keychains.
 EOF
@@ -56,16 +59,16 @@ require_value() {
 add_agent() {
   local agent="$1"
   case "$agent" in
-    pi|opencode|muse|dsh|workbuddy)
+    pi|opencode|muse|dsh|workbuddy|orca)
       ;;
     all)
-      for item in pi opencode muse dsh workbuddy; do
+      for item in pi opencode muse dsh workbuddy orca; do
         add_agent "$item"
       done
       return
       ;;
     *)
-      echo "error: unsupported agent: $agent (expected pi, opencode, muse, dsh, workbuddy, or all)" >&2
+      echo "error: unsupported agent: $agent (expected pi, opencode, muse, dsh, workbuddy, orca, or all)" >&2
       exit 2
       ;;
   esac
@@ -127,7 +130,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$selected_agents" ]; then
-  echo "error: select at least one agent with --agent <pi|opencode|muse|dsh|workbuddy|all>" >&2
+  echo "error: select at least one agent with --agent <pi|opencode|muse|dsh|workbuddy|orca|all>" >&2
   usage >&2
   exit 2
 fi
@@ -189,6 +192,9 @@ target_for_agent() {
       ;;
     workbuddy)
       printf '%s\n' "$HOME/.codebuddy/skills"
+      ;;
+    orca)
+      printf '%s\n' "$HOME/.agents/skills"
       ;;
   esac
 }
