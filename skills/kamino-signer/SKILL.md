@@ -68,7 +68,7 @@ Required options: `--socket`, `--control-socket`, `--key` (absolute path), `--pu
 
 - `--idle-timeout <secs>` default `300`, range `1..=86400`; 0/infinite is rejected. Only a successful `SignMessage` resets the idle deadline; `GetIdentity`/`Status` and failures do not.
 - `--provider openssl|hardware` default `openssl`; `hardware` fails closed.
-- `--openssl-path <path>` optional configuration record only; P0 performs in-process OpenSSL EVP operations and does not run OpenSSL CLI subprocesses.
+- `--openssl-path <path>` optional configuration record only; this release performs in-process OpenSSL EVP operations and does not run OpenSSL CLI subprocesses.
 - `--max-frame-bytes <n>` default `65536`, range `128..=1048576` (control frames fixed at 4096).
 - `--max-unlock-attempts <n>` default `5`, range `1..=100`; `--cooldown-secs <n>` default `30`, range `1..=3600`; `--socket-timeout-secs <n>` default `5`, range `1..=60`.
 

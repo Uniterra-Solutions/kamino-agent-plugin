@@ -1,6 +1,6 @@
 # Position-management output migration: `tx-preview/v1` / `tx-output/v1` → `tx-output/v2`
 
-This document explains the output migration of the four v2 position-management commands (`deposit-collateral`, `withdraw-collateral`, `repay`, `borrow`). `tx-output/v2` has not been publicly released, so no separate new version is issued: T21 directly updated the v2 schema to support early refusal nullable fields and conditional `missingReasons`, and this document, fixtures, and tests align with the same v2. Read-only query/binding `cli-output/v1` is completely unchanged; legacy collateral-write `tx-preview/v1` and `tx-output/v1` are no longer outputs of the new flow.
+This document explains the output migration of the four v2 position-management commands (`deposit-collateral`, `withdraw-collateral`, `repay`, `borrow`). See the [CLI reference](cli.md) for command syntax and the [security model](security.md) for the confirmation flow and limitations. `tx-output/v2` has not been publicly released, so no separate new version is issued: T21 directly updated the v2 schema to support early refusal nullable fields and conditional `missingReasons`, and this document, fixtures, and tests align with the same v2. Read-only query/binding `cli-output/v1` is completely unchanged; legacy collateral-write `tx-preview/v1` and `tx-output/v1` are no longer outputs of the new flow.
 
 ## Single source and two projections
 

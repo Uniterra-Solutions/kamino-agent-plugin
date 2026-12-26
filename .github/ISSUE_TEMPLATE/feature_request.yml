@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest an improvement or new capability for the CLI, skills, or documentation.
+title: "feat: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secret keys, seed phrases, passphrases, or private credentials in this issue.
+        Security-sensitive changes (signing, key handling, confirmation flow, transaction authorization) should be discussed with maintainers via SECURITY.md rather than a public issue if they involve a vulnerability.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What limitation or workflow are you trying to address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the behaviour you would like and why it fits the existing public contracts.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you considered.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety checks
+      options:
+        - label: This request does not weaken the simulate-first default, explicit confirmation gate, signer isolation, or mainnet-only rules.
+          required: true
+        - label: I did not include any secret material in this issue.
+          required: true

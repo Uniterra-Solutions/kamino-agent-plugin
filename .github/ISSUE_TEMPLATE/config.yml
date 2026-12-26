@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Uniterra-Solutions/kamino-agent-plugin/security/advisories/new
+    about: Report signing, key, socket, or transaction authorization vulnerabilities privately. Do not open a public issue. See SECURITY.md.
+  - name: Documentation
+    url: https://github.com/Uniterra-Solutions/kamino-agent-plugin/blob/main/docs/README.md
+    about: Start with the documentation index before opening an issue.

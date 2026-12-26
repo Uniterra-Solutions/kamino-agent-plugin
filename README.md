@@ -1,212 +1,101 @@
 # Kamino Agent Plugin
 
-The Rust workspace is split into 20 crates by five layers of responsibility, using the `crates/<layer>/<crate>` layout: `kernel`, `data`, `components`, `plugins`, and `host`. `host` provides two independent binaries: `kamino-agent` (CLI Host: read-only queries, the four KLend position-management operations and reports, does not read keys) and `kamino-signer` (independent Signer Host: OpenSSL EVP key decryption/signing and in-memory cached unlock). The CLI prints its name and version at startup; read-only queries require no signature or transaction submission. Product requirements are in [plans/](plans/README.md); the signing boundary and key operations are in [docs/signing/](docs/signing/README.md).
+Agent Plugins 1.0.0 skills plus a Rust CLI (`kamino-agent` / `kamino-signer`) for Kamino Lend on Solana: read-only portfolio queries and simulate-first collateral and debt operations with explicit digest confirmation.
 
-## Agent Plugin (skills package)
+> **Experimental and unaudited software.** Use at your own risk. This project is not audited and makes no investment, financial, or security guarantee. Mainnet transactions are irreversible. Read [Security](#security-summary) and [docs/security.md](docs/security.md) before using any write command.
 
-This repository is also an Agent Plugins 1.0.0 skills package: the root [`plugin.json`](plugin.json) is the canonical manifest (name `kamino-agent-plugin`), English skills live in `skills/<name>/SKILL.md` (frontmatter `name` + `description`), and `.claude-plugin/` plus `.agents/plugins/` provide compatible marketplaces. Skills only guide agents to call the local `kamino-agent` / `kamino-signer` binaries; they add no MCP server or hooks and do not read keys or passphrases. There are six skills: `kamino-agent-install` (clone, locked release build, install to `~/.local/bin` and verification), `kamino-account-binding` (local read-only binding), `kamino-portfolio` (read-only `query` / `positions`), `kamino-collateral` (`deposit-collateral` / `withdraw-collateral`), `kamino-debt` (`borrow` / `repay`), and `kamino-signer` (Signer Host lifecycle and explicit confirmation gate). Structure, boundaries, installation, and validation are in [docs/agent-plugin.md](docs/agent-plugin.md).
+## Features
 
-The skills install into six agent runtimes: **pi agent** (`pi install git:github.com/Uniterra-Solutions/kamino-agent-plugin`, from [`package.json`](package.json)), **opencode** (`~/.config/opencode/skills` or an `opencode.json` `skills` path), **muse** (native [`.muse-plugin/plugin.json`](.muse-plugin/plugin.json) via `muse plugins marketplace add` / `install` / `approve`), **dsh** (`~/.dsh/skills`, `~/.agents/skills`, or project `.dsh/skills` with the official filesystem skills provider), **workbuddy** (WorkBuddy Code / CodeBuddy Code plugin [`.codebuddy-plugin/plugin.json`](.codebuddy-plugin/plugin.json) and [`.codebuddy-plugin/marketplace.json`](.codebuddy-plugin/marketplace.json) via `/plugin marketplace add` / `/plugin install`, or the desktop app's Skills manager Upload Skill), and **orca** (Orca reads shared agent skills from `~/.agents/skills`; `--agent orca` installs them there, and `orca skills installed` verifies them; Orca's native `orca-plugin.json` currently reserves `skills`, so the shared agent skills directory is the official supported path). For the skills-only paths, run `bash skills/kamino-agent-install/scripts/install-skills.sh --agent <pi|opencode|muse|dsh|workbuddy|orca|all>` (`--link` default or `--copy`); it prints every destination path and refuses to overwrite unconfirmed existing entries.
+- **Agent plugin skills**: six Agent Skills for pi agent, opencode, muse, dsh, workbuddy, and orca, plus Claude Code and Codex marketplace manifests. Skills only guide agents to call the local CLI binaries; there is no MCP server, no hooks, and no key handling. See [docs/agent-plugin.md](docs/agent-plugin.md).
+- **Read-only portfolio**: local public-wallet binding (`bind`, `view`/`show`, `unbind`/`clear`) and read-only queries (`query`/`positions`) over the Kamino Portfolio API, KLend accounts, and supplemental Metrics endpoints with `cli-output/v1` JSON. See [docs/cli.md](docs/cli.md).
+- **Simulate-first collateral and debt**: `deposit-collateral`, `withdraw-collateral`, `borrow`, and `repay`. The default mode is identical to `--simulate-only`; real submission requires the exact original command plus `--execute --confirm-digest <64 hex>`, a 64-hex confirmation digest, and a 300-second preview TTL. Output uses `tx-output/v2`. See [docs/cli.md](docs/cli.md).
+- **Independent signer**: `kamino-signer` owns secret key decryption and signing over a local Unix sign socket. `kamino-agent` never reads key files or passphrases and does not link OpenSSL. See [docs/signing/README.md](docs/signing/README.md).
+- **Scope oracle pricing and simulation-only mode**: when a plan depends on Scope pricing, or uses the stale/Farm simulation-only extension, it is capped at `SimulationOnly`: a simulation report is produced with no executable preview, and `--execute` is refused with `ExecutionDisabled` before signing. See [docs/position-scope.md](docs/position-scope.md) and [docs/position-stale-farm.md](docs/position-stale-farm.md).
 
-License: MIT (`LICENSE`, Copyright (c) 2026 Uniterra Solutions). Repository: https://github.com/Uniterra-Solutions/kamino-agent-plugin.
+## Quick start
 
-| Path | Package and purpose |
-| --- | --- |
-| [crates/kernel/form](crates/kernel/form) | `kamino-agent-kernel` form layer: `machine!` declarative state machines and `data!` boundary data macros; checks form only, with no concrete business nouns or state sets |
-| [crates/data/shared](crates/data/shared) | `kamino-agent-data` data layer: cross-boundary data shapes, contract shapes, pure write-intent/signer protocol data, and embedded contract loading; declared with `data!`, holds no judgement methods |
-| [crates/components/task-contract](crates/components/task-contract) | `kamino-agent-component-task-contract` component-layer shared contract: abstract task declarations, write authority, and result-classification types only (no runtime judgement helpers) |
-| [crates/components/wallet-binding](crates/components/wallet-binding) | `kamino-agent-component-wallet-binding` component layer: address validation, binding decisions, and host-facing binding task state machine |
-| [crates/components/positions-query](crates/components/positions-query) | `kamino-agent-component-positions-query` component layer: query task state machine, coverage reduction, report sealing, and host-facing query task |
-| [crates/components/position-reconcile](crates/components/position-reconcile) | `kamino-agent-component-position-reconcile` component layer: position ownership, deduplication, conflicts, field mapping, and reconciliation task state machine |
-| [crates/components/write-transaction](crates/components/write-transaction) | `kamino-agent-component-write-transaction` component layer: write-intent validation, confirmation digest binding, single-sign/no-resign/terminal authorization and execution state machines |
-| [crates/plugins/portfolio](crates/plugins/portfolio) | `kamino-agent-plugin-portfolio` plugin layer: Portfolio external I/O boundary, pure judgement, and task state machine |
-| [crates/plugins/klend](crates/plugins/klend) | `kamino-agent-plugin-klend` plugin layer: KLend account scan, decode, arithmetic, four-operation planning, and task state machine |
-| [crates/plugins/metrics](crates/plugins/metrics) | `kamino-agent-plugin-metrics` plugin layer: Metrics supplemental queries, source-quality judgement, and task state machine |
-| [crates/plugins/scope](crates/plugins/scope) | `kamino-agent-plugin-scope` plugin layer: read-only Scope OraclePrices decode task machine and checked price facts (depends only on kernel, data) |
-| [crates/plugins/rpc](crates/plugins/rpc) | `kamino-agent-plugin-rpc` plugin layer: generic JSON-RPC exchange, timeout/rate-limit/error classification, single-endpoint position reads, and task state machine |
-| [crates/plugins/solana-tx](crates/plugins/solana-tx) | `kamino-agent-plugin-solana-tx` plugin layer: canonical transaction compilation, v0/ALT decompression, 1,232-byte limit, message digest, and signature assembly/verification |
-| [crates/plugins/tx-submit](crates/plugins/tx-submit) | `kamino-agent-plugin-tx-submit` plugin layer: `getLatestBlockhash`/`simulateTransaction`/`sendTransaction`/status/rent/fee calls and classification; sends only frozen signed bytes |
-| [crates/plugins/signer-client](crates/plugins/signer-client) | `kamino-agent-plugin-signer-client` plugin layer: Unix sign socket protocol client (`GetIdentity`/`SignMessage`); contains no keys, passphrase, OpenSSL, or control protocol |
-| [crates/plugins/openssl-signer](crates/plugins/openssl-signer) | `kamino-agent-plugin-openssl-signer` plugin layer: OpenSSL EVP Ed25519 encrypted PKCS#8 decryption/signing, key-file permissions, and zeroizing passphrase; used only by Signer Host |
-| [crates/plugins/store](crates/plugins/store) | `kamino-agent-plugin-store` plugin layer: local config read-only lookup and cross-process locked conditional writes, v2 preview record CAS storage; does not depend on host or other plugins |
-| [crates/plugins/terminal](crates/plugins/terminal) | `kamino-agent-plugin-terminal` plugin layer: terminal input validation, position-management argv/output contract, and text/JSON report projection |
-| [crates/host/cli](crates/host/cli) | `kamino-agent-host` host layer: table-driven Host actor, sole external clock entry, exclusive shared-setting write authority, reverse-order resource lifecycle, plugin assembly adapters, and the `kamino-agent` binary |
-| [crates/host/signer](crates/host/signer) | `kamino-agent-host-signer` host layer: independent `kamino-signer` binary (`serve`/`unlock`/`lock`/`status`), sign/control sockets, cached unlock state machine, and audit; does not depend on CLI Host |
-| [vendor/klend](vendor/klend) | KLend source snapshot, excluded from workspace and build. See [source, BUSL-1.1 license, and verification method](vendor/README.md) |
+### Agent users
 
-Both component and plugin layers are split one capability per crate; crate boundaries and module visibility are expressed by package dependencies; plugins do not depend on host or other plugins, nor on any component implementation crate (only the shared declaration crate `task-contract`); components depend only on kernel, data, and `task-contract`, and do not depend on or name any plugin or host.
-
-## Contract boundary
-
-The external contract of components and plugins consists only of their declared task state machines (`State`/`Event`/`SPEC`/`step`), task session/handle types, and their input, answer, and result classification types; all other reader, decode, wire, http, json, fixed, layout, render, input, and pure judgement helpers are crate-private implementation details, and external callers can use them only through the task machines. `compile_fail` doctests verify internal modules cannot be accessed from outside the crate; batch 2 further tightens internal visibility and adds dependency-free source-scan/allowlist rejection tests in each crate's own `tests/`.
-
-## Local development
-
-Use a stable toolchain supporting Rust 2024 edition, including rustfmt and Clippy. Run these commands from the repository root.
+Install the CLI binaries first, then register the six skills with your agent runtime. Native plugin and marketplace paths, and all runtime-specific instructions, are in [docs/agent-plugin.md](docs/agent-plugin.md).
 
 ```sh
-cargo run --locked --bin kamino-agent -- --version
-cargo run --locked --bin kamino-agent -- --help
-cargo metadata --format-version 1 --no-deps --locked
-cargo fmt --all -- --check
-cargo check --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --locked --workspace --all-targets
+# Install the six skills for one runtime (or --agent all)
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi
+# Supported values: pi, opencode, muse, dsh, workbuddy, orca, all
 ```
 
-The read-only and binding CLI commands are `bind`, `view`/`show`, `unbind`/`clear`, `query`/`positions`, optionally with `--json`, `--network <mainnet-beta|devnet|testnet>`, `--config <id>`, and endpoint override flags `--rpc-url`, `--portfolio-url`, `--metrics-url`. Host wiring tests live in `crates/host/cli/tests/wiring.rs` and verify dispatch order, value passing, and lifecycle with scripted task-machine doubles; component and plugin rules are tested in each crate of their layer, and black-box acceptance lives in `crates/host/cli/tests/acceptance.rs`.
+For Orca, `--agent orca` installs into the shared `~/.agents/skills` directory; verify with `orca skills installed` (or `orca skills installed --json`). No `orca-plugin.json` is shipped because Orca's native plugin format currently reserves `skills`.
 
-### KLend position-management commands (v2; D1 B approved)
+### CLI users
 
-This section describes the four v2 position-management commands: `deposit-collateral`, `withdraw-collateral`, `repay`, and `borrow`. Read-only query and binding behavior are unchanged.
+Requirements: Rust stable with Rust 2024 edition support (`rustc >= 1.85`), `git`, and for `kamino-signer` a C toolchain, `pkg-config`, and OpenSSL 1.1.1+ development files.
 
-#### Current approval status (approved by the chairman on 2026-12-25)
+```sh
+git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
+cd kamino-agent-plugin
+bash skills/kamino-agent-install/scripts/install.sh
+```
 
-- **D1 B**: mainnet may explicitly send for real with `--execute --confirm-digest <64 hex>`, but only on the **non-Scope legacy path** and authorized by the version-reviewed production constructor; all Scope or stale/Farm restricted plans are `SimulationOnly` only, and even with an old valid confirmation, `--execute` re-planning a restricted plan is rejected with `ExecutionDisabled` (exit 1) and zero effect. **The default (no mode flag) and `--simulate-only` only simulate, do not sign, do not send, and do not open the signer socket**. The chairman knows the risk of program, configuration, oracle, interest, and concurrent-operation differences between simulation and fill; D1 B is an explicit approval, not a runtime permission that can be elevated by URL/environment/build flags. Successful mainnet unsigned simulation (T48) is not verified real signing/sending.
-- **D2 A**: the only send syntax is the original command plus `--execute --confirm-digest <64 hex>`; **the legacy TTY confirmation and single `--confirm-digest` (old digest) flows are invalid**, and old v1 digests are no longer valid. `--yes`, interactive TTY confirmation, stdin, environment variables, or mixed modes must not authorize sending.
-- **D3 A**: `borrow` allows borrowing a new reserve for the first time on the holder's existing collateralized obligation (first borrow of a new reserve); first borrow and additional borrow apply the same complete risk checks; still must not automatically create a new obligation.
-- **D4 A**: `repay` is **fixed-amount repayment**; `--liquidity-base-units <N>` is the maximum debit upper bound for this execution, and actual debit and remaining debt are calculated at execution time from debt and protocol rounding; **`repay --all` is unsupported**.
+The installer builds locked release binaries and installs `kamino-agent` and `kamino-signer` into `~/.local/bin` without overwriting unconfirmed files; use `--cli-only` if OpenSSL development files are unavailable. Manual build steps, first read-only queries, and first simulate-only write examples are in [docs/getting-started.md](docs/getting-started.md).
 
-#### Command syntax and help
+## Security summary
+
+- **Simulate first by default**: no mode flag and `--simulate-only` only simulate; they do not sign, do not send, do not open a signer socket, and never call `sendTransaction` or `getSignatureStatuses`.
+- **Explicit confirmation**: real execution requires the original parameters plus `--execute --confirm-digest <64 hex>` after the user explicitly confirms the digest. The preview TTL is fixed at 300000 ms (300 seconds); expiry and clock regression are rejected. There is no `--yes`, TTY, stdin, or environment authorization path and no mode that skips simulation.
+- **Signer isolation**: `kamino-agent` never reads key files or passphrases, does not link OpenSSL, and connects only to the local Unix sign socket in execute mode. `kamino-signer` is a separate process that owns key decryption, the unlocked cache, and the control socket.
+- **Mainnet only**: only real `mainnet-beta` is supported for live reads and writes; `devnet` and `testnet` are rejected before any HTTP or RPC request.
+- **Restricted plans**: all Scope and stale/Farm restricted plans are `SimulationOnly`; they produce no executable preview and `--execute` returns `ExecutionDisabled` with zero effect.
+- **Unknown outcomes**: `unknown` retains the local signature; query `getSignatureStatuses` for that same signature and never automatically re-sign.
+- **Privacy**: never paste secret keys, seed phrases, or passphrases into chat, CLI arguments, environment variables, or repository files. Simulation-only still sends the public wallet address and transaction intent to the selected RPC endpoint. See [SECURITY.md](SECURITY.md) and [docs/security.md](docs/security.md).
+
+## Documentation
+
+Start at the [documentation index](docs/README.md).
+
+| Guide | What it covers |
+| --- | --- |
+| [docs/getting-started.md](docs/getting-started.md) | Prerequisites, build/install, verification, first read-only and simulate-only commands |
+| [docs/agent-plugin.md](docs/agent-plugin.md) | Agent Plugins 1.0.0 package, six skills, runtime installation, validation |
+| [docs/cli.md](docs/cli.md) | Complete CLI reference: global options, read-only commands, position management, output, errors, smoke |
+| [docs/security.md](docs/security.md) | Public security model, confirmation flow, signer boundary, honest limitations |
+| [docs/signing/README.md](docs/signing/README.md) | Signing boundary and Signer Host operations, key generation, limits |
+| [docs/architecture.md](docs/architecture.md) | Five-layer architecture, 20 crates, contracts, task state machine model |
+| [docs/development.md](docs/development.md) | Toolchain, checks, tests, plugin validation, documentation and knowledge-base workflow |
+| [docs/position-scope.md](docs/position-scope.md) | Scope pricing support, `SimulationOnly`, synthetic replay boundary |
+| [docs/position-stale-farm.md](docs/position-stale-farm.md) | Stale refresh and KLend V2 Farm automatic sync (`SimulationOnly`) |
+| [docs/position-output-migration.md](docs/position-output-migration.md) | Output migration to `tx-output/v2`, nullable fields, exit codes |
+| [docs/knowledge-base-index.md](docs/knowledge-base-index.md) | Repository knowledge base index (`AGENTS.md` per crate) |
+| [plans/README.md](plans/README.md) | Historical design and planning records |
+
+## Repository layout
+
+The Rust workspace is split into **20 crates** across five layers in `crates/<layer>/<crate>`: `kernel`, `data`, `components`, `plugins`, and `host`. Dependencies point inward; plugins do not depend on each other or on host, and host is the only assembly layer. `host` provides two independent binaries: `kamino-agent` (CLI Host) and `kamino-signer` (Signer Host).
 
 ```text
-kamino-agent deposit-collateral  --market <account> --reserve <account> --liquidity-base-units <N> [options]
-kamino-agent withdraw-collateral --market <account> --reserve <account> (--collateral-base-units <N> | --all) [options]
-kamino-agent repay               --market <account> --reserve <account> --liquidity-base-units <N> [options]
-kamino-agent borrow              --market <account> --reserve <account> --liquidity-base-units <N> [options]
+crates/
+  kernel/form              form macros and validation (kamino-agent-kernel)
+  data/shared              pure boundary data and contracts (kamino-agent-data)
+  components/              task-contract, wallet-binding, positions-query,
+                           position-reconcile, write-transaction
+  plugins/                 portfolio, klend, metrics, scope, rpc, solana-tx,
+                           tx-submit, signer-client, openssl-signer, store, terminal
+  host/cli                 kamino-agent CLI Host (kamino-agent-host)
+  host/signer              kamino-signer Signer Host (kamino-agent-host-signer)
+skills/                    six Agent Skills and installer scripts
+docs/                      public guides and technical references
+plans/                     historical design and planning records
+contracts/                 frozen JSON schemas and field catalogs
+fixtures/                  offline public captures, synthetic replay scripts, test fixtures
+vendor/                    KLend reference snapshot, excluded from the workspace and build
+scripts/                   plugin/skill validation script
 ```
 
-Shared options: `--obligation <account>`, `--wallet <address>`, `--json`, `--network <mainnet-beta>` (only `mainnet-beta` is supported), `--config <id>` (default `default`), `--rpc-url <url>`, `--signer-socket <path>` (**execute-only**), `--simulate-only`, `--execute --confirm-digest <64 hex>`, `--help`/`-h` (`help` also works).
+See [docs/architecture.md](docs/architecture.md) for the complete crate table, dependency rules, and contract boundaries.
 
-- When `--wallet` is omitted, only the current scope binding is read (position-management flow does not modify binding); explicit `--wallet` takes precedence and does not change binding.
-- `--help`/`-h`/`help` is output by the real CLI with the four commands, modes, digest flags, single-endpoint precedence, and the privacy note that the RPC endpoint sees the public wallet address and transaction intent.
-- Explicit amount `N` must be a canonical ASCII decimal integer `1..=18446744073709551614` (rejecting signs, floats, exponents, leading zeros, whitespace, overflow, and `u64::MAX`); `deposit`/`repay`/`borrow` use `--liquidity-base-units`, `withdraw-collateral` uses `--collateral-base-units` or `--all`. Units are mutually exclusive (`--all` is allowed only with `withdraw-collateral`; `repay` has no `--all`; `deposit` has no `--all`) and unknown flags are always rejected.
-- `--yes`/`-y`, duplicate options, legacy `--obligation-id`/`--obligation-tag`, and skip-simulation flags do not exist; syntax errors write only stderr and exit 2 without fabricating a report.
+## Contributing, security, and license
 
-#### Default simulation, explicit execution, and public RPC privacy
-
-- No mode flag is fully equivalent to `--simulate-only`: read a single RPC, build the plan, estimate fees/rent, call `simulateTransaction` (complete v0 transaction including placeholder signatures, `sigVerify:false`, `replaceRecentBlockhash:false`, commitment `confirmed`), output `tx-output/v2` with `status=simulated` (`submitted=false`, `signature=null`) and finish; never prompt on a TTY, identical behavior for pipes and JSON, **never read or open the signer socket (even if `--signer-socket` or `KAMINO_SIGNER_SOCKET` is set)**, and never call `sendTransaction` or `getSignatureStatuses`.
-- Simulation-only still submits the **public wallet address, market/obligation/reserve addresses, and transaction intent** to the selected RPC; the default RPC is the public mainnet endpoint `https://api.mainnet-beta.solana.com`. Help, errors, and reports never output RPC credentials, raw RPC bodies, socket paths, or complete signed transactions.
-- **RPC precedence**: `--rpc-url` > `KAMINO_RPC_URL` > built-in default `https://api.mainnet-beta.solana.com`. Each layer is trimmed; blank candidates are skipped; **the first non-empty candidate, if invalid, fails immediately (exit 2) without falling back to lower precedence or the default**. URLs must be `http(s)`, have a valid host/port, and contain no fragment, embedded credentials, backslash, or control characters. Only `mainnet-beta` is supported; other networks are rejected before I/O; account scan, account batch, fee, rent, blockhash, simulation, send, and status lookup all share the same immutable endpoint, never silently switching or retrying to another endpoint.
-- `--portfolio-url`/`KAMINO_PORTFOLIO_URL` and `--metrics-url`/`KAMINO_METRICS_URL` are only for read-only `query`/`positions` and do not participate in the four position-management commands, nor act as write or simulation endpoints.
-- **Only send syntax**: re-run with exactly the same parameters plus both `--execute --confirm-digest <64 hex>`. Providing only one, mixing with `--simulate-only`, legacy TTY confirmation, `--yes`, stdin, or environment authorization is rejected at parse time (exit 2). There is no skip-simulation switch. Official D1 B wiring is authorized only in the version-reviewed production constructor; an unauthorized Host assembly encountering complete execute is rejected with `ExecutionDisabled` (exit 1), zero signer, zero send.
-- **Signer socket selection**: `--signer-socket` takes precedence over `KAMINO_SIGNER_SOCKET`; resolved and connected only in execute mode, ignored in default/simulate mode. The path must be absolute, length ≤107 bytes, with no whitespace or NUL. The CLI connects only to the **independent sign socket** for `GetIdentity`/`SignMessage`, **never the control socket**, receives no key paths or passphrases, and does not depend on OpenSSL; the sign socket and control socket are separated (full details in [docs/signing/README.md](docs/signing/README.md) and [docs/signing/signer-host.md](docs/signing/signer-host.md)).
-
-#### Confirmation digest, 300000 ms TTL, expiry, and clock regression
-
-- The confirmation digest domain is `kamino-write-confirmation/v2`, a SHA-256 of the canonical v2 payload; the payload has a fixed field order and length prefixes, fixed-width big-endian integers, raw address bytes, and binds policy version `2`, operation, network/scope, wallet/expected signer/payer, market, obligation or Vanilla creation details, reserve, mint/decimals/token programs, unit and amount (including resolving `--all` to the actual number), payment/receipt/fee/rent accounts and caps, each program/meta/flags/data, quote, risk values and bounds, deadline, and nonce. Observed slot, blockhash, request id, RPC credentials, and output format are not authorization fields.
-- On each successful simulation the Host injects `issuedAt`, a random nonce, and `expiresAt = issuedAt + 300000 ms`; **TTL is fixed at 300000 ms (300 seconds)**, expires at the full 300 seconds (`now >= expiresAt`), and rejects **clock regression (backward time)** whenever `now < issuedAt`. Reports output `expiresAt` as RFC3339 UTC milliseconds and warn with `PreviewExpiresIn300Seconds`; if persistence fails, it still returns `simulated` but with no usable digest and a `PreviewUnavailable` warning, and execution must refuse.
-- Previews live locally at `position-previews/v2/<digest>.json` (`position-previews`/`v2` directories 0700, file 0600, inter-process lock, exclusive create, atomic replace, and revision CAS; only one process can claim successfully); they store only the public canonical payload, status, and signature if queryable, never secret keys or complete signed transactions. The digest is a content identifier and cannot replace the signer or defend against same-UID malicious programs.
-- Execution must first reload the original record and verify status `Available`, digest and original payload byte-for-byte equal, original `issuedAt`/`expiresAt` (no TTL reset, no nonce change, same deadline), not expired and no clock regression; any tampering, expiry, reuse, corruption, or clock regression is rejected as `ConfirmationExpired`/`PreviewConsumed`/`ConfirmationDigestMismatch` etc. with `needs_preview` (exit 1, `submitted=false`, no signature); old v1 digests are no longer usable confirmations.
-
-#### Execution, signing, sending, and signature lookup
-
-- Authorized execution flow: `LoadOriginal → ValidateOriginal → Replan (re-scan and rebuild) → Resimulate (new blockhash, re-estimate fee/rent, re-simulate every execute) → ReadyToSign`. The transaction is a single v0 transaction, ≤1,232 bytes; network fee cap 5,000 lamports, rent cap 10,000,000 lamports (over cap `FeeExceeded`/bounds rejection); a pre-sign blockhash or block-height change may return to rebuild/re-simulate only a limited number of times and never reuse the old transaction.
-- After simulation and fees pass, call `GetIdentity` requiring protocol v1, `provider=openssl`, `network=mainnet-beta`, `state=unlocked`, Ed25519 public key equal to wallet; then CAS the preview from `Available` to `Claimed` (re-checking deadline inside the lock), sign the exact message bytes only once; after strict local signature verification and public-key match, freeze the signed bytes and persistently record the signature. Wrong signature, wrong public key, locked, unknown provider, or fee failure all stop before signing with zero send.
-- Send calls `sendTransaction` only once: base64 signed bytes, `skipPreflight=false`, `preflightCommitment=confirmed`, `maxRetries=0`; the returned signature must equal the local signature. After send, only explicit resends of **the same frozen bytes** are allowed, at most two beyond the initial send (three sends total), never re-signing, rebuilding, changing blockhash, or switching transactions; `processed` is queried only, never resent.
-- After signing or when results are unknown, check with the locally saved signature via `getSignatureStatuses` (`searchTransactionHistory: true`):
-  ```json
-  {"jsonrpc":"2.0","id":1,"method":"getSignatureStatuses","params":[["<base58-signature>"],{"searchTransactionHistory":true}]}
-  ```
-  **Only `confirmed` or `finalized` with `err=null` may produce `confirmed` (`submitted=true`, exit 0); `processed` is never treated as filled.** An explicit on-chain error is `failed` (`submitted=true`, signature retained, exit 1); an explicit pre-send rejection is `rejected` (`submitted=false`, no signature, exit 1); timeout, contradictory response, not-found, exhaustion, or any earlier uncertain send is `unknown` (`submitted=null`, local signature retained, exit 1). `unknown` records are retained for lookup even beyond TTL; first query `getSignatureStatuses` with the same signature before deciding, never automatically re-sign, and never claim filled before `confirmed`/`finalized` with `err=null`.
-
-#### The four operations and D1–D4 boundaries
-
-- `deposit-collateral --liquidity-base-units <N>`: deposit collateral from the holder's SPL underlying; `minted_collateral = floor(N × collateral_supply / total_liquidity)`, actual debit `actual_liquidity = ceil(minted_collateral × total_liquidity / collateral_supply) ≤ N`. When there is no position and `--obligation` is omitted, it may atomically create a Vanilla `tag=0, id=0, seed1=seed2=default` obligation (same transaction `initUserMetadata` + `initObligation` when needed; PDA occupied, UserMetadata mismatch, rent query failure, or insufficient SOL all rejected); `withdraw`/`repay`/`borrow` never automatically create an obligation.
-- `withdraw-collateral (--collateral-base-units <N> | --all)`: input cToken base units or the full existing cToken of that reserve via `--all` (not the maximum safe amount when debt exists, and no automatic reduction); `expected_liquidity = floor(collateral × total_liquidity / collateral_supply)`. Excess, missing ATA, queue, insufficient cap, unhealthy after withdrawal / LTV worsening are rejected; withdrawing all with no remaining debt marks `ObligationWillClose`/`closesObligation` warning and rent change instead of silently closing the position.
-- `repay --liquidity-base-units <N>` (**D4 A**): for existing positive debt `d` on the same reserve, `N` is the maximum debit cap, `settle = min(N, d)`, `base = ceil(settle)`, `penalty = ceil(settle × applicable early-repayment rate)`, actual debit `base + penalty`, remaining debt `d - settle`. Exceeding currently repayable amount (`N > ceil(d)`), no debt (`NoDebt`), over balance, actual debit over `N`, residual debt below minimum net value, or LTV worsening are rejected; never changes amount, repays on behalf, creates a position, creates a source ATA, or promises full settlement; `repay --all` is invalid.
-- `borrow --liquidity-base-units <N>` (**D3 A**): requires the holder's existing collateralized obligation (`V > 0`); may first add a debt slot for that reserve (first borrow of a new reserve, requires an empty slot), and additions check expiry, existing debt, and referrer. `N` is the net amount received by the wallet, `Exact(N)` must not change amount; when rate is 0 fee is 0, otherwise `f = max(N × rate, 1)`, `g` is the protocol-rounded fee, `g >= N` rejected, new total debt is `N + g`, holder ATA net increase `N`; protocol fee, referrer, and fee breakdown are all included in the report. Over borrow limit, insufficient available liquidity, borrow cap, borrowing disabled, obsolete/deleveraging, expiry, group limits, utilization cap, `D0 >= V` after borrow, or LTV over unhealthy threshold are rejected.
-
-#### `tx-output/v2` output and v1 migration
-
-- Single `tx-output/v2` (schema at [contracts/position/tx-output-v2.schema.json](contracts/position/tx-output-v2.schema.json)): text and JSON are both produced from the same sealed `PositionReport`; JSON always has `schemaVersion`, `policyVersion`, `command`, `mode`, `status`, `submitted`, `signature`, `network`, `wallet`, `expectedSigner`, `market`, `obligation`, `action`, `reserve`, `mint`, `amount`, `accounts`, `quote`, `fees`, `rent`, `totalRentLamports`, `risk`, `simulation`, `warnings`, `confirmationDigest`, `expiresAt`, `error`, `nextAction`, `missingReasons`.
-- Amounts, rates, rent, slots, timestamps, and big integers are exact decimal strings; unknown optional fields are `null` with reasons in `missingReasons`. `submitted=false` means not sent, `true` means accepted, `null` means delivery unknown.
-- `status` is `simulated`, `confirmed`, `refused`, `simulation_failed`, `needs_preview`, `failed`, `rejected`, or `unknown`. **Exit codes**: `simulated` and `confirmed` are `0`; `refused`, `simulation_failed`, `needs_preview`, `failed`, `rejected`, and `unknown` are `1`; syntax/errors use `2` on stderr only, while help is `0` (`exit 0`, `exit 1`, `exit 2`). Output must not contain secret keys, passphrases, RPC credentials, raw URLs, socket paths, or complete signed transactions.
-- **v1 → v2 migration**:
-  - The legacy `deposit-collateral`/`withdraw-collateral` TTY interactive confirmation and single `--confirm-digest <hex>` flow were removed (D2 A); old v1 digests are no longer valid and a v2 preview must be regenerated. Legacy scripts should run once with original parameters to obtain `tx-output/v2` `status=simulated`, `confirmationDigest`, and `expiresAt` (confirming amount, fees, risk, and TTL not expired), then after the holder explicitly confirms, re-run with exactly the same parameters plus `--execute --confirm-digest <64 hex>`. Only `status=confirmed` may be booked; for `unknown`, first query `getSignatureStatuses` with the report `signature` before deciding.
-  - Output changed from legacy `tx-preview/v1`/`tx-output/v1` to a single `tx-output/v2`: legacy `{"schemaVersion":"tx-preview/v1"}` has no `status`; new documents always have `schemaVersion:"tx-output/v2"`, `mode`, `status`, `submitted`, `signature`, `confirmationDigest`, `expiresAt`, `error`, `nextAction`, and `missingReasons`; for example a successful `repay` simulation includes `"mode":"simulate","status":"simulated","submitted":false,"signature":null,"command":"repay","amount":{"unit":"liquidity-base-units","value":"40"},"quote":{"kind":"repay","requestedCap":"40","settledDebt":"40","actualDebit":"40"}`; successful execution is `"mode":"execute","status":"confirmed","submitted":true,"signature":"<base58>"`. Read-only query and binding `cli-output/v1` are unchanged.
-
-#### Scope oracle pricing and simulation-only mode (added 2026-12-26)
-
-Full limits, version compatibility, `tx-output/v2` no-usable-confirmation example, and synthetic replay are in [docs/position-scope.md](docs/position-scope.md). Summary:
-
-- Only Scope single-segment spot/TWAP verified by this repository's public evidence is supported (`scope-types 1.0.0`, feed owner `HFn8Gn…9MF2fWJ`, 28,712 bytes, discriminator `598076dd0648b492`, two single-segment chains sharing a feed); multi-segment, Switchboard, mixed sources on the same reserve, or other chain shapes are rejected, and the Pyth-only original path is unchanged. Price freshness uses only the Clock in the same final batch B, never local time, `getBlockTime`, or old prices.
-- When any deposit/borrow/non-target reserve/new target depends on Scope, the usage ceiling is **SimulationOnly**: default and `--simulate-only` run exactly one `simulateTransaction`, output `status=simulated`, `submitted=false`, `signature=null`, `confirmationDigest=null`, `expiresAt=null`, `nextAction=null`, warnings include `SimulationOnly`, **write no executable preview**, do not connect a signer, do not send, do not query status.
-- Even with an old valid non-Scope confirmation, when `--execute --confirm-digest <64 hex>` re-plans into Scope (including when only a non-target reserve depends on Scope), it must refuse before signing with `ExecutionDisabled` (exit 1), with zero effect on the original preview and zero signer/sign/send/status/preview writes.
-- Unchecked legacy paths (non-Scope, new position, legacy) keep original rejections: stale, Farm, emergency shutdown, missing price, no debt, insufficient cap, unhealthy after withdrawal, over-repayment, oversized transaction, etc. rejection codes are retained; Scope itself does not relax position or risk policy. The existing-position Scope checked stale/Farm simulation-only extension (explicit stale refresh safety conditions, V2 Farm automatic sync, UserState must exist with no Init, target debt farm rejection, non-target stale Scope admission, no standalone Farm operations) is in [docs/position-stale-farm.md](docs/position-stale-farm.md), all `SimulationOnly` only, and re-planning a restricted plan with an old valid confirmation is always rejected with `ExecutionDisabled`. T47 offline synthetic four-operation replay and T29/T37 synthetic scripts are correctly marked `synthetic: true` and do not represent mainnet success. T48 has accepted the mainnet **unsigned simulation** fact: original wallet/market/obligation/USDC target `withdraw-collateral --collateral-base-units 1000` and separate `deposit-collateral --liquidity-base-units 100` succeeded (exit0, `status=simulated`, `submitted=false`, signature/confirmationDigest/expiresAt/nextAction all null, warnings include `SimulationOnly`, zero signer/send/status, no preview written, exactly one `simulateTransaction`, Farm readback passed); other original cases `deposit-collateral 1000` → `InsufficientAmount`, `repay 1000` → `NoDebt`, `borrow 1000` → `NetValueRemainingTooSmall` (exit1 complete report, zero simulation/sign/send/preview). **Mainnet real signing/sending/on-chain inclusion is still unproven** (D1 B real sending belongs only to the non-Scope legacy production constructor; successful mainnet unsigned simulation is not verified real sending); manual mainnet smoke remains `KAMINO_RUN_MAINNET_SMOKE=1` ignored / not a release gate.
-- Complete offline synthetic scripts live at `fixtures/rpc/position-scope-mainnet/replay/{deposit,withdraw,repay,borrow}.json` (manifest `fixtures/klend/position/scope/cli/manifest.json`, all marked `synthetic: true`), replayed through the formal Host, real plugins, and isolated transport and checked by `crates/host/cli/tests/position_scope_cli.rs`; T29 original SHA-256/content unchanged, final GMA replayed in Q/O/K layers, T28 original recordings retained as historical prefix regression. T47 additionally builds four stale/Farm synthetic scripts at `fixtures/rpc/position-farm-mainnet/replay/` (manifest `fixtures/klend/position/scope/farm-cli/manifest.json`, explicitly `synthetic: true`), with real T40 raw bytes and synthetic simulation responses partitioned and labeled so they never impersonate each other; T40/T28/T29/T37/T38 originals are retained; see [docs/position-stale-farm.md](docs/position-stale-farm.md).
-
-#### Public example obligations and markets
-
-- Example wallet `Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r`:
-  - Market `7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF`: obligation `FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh`, with one USDC deposit reserve `D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59` and one cbBTC borrow reserve `37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK`.
-  - Market `Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk`: obligation `2CepNy1SYr4eVAryUB8ReMoWTRMH6jCQX2EhpbhEBZpw`, with one USDC deposit reserve `5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR`, no borrows.
-- No-obligation example wallet `4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a` (market `7u3He…`) is used for automatic Vanilla obligation creation cases (synthetic public fixture records expected PDA/UserMetadata PDA). Public example wallets each have only one obligation per market, so omitting `--obligation` takes the existing-obligation path and does not create a new obligation.
-
-Target selection, creation, and fail-closed:
-
-- When `--obligation` is specified it must exist, owner equals the confirmed wallet, and market equals `--market`; if absent return `ObligationNotFound` and never create a new obligation at the specified address. When omitted, perform a complete wallet-owned obligation scan (KLend program id + wallet owner + market filter, preserving context slot): complete scan with 0 allows only `deposit-collateral` to plan creation; exactly 1 reuses it; more than 1 returns `MultipleObligationsInMarket` and must be explicit; scan failure/truncation/missing context slot/any account decode failure returns `ObligationDiscoveryIncomplete`, never treated as 0.
-- Vanilla supports only `tag=0, id=0, seed1=seed2=default`; PDA `obligation_pda = find_program_address([&[0u8], &[0u8], owner, market, default, default], KLEND_PROGRAM_ID)`, `user_metadata_pda = find_program_address([b"user_meta", owner], KLEND_PROGRAM_ID)`; occupied PDA returns `ObligationPdaOccupied`. When UserMetadata is absent, the same transaction first runs `initUserMetadata` (`user_lookup_table=default`); if present but owner/decode mismatch returns `UserMetadataInvalid`.
-- Rent is queried with `getMinimumBalanceForRentExemption` for `UserMetadata` 1032 bytes (if needed) and `Obligation` 3344 bytes; query failure returns `RentEstimateUnavailable` (never defaults to 0), insufficient SOL returns `InsufficientRentBalance`; rent items, total, and slot are in the report and bound into the digest.
-- The transaction skeleton uses fixed KLend program `KLend2g3cP87fffoy8q1mMqGKjrxjC8boSyAYavgmjD`, ComputeBudget, required initialization/ATA, deduplicated refresh of all involved reserves, refreshObligation, and a single V2 main instruction (`depositReserveLiquidityAndObligationCollateralV2`, `withdrawObligationCollateralAndRedeemReserveCollateralV2`, `repay` V2, `borrow` V2); unknown programs, extra instructions, unverified ALT, opaque KTX base64, or requiring extra signers are all rejected, never splitting transactions or signing opaque data.
-- Fail closed (fixed error codes, no sign, no send): obligation creation failure (`ObligationPdaOccupied`, `UserMetadataInvalid`, `InsufficientRentBalance`, `TransactionTooLarge`); deposit `DepositLimitExceeded`, `DepositDisabledOutsideElevationGroup`, `SameElevationGroupMismatch`, `MaxReservesAsCollateral`, `WorseLtvBlocked`, `NetValueRemainingTooSmall`; withdraw health/LTV errors, `InsufficientLiquidity`, `WithdrawQueueRequired`, `WithdrawalCapReached`, `ObligationCollateralEmpty`, `ObligationInObsoleteReserve`; repay `NoDebt`, `RepayExceedsDebt`, `RepayCapExceeded`; borrow `BorrowTooSmall`, `BorrowLimitExceeded`, `BorrowDisabled`; reserve/obligation stale, `ReserveObsolete`, `ReserveVersionMismatch`, `ReserveEmergencyMode`, `ObligationStale`; unsupported farm/extension, missing source/destination ATA, rent query failure, price invalid, quote over bounds `BoundsExceeded`, simulation failure or log error, `FeeUnavailable`/`FeeExceeded`; signer `SignerUnavailable`/`SignerLocked`/`SignerProviderUnsupported`/`HardwareSignerUnavailable`/`SignerIdentityMismatch`/`SignerDenied`; blockhash expiry (limited pre-sign rebuild/resimulate; post-sign no send/resign, retain local signature and check as `unknown`).
-
-#### Signer Host cached unlock lifecycle and security limits
-
-The current signer form is an independent local `kamino-signer` process plus Unix sign socket and control socket; the CLI does not read keys and does not connect to the control socket. Brief lifecycle (full docs in [docs/signing/signer-host.md](docs/signing/signer-host.md)):
-
-- `kamino-signer serve --socket <sign.sock> --control-socket <control.sock> --key <enc.pem> --public-key <base58> [--idle-timeout 300]` starts `Locked`, does not read the passphrase or decrypt; `GetIdentity` returns public identity/provider/state, `SignMessage` returns `SignerLocked`.
-- `kamino-signer unlock --control-socket <control.sock> [--passphrase-fd <n>]` reads the passphrase from `/dev/tty` (echo disabled) or an inherited numeric fd and sends one `Unlock` over the control socket; both ends zeroize immediately. No passphrase string via argv, env, or file. `kamino-signer lock` locks explicitly; `kamino-signer status` queries `locked`/`unlocked`.
-- Unlock success verifies the decrypted public key equals `--public-key` before caching `EVP_PKEY`; while `Unlocked` only a successful signature resets the idle deadline (default idle timeout 300 seconds, allowed 1–86400 seconds). Explicit lock/idle timeout/SIGTERM/SIGINT/key-file change (inode/mtime/size etc. snapshot change) all drop `EVP_PKEY`, clear the cache, and return `Locked`.
-- Failed unlock count (default 5) enters cooldown (default 30 seconds, `TooManyUnlockAttempts`), during which no decryption occurs; OpenSSL failures return only fixed codes without stderr.
-- Sockets live in a 0700 directory with socket files 0600 and peer UID checked at accept; the sign socket accepts only `GetIdentity`/`SignMessage`, the control socket only `Unlock`/`Lock`/`Status`; protocol `provider` is `openssl | hardware`, and `hardware` keeps only enum and error codes, currently fail closed and not implemented.
-- Security limits: the key file must be a regular file (not symlink), owner/0600, absolute path, parent 0700; Signer Host sets `RLIMIT_CORE=0` at startup, attempts `mlock` (best effort) on the passphrase and zeroizes it. While `Unlocked`, `EVP_PKEY` is in Signer Host memory; a same-UID malicious program that can ptrace/read process memory still has a window risk; swap/hibernation/backup and same-UID control socket access cannot be fully prevented; for stronger isolation run Signer Host as a separate OS user; no OS keychain, no hardware wallet. Detailed operation, format, and limits are in [docs/signing/](docs/signing/README.md).
-
-#### Tests, offline policy, and manual mainnet smoke
-
-- Default tests are fully offline: fake signer server (dynamically generates test keys at runtime), scripted RPC/time/sleeper, and synthetic public fixtures (`fixtures/klend/`, `fixtures/rpc/`, `fixtures/transactions/`); no real keys, no network, no keychain. Relevant acceptance lives in `crates/host/cli/tests/{position_cli,position_modes,position_flow,position_execute,position_replay,position_tracking,position_endpoint,position_scope_cli,position_scope_capture,position_docs,write_acceptance,write_wiring,write_boundaries,signer_boundary_audit}.rs`, `crates/plugins/terminal/tests/{position_cli,write_projection}.rs`, and each plugin's own tests; the CLI does not read keys dependency tree/binary symbols/source/repo secret scan is asserted by `write_boundaries.rs` and `signer_boundary_audit.rs`.
-- Mainnet smoke: both tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore = "requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1"]`; **they run only when manually setting `KAMINO_RUN_MAINNET_SMOKE=1`, and print a skip message when unset**; they are separate: the existing read-only query smoke and the KLend collateral unsigned transaction **simulation** smoke. Manual smoke **must not be included in CI or a release gate**; default `cargo test` does not run it.
-  - Existing read-only query smoke (`mainnet_smoke_query_returns_parsed_report_without_stub_failures`):
-
-    ```sh
-    KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --ignored --exact mainnet_smoke_query_returns_parsed_report_without_stub_failures --nocapture
-    ```
-
-    Use `KAMINO_SMOKE_WALLET` to override the public wallet; the test uses a temporary config directory, read-only, no signing, no sending, no keychain credentials, and only asserts the report parses without old URL/404/auth failure, with no market value or latency parity threshold.
-  - KLend collateral simulation smoke (`mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing`):
-
-    ```sh
-    KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --ignored --exact mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing --nocapture
-    ```
-
-    Only through the public `RealTaskRunner`/`HostTasks` simulation capability, it reads public mainnet accounts, builds a canonical `TransactionPlan` and unsigned v0 message, then calls `simulateTransaction` (`sigVerify:false`, `replaceRecentBlockhash:false`); **no key reads, no signer connection, no signing, no sending, no status call** (the test's recording transport allows only read/simulation methods and never `sendTransaction` or `getSignatureStatuses`). Public parameters can be overridden by environment variables: `KAMINO_SMOKE_WALLET` (default `Cv4Yf4…9zo9r`), `KAMINO_SMOKE_MARKET` (default `7u3He…5PfF`), `KAMINO_SMOKE_OBLIGATION` (default `FWNcAv…qFNh`), `KAMINO_SMOKE_RESERVE` (default `D6q6…gJ59`), `KAMINO_SMOKE_OPERATION=deposit|withdraw` (default `deposit`; withdraw requires `KAMINO_SMOKE_COLLATERAL_BASE_UNITS` or `KAMINO_SMOKE_ALL=1`), deposit amount `KAMINO_SMOKE_LIQUIDITY_BASE_UNITS` (default `1000000`), and `KAMINO_RPC_URL` to override the public mainnet RPC endpoint. **Early refusal (for example reserve stale, farm collateral, PDA/layout validation mismatch, or quote condition not met) is marked `status=incomplete_simulation` (incomplete simulation); RPC program simulation `err` is marked `status=simulation_failed` (simulation failure); only `SimulationOutcome::Passed` prints `status=passed` and `simulation smoke ok:`.** Results are manual observation only, do not block release, and have no price/latency parity threshold.
-- Default `cargo test --locked --workspace --all-targets` does not run any `#[ignore]` network tests, does not read real keys, does not connect to the network, and does not touch the OS keychain; CI also does not run mainnet smoke.
-
-### Real external sources and endpoint parameters
-
-`RealTaskRunner::live` injects three external read ports via `ureq` (including rustls TLS), all read-only; only `mainnet-beta` is supported, and `devnet` and `testnet` always report `UnsupportedNetwork`, terminating before any HTTP or RPC request (zero requests), never silently switching to mainnet. Connection failure, timeout, 429, truncation, or bad response on default or explicitly overridden endpoints still becomes a partial or failed gap per the rules, without switching endpoints.
-
-Override precedence for read-only query endpoints is the same across all three: **CLI flag > environment variable > built-in default**. Blank (or whitespace-only) flags/environment variables do not override to an empty endpoint and fall through to the next precedence or built-in default; the four position-management commands' endpoint and first-non-blank-invalid-no-fallback rules are in the previous section. `--portfolio-url` and `--metrics-url` override only the base URL; the actual path and query are appended by plugins and are query-only.
-
-| Source | CLI flag | Environment variable | Built-in default | Endpoint and behavior |
-| --- | --- | --- | --- | --- |
-| RPC / KLend account scan | `--rpc-url <mainnet-rpc-url>` | `KAMINO_RPC_URL` | RPC URL `https://api.mainnet-beta.solana.com` | JSON-RPC POST, bounded timeout; scans KLend accounts and reserves. Retries and exponential backoff are scheduled by Host outside the task state table; connection failure, timeout, 429, truncation remain gaps and never switch endpoints; position-management shares the same endpoint and first-non-blank-invalid does not fall back. |
-| Portfolio API | `--portfolio-url <mainnet-portfolio-api-url>` | `KAMINO_PORTFOLIO_URL` | base URL `https://api.kamino.finance` | Single `GET /portfolio/{wallet}` returning all 8 sections in one response (`lending`, `multiply`, `leverage`, `earn`, `privateCredit`, `liquidity`, `staking`, `withdrawTickets`); no pagination, no cursor. HTTP failures, 404, 429, bad JSON, section errors, and stream-held remain partial or failed gaps and never become empty sets. Query-only. |
-| Metrics API | `--metrics-url <mainnet-metrics-api-url>` | `KAMINO_METRICS_URL` | base URL `https://api.kamino.finance` | Reads metrics via five real endpoints according to source-map/field catalog (see below); retains truncatedHistory, pending, not-applicable, null/missing values, and unknown periods, never fabricating numbers or defaulting periods. Query-only. |
-
-Metrics five real endpoints (all `GET`, base is `https://api.kamino.finance` or the `--metrics-url`/`KAMINO_METRICS_URL` override):
-
-- obligation PnL: `/v2/kamino-market/{market}/obligations/{obligation}/pnl`
-- vault PnL: `/kvaults/users/{wallet}/vaults/{vault}/pnl`
-- vault metrics: `/kvaults/vaults/{vault}/metrics`
-- liquidity user PnL: `/v2/strategies/{strategy}/shareholders/{wallet}/pnl?env=mainnet-beta`
-- strategy metrics: `/strategies/{strategy}/metrics?env=mainnet-beta`
-
-The three endpoints can be overridden independently; timeout uses the same bounded setting (`HostConfig::with_rpc_timeout`). Portfolio and metrics plugins each declare their injected HTTP port, do not depend on each other, and do not depend on host types. `RealTaskRunner::offline` still provides explicitly failing offline sources for existing offline tests.
-
-### Field catalog, contract fixtures, and offline tests
-
-- The field catalog page_version is `portfolio-positions@2026-12-18.1` (`contracts/positions/versions.json`; reference date `2026-12-18`), JSON schema is `cli-output/v1`.
-- Raw JSON shapes recorded from the 2026-12-18 measured API responses live in `fixtures/positions/contracts/`: Portfolio single-wallet response and Metrics five endpoint responses, with `manifest.json` recording source URL, endpoint, HTTP status, capture time (UTC), and public address/de-identification notes; no keys, signatures, or auth headers are stored.
-- Offline test policy: `cargo test --locked --workspace --all-targets` is fully offline, replaying these fixtures with a fixed `HttpTransport` and fault injection (HTTP 404/429/500/timeout, bad shape, missing values, section errors), without network or real credentials; CI runs no network tests. Position-management v2 schema fixture is `fixtures/transactions/position-output.json`, digest vectors are `fixtures/transactions/position-digest.json`, and documentation/actual CLI consistency is verified by `crates/host/cli/tests/position_docs.rs`.
-- Default `cargo test --locked --workspace --all-targets` runs no `#[ignore]` network tests, reads no real keys, does not connect to the network, and does not touch the OS keychain; CI also does not run mainnet smoke (see opt-in rules above).
+- Contributions: [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- Security policy and vulnerability reporting: [SECURITY.md](SECURITY.md).
+- License: [MIT](LICENSE), Copyright (c) 2026 Uniterra Solutions.
+- Repository: https://github.com/Uniterra-Solutions/kamino-agent-plugin
+- Historical design records in [plans/](plans/README.md) are kept for traceability; they describe past decisions and are not current user instructions.

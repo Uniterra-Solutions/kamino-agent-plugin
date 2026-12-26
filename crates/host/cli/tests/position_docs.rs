@@ -57,6 +57,8 @@ fn read_json(relative: &str) -> Value {
 fn docs_bundle() -> String {
     [
         read_repo("README.md"),
+        read_repo("docs/cli.md"),
+        read_repo("docs/security.md"),
         read_repo("docs/signing/README.md"),
         read_repo("docs/signing/limits.md"),
         read_repo("docs/signing/signer-host.md"),
@@ -231,7 +233,8 @@ fn stale_p0_statements_and_legacy_authorization_are_absent_or_rejected() {
 
 #[test]
 fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_contracts() {
-    let readme = read_repo("README.md");
+    let cli = read_repo("docs/cli.md");
+    let security = read_repo("docs/security.md");
     let signing_readme = read_repo("docs/signing/README.md");
     let limits = read_repo("docs/signing/limits.md");
     let signer_host = read_repo("docs/signing/signer-host.md");
@@ -246,17 +249,14 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     assert_eq!(MAX_RENT_LAMPORTS, 10_000_000);
 
     for (label, text) in [
-        ("README", &readme),
+        ("docs/cli", &cli),
+        ("docs/security", &security),
         ("docs/signing/README", &signing_readme),
         ("docs/signing/limits", &limits),
         ("docs/signing/signer-host", &signer_host),
     ] {
-        // Every maintained doc states the D1 B approval posture and the
-        // rejected legacy authorization.
-        assert!(
-            text.contains("D1 B"),
-            "{label} missing D1 B approval status"
-        );
+        // Every maintained doc states the public execution, TTL, and truth
+        // rules without internal governance jargon.
         assert!(
             text.contains("--execute --confirm-digest <64 hex>"),
             "{label} missing explicit execute syntax"
@@ -264,10 +264,6 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         assert!(
             text.contains("--simulate-only"),
             "{label} missing simulate-only mode"
-        );
-        assert!(
-            text.contains("D2 A") || text.contains("legacy TTY"),
-            "{label} missing D2 A legacy invalidation"
         );
         assert!(
             text.contains("do not sign") && text.contains("do not send"),
@@ -297,12 +293,9 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         );
     }
 
-    // Approval posture and D1-D4 semantics are explicit in the docs.
+    // Public behavior rules are explicit in the docs (no internal decision
+    // identifiers or approval-meeting wording).
     for required in [
-        "D1 B",
-        "D2 A",
-        "D3 A",
-        "D4 A",
         "first borrow of a new reserve",
         "first borrow",
         "fixed-amount",
@@ -313,8 +306,30 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         "transaction intent",
         "do not open the signer socket",
         "--simulate-only",
+        "clock regression",
+        "backward time",
+        "300000 ms",
+        "300 seconds",
+        "expiresAt",
+        "kamino-write-confirmation/v2",
+        "SHA-256",
+        "policy version `2`",
+        "issuedAt + 300000 ms",
+        "no TTL reset",
+        "PreviewExpiresIn300Seconds",
+        "getSignatureStatuses",
+        "searchTransactionHistory",
+        "submitted=null",
+        "local signature retained",
+        "never automatically re-sign",
     ] {
         assert!(all_docs.contains(required), "docs missing {required:?}");
+    }
+    for forbidden in ["D1 B", "D2 A", "D3 A", "D4 A", "chairman"] {
+        assert!(
+            !all_docs.contains(forbidden),
+            "public docs contain internal governance jargon {forbidden:?}"
+        );
     }
 
     // Public RPC privacy and precedence.
@@ -561,7 +576,7 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
 
 #[test]
 fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
-    let readme = read_repo("README.md");
+    let cli_doc = read_repo("docs/cli.md");
     let schema = read_json("contracts/position/tx-output-v2.schema.json");
     let fixture = read_json("fixtures/transactions/position-output.json");
     let digest_fixture = read_json("fixtures/transactions/position-digest.json");
@@ -603,8 +618,8 @@ fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
     for field in required {
         let field = field.as_str().expect("required field string");
         assert!(
-            readme.contains(field),
-            "README must document tx-output/v2 field {field:?}"
+            cli_doc.contains(field),
+            "docs/cli.md must document tx-output/v2 field {field:?}"
         );
         assert!(
             fixture.get(field).is_some(),
@@ -664,16 +679,16 @@ fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
     assert!(fixture["confirmationDigest"].is_string());
     assert!(fixture["expiresAt"].is_string());
     assert!(fixture["missingReasons"].is_array());
-    assert!(readme.contains("tx-preview/v1"));
-    assert!(readme.contains("tx-output/v2"));
-    assert!(readme.contains("\"status\":\"simulated\""));
-    assert!(readme.contains("\"status\":\"confirmed\""));
+    assert!(cli_doc.contains("tx-preview/v1"));
+    assert!(cli_doc.contains("tx-output/v2"));
+    assert!(cli_doc.contains("\"status\":\"simulated\""));
+    assert!(cli_doc.contains("\"status\":\"confirmed\""));
     assert_eq!(digest_fixture["domain"], "kamino-write-confirmation/v2");
     let vector = &digest_fixture["vectors"][0];
     let issued_at = vector["issuedAtMillis"].as_i64().expect("issuedAtMillis");
     let expires_at = vector["expiresAtMillis"].as_i64().expect("expiresAtMillis");
     assert_eq!(expires_at - issued_at, PREVIEW_TTL_MILLIS);
-    assert!(readme.contains("300000 ms"));
+    assert!(cli_doc.contains("300000 ms"));
 
     // Exit codes for all eight statuses match the documented truth table.
     let wallet = WalletAddress::parse(WALLET).unwrap();
@@ -847,7 +862,10 @@ fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
     assert_eq!(parse(&base_argv("repay"), None).exit_code(), 0);
     assert_eq!(parse(&[], None).exit_code(), 2);
     for required in ["exit 0", "exit 1", "exit 2"] {
-        assert!(readme.contains(required), "README must document {required}");
+        assert!(
+            cli_doc.contains(required),
+            "docs/cli.md must document {required}"
+        );
     }
     // Docs state exact status -> exit mapping.
     for required in [
@@ -855,7 +873,7 @@ fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
         "`refused`, `simulation_failed`, `needs_preview`, `failed`, `rejected`, and `unknown` are `1`",
         "syntax/errors use `2`",
     ] {
-        assert!(readme.contains(required), "README missing {required}");
+        assert!(cli_doc.contains(required), "docs/cli.md missing {required}");
     }
 }
 
@@ -971,6 +989,12 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
 fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
     let readme = read_repo("README.md");
     let docs = read_repo("docs/position-scope.md");
+    let public_docs = [
+        read_repo("docs/cli.md"),
+        read_repo("docs/security.md"),
+        read_repo("README.md"),
+    ]
+    .join("\n");
     assert!(!docs.trim().is_empty());
     for required in [
         "Scope single-segment spot and single-segment TWAP",
@@ -1002,8 +1026,8 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "NoDebt",
         "NetValueRemainingTooSmall",
         "Real signing/sending/on-chain inclusion is unproven",
-        "non-Scope legacy path",
-        "production constructor",
+        "non-Scope plans",
+        "reviewed production CLI entry point",
         "all Scope or stale/Farm restricted plans",
         "successful mainnet unsigned simulation does not mean real sending is verified",
         "synthetic: true",
@@ -1047,14 +1071,19 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "NoDebt",
         "NetValueRemainingTooSmall",
         "Mainnet real signing/sending/on-chain inclusion is still unproven",
-        "non-Scope legacy path",
-        "production constructor",
+        "non-Scope plans",
         "Scope or stale/Farm restricted plans",
         "Successful mainnet unsigned simulation (T48) is not verified real signing/sending.",
     ] {
         assert!(
-            readme.contains(required),
-            "README missing T48/D1 B rule {required:?}"
+            public_docs.contains(required),
+            "public docs missing mainnet limitation {required:?}"
+        );
+    }
+    for forbidden in ["D1 B", "D2 A", "D3 A", "D4 A", "chairman"] {
+        assert!(
+            !public_docs.contains(forbidden),
+            "public docs contain internal governance jargon {forbidden:?}"
         );
     }
     assert!(!readme.contains("real mainnet successful simulation remains unproven"));
@@ -1251,8 +1280,8 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "NoDebt",
         "NetValueRemainingTooSmall",
         "Real signing/sending/on-chain inclusion is unproven",
-        "non-Scope legacy path",
-        "production constructor",
+        "non-Scope plans",
+        "reviewed production CLI entry point",
         "all Scope or stale/Farm restricted plans",
         "successful mainnet unsigned simulation does not mean real sending is verified",
         "real and synthetic never impersonate each other",

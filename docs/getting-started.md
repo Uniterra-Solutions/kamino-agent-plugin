@@ -1,0 +1,245 @@
+# Getting started
+
+This guide takes you from a fresh checkout to your first read-only query and your first simulate-only position-management command.
+
+## Prerequisites
+
+- **Rust stable with Rust 2024 edition support**: `rustc >= 1.85` and Cargo (for example via rustup). Also install `rustfmt` and Clippy.
+- **git** for cloning and updating the repository.
+- **A writable bin directory**, normally `~/.local/bin`. No `sudo` is needed.
+- **For `kamino-signer` only**: a C toolchain, `pkg-config`, and OpenSSL 1.1.1 or newer development files with Ed25519 support. `kamino-agent` itself does not link OpenSSL and does not read keys.
+- **No secrets** are needed for installation, read-only queries, or simulate-only commands. Never place secret keys, seed phrases, or passphrases in CLI arguments, environment variables, or files.
+
+Check the toolchain:
+
+```sh
+git --version
+rustc --version
+cargo --version
+```
+
+## Clone and build
+
+```sh
+git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
+cd kamino-agent-plugin
+```
+
+### Install with the installer script
+
+```sh
+bash skills/kamino-agent-install/scripts/install.sh
+```
+
+The script checks Rust 2024 support, runs `cargo build --locked --release --bin kamino-agent --bin kamino-signer`, and installs both binaries into `~/.local/bin` without overwriting existing different binaries unless confirmed or `--overwrite` is passed. It never reads keys, passphrases, or OS keychains.
+
+Useful options:
+
+```sh
+# Build and install only kamino-agent (no OpenSSL development files needed)
+bash skills/kamino-agent-install/scripts/install.sh --cli-only
+
+# Install into a different user-owned prefix
+bash skills/kamino-agent-install/scripts/install.sh --prefix "$HOME/.local/bin"
+
+# Replace existing different binaries after explicit confirmation
+bash skills/kamino-agent-install/scripts/install.sh --overwrite
+```
+
+### Manual build
+
+```sh
+cargo build --locked --release --bin kamino-agent --bin kamino-signer
+# CLI only:
+cargo build --locked --release --bin kamino-agent
+```
+
+The release binaries are `target/release/kamino-agent` and `target/release/kamino-signer`. Copy them into a directory on your `PATH` only after confirming destination files may be created or replaced.
+
+## PATH and version verification
+
+If `~/.local/bin` is not on your `PATH`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v kamino-agent
+command -v kamino-signer
+```
+
+Add that `export` line to `~/.zshrc` or `~/.bashrc` to persist it, then open a new shell.
+
+Verify the installation:
+
+```sh
+kamino-agent --version
+kamino-agent --help
+kamino-agent repay --help
+kamino-signer --version
+kamino-signer --help
+```
+
+Expected forms:
+
+- `kamino-agent 0.1.0` (or the current version).
+- Root help lists `bind`, `view`, `show`, `unbind`, `clear`, `query`, plus `deposit-collateral`, `withdraw-collateral`, `repay`, and `borrow`.
+- Position command help lists `--market`, `--reserve`, `--json`, `--network`, `--simulate-only`, `--execute --confirm-digest <64 hex>`, and `--signer-socket`.
+- `kamino-signer --version` prints `kamino-signer 0.1.0 (signer_unlock_flow)` (or the current version string), and `kamino-signer --help` lists `serve`, `unlock`, `lock`, and `status`.
+
+`kamino-agent` with no arguments prints usage to stderr and exits 2. `kamino-agent --help`, `-h`, and `help` exit 0.
+
+## First read-only steps
+
+Read-only commands use `cli-output/v1` and never sign or submit transactions. Use `--network mainnet-beta` (the default); `devnet` and `testnet` are rejected for live queries with `UnsupportedNetwork` before any source request.
+
+1. Check the local binding scope (defaults: `--config default --network mainnet-beta`):
+
+```sh
+kamino-agent view --network mainnet-beta --config default --json
+```
+
+2. Bind a public wallet address (read one line from stdin; a rebind asks for an explicit `yes`/`y` confirmation):
+
+```sh
+printf '%s\n' 'Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r' \
+  | kamino-agent bind --network mainnet-beta --config default --json
+```
+
+`bind` stores only a local read-only query target and does not prove ownership or grant signing authority. Binding files live under `$XDG_CONFIG_HOME/kamino-agent-plugin` (or `$HOME/.config/kamino-agent-plugin`) at `<config-id>/<network>.json`. `show` is an alias for `view`; `clear` is an alias for `unbind`.
+
+3. Query the bound wallet:
+
+```sh
+kamino-agent query --network mainnet-beta --config default
+kamino-agent positions --network mainnet-beta --config default --json
+```
+
+`query` and `positions` are aliases. A `complete` or `partial` report exits 0; `error` (including an unbound wallet) exits 1. `partial` means some sources failed or were missing and never means empty. To use different read-only endpoints:
+
+```sh
+kamino-agent query --network mainnet-beta --config default --json \
+  --rpc-url https://api.mainnet-beta.solana.com \
+  --portfolio-url https://api.kamino.finance \
+  --metrics-url https://api.kamino.finance
+```
+
+Endpoint precedence for read-only commands is CLI flag > environment variable (`KAMINO_RPC_URL`, `KAMINO_PORTFOLIO_URL`, `KAMINO_METRICS_URL`) > built-in defaults. Blank values are skipped. See [docs/cli.md](cli.md) for output fields, gaps, and error handling.
+
+## First simulate-only write commands
+
+The four position-management commands are `deposit-collateral`, `withdraw-collateral`, `borrow`, and `repay`.
+
+**The default is simulate only.** Running any of them without a mode flag is identical to `--simulate-only`: the CLI reads the single mainnet RPC endpoint, builds the plan, estimates fees and rent, runs exactly one `simulateTransaction`, writes one `tx-output/v2` document, and exits. It never signs, never sends, never opens a signer socket, and never writes an executable preview for `SimulationOnly` plans.
+
+All four commands require `--market <account>` and `--reserve <account>`, and one amount form:
+
+- `deposit-collateral --liquidity-base-units <N>`
+- `withdraw-collateral --collateral-base-units <N>` or `withdraw-collateral --all`
+- `repay --liquidity-base-units <N>` (fixed maximum debit cap; no `--all`)
+- `borrow --liquidity-base-units <N>`
+
+Amounts are canonical ASCII decimal integers in `1..=18446744073709551614` (base units). Use `--wallet <address>` to override the local binding for one invocation without changing it, and `--obligation <account>` to select an obligation explicitly. Only `mainnet-beta` is accepted for these commands.
+
+Public sample addresses used in the examples below:
+
+- Wallet: `Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r`
+- Market `7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF`
+- USDC deposit reserve `D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59`
+- cbBTC borrow reserve `37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK`
+- Obligation `FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh`
+
+### Simulate a deposit
+
+```sh
+kamino-agent deposit-collateral \
+  --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
+  --reserve D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59 \
+  --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
+  --wallet Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r \
+  --liquidity-base-units 100 \
+  --network mainnet-beta --config default --json
+```
+
+`deposit-collateral` may atomically create a Vanilla obligation when no obligation exists and `--obligation` is omitted. The other three commands never auto-create an obligation.
+
+### Simulate a withdrawal
+
+```sh
+kamino-agent withdraw-collateral \
+  --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
+  --reserve D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59 \
+  --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
+  --wallet Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r \
+  --collateral-base-units 1000 \
+  --network mainnet-beta --json
+```
+
+Use `--all` to withdraw all existing collateral base units for that reserve. `--all` is not a computed safe maximum when debt exists, and it does not silently close the position; inspect the report warnings and `quote.closesObligation`.
+
+### Simulate a borrow
+
+```sh
+kamino-agent borrow \
+  --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
+  --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
+  --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
+  --wallet Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r \
+  --liquidity-base-units 100 \
+  --network mainnet-beta --config default --json
+```
+
+`borrow` requires an existing collateralized obligation owned by the wallet. It may add a first debt slot for a new reserve when the slot is free, but it never creates a new obligation.
+
+### Simulate a repay
+
+```sh
+kamino-agent repay \
+  --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
+  --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
+  --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
+  --wallet Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r \
+  --liquidity-base-units 40 \
+  --network mainnet-beta --simulate-only --json
+```
+
+`repay` is fixed-amount repayment: `--liquidity-base-units <N>` is the maximum debit cap for the execution. `repay --all` is unsupported and rejected.
+
+Actual acceptance depends on current on-chain state. A refusal is a complete `tx-output/v2` report with `status=refused` and a fixed `error` code; never treat a refusal as success.
+
+### From simulation to explicit execution
+
+Inspect the simulated report first. A normal executable simulation returns a 64-hex `confirmationDigest` and an RFC3339 UTC `expiresAt`. Preview TTL is fixed at 300000 ms (300 seconds); expiry and clock regression are rejected.
+
+Real submission requires the user to explicitly confirm the exact digest, then rerunning the **exact same command with the same parameters** plus:
+
+```text
+--execute --confirm-digest <64 hex>
+```
+
+There is no `--yes`, TTY, stdin, or environment authorization, no single-flag form, and no mode that skips simulation. Execution re-plans and re-simulates, checks signer identity over the sign socket, claims the local preview once, signs once, verifies locally, freezes the signed bytes, and sends once (at most two explicit resends of the same frozen bytes). See [docs/cli.md](cli.md) and [docs/security.md](security.md) for the complete flow.
+
+`Scope`-priced and stale/Farm restricted plans are always `SimulationOnly`: their simulated report has `confirmationDigest=null` and `expiresAt=null`, writes no executable preview, and `--execute` returns `ExecutionDisabled` before signing.
+
+## Signer setup next steps
+
+`kamino-agent` never reads key files or passphrases. Real execution uses the independent `kamino-signer` process over a local Unix sign socket:
+
+```sh
+kamino-signer serve \
+  --socket "$HOME/.kamino-signer/sign.sock" \
+  --control-socket "$HOME/.kamino-signer/control.sock" \
+  --key "$HOME/.kamino-signer/key.pem" \
+  --public-key '<base58-ed25519-public-key>' \
+  --idle-timeout 300
+
+kamino-signer unlock --control-socket "$HOME/.kamino-signer/control.sock"
+kamino-signer status --control-socket "$HOME/.kamino-signer/control.sock"
+```
+
+Generate the encrypted key and set permissions following [docs/signing/key-generation.md](signing/key-generation.md), and read [docs/signing/signer-host.md](signing/signer-host.md) and [docs/signing/limits.md](signing/limits.md) before using a signer.
+
+## Next steps
+
+- [Agent plugin and skills](agent-plugin.md): install the six skills into pi, opencode, muse, dsh, workbuddy, or orca.
+- [CLI reference](cli.md): every command, flag, output field, status, exit code, and refusal code.
+- [Security model](security.md): confirmation flow, signer boundary, privacy, and honest limitations.
+- [Plans index](../plans/README.md): historical design records.

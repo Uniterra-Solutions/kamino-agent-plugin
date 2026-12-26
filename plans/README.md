@@ -1,5 +1,7 @@
 # Kamino Agent Plugin product plans
 
+This directory is historical design and planning record for the project. It keeps the original requirements, architecture notes, tasks, amendments, and acceptance records for traceability. It describes past decisions and verification evidence, not current user instructions; for current behavior see the [documentation index](../docs/README.md) and [CLI reference](../docs/cli.md).
+
 | plan_id | title | stage | owners | updated |
 |---|---|---|---|---|
 | [20261217T1514Z-wallet-positions](20261217T1514Z-wallet-positions/README.md) | CLI wallet address binding and Kamino lending position queries | approved | Director of Product Planning, Director of Architecture Design, Director of Software Development | 2026-12-17T15:32:29Z |

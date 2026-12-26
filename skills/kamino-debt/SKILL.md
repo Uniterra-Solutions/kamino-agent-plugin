@@ -1,6 +1,6 @@
 ---
 name: kamino-debt
-description: "Manage Kamino debt with kamino-agent borrow and repay only: simulate-only by default, borrow on an existing collateralized obligation including first borrow of a new reserve (D3 A), fixed-cap repay without --all (D4 A), mainnet-beta-only inputs, Scope/SimulationOnly boundaries, and explicit digest confirmation for real execution. Use when borrowing or repaying a Kamino obligation."
+description: "Manage Kamino debt with kamino-agent borrow and repay only: simulate-only by default, borrow on an existing collateralized obligation including first borrow of a new reserve, fixed-cap repay without --all, mainnet-beta-only inputs, Scope/SimulationOnly boundaries, and explicit digest confirmation for real execution. Use when borrowing or repaying a Kamino obligation."
 license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-agent CLI on PATH. Signed execution additionally requires an unlocked independent kamino-signer."
 metadata:
@@ -18,8 +18,8 @@ Use this skill only for the two debt commands: `borrow` and `repay`.
 
 - `kamino-agent borrow --market <account> --reserve <account> --liquidity-base-units <N>`
 - `kamino-agent repay --market <account> --reserve <account> --liquidity-base-units <N>`
-- D3 A: `borrow` on a wallet-owned existing obligation that already has collateral (`V > 0`); it may first borrow a new reserve if the debt slot is free, but never creates a new obligation.
-- D4 A: `repay` is a fixed-cap repayment; `--liquidity-base-units <N>` is the maximum debit cap, not an exact-total or `--all` close. `repay --all` does not exist and is rejected.
+- `borrow` on a wallet-owned existing obligation that already has collateral (`V > 0`); it may first borrow a new reserve if the debt slot is free, but never creates a new obligation.
+- `repay` is a fixed-cap repayment; `--liquidity-base-units <N>` is the maximum debit cap, not an exact-total or `--all` close. `repay --all` does not exist and is rejected.
 - Target selection via explicit `--obligation` or a full wallet-owned obligation scan; wallet via explicit `--wallet` or current scope binding.
 - Canonical base-unit amounts, quotes, fees, rent, projected risk, simulation evidence, and `tx-output/v2` output.
 - Default simulate-only behavior and the explicit `--execute --confirm-digest <64 hex>` confirmation gate.
@@ -44,8 +44,8 @@ Use this skill only for the two debt commands: `borrow` and `repay`.
 6. Obligation selection:
    - `--obligation <account>` must exist, be owned by the wallet, and match `--market`; otherwise the command refuses (`ObligationNotFound`, owner/market mismatch codes).
    - Without `--obligation`, a full wallet-owned obligation scan in the market is performed: exactly one is used; zero obligations is refused for both `borrow` and `repay` (they never auto-create); more than one returns `MultipleObligationsInMarket` and requires explicit `--obligation`; incomplete scans return `ObligationDiscoveryIncomplete` and are never treated as zero.
-7. Borrow prechecks (D3 A): existing wallet obligation with collateral value `V > 0`; target reserve must be eligible for borrowing; a first borrow of a new reserve is allowed only if a debt slot is free, and a follow-up borrow must match existing debt slot terms (expiry, debt, referrer). `--liquidity-base-units <N>` is the exact net amount received by the wallet (`Exact(N)`, not adjustable); fees are protocol/origination/referral per quote; if the rate is nonzero the fee is computed by the protocol and reported. Rejects when borrow limit, available liquidity, cap, reserve disabled/obsolete/deleveraging, expiry, elevation group, utilization, or post-borrow health/LTV (`D0 >= V` or worse than unhealthy LTV) fail.
-8. Repay prechecks (D4 A): existing positive debt `d` in the same reserve; `--liquidity-base-units <N>` is the maximum debit cap; `settledDebt = min(N, d)`, `base = ceil(settledDebt)`, plus any applicable early repayment penalty, with `actualDebit = base + penalty`. `N` above the current repayable amount and `NoDebt` are refused. Repay does not change size, repay on behalf of others, create an obligation, create a source token account, or guarantee full closure. `--all` is invalid for repay.
+7. Borrow prechecks: existing wallet obligation with collateral value `V > 0`; target reserve must be eligible for borrowing; a first borrow of a new reserve is allowed only if a debt slot is free, and a follow-up borrow must match existing debt slot terms (expiry, debt, referrer). `--liquidity-base-units <N>` is the exact net amount received by the wallet (`Exact(N)`, not adjustable); fees are protocol/origination/referral per quote; if the rate is nonzero the fee is computed by the protocol and reported. Rejects when borrow limit, available liquidity, cap, reserve disabled/obsolete/deleveraging, expiry, elevation group, utilization, or post-borrow health/LTV (`D0 >= V` or worse than unhealthy LTV) fail.
+8. Repay prechecks: existing positive debt `d` in the same reserve; `--liquidity-base-units <N>` is the maximum debit cap; `settledDebt = min(N, d)`, `base = ceil(settledDebt)`, plus any applicable early repayment penalty, with `actualDebit = base + penalty`. `N` above the current repayable amount and `NoDebt` are refused. Repay does not change size, repay on behalf of others, create an obligation, create a source token account, or guarantee full closure. `--all` is invalid for repay.
 9. Amount grammar: `--liquidity-base-units` is a canonical ASCII decimal in `1..=18446744073709551614`; leading zeros, signs, decimals, exponential notation, whitespace, overflow, and `u64::MAX` are rejected (exit 2). Units are base units, not human token amounts.
 10. For repay, the wallet's source token account for the reserve liquidity mint must exist; repay does not create a missing source ATA (`SourceTokenAccountMissing`).
 11. CLI fee/rent/size limits: network fee <= 5,000 lamports, rent <= 10,000,000 lamports, single v0 transaction <= 1,232 bytes. Rent/fee/quote bounds failures refuse before signing.
@@ -92,7 +92,7 @@ kamino-agent repay --market <market> --reserve <reserve> --liquidity-base-units 
 # -> exit 2 syntax error; do not use
 ```
 
-The example addresses come from the public README sample obligation; actual acceptance depends on current on-chain state. T48 mainnet unsigned simulation evidence reported `repay 1000` -> `NoDebt` and `borrow 1000` -> `NetValueRemainingTooSmall` for the original sample target; those are refusals, not success. Always rely on the fresh simulation report.
+The example addresses come from the public sample obligation; actual acceptance depends on current on-chain state. Mainnet unsigned simulation observations on the original sample target reported `repay 1000` -> `NoDebt` and `borrow 1000` -> `NetValueRemainingTooSmall`; those are refusals, not success. Always rely on the fresh simulation report.
 
 After the user explicitly confirms the exact digest from a non-restricted `simulated` report, execute using identical parameters plus the pair:
 
