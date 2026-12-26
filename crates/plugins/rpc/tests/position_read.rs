@@ -5,12 +5,16 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use kamino_agent_data::contracts::StopReason;
+use kamino_agent_data::position::{
+    AccountDemand, MAX_ACCOUNT_DATA_BYTES, PositionBatchInput, ScanEvidence,
+};
 use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
 use kamino_agent_kernel::{MachineSpec, validate_machine};
 use kamino_agent_plugin_rpc::{
-    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
-    PositionReadResultClass, PositionReadTask, RpcHttpRequest, RpcHttpResponse, RpcTransport,
-    RpcTransportError, position_read_flow,
+    PositionBatchOutcome, PositionBatchTask, PositionReadEndpoint, PositionReadError,
+    PositionReadOutcome, PositionReadRequest, PositionReadResultClass, PositionReadTask,
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, position_batch_flow,
+    position_read_flow,
 };
 use serde_json::{Value, json};
 
@@ -1295,4 +1299,607 @@ fn fixture_scenarios_cover_equal_advanced_and_below_floor_batch_slots() {
             Some(other) => panic!("{name}: unknown expected fixture error {other}"),
         }
     }
+}
+
+// ------------------------- T31 final batch task -------------------------
+
+const FIXTURE_BATCH: &str = "tests/fixtures/position_scope_batch/synthetic_batch.json";
+
+fn batch_input_with(
+    scan_slot: u64,
+    exploration: Option<u64>,
+    caller_floor: Option<u64>,
+    addresses: Vec<AccountId>,
+) -> PositionBatchInput {
+    let scan = ScanEvidence::new(
+        AccountId::new(KLEND_PROGRAM),
+        Slot(scan_slot),
+        vec![Slot(scan_slot)],
+        Vec::new(),
+        Vec::new(),
+        true,
+        true,
+    )
+    .unwrap();
+    let caller_floor = caller_floor.map(Slot);
+    let demand = AccountDemand::new(caller_floor, addresses).unwrap();
+    PositionBatchInput::new(scan, exploration.map(Slot), caller_floor, demand).unwrap()
+}
+
+fn batch_account_json_exec(owner: &str, lamports: u64, executable: bool, data: &[u8]) -> Value {
+    json!({
+        "owner": owner,
+        "lamports": lamports,
+        "executable": executable,
+        "data": [encode_base64(data), "base64"],
+    })
+}
+
+fn batch_terminal_for_test(class: PositionReadResultClass) -> position_batch_flow::State {
+    match class {
+        PositionReadResultClass::Complete => position_batch_flow::State::Complete,
+        PositionReadResultClass::Unsupported => position_batch_flow::State::Unsupported,
+        PositionReadResultClass::Refused => position_batch_flow::State::Refused,
+        PositionReadResultClass::StoppedByBudget => position_batch_flow::State::StoppedByBudget,
+        PositionReadResultClass::StoppedDuplicateCursor => {
+            position_batch_flow::State::StoppedDuplicateCursor
+        }
+        PositionReadResultClass::UnavailableTimeout => position_batch_flow::State::Unavailable,
+        PositionReadResultClass::Failed => position_batch_flow::State::Failed,
+    }
+}
+
+fn run_batch(
+    responses: impl IntoIterator<Item = Result<RpcHttpResponse, RpcTransportError>>,
+    endpoint: &PositionReadEndpoint,
+    input: &PositionBatchInput,
+) -> (PositionBatchOutcome, Vec<RpcHttpRequest>) {
+    let transport = ScriptedTransport::new(responses);
+    let outcome = PositionBatchTask::new(&transport).run(endpoint, input);
+    let calls = transport.calls();
+    assert!(
+        calls.len() <= 1,
+        "final batch must make at most one packet: {calls:?}"
+    );
+    for call in &calls {
+        assert_eq!(call.url, endpoint.as_str());
+        let body = response_body(call);
+        assert_eq!(body["method"], "getMultipleAccounts");
+        assert_eq!(body["params"][1]["commitment"], "confirmed");
+        assert_eq!(body["params"][1]["encoding"], "base64");
+        assert_eq!(
+            body["params"][1]["minContextSlot"],
+            input.min_context_slot().get()
+        );
+    }
+    assert_eq!(
+        outcome.terminal,
+        batch_terminal_for_test(outcome.result_class)
+    );
+    if outcome.result_class != PositionReadResultClass::Complete {
+        assert!(outcome.batch.is_none());
+        assert!(outcome.error.is_some());
+        assert!(outcome.stop_reason.is_some());
+        assert!(matches!(
+            outcome.task_result(),
+            kamino_agent_data::position::PositionTaskResult::Failed(_)
+        ));
+    } else {
+        assert!(outcome.error.is_none());
+        assert!(outcome.stop_reason.is_none());
+        assert!(outcome.batch.is_some());
+    }
+    (outcome, calls)
+}
+
+fn batch_body_with_exec(
+    slot: Option<u64>,
+    values: Vec<Value>,
+) -> Result<RpcHttpResponse, RpcTransportError> {
+    Ok(RpcHttpResponse {
+        status: 200,
+        body: batch_body_with_slot(slot, values),
+    })
+}
+
+#[test]
+fn t31_final_batch_fixture_preserves_order_nulls_executable_owner_lamports_and_bytes() {
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE_BATCH);
+    let fixture: Value =
+        serde_json::from_str(&std::fs::read_to_string(&fixture_path).unwrap()).unwrap();
+
+    let endpoint = PositionReadEndpoint::parse(fixture["endpoint"].as_str().unwrap()).unwrap();
+    let scan_slot = fixture["scanSlot"].as_u64().unwrap();
+    let exploration = fixture["explorationHighSlot"].as_u64().unwrap();
+    let caller_floor = fixture["callerFloor"].as_u64();
+    let batch_slot = fixture["batchSlot"].as_u64().unwrap();
+    let addresses: Vec<AccountId> = fixture["addresses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| AccountId::new(value.as_str().unwrap()))
+        .collect();
+    let input = batch_input_with(
+        scan_slot,
+        Some(exploration),
+        caller_floor,
+        addresses.clone(),
+    );
+    assert_eq!(input.min_context_slot(), Slot(scan_slot.max(exploration)));
+    assert_eq!(input.caller_floor(), caller_floor.map(Slot));
+    assert_eq!(input.exploration_high_slot(), Some(Slot(exploration)));
+
+    let entries = fixture["entries"].as_array().unwrap();
+    let values: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            if entry["present"].as_bool().unwrap() {
+                let data: Vec<u8> = entry["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|byte| byte.as_u64().unwrap() as u8)
+                    .collect();
+                batch_account_json_exec(
+                    entry["owner"].as_str().unwrap(),
+                    entry["lamports"].as_u64().unwrap(),
+                    entry["executable"].as_bool().unwrap(),
+                    &data,
+                )
+            } else {
+                Value::Null
+            }
+        })
+        .collect();
+
+    let (outcome, calls) = run_batch(
+        [batch_body_with_exec(Some(batch_slot), values.clone())],
+        &endpoint,
+        &input,
+    );
+    assert_eq!(outcome.result_class, PositionReadResultClass::Complete);
+    assert_eq!(outcome.terminal, position_batch_flow::State::Complete);
+    assert_eq!(outcome.context_slot, Some(Slot(batch_slot)));
+    assert_eq!(outcome.min_context_slot, Slot(exploration));
+    let batch = outcome.batch.as_ref().unwrap();
+    assert_eq!(batch.scan_slot(), Slot(scan_slot));
+    assert_eq!(batch.exploration_high_slot(), Some(Slot(exploration)));
+    assert_eq!(batch.slot(), Slot(batch_slot));
+    assert_eq!(batch.min_context_slot(), Slot(exploration));
+    assert_eq!(batch.demand(), input.demand());
+    assert_eq!(batch.entries().len(), addresses.len());
+    for (entry, expected) in batch.entries().iter().zip(&addresses) {
+        assert_eq!(entry.address(), expected, "request order must be preserved");
+    }
+    let reserve = batch.entries()[0].account().unwrap();
+    assert_eq!(reserve.address(), &addresses[0]);
+    assert_eq!(reserve.owner(), &AccountId::new(KLEND_PROGRAM));
+    assert_eq!(reserve.lamports(), 2_039_280);
+    assert!(!reserve.executable());
+    assert_eq!(reserve.data(), &[1, 2, 3, 4]);
+    assert!(batch.entries()[1].is_absent());
+    assert!(batch.entries()[1].account().is_none());
+    let token = batch.entries()[2].account().unwrap();
+    assert_eq!(token.address(), &addresses[2]);
+    assert_eq!(
+        token.owner(),
+        &AccountId::new("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+    );
+    assert_eq!(token.lamports(), 7);
+    assert!(token.executable());
+    assert!(token.data().is_empty());
+    assert_eq!(
+        outcome.task_result(),
+        kamino_agent_data::position::PositionTaskResult::Completed(batch.clone())
+    );
+
+    // Exactly one final getMultipleAccounts packet, confirmed at minContextSlot=F.
+    assert_eq!(calls.len(), 1);
+    let body = response_body(&calls[0]);
+    assert_eq!(body["jsonrpc"], "2.0");
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["method"], "getMultipleAccounts");
+    assert_eq!(
+        body["params"][0],
+        json!(addresses.iter().map(AccountId::as_str).collect::<Vec<_>>())
+    );
+    assert_eq!(body["params"][1]["encoding"], "base64");
+    assert_eq!(body["params"][1]["commitment"], "confirmed");
+    assert_eq!(body["params"][1]["minContextSlot"], exploration);
+    assert!(body["params"][1].get("cursor").is_none());
+    assert_ne!(body["method"], "getProgramAccounts");
+    assert_ne!(body["method"], "getGenesisHash");
+}
+
+#[test]
+fn t31_floor_cases_cover_s_f_b_caller_floor_and_below_floor() {
+    let endpoint = endpoint();
+    let addresses = vec![AccountId::new(RESERVE), AccountId::new(MINT)];
+
+    // S < F == B (callerFloor is max), S < F < B (exploration is max),
+    // and callerFloor is strictly greater than both S and exploration.
+    let cases = [
+        (500u64, None, Some(505u64), 505u64, 505u64, 505u64),
+        (500u64, Some(505u64), None, 505u64, 507u64, 505u64),
+        (500u64, Some(505u64), Some(600u64), 600u64, 600u64, 600u64),
+    ];
+    for (scan_slot, exploration, caller, expected_floor, batch_slot, expected_min) in cases {
+        let input = batch_input_with(scan_slot, exploration, caller, addresses.clone());
+        assert_eq!(input.min_context_slot(), Slot(expected_min));
+        let (outcome, calls) = run_batch(
+            [batch_body_with_exec(
+                Some(batch_slot),
+                vec![Value::Null, batch_account_json(KLEND_PROGRAM, 9, &[3, 4])],
+            )],
+            &endpoint,
+            &input,
+        );
+        assert_eq!(
+            outcome.result_class,
+            PositionReadResultClass::Complete,
+            "{scan_slot}/{exploration:?}/{caller:?}: {:?}",
+            outcome.error
+        );
+        assert_eq!(outcome.context_slot, Some(Slot(batch_slot)));
+        assert_eq!(outcome.min_context_slot, Slot(expected_min));
+        let batch = outcome.batch.unwrap();
+        assert_eq!(batch.slot(), Slot(batch_slot));
+        assert_eq!(batch.min_context_slot(), Slot(expected_min));
+        assert_eq!(batch.scan_slot(), Slot(scan_slot));
+        assert_eq!(batch.exploration_high_slot(), exploration.map(Slot));
+        assert_eq!(batch.demand().caller_floor(), caller.map(Slot));
+        assert_eq!(calls.len(), 1);
+        let body = response_body(&calls[0]);
+        assert_eq!(body["method"], "getMultipleAccounts");
+        assert_eq!(body["params"][1]["commitment"], "confirmed");
+        assert_eq!(body["params"][1]["minContextSlot"], expected_floor);
+    }
+
+    // B < F is rejected with a named error and no partial batch.
+    let input = batch_input_with(500, Some(505), None, addresses);
+    let (below, calls) = run_batch(
+        [batch_body_with_exec(
+            Some(504),
+            vec![Value::Null, Value::Null],
+        )],
+        &endpoint,
+        &input,
+    );
+    assert_eq!(below.result_class, PositionReadResultClass::Failed);
+    assert_eq!(below.error, Some(PositionReadError::SlotBelowFloor));
+    assert_eq!(below.context_slot, Some(Slot(504)));
+    assert_eq!(below.min_context_slot, Slot(505));
+    assert_eq!(below.stop_reason, Some(StopReason::SourceFailed));
+    assert!(below.batch.is_none());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(response_body(&calls[0])["params"][1]["minContextSlot"], 505);
+
+    // Cross-page slots cannot be retained in the input scan evidence S.
+    assert!(
+        ScanEvidence::new(
+            AccountId::new(KLEND_PROGRAM),
+            Slot(500),
+            vec![Slot(500), Slot(501)],
+            Vec::new(),
+            Vec::new(),
+            true,
+            true,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit() {
+    let endpoint = endpoint();
+    let addresses = vec![AccountId::new(RESERVE), AccountId::new(MINT)];
+    let input = batch_input_with(500, Some(505), None, addresses.clone());
+
+    // Truncated or extra value arrays are named account mismatches, never merged.
+    for values in [
+        vec![Value::Null],
+        vec![Value::Null, Value::Null, Value::Null],
+        Vec::new(),
+    ] {
+        let (outcome, calls) =
+            run_batch([batch_body_with_exec(Some(505), values)], &endpoint, &input);
+        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
+        assert_eq!(outcome.error, Some(PositionReadError::AccountMismatch));
+        assert_eq!(outcome.context_slot, Some(Slot(505)));
+        assert!(outcome.batch.is_none());
+        assert_eq!(calls.len(), 1);
+    }
+    // A physically truncated JSON response is a malformed response.
+    let (short_body, calls) = run_batch(
+        [Ok(RpcHttpResponse {
+            status: 200,
+            body: r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":505},"value":[null"#
+                .to_string(),
+        })],
+        &endpoint,
+        &input,
+    );
+    assert_eq!(short_body.error, Some(PositionReadError::MalformedResponse));
+    assert_eq!(calls.len(), 1);
+
+    // Duplicate demand addresses cannot even form a PositionBatchInput and are
+    // rejected before Q constructs a request.
+    assert!(AccountDemand::new(None, vec![addresses[0].clone(), addresses[0].clone()]).is_err());
+
+    // Missing/null context or missing context slot are named SlotMissing.
+    for body in [
+        r#"{"jsonrpc":"2.0","id":1,"result":{"value":[null,null]}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"result":{"context":null,"value":[null,null]}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"result":{"context":{},"value":[null,null]}}"#.to_string(),
+    ] {
+        let (outcome, calls) = run_batch(
+            [Ok(RpcHttpResponse { status: 200, body })],
+            &endpoint,
+            &input,
+        );
+        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
+        assert_eq!(outcome.error, Some(PositionReadError::SlotMissing));
+        assert_eq!(outcome.context_slot, None);
+        assert_eq!(calls.len(), 1);
+    }
+
+    // Bad account shape/owner/lamports/executable/data/base64 are rejected
+    // without partial output, including a response that omits executable.
+    let malformed_values = [
+        vec![
+            json!({"owner": KLEND_PROGRAM, "lamports": 1, "data": ["AQ==", "base64"]}),
+            Value::Null,
+        ],
+        vec![
+            json!({"owner": KLEND_PROGRAM, "lamports": 1, "executable": "false", "data": ["AQ==", "base64"]}),
+            Value::Null,
+        ],
+        vec![
+            json!({"owner": "0OIl", "lamports": 1, "executable": false, "data": ["AQ==", "base64"]}),
+            Value::Null,
+        ],
+        vec![
+            json!({"owner": KLEND_PROGRAM, "lamports": 1, "executable": false, "data": ["!!!!", "base64"]}),
+            Value::Null,
+        ],
+        vec![
+            json!({"owner": KLEND_PROGRAM, "executable": false, "data": ["AQ==", "base64"]}),
+            Value::Null,
+        ],
+        vec![
+            json!({"owner": KLEND_PROGRAM, "lamports": 1, "executable": false}),
+            Value::Null,
+        ],
+    ];
+    for values in malformed_values {
+        let (outcome, calls) =
+            run_batch([batch_body_with_exec(Some(505), values)], &endpoint, &input);
+        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
+        assert_eq!(outcome.error, Some(PositionReadError::MalformedResponse));
+        assert_eq!(outcome.context_slot, Some(Slot(505)));
+        assert!(outcome.batch.is_none());
+        assert_eq!(calls.len(), 1);
+    }
+
+    // Account data above the frozen snapshot size limit is a named limit
+    // rejection, distinct from malformed account fields.
+    let oversized = vec![0u8; MAX_ACCOUNT_DATA_BYTES + 1];
+    let (limit_outcome, calls) = run_batch(
+        [batch_body_with_exec(
+            Some(505),
+            vec![
+                batch_account_json_exec(KLEND_PROGRAM, 1, false, &oversized),
+                Value::Null,
+            ],
+        )],
+        &endpoint,
+        &input,
+    );
+    assert_eq!(
+        limit_outcome.result_class,
+        PositionReadResultClass::StoppedByBudget
+    );
+    assert_eq!(
+        limit_outcome.error,
+        Some(PositionReadError::DataLimitExceeded)
+    );
+    assert_eq!(limit_outcome.stop_reason, Some(StopReason::LimitReached));
+    assert_eq!(limit_outcome.context_slot, Some(Slot(505)));
+    assert!(limit_outcome.batch.is_none());
+    assert_eq!(calls.len(), 1);
+
+    // All-null responses are complete explicit absence, not an error.
+    let (all_null, calls) = run_batch(
+        [batch_body_with_exec(
+            Some(505),
+            vec![Value::Null, Value::Null],
+        )],
+        &endpoint,
+        &input,
+    );
+    assert_eq!(all_null.result_class, PositionReadResultClass::Complete);
+    let batch = all_null.batch.unwrap();
+    assert_eq!(batch.entries().len(), 2);
+    assert!(batch.entries().iter().all(|entry| entry.is_absent()));
+    assert_eq!(calls.len(), 1);
+
+    // Single-batch demand limit: 100 accounts succeeds; 101 is refused before
+    // any transport call and never split into two requests.
+    let hundred: Vec<AccountId> = (0u8..100)
+        .map(|byte| AccountId::new(WalletAddress::from_bytes([byte + 1; 32]).to_string()))
+        .collect();
+    let input_100 = batch_input_with(500, None, None, hundred.clone());
+    let (ok_100, calls_100) = run_batch(
+        [batch_body_with_exec(Some(500), vec![Value::Null; 100])],
+        &endpoint,
+        &input_100,
+    );
+    assert_eq!(ok_100.result_class, PositionReadResultClass::Complete);
+    assert_eq!(ok_100.batch.unwrap().entries().len(), 100);
+    assert_eq!(calls_100.len(), 1);
+    assert_eq!(
+        response_body(&calls_100[0])["params"][0]
+            .as_array()
+            .unwrap()
+            .len(),
+        100
+    );
+
+    let hundred_one: Vec<AccountId> = (0u8..100)
+        .map(|byte| AccountId::new(WalletAddress::from_bytes([byte + 1; 32]).to_string()))
+        .chain(std::iter::once(AccountId::new(
+            WalletAddress::from_bytes([101u8; 32]).to_string(),
+        )))
+        .collect();
+    let input_101 = batch_input_with(500, None, None, hundred_one);
+    let transport = PanicTransport;
+    let too_many = PositionBatchTask::new(&transport).run(&endpoint, &input_101);
+    assert_eq!(too_many.result_class, PositionReadResultClass::Unsupported);
+    assert_eq!(too_many.error, Some(PositionReadError::BatchLimitExceeded));
+    assert_eq!(too_many.stop_reason, Some(StopReason::Unsupported));
+    assert!(too_many.batch.is_none());
+    assert_eq!(too_many.context_slot, None);
+    assert!(matches!(
+        too_many.task_result(),
+        kamino_agent_data::position::PositionTaskResult::Failed(_)
+    ));
+}
+
+#[test]
+fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_without_retry() {
+    let endpoint = endpoint();
+    let input = batch_input_with(500, None, None, vec![AccountId::new(RESERVE)]);
+
+    // Timeout returns immediately even when a second success response is queued:
+    // no plugin retry, no endpoint switch and no sleep.
+    let transport = ScriptedTransport::new([
+        Err(RpcTransportError::Timeout),
+        Ok(RpcHttpResponse {
+            status: 200,
+            body: batch_body_with_slot(Some(500), vec![Value::Null]),
+        }),
+    ]);
+    let timeout = PositionBatchTask::new(&transport).run(&endpoint, &input);
+    assert_eq!(
+        timeout.result_class,
+        PositionReadResultClass::UnavailableTimeout
+    );
+    assert_eq!(timeout.error, Some(PositionReadError::TransportTimeout));
+    assert_eq!(timeout.stop_reason, Some(StopReason::Timeout));
+    assert_eq!(timeout.terminal, position_batch_flow::State::Unavailable);
+    assert!(timeout.batch.is_none());
+    assert_eq!(transport.calls().len(), 1);
+    assert_eq!(transport.calls()[0].url, endpoint.as_str());
+    assert!(matches!(
+        timeout.task_result(),
+        kamino_agent_data::position::PositionTaskResult::Failed(failure)
+            if failure.error() == kamino_agent_data::position::PositionError::SnapshotIncomplete
+                && failure.retryable()
+    ));
+
+    let cases: Vec<(
+        Result<RpcHttpResponse, RpcTransportError>,
+        PositionReadResultClass,
+        PositionReadError,
+        StopReason,
+    )> = vec![
+        (
+            Err(RpcTransportError::ConnectionFailed),
+            PositionReadResultClass::Failed,
+            PositionReadError::TransportFailed,
+            StopReason::SourceFailed,
+        ),
+        (
+            http(429, "{}"),
+            PositionReadResultClass::StoppedByBudget,
+            PositionReadError::RateLimited,
+            StopReason::LimitReached,
+        ),
+        (
+            Ok(RpcHttpResponse {
+                status: 200,
+                body: r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limit exceeded"}}"#.to_string(),
+            }),
+            PositionReadResultClass::StoppedByBudget,
+            PositionReadError::RateLimited,
+            StopReason::LimitReached,
+        ),
+        (
+            http(503, "{}"),
+            PositionReadResultClass::Failed,
+            PositionReadError::ServerFailed,
+            StopReason::SourceFailed,
+        ),
+        (
+            http(302, "{}"),
+            PositionReadResultClass::Refused,
+            PositionReadError::Redirected,
+            StopReason::Rejected,
+        ),
+        (
+            http(400, "{}"),
+            PositionReadResultClass::Refused,
+            PositionReadError::HttpRejected,
+            StopReason::Rejected,
+        ),
+        (
+            http(
+                200,
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#,
+            ),
+            PositionReadResultClass::Unsupported,
+            PositionReadError::UnsupportedMethod,
+            StopReason::Unsupported,
+        ),
+        (
+            http(
+                200,
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params"}}"#,
+            ),
+            PositionReadResultClass::Refused,
+            PositionReadError::JsonRpcRejected,
+            StopReason::Rejected,
+        ),
+    ];
+    for (response, class, error, stop) in cases {
+        let (outcome, calls) = run_batch([response], &endpoint, &input);
+        assert_eq!(outcome.result_class, class, "{error:?}");
+        assert_eq!(outcome.error, Some(error));
+        assert_eq!(outcome.stop_reason, Some(stop));
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].url, endpoint.as_str());
+        let body = response_body(&calls[0]);
+        assert_eq!(body["method"], "getMultipleAccounts");
+        assert_eq!(body["params"][1]["commitment"], "confirmed");
+        assert_eq!(body["params"][1]["minContextSlot"], 500);
+    }
+
+    // Distinct classes are never collapsed into one another.
+    let unavailable = run_batch([Err(RpcTransportError::Timeout)], &endpoint, &input).0;
+    let incomplete = run_batch(
+        [batch_body_with_exec(Some(500), Vec::new())],
+        &endpoint,
+        &input,
+    )
+    .0;
+    let unsupported = run_batch(
+        [http(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#,
+        )],
+        &endpoint,
+        &input,
+    )
+    .0;
+    assert_ne!(unavailable.result_class, incomplete.result_class);
+    assert_ne!(incomplete.result_class, unsupported.result_class);
+    assert_ne!(unavailable.result_class, unsupported.result_class);
+    assert_eq!(
+        unsupported.task_result(),
+        kamino_agent_data::position::PositionTaskResult::Failed(
+            kamino_agent_data::position::PositionFailure::new(
+                kamino_agent_data::position::PositionError::UnsupportedConfiguration
+            )
+        )
+    );
 }

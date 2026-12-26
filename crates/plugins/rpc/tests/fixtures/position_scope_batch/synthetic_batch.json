@@ -1,0 +1,32 @@
+{
+  "note": "Synthetic offline fixture for the T31 final getMultipleAccounts batch. Not a mainnet capture.",
+  "endpoint": "https://rpc.position-test.invalid/rpc",
+  "scanSlot": 485943884,
+  "explorationHighSlot": 485943898,
+  "callerFloor": null,
+  "batchSlot": 485943898,
+  "addresses": [
+    "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh"
+  ],
+  "entries": [
+    {
+      "present": true,
+      "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "lamports": 2039280,
+      "executable": false,
+      "data": [1, 2, 3, 4]
+    },
+    {
+      "present": false
+    },
+    {
+      "present": true,
+      "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "lamports": 7,
+      "executable": true,
+      "data": []
+    }
+  ]
+}
