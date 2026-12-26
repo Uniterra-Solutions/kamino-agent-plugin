@@ -1,0 +1,833 @@
+//! T41 private stale/Farm contract.
+//!
+//! This module is deliberately private to the KLend plugin: it defines no
+//! public DTO, no new public constructor, no new instruction kind and no new
+//! task or schema shape. It is the single pure-rule table from which later
+//! slices derive stale refresh, mandatory current-round prices, checked
+//! `(reserve, side)` pairs, V2 Farm synchronization requirements, usage
+//! ceilings and the named failure table.
+//!
+//! Scope of the extension (architecture §15.1–§15.2):
+//! - only an existing obligation on the observed Scope simulation-only path;
+//! - the V2 side is derived from the complete `PositionAction` only
+//!   (`deposit`/`withdraw` = Collateral, `repay`/`borrow` = Debt), never from
+//!   old `allow_create_new` / `target_requires_referrer_state` guesses;
+//! - every stale reserve must itself be supported single-segment Scope;
+//! - target collateral Farm sync is allowed only on the supported path, target
+//!   debt Farm configuration is always rejected, and non-target Farm
+//!   configurations are checked but never enter this operation's CPI;
+//! - every reserve (target and non-target) requires an explicit valid price in
+//!   the current round, regardless of its stale bit or zero time delta;
+//! - any accepted extension is `SimulationOnly`, taking the strictest ceiling
+//!   between the source and the extension capability.
+
+#![allow(dead_code)]
+
+use kamino_agent_data::position::{PositionAction, PositionError, PositionPlanUsage};
+use kamino_agent_data::write::WriteErrorCode;
+
+/// Side of a KLend reserve whose Farm configuration participates in V2.
+///
+/// The mapping is exhaustive over the full action shape. Callers must not
+/// derive it from old boolean guesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FarmSide {
+    Collateral,
+    Debt,
+}
+
+impl FarmSide {
+    pub(crate) const ALL: [Self; 2] = [Self::Collateral, Self::Debt];
+
+    /// Side rule (`architecture §15.2`): deposit/withdraw = Collateral(0),
+    /// repay/borrow = Debt(1). Complete action only.
+    pub(crate) fn for_action(action: PositionAction) -> Self {
+        match action {
+            PositionAction::Deposit(_) | PositionAction::Withdraw(_) => Self::Collateral,
+            PositionAction::Repay(_) | PositionAction::Borrow(_) => Self::Debt,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Collateral => "collateral",
+            Self::Debt => "debt",
+        }
+    }
+}
+
+/// Whether a reserve carries a configured Farm on each side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct FarmConfig {
+    pub(crate) collateral: bool,
+    pub(crate) debt: bool,
+}
+
+impl FarmConfig {
+    pub(crate) const NONE: Self = Self {
+        collateral: false,
+        debt: false,
+    };
+    pub(crate) const COLLATERAL_ONLY: Self = Self {
+        collateral: true,
+        debt: false,
+    };
+    pub(crate) const DEBT_ONLY: Self = Self {
+        collateral: false,
+        debt: true,
+    };
+    pub(crate) const BOTH: Self = Self {
+        collateral: true,
+        debt: true,
+    };
+    pub(crate) const ALL: [Self; 4] = [
+        Self::NONE,
+        Self::COLLATERAL_ONLY,
+        Self::DEBT_ONLY,
+        Self::BOTH,
+    ];
+
+    pub(crate) const fn configured(self, side: FarmSide) -> bool {
+        match side {
+            FarmSide::Collateral => self.collateral,
+            FarmSide::Debt => self.debt,
+        }
+    }
+
+    pub(crate) const fn any(self) -> bool {
+        self.collateral || self.debt
+    }
+}
+
+/// Oracle shape of one reserve as observed in the complete warehouse.
+///
+/// The new refresh/Farm extension is restricted to single-segment Scope
+/// reserves. Anything else (Pyth, legacy, mixed/multi-segment or unsupported)
+/// is `NonScope` for this contract and stays on the old rejection path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReserveOracle {
+    ScopeSingleSegment,
+    NonScope,
+}
+
+impl ReserveOracle {
+    pub(crate) const ALL: [Self; 2] = [Self::ScopeSingleSegment, Self::NonScope];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ScopeSingleSegment => "scope_single_segment",
+            Self::NonScope => "non_scope",
+        }
+    }
+}
+
+/// Whether a reserve is the operation target or one of the obligation's
+/// non-target reserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReserveRelation {
+    Target,
+    NonTarget,
+}
+
+impl ReserveRelation {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Target => "target",
+            Self::NonTarget => "non_target",
+        }
+    }
+}
+
+/// Target reserve facts from the complete warehouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetReserve {
+    pub(crate) reserve: String,
+    pub(crate) deposited: bool,
+    pub(crate) borrowed: bool,
+    pub(crate) stale: bool,
+    pub(crate) oracle: ReserveOracle,
+}
+
+/// Non-target reserve facts from the complete warehouse. `farm_config` is
+/// checked for old-path preservation, but non-target Farm accounts never enter
+/// this operation's V2 CPI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NonTargetReserve {
+    pub(crate) reserve: String,
+    pub(crate) deposited: bool,
+    pub(crate) borrowed: bool,
+    pub(crate) stale: bool,
+    pub(crate) oracle: ReserveOracle,
+    pub(crate) farm_config: FarmConfig,
+}
+
+/// Existing position warehouse. The target is always refreshed last; the
+/// non-target list is ordered by obligation deposits first, then borrows,
+/// with duplicates removed when deriving the refresh order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExistingWarehouse {
+    pub(crate) obligation_stale: bool,
+    pub(crate) target: TargetReserve,
+    pub(crate) non_targets: Vec<NonTargetReserve>,
+}
+
+/// New position warehouse. The stale/Farm extension does not apply to a new
+/// position; it is represented explicitly so the contract can keep rejecting
+/// it with the old named failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateNewWarehouse {
+    pub(crate) target: TargetReserve,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Warehouse {
+    Existing(ExistingWarehouse),
+    CreateNew(CreateNewWarehouse),
+}
+
+/// Availability of the mandatory current-round price evidence.
+///
+/// Only `FreshSpotAndTwap` can pass. The other variants are named
+/// counterexamples: missing price, old cached reserve price, same-slot None
+/// fallback, and missing TWAP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PriceSupply {
+    FreshSpotAndTwap,
+    MissingPrice,
+    OldCache,
+    SameSlotNone,
+    MissingTwap,
+}
+
+impl PriceSupply {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::FreshSpotAndTwap,
+        Self::MissingPrice,
+        Self::OldCache,
+        Self::SameSlotNone,
+        Self::MissingTwap,
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::FreshSpotAndTwap => "fresh_spot_and_twap",
+            Self::MissingPrice => "missing_price",
+            Self::OldCache => "old_cache",
+            Self::SameSlotNone => "same_slot_none",
+            Self::MissingTwap => "missing_twap",
+        }
+    }
+}
+
+/// Source facts for the complete batch B and the old API shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceFacts {
+    pub(crate) batch_complete: bool,
+    /// `true` for the observed strict B path; `false` for the legacy old API.
+    pub(crate) strict_observed: bool,
+    /// Whether this round carries the Scope external-decode capability.
+    pub(crate) scope_decode: bool,
+    /// Source ceiling before extension narrowing; `NoExternalDecode` can carry
+    /// `ExecuteAllowed`, but it can never bypass the extension capability.
+    pub(crate) base_usage: PositionPlanUsage,
+    pub(crate) price_supply: PriceSupply,
+}
+
+/// Pure contract input derived from action, complete warehouse, target
+/// configuration and source facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContractInput {
+    pub(crate) action: PositionAction,
+    pub(crate) warehouse: Warehouse,
+    pub(crate) target_config: FarmConfig,
+    pub(crate) source: SourceFacts,
+}
+
+/// Named contract failure table. Every row maps to an existing fixed
+/// `PositionError`/`WriteErrorCode`; no new code or public shape is introduced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ContractFailure {
+    InvalidWarehouse,
+    IncompleteBatch,
+    LegacyApiUnsupported,
+    NewPositionUnsupported,
+    NonScopeUnsupported,
+    ScopeDecodeMissing,
+    ObligationStaleUnsupported,
+    TargetReserveStaleUnsupported,
+    NonTargetReserveStaleUnsupported,
+    TargetDebtFarmUnsupported,
+    TargetCollateralFarmUnsupportedPath,
+    NonTargetDebtFarmUnsupportedPath,
+    NonTargetCollateralFarmUnsupportedPath,
+    MissingMandatoryPrice,
+    OldCachedPriceRejected,
+    SameSlotNoPriceRejected,
+    MissingTwapRejected,
+}
+
+impl ContractFailure {
+    pub(crate) const ALL: [Self; 17] = [
+        Self::InvalidWarehouse,
+        Self::IncompleteBatch,
+        Self::LegacyApiUnsupported,
+        Self::NewPositionUnsupported,
+        Self::NonScopeUnsupported,
+        Self::ScopeDecodeMissing,
+        Self::ObligationStaleUnsupported,
+        Self::TargetReserveStaleUnsupported,
+        Self::NonTargetReserveStaleUnsupported,
+        Self::TargetDebtFarmUnsupported,
+        Self::TargetCollateralFarmUnsupportedPath,
+        Self::NonTargetDebtFarmUnsupportedPath,
+        Self::NonTargetCollateralFarmUnsupportedPath,
+        Self::MissingMandatoryPrice,
+        Self::OldCachedPriceRejected,
+        Self::SameSlotNoPriceRejected,
+        Self::MissingTwapRejected,
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidWarehouse => "invalid_warehouse",
+            Self::IncompleteBatch => "incomplete_batch",
+            Self::LegacyApiUnsupported => "legacy_api_unsupported",
+            Self::NewPositionUnsupported => "new_position_unsupported",
+            Self::NonScopeUnsupported => "non_scope_unsupported",
+            Self::ScopeDecodeMissing => "scope_decode_missing",
+            Self::ObligationStaleUnsupported => "obligation_stale_unsupported",
+            Self::TargetReserveStaleUnsupported => "target_reserve_stale_unsupported",
+            Self::NonTargetReserveStaleUnsupported => "non_target_reserve_stale_unsupported",
+            Self::TargetDebtFarmUnsupported => "target_debt_farm_unsupported",
+            Self::TargetCollateralFarmUnsupportedPath => "target_collateral_farm_unsupported_path",
+            Self::NonTargetDebtFarmUnsupportedPath => "non_target_debt_farm_unsupported_path",
+            Self::NonTargetCollateralFarmUnsupportedPath => {
+                "non_target_collateral_farm_unsupported_path"
+            }
+            Self::MissingMandatoryPrice => "missing_mandatory_price",
+            Self::OldCachedPriceRejected => "old_cached_price_rejected",
+            Self::SameSlotNoPriceRejected => "same_slot_no_price_rejected",
+            Self::MissingTwapRejected => "missing_twap_rejected",
+        }
+    }
+
+    pub(crate) const fn position_error(self) -> PositionError {
+        match self {
+            Self::InvalidWarehouse => PositionError::Write {
+                code: WriteErrorCode::ContractViolation,
+            },
+            Self::IncompleteBatch => PositionError::SnapshotIncomplete,
+            Self::LegacyApiUnsupported => PositionError::UnsupportedConfiguration,
+            Self::NewPositionUnsupported => PositionError::UnsupportedConfiguration,
+            Self::NonScopeUnsupported => PositionError::UnsupportedConfiguration,
+            Self::ScopeDecodeMissing => PositionError::UnsupportedConfiguration,
+            Self::ObligationStaleUnsupported => PositionError::Write {
+                code: WriteErrorCode::ObligationStale,
+            },
+            Self::TargetReserveStaleUnsupported => PositionError::Write {
+                code: WriteErrorCode::ReserveStale,
+            },
+            Self::NonTargetReserveStaleUnsupported => PositionError::Write {
+                code: WriteErrorCode::ReserveStale,
+            },
+            Self::TargetDebtFarmUnsupported => PositionError::UnsupportedConfiguration,
+            Self::TargetCollateralFarmUnsupportedPath => PositionError::Write {
+                code: WriteErrorCode::CollateralStakedInFarm,
+            },
+            Self::NonTargetDebtFarmUnsupportedPath => PositionError::UnsupportedConfiguration,
+            Self::NonTargetCollateralFarmUnsupportedPath => PositionError::Write {
+                code: WriteErrorCode::CollateralStakedInFarm,
+            },
+            Self::MissingMandatoryPrice => PositionError::PriceInvalid,
+            Self::OldCachedPriceRejected => PositionError::PriceInvalid,
+            Self::SameSlotNoPriceRejected => PositionError::PriceInvalid,
+            Self::MissingTwapRejected => PositionError::PriceInvalid,
+        }
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        self.position_error().code()
+    }
+}
+
+/// Pending stale value of one stale-bit source. `Clean` means the bit was
+/// `false`; `RefreshWithExplicitPrice` means the bit was `true` and admitted
+/// only under the restricted branch, requiring an explicit current-round price
+/// to clear it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StaleRefreshValue {
+    Clean,
+    RefreshWithExplicitPrice,
+}
+
+impl StaleRefreshValue {
+    pub(crate) const fn from_stale(stale: bool) -> Self {
+        if stale {
+            Self::RefreshWithExplicitPrice
+        } else {
+            Self::Clean
+        }
+    }
+
+    pub(crate) const fn is_pending(self) -> bool {
+        matches!(self, Self::RefreshWithExplicitPrice)
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::RefreshWithExplicitPrice => "refresh_with_explicit_price",
+        }
+    }
+}
+
+/// Obligation stale requirement: always refreshed once after all reserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ObligationRefreshRequirement {
+    pub(crate) stale_pending: StaleRefreshValue,
+    pub(crate) refresh_required: bool,
+}
+
+/// Per-reserve stale pending value and refresh requirement. Every reserve in
+/// the warehouse is refreshed once with explicit price, whether stale or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReserveRefreshRequirement {
+    pub(crate) reserve: String,
+    pub(crate) relation: ReserveRelation,
+    pub(crate) oracle: ReserveOracle,
+    pub(crate) stale_pending: StaleRefreshValue,
+    pub(crate) refresh_required: bool,
+    pub(crate) explicit_current_price_required: bool,
+}
+
+/// Mandatory current-round valid price requirement for one reserve. No old
+/// cache, same-slot None fallback, or missing TWAP is allowed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MandatoryFreshPrice {
+    pub(crate) reserve: String,
+    pub(crate) relation: ReserveRelation,
+    pub(crate) oracle: ReserveOracle,
+    pub(crate) stale_pending: StaleRefreshValue,
+    pub(crate) must_use_current_round_price: bool,
+    pub(crate) must_not_use_old_cache: bool,
+    pub(crate) must_not_accept_same_slot_none: bool,
+    pub(crate) spot_and_twap_required: bool,
+}
+
+/// Private Farm account roles and their exact final-meta access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FarmRole {
+    UserState,
+    FarmState,
+    FarmsProgram,
+}
+
+impl FarmRole {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::UserState => "user_state",
+            Self::FarmState => "farm_state",
+            Self::FarmsProgram => "farms_program",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RoleAccess {
+    WritableNonSigner,
+    ReadonlyExecutable,
+}
+
+impl RoleAccess {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::WritableNonSigner => "writable_non_signer",
+            Self::ReadonlyExecutable => "readonly_executable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FarmAccountRequirement {
+    pub(crate) role: FarmRole,
+    pub(crate) access: RoleAccess,
+}
+
+impl FarmAccountRequirement {
+    pub(crate) const USER_STATE: Self = Self {
+        role: FarmRole::UserState,
+        access: RoleAccess::WritableNonSigner,
+    };
+    pub(crate) const FARM_STATE: Self = Self {
+        role: FarmRole::FarmState,
+        access: RoleAccess::WritableNonSigner,
+    };
+    pub(crate) const FARMS_PROGRAM: Self = Self {
+        role: FarmRole::FarmsProgram,
+        access: RoleAccess::ReadonlyExecutable,
+    };
+}
+
+/// V2 Farm operation requirement for the target reserve action side.
+///
+/// Configured supported target side: writable non-signer UserState + writable
+/// non-signer FarmState replace the two readonly KLend ID placeholders, and
+/// the readonly executable Farms program remains. Empty/placeholder side:
+/// two readonly placeholders plus the readonly executable Farms program, and
+/// no FarmState/UserState roles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FarmOperationRequirement {
+    pub(crate) side: FarmSide,
+    pub(crate) sync_enabled: bool,
+    pub(crate) sync_roles: Vec<FarmAccountRequirement>,
+    pub(crate) readonly_placeholder_count: u8,
+    pub(crate) farms_program: FarmAccountRequirement,
+}
+
+/// Disposition of one checked `(reserve, side)` pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PairDisposition {
+    TargetSync,
+    TargetPlaceholder,
+    TargetOppositeSideNotInOperation,
+    NonTargetNotInOperation,
+}
+
+impl PairDisposition {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::TargetSync => "target_sync",
+            Self::TargetPlaceholder => "target_placeholder",
+            Self::TargetOppositeSideNotInOperation => "target_opposite_side_not_in_operation",
+            Self::NonTargetNotInOperation => "non_target_not_in_operation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckedPair {
+    pub(crate) reserve: String,
+    pub(crate) relation: ReserveRelation,
+    pub(crate) side: FarmSide,
+    pub(crate) configured: bool,
+    pub(crate) disposition: PairDisposition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ContractRequirements {
+    pub(crate) obligation_refresh_required: bool,
+    pub(crate) reserve_refresh_order: Vec<String>,
+    pub(crate) farm: FarmOperationRequirement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PositionContract {
+    pub(crate) action: PositionAction,
+    pub(crate) side: FarmSide,
+    pub(crate) requirements: ContractRequirements,
+    pub(crate) obligation_refresh: ObligationRefreshRequirement,
+    pub(crate) target_refresh: ReserveRefreshRequirement,
+    pub(crate) non_target_refreshes: Vec<ReserveRefreshRequirement>,
+    pub(crate) mandatory_fresh_prices: Vec<MandatoryFreshPrice>,
+    pub(crate) checked_pairs: Vec<CheckedPair>,
+    pub(crate) usage_ceiling: PositionPlanUsage,
+    pub(crate) scope_decode_required: bool,
+}
+
+/// Take the strictest usage ceiling. A Scope-dependent extension can only
+/// narrow `ExecuteAllowed` to `SimulationOnly`; `NoExternalDecode` remains
+/// `ExecuteAllowed` only when no extension capability is involved.
+pub(crate) fn strictest_usage(
+    source_usage: PositionPlanUsage,
+    extension_capability: bool,
+) -> PositionPlanUsage {
+    if extension_capability {
+        PositionPlanUsage::SimulationOnly
+    } else {
+        source_usage
+    }
+}
+
+fn validate_warehouse(warehouse: &Warehouse) -> Result<(), ContractFailure> {
+    use std::collections::BTreeSet;
+
+    let (target, non_targets) = match warehouse {
+        Warehouse::Existing(existing) => (&existing.target, existing.non_targets.as_slice()),
+        Warehouse::CreateNew(created) => (&created.target, &[][..]),
+    };
+    if target.reserve.is_empty() {
+        return Err(ContractFailure::InvalidWarehouse);
+    }
+    let mut seen = BTreeSet::new();
+    seen.insert(target.reserve.as_str());
+    for reserve in non_targets {
+        if reserve.reserve.is_empty() {
+            return Err(ContractFailure::InvalidWarehouse);
+        }
+        if !seen.insert(reserve.reserve.as_str()) {
+            return Err(ContractFailure::InvalidWarehouse);
+        }
+        if !reserve.deposited && !reserve.borrowed {
+            return Err(ContractFailure::InvalidWarehouse);
+        }
+    }
+    Ok(())
+}
+
+/// Derive the refresh order: non-target reserves in obligation deposits order,
+/// then obligation borrows order, deduplicated once, with the target last.
+fn ordered_non_targets(existing: &ExistingWarehouse) -> Vec<&NonTargetReserve> {
+    let mut ordered = Vec::with_capacity(existing.non_targets.len());
+    for reserve in &existing.non_targets {
+        if reserve.deposited {
+            ordered.push(reserve);
+        }
+    }
+    for reserve in &existing.non_targets {
+        if reserve.borrowed && !reserve.deposited {
+            ordered.push(reserve);
+        }
+    }
+    ordered
+}
+
+fn has_scope_single_segment(existing: &ExistingWarehouse) -> bool {
+    existing.target.oracle == ReserveOracle::ScopeSingleSegment
+        || existing
+            .non_targets
+            .iter()
+            .any(|reserve| reserve.oracle == ReserveOracle::ScopeSingleSegment)
+}
+
+fn failed_old_path(
+    input: &ContractInput,
+    existing: &ExistingWarehouse,
+    ordered: &[&NonTargetReserve],
+    has_scope: bool,
+) -> ContractFailure {
+    // Preserve the old rejection codes for stale inputs when the restricted
+    // branch does not admit them: obligation first, then target reserve, then
+    // non-target reserves in obligation order.
+    if existing.obligation_stale {
+        return ContractFailure::ObligationStaleUnsupported;
+    }
+    if existing.target.stale {
+        return ContractFailure::TargetReserveStaleUnsupported;
+    }
+    if ordered.iter().any(|reserve| reserve.stale) {
+        return ContractFailure::NonTargetReserveStaleUnsupported;
+    }
+
+    // Preserve old Farm rejections on the unsupported path: target debt farm
+    // is unsupported configuration; collateral farms were rejected as staked
+    // in farm; non-target debt farm was also unsupported configuration.
+    if input.target_config.debt {
+        return ContractFailure::TargetDebtFarmUnsupported;
+    }
+    if input.target_config.collateral {
+        return ContractFailure::TargetCollateralFarmUnsupportedPath;
+    }
+    for reserve in ordered {
+        if reserve.farm_config.collateral {
+            return ContractFailure::NonTargetCollateralFarmUnsupportedPath;
+        }
+        if reserve.farm_config.debt {
+            return ContractFailure::NonTargetDebtFarmUnsupportedPath;
+        }
+    }
+
+    if !input.source.strict_observed {
+        ContractFailure::LegacyApiUnsupported
+    } else if !has_scope {
+        ContractFailure::NonScopeUnsupported
+    } else {
+        ContractFailure::ScopeDecodeMissing
+    }
+}
+
+fn derive_existing(
+    input: &ContractInput,
+    existing: &ExistingWarehouse,
+    side: FarmSide,
+) -> Result<PositionContract, ContractFailure> {
+    let ordered = ordered_non_targets(existing);
+    let has_scope = has_scope_single_segment(existing);
+    let base_eligible = input.source.strict_observed && input.source.scope_decode && has_scope;
+
+    if !base_eligible {
+        return Err(failed_old_path(input, existing, &ordered, has_scope));
+    }
+
+    // Target debt Farm configuration is explicitly outside this slice even on
+    // the supported path, for every action.
+    if input.target_config.debt {
+        return Err(ContractFailure::TargetDebtFarmUnsupported);
+    }
+
+    // Every stale reserve must itself be supported single-segment Scope; a
+    // stale Pyth/non-Scope reserve cannot ride on another Scope reserve.
+    if existing.target.stale && existing.target.oracle != ReserveOracle::ScopeSingleSegment {
+        return Err(ContractFailure::TargetReserveStaleUnsupported);
+    }
+    for reserve in &ordered {
+        if reserve.stale && reserve.oracle != ReserveOracle::ScopeSingleSegment {
+            return Err(ContractFailure::NonTargetReserveStaleUnsupported);
+        }
+    }
+
+    match input.source.price_supply {
+        PriceSupply::FreshSpotAndTwap => {}
+        PriceSupply::MissingPrice => return Err(ContractFailure::MissingMandatoryPrice),
+        PriceSupply::OldCache => return Err(ContractFailure::OldCachedPriceRejected),
+        PriceSupply::SameSlotNone => return Err(ContractFailure::SameSlotNoPriceRejected),
+        PriceSupply::MissingTwap => return Err(ContractFailure::MissingTwapRejected),
+    }
+
+    let target_sync_enabled = input.target_config.configured(side);
+    let farm = FarmOperationRequirement {
+        side,
+        sync_enabled: target_sync_enabled,
+        sync_roles: if target_sync_enabled {
+            vec![
+                FarmAccountRequirement::USER_STATE,
+                FarmAccountRequirement::FARM_STATE,
+            ]
+        } else {
+            Vec::new()
+        },
+        readonly_placeholder_count: if target_sync_enabled { 0 } else { 2 },
+        farms_program: FarmAccountRequirement::FARMS_PROGRAM,
+    };
+
+    let mut reserve_refresh_order = Vec::with_capacity(ordered.len() + 1);
+    for reserve in &ordered {
+        reserve_refresh_order.push(reserve.reserve.clone());
+    }
+    reserve_refresh_order.push(existing.target.reserve.clone());
+
+    let obligation_refresh = ObligationRefreshRequirement {
+        stale_pending: StaleRefreshValue::from_stale(existing.obligation_stale),
+        refresh_required: true,
+    };
+    let target_refresh = ReserveRefreshRequirement {
+        reserve: existing.target.reserve.clone(),
+        relation: ReserveRelation::Target,
+        oracle: existing.target.oracle,
+        stale_pending: StaleRefreshValue::from_stale(existing.target.stale),
+        refresh_required: true,
+        explicit_current_price_required: true,
+    };
+    let mut non_target_refreshes = Vec::with_capacity(ordered.len());
+    let mut mandatory_fresh_prices = Vec::with_capacity(ordered.len() + 1);
+    for reserve in &ordered {
+        let stale_pending = StaleRefreshValue::from_stale(reserve.stale);
+        non_target_refreshes.push(ReserveRefreshRequirement {
+            reserve: reserve.reserve.clone(),
+            relation: ReserveRelation::NonTarget,
+            oracle: reserve.oracle,
+            stale_pending,
+            refresh_required: true,
+            explicit_current_price_required: true,
+        });
+        mandatory_fresh_prices.push(MandatoryFreshPrice {
+            reserve: reserve.reserve.clone(),
+            relation: ReserveRelation::NonTarget,
+            oracle: reserve.oracle,
+            stale_pending,
+            must_use_current_round_price: true,
+            must_not_use_old_cache: true,
+            must_not_accept_same_slot_none: true,
+            spot_and_twap_required: true,
+        });
+    }
+    mandatory_fresh_prices.push(MandatoryFreshPrice {
+        reserve: existing.target.reserve.clone(),
+        relation: ReserveRelation::Target,
+        oracle: existing.target.oracle,
+        stale_pending: target_refresh.stale_pending,
+        must_use_current_round_price: true,
+        must_not_use_old_cache: true,
+        must_not_accept_same_slot_none: true,
+        spot_and_twap_required: true,
+    });
+
+    let mut checked_pairs = Vec::with_capacity(2 + ordered.len() * 2);
+    for pair_side in FarmSide::ALL {
+        let configured = input.target_config.configured(pair_side);
+        let disposition = if pair_side == side {
+            if configured {
+                PairDisposition::TargetSync
+            } else {
+                PairDisposition::TargetPlaceholder
+            }
+        } else {
+            PairDisposition::TargetOppositeSideNotInOperation
+        };
+        checked_pairs.push(CheckedPair {
+            reserve: existing.target.reserve.clone(),
+            relation: ReserveRelation::Target,
+            side: pair_side,
+            configured,
+            disposition,
+        });
+    }
+    for reserve in &ordered {
+        for pair_side in FarmSide::ALL {
+            checked_pairs.push(CheckedPair {
+                reserve: reserve.reserve.clone(),
+                relation: ReserveRelation::NonTarget,
+                side: pair_side,
+                configured: reserve.farm_config.configured(pair_side),
+                disposition: PairDisposition::NonTargetNotInOperation,
+            });
+        }
+    }
+
+    Ok(PositionContract {
+        action: input.action,
+        side,
+        requirements: ContractRequirements {
+            obligation_refresh_required: true,
+            reserve_refresh_order,
+            farm,
+        },
+        obligation_refresh,
+        target_refresh,
+        non_target_refreshes,
+        mandatory_fresh_prices,
+        checked_pairs,
+        usage_ceiling: strictest_usage(input.source.base_usage, true),
+        scope_decode_required: true,
+    })
+}
+
+fn derive_create_new(
+    input: &ContractInput,
+    created: &CreateNewWarehouse,
+    _side: FarmSide,
+) -> Result<PositionContract, ContractFailure> {
+    if created.target.stale {
+        return Err(ContractFailure::TargetReserveStaleUnsupported);
+    }
+    if input.target_config.debt {
+        return Err(ContractFailure::TargetDebtFarmUnsupported);
+    }
+    if input.target_config.collateral {
+        return Err(ContractFailure::TargetCollateralFarmUnsupportedPath);
+    }
+    Err(ContractFailure::NewPositionUnsupported)
+}
+
+/// Derive the private stale/Farm contract from action, complete warehouse,
+/// target configuration and source facts.
+pub(crate) fn derive_contract(input: &ContractInput) -> Result<PositionContract, ContractFailure> {
+    validate_warehouse(&input.warehouse)?;
+    if !input.source.batch_complete {
+        return Err(ContractFailure::IncompleteBatch);
+    }
+    let side = FarmSide::for_action(input.action);
+    match &input.warehouse {
+        Warehouse::Existing(existing) => derive_existing(input, existing, side),
+        Warehouse::CreateNew(created) => derive_create_new(input, created, side),
+    }
+}
