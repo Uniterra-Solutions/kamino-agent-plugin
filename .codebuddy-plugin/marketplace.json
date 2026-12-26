@@ -1,0 +1,33 @@
+{
+  "name": "kamino-agent-plugin",
+  "owner": {
+    "name": "Uniterra Solutions",
+    "url": "https://github.com/Uniterra-Solutions"
+  },
+  "description": "Kamino Agent Plugin skills for WorkBuddy Code and CodeBuddy Code",
+  "version": "0.1.0",
+  "plugins": [
+    {
+      "name": "kamino-agent-plugin",
+      "source": "./",
+      "description": "Agent skills for installing and operating the kamino-agent CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent kamino-signer host, with simulate-first defaults and explicit confirmation.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Uniterra Solutions",
+        "url": "https://github.com/Uniterra-Solutions"
+      },
+      "homepage": "https://github.com/Uniterra-Solutions/kamino-agent-plugin",
+      "repository": "https://github.com/Uniterra-Solutions/kamino-agent-plugin",
+      "license": "MIT",
+      "keywords": [
+        "agent-skills",
+        "kamino",
+        "solana",
+        "defi",
+        "lending",
+        "cli"
+      ],
+      "category": "Finance"
+    }
+  ]
+}

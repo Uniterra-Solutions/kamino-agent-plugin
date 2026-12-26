@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "name": "kamino-agent-plugin",
+  "displayName": "Kamino Agent Plugin",
+  "version": "0.1.0",
+  "description": "Agent skills for installing and operating the kamino-agent CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent kamino-signer host, with simulate-first defaults and explicit confirmation.",
+  "author": {
+    "name": "Uniterra Solutions"
+  },
+  "compat": {
+    "source": "native",
+    "manifestDir": ".muse-plugin"
+  },
+  "capabilities": {
+    "skills": [
+      {
+        "id": "kamino-agent-install",
+        "path": "skills/kamino-agent-install/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "kamino-account-binding",
+        "path": "skills/kamino-account-binding/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "kamino-portfolio",
+        "path": "skills/kamino-portfolio/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "kamino-collateral",
+        "path": "skills/kamino-collateral/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "kamino-debt",
+        "path": "skills/kamino-debt/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "kamino-signer",
+        "path": "skills/kamino-signer/SKILL.md",
+        "enabledDefault": true
+      }
+    ],
+    "commands": [],
+    "hooks": [],
+    "mcpServers": [],
+    "reminders": []
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "kamino-agent-plugin",
+  "version": "0.1.0",
+  "description": "Agent skills for installing and operating the kamino-agent CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent kamino-signer host, with simulate-first defaults and explicit confirmation.",
+  "license": "MIT",
+  "author": {
+    "name": "Uniterra Solutions",
+    "url": "https://github.com/Uniterra-Solutions"
+  },
+  "homepage": "https://github.com/Uniterra-Solutions/kamino-agent-plugin",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Uniterra-Solutions/kamino-agent-plugin.git"
+  },
+  "keywords": [
+    "pi-package",
+    "agent-skills",
+    "agent-plugins",
+    "kamino",
+    "solana",
+    "defi",
+    "lending",
+    "crypto",
+    "cli"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ]
+  },
+  "files": [
+    "skills/",
+    "plugin.json",
+    ".claude-plugin/",
+    ".agents/",
+    ".muse-plugin/",
+    ".codebuddy-plugin/"
+  ]
+}
