@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
 use kamino_agent_data::position::{
-    PositionAccountSnapshot, PositionError, PositionPlan, PositionQuote, PositionSnapshot,
-    PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
+    PositionAccountSnapshot, PositionAction, PositionError, PositionPlan, PositionQuote,
+    PositionSnapshot, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
 };
 use kamino_agent_data::shapes::{AccountId, ExactDecimal, Slot};
 use kamino_agent_data::write::{InstructionKind, SimulationOutcome, WriteErrorCode};
@@ -29,6 +29,10 @@ use solana_pubkey::Pubkey;
 use crate::fixed::scaled_fraction_to_token_amount;
 use crate::layout::{
     OBLIGATION_ACCOUNT_BYTES, USER_METADATA_ACCOUNT_BYTES, decode_obligation, decode_reserve,
+    farm_layout::{
+        FarmSide, decode_farm_state, decode_user_state, derive_market_authority, derive_user_state,
+        farms_program_key, validate_farm_state_relations, validate_user_state_relations,
+    },
 };
 
 const KLEND_PROGRAM_BYTES: [u8; 32] = [
@@ -132,11 +136,36 @@ pub(crate) struct ReserveExpectation {
     market: String,
 }
 
+/// Expected post-simulation FarmState facts and signed stake/total movement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FarmStateExpectation {
+    farms_program: String,
+    market_authority: String,
+    user_state: String,
+    stake_before: u64,
+    stake_after: u64,
+    total_after: u64,
+}
+
+/// Expected post-simulation UserState facts (existing account, stake after).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserStateExpectation {
+    farms_program: String,
+    farm_state: String,
+    wallet: String,
+    obligation: String,
+    stake_before: u64,
+    stake_after: u64,
+    closes_position: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PostRequirement {
     Token(TokenExpectation),
     Obligation(ObligationExpectation),
     Reserve(ReserveExpectation),
+    FarmState(FarmStateExpectation),
+    UserState(UserStateExpectation),
     CreatedMetadata,
 }
 
@@ -197,6 +226,20 @@ impl SimulationAccountExpectation {
         }
     }
 
+    pub(crate) fn farm_state(&self) -> Option<&FarmStateExpectation> {
+        match &self.requirement {
+            PostRequirement::FarmState(farm) => Some(farm),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn user_state(&self) -> Option<&UserStateExpectation> {
+        match &self.requirement {
+            PostRequirement::UserState(user) => Some(user),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_metadata(&self) -> bool {
         matches!(self.requirement, PostRequirement::CreatedMetadata)
     }
@@ -213,6 +256,18 @@ impl TokenExpectation {
 
     pub(crate) fn balance_after(&self) -> Option<u64> {
         self.balance_after
+    }
+}
+
+impl FarmStateExpectation {
+    pub(crate) fn stakes(&self) -> (u64, u64, u64) {
+        (self.stake_before, self.stake_after, self.total_after)
+    }
+}
+
+impl UserStateExpectation {
+    pub(crate) fn stake_after(&self) -> u64 {
+        self.stake_after
     }
 }
 
@@ -306,7 +361,13 @@ impl SimulationEvidence {
                 .iter_mut()
                 .find(|account| &account.address == address)
                 .ok_or_else(contract_error)?;
-            if account.lifecycle == AccountLifecycle::Created || account.before.is_none() {
+            if account.lifecycle == AccountLifecycle::Created
+                || account.before.is_none()
+                || matches!(
+                    account.requirement,
+                    PostRequirement::FarmState(_) | PostRequirement::UserState(_)
+                )
+            {
                 return Err(contract_error());
             }
             account.lifecycle = AccountLifecycle::Closed;
@@ -508,6 +569,8 @@ fn build_simulation_evidence_inner(
     let mut create_ata = None;
     let mut refreshed_reserves: Vec<AccountId> = Vec::new();
     let mut refresh_reserve_count = 0usize;
+    let mut refresh_obligation_count = 0usize;
+    let mut main_instruction: Option<&kamino_agent_data::write::InstructionPlan> = None;
     for instruction in plan.instructions() {
         match instruction.kind() {
             InstructionKind::InitUserMetadata => {
@@ -578,13 +641,49 @@ fn build_simulation_evidence_inner(
                     }
                 }
             }
-            InstructionKind::RefreshObligation => {}
-            InstructionKind::ComputeBudget
-            | InstructionKind::DepositCollateralV2
+            InstructionKind::RefreshObligation => {
+                refresh_obligation_count += 1;
+            }
+            InstructionKind::ComputeBudget => {}
+            InstructionKind::DepositCollateralV2
             | InstructionKind::WithdrawCollateralV2
             | InstructionKind::RepayV2
-            | InstructionKind::BorrowV2 => {}
+            | InstructionKind::BorrowV2 => {
+                if main_instruction.replace(instruction).is_some() {
+                    return Err(contract_error());
+                }
+            }
         }
+    }
+    // Canonical single-transaction order: optional ComputeBudget/init/ATA
+    // prefix, each RefreshReserve once in order, one RefreshObligation, then
+    // exactly one V2 main instruction last.
+    let instructions = plan.instructions();
+    let first_refresh = instructions
+        .iter()
+        .position(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .ok_or_else(contract_error)?;
+    for instruction in &instructions[..first_refresh] {
+        if !matches!(
+            instruction.kind(),
+            InstructionKind::ComputeBudget
+                | InstructionKind::InitUserMetadata
+                | InstructionKind::InitObligation
+                | InstructionKind::CreateAssociatedTokenAccount
+        ) {
+            return Err(contract_error());
+        }
+    }
+    let refresh_end = first_refresh + refresh_reserve_count;
+    if refresh_end >= instructions.len()
+        || instructions[refresh_end].kind() != InstructionKind::RefreshObligation
+        || refresh_obligation_count != 1
+        || refresh_end + 2 != instructions.len()
+        || main_instruction.is_none()
+        || instructions[refresh_end + 1].kind()
+            != main_instruction.ok_or_else(contract_error)?.kind()
+    {
+        return Err(contract_error());
     }
     if !refreshed_reserves
         .iter()
@@ -669,6 +768,13 @@ fn build_simulation_evidence_inner(
         ),
     };
     let wallet_after = wallet_after.ok_or_else(contract_error)?;
+    let old_target_collateral = match by_address.get(obligation_address.as_str()) {
+        Some(account) => {
+            let decoded = decode_obligation(account.data()).map_err(|_| incomplete_error())?;
+            obligation_target_collateral(&decoded, plan.reserve().as_str())
+        }
+        None => 0,
+    };
 
     let mut state = BuildState::new();
 
@@ -752,6 +858,171 @@ fn build_simulation_evidence_inner(
                 market: plan.market().as_str().to_string(),
             }),
         })?;
+    }
+
+    // T45 FarmState/UserState post evidence: derived from the target reserve
+    // action side + main instruction slots + confirmed B snapshot accounts.
+    let program_key = parse_pubkey(&klend_program_text())?;
+    let farms_program = farms_program_key();
+    let farms_program_text = farms_program.to_string();
+    let farms_program_account = AccountId::new(farms_program_text.clone());
+    let main = main_instruction.ok_or_else(contract_error)?;
+    let main_metas = main.accounts();
+    let require_meta = |meta: &kamino_agent_data::write::AccountMetaPlan,
+                        address: &AccountId,
+                        writable: bool,
+                        signer: bool|
+     -> Result<(), PositionError> {
+        if meta.address() != address || meta.is_writable() != writable || meta.is_signer() != signer
+        {
+            return Err(contract_error());
+        }
+        Ok(())
+    };
+    if target_reserve.farm_debt.is_some() {
+        return Err(contract_error());
+    }
+    let farm_side = match plan.action() {
+        PositionAction::Deposit(_) | PositionAction::Withdraw(_) => FarmSide::Collateral,
+        PositionAction::Repay(_) | PositionAction::Borrow(_) => FarmSide::Debt,
+    };
+    let market_key = parse_pubkey(plan.market().as_str())?;
+    let obligation_key = parse_pubkey(obligation_address.as_str())?;
+    let wallet_key = parse_pubkey(plan.wallet().as_str())?;
+    match farm_side {
+        FarmSide::Collateral => {
+            let expected_kind = match plan.action() {
+                PositionAction::Deposit(_) => InstructionKind::DepositCollateralV2,
+                PositionAction::Withdraw(_) => InstructionKind::WithdrawCollateralV2,
+                _ => return Err(contract_error()),
+            };
+            if main.kind() != expected_kind || main_metas.len() != 17 {
+                return Err(contract_error());
+            }
+            if let Some(farm_text) = target_reserve.farm_collateral.as_deref() {
+                let farm_key = parse_pubkey(farm_text)?;
+                let (user_key, _) = derive_user_state(&farms_program, &farm_key, &obligation_key);
+                let farm_address = AccountId::new(farm_key.to_string());
+                let user_address = AccountId::new(user_key.to_string());
+                require_meta(&main_metas[14], &user_address, true, false)?;
+                require_meta(&main_metas[15], &farm_address, true, false)?;
+                require_meta(&main_metas[16], &farms_program_account, false, false)?;
+                let farm_before = by_address
+                    .get(farm_address.as_str())
+                    .copied()
+                    .cloned()
+                    .ok_or_else(incomplete_error)?;
+                let user_before = by_address
+                    .get(user_address.as_str())
+                    .copied()
+                    .cloned()
+                    .ok_or_else(incomplete_error)?;
+                for before in [&farm_before, &user_before] {
+                    if before.owner() != &farms_program_account {
+                        return Err(incomplete_error());
+                    }
+                    if before.executable() {
+                        return Err(contract_error());
+                    }
+                    if before.lamports() == 0 {
+                        return Err(incomplete_error());
+                    }
+                }
+                let farm_facts =
+                    decode_farm_state(farm_before.data()).map_err(|_| simulation_error())?;
+                let market_authority = derive_market_authority(&program_key, &market_key).0;
+                let before_farm = validate_farm_state_relations(
+                    &farm_facts,
+                    &farm_key,
+                    &market_authority,
+                    &farms_program,
+                )
+                .map_err(|_| simulation_error())?;
+                let user_facts =
+                    decode_user_state(user_before.data()).map_err(|_| simulation_error())?;
+                let before_user = validate_user_state_relations(
+                    &user_facts,
+                    &user_key,
+                    &farm_key,
+                    &wallet_key,
+                    &obligation_key,
+                    &farms_program,
+                )
+                .map_err(|_| simulation_error())?;
+                let stake_before = u64::try_from(before_user.active_stake_scaled)
+                    .map_err(|_| simulation_error())?;
+                if stake_before != old_target_collateral {
+                    return Err(contract_error());
+                }
+                if closes_position && target_collateral != 0 {
+                    return Err(contract_error());
+                }
+                let delta = i128::from(target_collateral) - i128::from(stake_before);
+                let total_after = i128::from(before_farm.total_staked_amount) + delta;
+                if total_after < 0 || total_after > i128::from(u64::MAX) {
+                    return Err(contract_error());
+                }
+                let total_after = total_after as u64;
+                state.push(SimulationAccountExpectation {
+                    address: farm_address,
+                    lifecycle: AccountLifecycle::Existing,
+                    owner: farms_program_account.clone(),
+                    before: Some(farm_before),
+                    min_lamports_after: None,
+                    requirement: PostRequirement::FarmState(FarmStateExpectation {
+                        farms_program: farms_program_text.clone(),
+                        market_authority: market_authority.to_string(),
+                        user_state: user_key.to_string(),
+                        stake_before,
+                        stake_after: target_collateral,
+                        total_after,
+                    }),
+                })?;
+                state.push(SimulationAccountExpectation {
+                    address: user_address,
+                    lifecycle: AccountLifecycle::Existing,
+                    owner: farms_program_account,
+                    before: Some(user_before),
+                    min_lamports_after: None,
+                    requirement: PostRequirement::UserState(UserStateExpectation {
+                        farms_program: farms_program_text,
+                        farm_state: farm_key.to_string(),
+                        wallet: plan.wallet().as_str().to_string(),
+                        obligation: obligation_address.as_str().to_string(),
+                        stake_before,
+                        stake_after: target_collateral,
+                        closes_position,
+                    }),
+                })?;
+            } else {
+                let program_account = AccountId::new(klend_program_text());
+                require_meta(&main_metas[14], &program_account, false, false)?;
+                require_meta(&main_metas[15], &program_account, false, false)?;
+                require_meta(&main_metas[16], &farms_program_account, false, false)?;
+            }
+        }
+        FarmSide::Debt => {
+            let program_account = AccountId::new(klend_program_text());
+            match main.kind() {
+                InstructionKind::RepayV2 => {
+                    if main_metas.len() < 13 {
+                        return Err(contract_error());
+                    }
+                    require_meta(&main_metas[9], &program_account, false, false)?;
+                    require_meta(&main_metas[10], &program_account, false, false)?;
+                    require_meta(&main_metas[12], &farms_program_account, false, false)?;
+                }
+                InstructionKind::BorrowV2 => {
+                    if main_metas.len() < 15 {
+                        return Err(contract_error());
+                    }
+                    require_meta(&main_metas[12], &program_account, false, false)?;
+                    require_meta(&main_metas[13], &program_account, false, false)?;
+                    require_meta(&main_metas[14], &farms_program_account, false, false)?;
+                }
+                _ => return Err(contract_error()),
+            }
+        }
     }
 
     // Wallet liquidity ATA: existing or created in this transaction.
@@ -1020,6 +1291,11 @@ fn validate_account(
             if !is_closed(diff) {
                 return Err(simulation_error());
             }
+            if matches!(expectation.requirement, PostRequirement::Obligation(_))
+                && !evidence.closes_position
+            {
+                return Err(simulation_error());
+            }
             return Ok(());
         }
         AccountLifecycle::Existing => {
@@ -1045,6 +1321,8 @@ fn validate_account(
         PostRequirement::Reserve(reserve) => {
             validate_reserve(reserve, expectation, diff, receipt_slot)?
         }
+        PostRequirement::FarmState(farm) => validate_farm_state(farm, expectation, diff)?,
+        PostRequirement::UserState(user) => validate_user_state(user, expectation, diff)?,
         PostRequirement::CreatedMetadata => {
             if diff.data_after().is_empty() {
                 return Err(simulation_error());
@@ -1090,7 +1368,10 @@ fn validate_token(
     Ok(())
 }
 
-fn target_collateral(obligation: &crate::layout::DecodedObligation, reserve: &str) -> u64 {
+fn obligation_target_collateral(
+    obligation: &crate::layout::DecodedObligation,
+    reserve: &str,
+) -> u64 {
     obligation
         .deposits
         .iter()
@@ -1158,18 +1439,23 @@ fn validate_obligation(
                 after.last_update_timestamp,
                 receipt_slot,
             )?;
+            if after.last_update_slot != receipt_slot.get() {
+                return Err(simulation_error());
+            }
             if diff.data_after() == diff.data_before() {
                 return Err(simulation_error());
             }
         }
         AccountLifecycle::Created => {
-            if after.last_update_slot == 0 || after.last_update_slot > receipt_slot.get() {
+            if after.last_update_slot != receipt_slot.get() {
                 return Err(simulation_error());
             }
         }
         AccountLifecycle::Closed => return Err(contract_error()),
     }
-    if target_collateral(&after, &expected.target_reserve) != expected.expected_collateral {
+    if obligation_target_collateral(&after, &expected.target_reserve)
+        != expected.expected_collateral
+    {
         return Err(simulation_error());
     }
     if let Some(debt) = &expected.expected_debt
@@ -1209,7 +1495,118 @@ fn validate_reserve(
         after.last_update_timestamp,
         receipt_slot,
     )?;
+    if after.last_update_slot != receipt_slot.get() {
+        return Err(simulation_error());
+    }
+    if !expected.target && after.stale {
+        return Err(simulation_error());
+    }
     if expected.target && diff.data_after() == diff.data_before() {
+        return Err(simulation_error());
+    }
+    Ok(())
+}
+
+fn validate_farm_state(
+    expected: &FarmStateExpectation,
+    expectation: &SimulationAccountExpectation,
+    diff: &SimulatedAccountDiff,
+) -> Result<(), PositionError> {
+    if diff.lamports_after() == 0 || diff.lamports_after() != diff.lamports_before() {
+        return Err(simulation_error());
+    }
+    if diff.owner().as_str() != expected.farms_program {
+        return Err(simulation_error());
+    }
+    let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
+    let before_facts = decode_farm_state(before.data()).map_err(|_| simulation_error())?;
+    let after_facts = decode_farm_state(diff.data_after()).map_err(|_| simulation_error())?;
+    let farms_program = parse_pubkey(&expected.farms_program)?;
+    let market_authority = parse_pubkey(&expected.market_authority)?;
+    let farm_key = parse_pubkey(expectation.address.as_str())?;
+    let before_verified =
+        validate_farm_state_relations(&before_facts, &farm_key, &market_authority, &farms_program)
+            .map_err(|_| simulation_error())?;
+    let after_verified =
+        validate_farm_state_relations(&after_facts, &farm_key, &market_authority, &farms_program)
+            .map_err(|_| simulation_error())?;
+    if before_facts.num_reward_tokens != after_facts.num_reward_tokens
+        || before_facts.farm_vaults_authority != after_facts.farm_vaults_authority
+        || before_facts.farm_vaults_authority_bump != after_facts.farm_vaults_authority_bump
+        || before_facts.delegate_authority != after_facts.delegate_authority
+        || before_facts.second_delegated_authority != after_facts.second_delegated_authority
+        || before_facts.time_unit != after_facts.time_unit
+        || before_facts.is_farm_frozen != after_facts.is_farm_frozen
+        || before_facts.is_farm_delegated != after_facts.is_farm_delegated
+        || before_facts.total_pending_stake_scaled != after_facts.total_pending_stake_scaled
+    {
+        return Err(simulation_error());
+    }
+    let delta = i128::from(expected.stake_after) - i128::from(expected.stake_before);
+    let signed_total = i128::from(before_verified.total_staked_amount) + delta;
+    if signed_total < 0
+        || u64::try_from(signed_total).map_err(|_| simulation_error())?
+            != after_verified.total_staked_amount
+        || after_verified.total_staked_amount != expected.total_after
+        || after_verified.total_active_stake_scaled
+            != u128::from(after_verified.total_staked_amount)
+    {
+        return Err(simulation_error());
+    }
+    if expected.user_state.is_empty() {
+        return Err(simulation_error());
+    }
+    Ok(())
+}
+
+fn validate_user_state(
+    expected: &UserStateExpectation,
+    expectation: &SimulationAccountExpectation,
+    diff: &SimulatedAccountDiff,
+) -> Result<(), PositionError> {
+    if diff.lamports_after() == 0 || diff.lamports_after() != diff.lamports_before() {
+        return Err(simulation_error());
+    }
+    if diff.owner().as_str() != expected.farms_program {
+        return Err(simulation_error());
+    }
+    let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
+    let before_facts = decode_user_state(before.data()).map_err(|_| simulation_error())?;
+    let after_facts = decode_user_state(diff.data_after()).map_err(|_| simulation_error())?;
+    let farms_program = parse_pubkey(&expected.farms_program)?;
+    let farm_key = parse_pubkey(&expected.farm_state)?;
+    let wallet_key = parse_pubkey(&expected.wallet)?;
+    let obligation_key = parse_pubkey(&expected.obligation)?;
+    let user_key = parse_pubkey(expectation.address.as_str())?;
+    let before_verified = validate_user_state_relations(
+        &before_facts,
+        &user_key,
+        &farm_key,
+        &wallet_key,
+        &obligation_key,
+        &farms_program,
+    )
+    .map_err(|_| simulation_error())?;
+    let after_verified = validate_user_state_relations(
+        &after_facts,
+        &user_key,
+        &farm_key,
+        &wallet_key,
+        &obligation_key,
+        &farms_program,
+    )
+    .map_err(|_| simulation_error())?;
+    if before_facts.farm_state != after_facts.farm_state
+        || before_facts.owner != after_facts.owner
+        || before_facts.is_farm_delegated != after_facts.is_farm_delegated
+        || before_facts.bump != after_facts.bump
+        || before_facts.delegatee != after_facts.delegatee
+    {
+        return Err(simulation_error());
+    }
+    if before_verified.active_stake_scaled != u128::from(expected.stake_before)
+        || after_verified.active_stake_scaled != u128::from(expected.stake_after)
+    {
         return Err(simulation_error());
     }
     Ok(())
