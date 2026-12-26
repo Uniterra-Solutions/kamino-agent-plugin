@@ -1,0 +1,22 @@
+{
+  "name": "kamino-agent-plugin",
+  "displayName": "Kamino Agent Plugin",
+  "version": "0.1.0",
+  "description": "Agent skills for installing and operating the kamino-agent CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent kamino-signer host, with simulate-first defaults and explicit confirmation.",
+  "author": {
+    "name": "LaiTszKin",
+    "url": "https://github.com/LaiTszKin"
+  },
+  "homepage": "https://github.com/LaiTszKin/kamino-agent-plugin",
+  "repository": "https://github.com/LaiTszKin/kamino-agent-plugin",
+  "keywords": [
+    "agent-skills",
+    "agent-plugins",
+    "kamino",
+    "solana",
+    "defi",
+    "lending",
+    "crypto",
+    "cli"
+  ]
+}

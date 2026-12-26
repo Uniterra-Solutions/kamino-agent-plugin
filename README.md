@@ -2,6 +2,10 @@
 
 Rust 工作區依五層責任拆分為 20 個 crate，路徑採 `crates/<layer>/<crate>` 配置：`kernel`、`data`、`components`、`plugins`、`host`。`host` 提供兩個獨立執行檔：`kamino-agent`（CLI Host：唯讀查詢、KLend 四項持倉管理操作與報告，不讀金鑰）與 `kamino-signer`（獨立 Signer Host：OpenSSL EVP 金鑰解密／簽名與記憶體快取解鎖）。CLI 啟動時會印出名稱與版本；唯讀查詢無需簽名或送交易。產品需求見 [plans/](plans/README.md)，簽名邊界與金鑰操作見 [docs/signing/](docs/signing/README.md)。
 
+## Agent Plugin（技能包）
+
+本倉同時是 Agent Plugins 1.0.0 技能包：根目錄 [`plugin.json`](plugin.json) 為 canonical manifest（名稱 `kamino-agent-plugin`），英文技能位於 `skills/<name>/SKILL.md`（frontmatter `name` + `description`），並提供 `.claude-plugin/` 與 `.agents/plugins/` 相容 marketplace。技能只引導 agent 呼叫本地 `kamino-agent`／`kamino-signer` binary；不新增 MCP server 或 hooks，不讀取金鑰或 passphrase。內含六個技能：`kamino-agent-install`（clone、鎖定 release build、安裝至 `~/.local/bin` 與驗證）、`kamino-account-binding`（本地唯讀 binding）、`kamino-portfolio`（唯讀 `query`／`positions`）、`kamino-collateral`（`deposit-collateral`／`withdraw-collateral`）、`kamino-debt`（`borrow`／`repay`）、`kamino-signer`（Signer Host 生命週期與明示確認 gate）。結構、邊界、安裝與驗證方式見 [docs/agent-plugin.md](docs/agent-plugin.md)。
+
 | 路徑 | 套件與用途 |
 | --- | --- |
 | [crates/kernel/form](crates/kernel/form) | `kamino-agent-kernel` 形式層：`machine!` 宣告式狀態機與 `data!` 邊界資料巨集，只檢查形式，沒有具體業務名詞或狀態集 |

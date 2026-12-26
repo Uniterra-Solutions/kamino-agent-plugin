@@ -1,0 +1,21 @@
+{
+  "name": "kamino-agent-plugin",
+  "owner": {
+    "name": "LaiTszKin",
+    "url": "https://github.com/LaiTszKin"
+  },
+  "plugins": [
+    {
+      "name": "kamino-agent-plugin",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Finance"
+    }
+  ]
+}
