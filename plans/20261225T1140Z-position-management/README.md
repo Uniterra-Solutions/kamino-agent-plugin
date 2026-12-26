@@ -1,25 +1,25 @@
 ---
 plan_id: 20261225T1140Z-position-management
-title: KLend 持倉管理操作（collateral deposit/withdraw、repay/borrow）與預設模擬
+title: KLend position-management operations (collateral deposit/withdraw, repay/borrow) and default simulation
 stage: approved
-requirements_owner: 產品規劃司司長
-architecture_owner: 架構設計司司長
-implementation_owner: 軟件開發司司長
+requirements_owner: Director of Product Planning
+architecture_owner: Director of Architecture Design
+implementation_owner: Director of Software Development
 created_at: 2026-12-25T11:40:00Z
 updated_at: 2026-12-26T13:44:10Z
 supersedes: null
 ---
 
-# KLend 持倉管理操作（collateral deposit/withdraw、repay/borrow）與預設模擬
+# KLend position-management operations (collateral deposit/withdraw, repay/borrow) and default simulation
 
-董事長要求為 `kamino-agent-plugin` 新增基本持倉管理操作（抵押品存入／取出、債務償還／額外借貸），含 simulate-only 模式、交易預設模擬、預設公開 RPC，任務拆小並逐步實作 CLI，由主任完成測試。
+The chairman asked to add basic position-management operations (collateral deposit/withdraw, debt repay/extra borrow) to `kamino-agent-plugin`, including simulate-only mode, default transaction simulation, default public RPC, small task breakdown with incremental CLI implementation, and coordinator-led testing.
 
-- [產品需求與驗收 R1–R16](requirements.md)：沿用 `deposit-collateral`、`withdraw-collateral`；新增 `repay`、`borrow`；模式與 RPC 契約；待決 D1–D4（主任按建議暫定，董事長批准時定案）。
-- [架構設計](architecture.md)：現況矛盾（P0 禁送與實際可送路徑）、五層契約、KLend repay/borrow 指令與精算證據、預設模擬與 --execute --confirm-digest 跨程序重驗、簽送追蹤、tx-output/v2 遷移、fail-closed 清單與 R↔T↔檔案對照。
-- [工程任務 T01–T20 與逐步 CLI 驗收 C0–C4](tasks.md)：契約先行 T01–T05，T06–T16 並行，T17 五個 commit 逐步開放 deposit/withdraw/repay/borrow 模擬，T18 確認簽送，T19 文件，T20 主任獨立驗收。
-- [Scope 定價與只模擬增補（architecture §9–§14）](architecture.md)：新增 Scope plugin 解碼 task machine、真正單批讀取、Scope 全倉只模擬限制；公開主網唯讀採集證據與校正向量；R1–R16 沿用，stale/Farm 舊檢查不刪。
-- [工程任務 T29–T38](tasks.md)：T29 證據、T30 契約、T31 Q 批次、T32 Scope 新 plugin 解碼 task machine、T33 K 價格、T34 C/U 只模擬報告、T35 H 接線、T36 K 全倉刷新四操作、T37 離線重播、T38 主任驗收。
-- [工程任務 T29–T39](tasks.md)：Scope 新 plugin 解碼 task machine、真單批讀取、只模擬、真實 SPL Mint layout 修正；主任已於 acceptance §8 完成 T38 驗收（離線全綠、可發布 fail-closed、真主網成功模擬未證）。
-- [stale/Farm 增補（R17–R19、architecture §15、tasks T40–T48）](tasks.md)：董事長批准擴充既有倉 Scope 只模擬：刷新明示 stale obligation 及單段 Scope reserves、既有已委派抵押 Farm V2 同步、首版不做 Init/debt farm；主網門檻原提取 1000 或另存 100（小額）成功才解鎖知識庫。
-- [T48 主任驗收（acceptance §9）](acceptance.md)：R1–R19 全部通過；主網無簽模擬成功：原 withdraw-collateral 1000 collateral 及另存 deposit-collateral 100 liquidity；其餘原案 InsufficientAmount／NoDebt／NetValueRemainingTooSmall；真簽送未證；item 310 知識庫解鎖。
-- [修訂紀錄](amendments.md)：append-only。
+- [Product requirements and acceptance R1–R16](requirements.md): keep `deposit-collateral`, `withdraw-collateral`; add `repay`, `borrow`; modes and RPC contracts; pending D1–D4 (coordinator provisionally adopts recommendations, chairman finalizes on approval).
+- [Architecture design](architecture.md): current contradiction (P0 no-send vs actual sendable path), five-layer contracts, KLend repay/borrow instructions and arithmetic evidence, default simulation and cross-process re-validation of --execute --confirm-digest, send tracking, tx-output/v2 migration, fail-closed list, and R↔T↔file mapping.
+- [Engineering tasks T01–T20 and incremental CLI acceptance C0–C4](tasks.md): contracts first T01–T05, T06–T16 in parallel, T17 five commits incrementally open deposit/withdraw/repay/borrow simulation, T18 confirmation/sign/send, T19 docs, T20 coordinator independent acceptance.
+- [Scope pricing and simulation-only supplement (architecture §9–§14)](architecture.md): add Scope plugin decode task machine, real single-batch read, Scope all-position simulation-only restriction; public mainnet read-only capture evidence and corrected vectors; R1–R16 retained, stale/Farm old checks not removed.
+- [Engineering tasks T29–T38](tasks.md): T29 evidence, T30 contracts, T31 Q batch, T32 Scope new plugin decode task machine, T33 K price, T34 C/U simulation-only report, T35 H wiring, T36 K all-position refresh four operations, T37 offline replay, T38 coordinator acceptance.
+- [Engineering tasks T29–T39](tasks.md): Scope new plugin decode task machine, real single-batch read, simulation-only, real SPL Mint layout fix; coordinator completed T38 acceptance in acceptance §8 (offline all green, releasable fail-closed, real mainnet successful simulation unproven).
+- [Stale/Farm supplement (R17–R19, architecture §15, tasks T40–T48)](tasks.md): chairman approved extending existing-position Scope simulation-only: refresh explicit stale obligation and single-segment Scope reserves, existing delegated collateral Farm V2 sync, first version no Init/debt farm; mainnet threshold original withdraw 1000 or separate deposit 100 (small amount) success unlocks knowledge base.
+- [T48 coordinator acceptance (acceptance §9)](acceptance.md): R1–R19 all pass; mainnet unsigned simulation succeeded: original withdraw-collateral 1000 collateral and separate deposit-collateral 100 liquidity; other original cases InsufficientAmount/NoDebt/NetValueRemainingTooSmall; real sign/send unproven; item 310 knowledge base unlocked.
+- [Amendment log](amendments.md): append-only.

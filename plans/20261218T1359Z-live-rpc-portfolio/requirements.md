@@ -1,25 +1,25 @@
-# 需求與界線
+# Requirements and boundaries
 
-## 主人原文
+## Owner's original text
 
-> 我們打算為該專心新增通過rpc查詢鏈上狀況從而滿足現有各項需要的功能。
+> We plan to add querying on-chain state via RPC to this project so that it can satisfy the existing needs.
 
-## 主人裁決（2026-12-18）
+## Owner's decisions (2026-12-18)
 
-1. RPC 要；Portfolio API 也要接真實來源。
-2. KLend 帳戶列舉用標準 `getProgramAccounts`＋owner memcmp 過濾，要求供應商保證過濾後完整回傳。
-3. 空結果即沒有持倉（查不到就是沒有）。
-4. 拆出通用 RPC 插件。
-5. 逾時、重試、退避由 Host 承擔，且不進入業務狀態機。
-6. 只支援 mainnet；其他網路回報不支援，絕不默換主網。
-7. 允許新增 HTTP 客戶端依賴；測試全程離線，真實連線只作上線後觀察。
+1. We want RPC; Portfolio API also connects to real sources.
+2. KLend account enumeration uses standard `getProgramAccounts` + owner memcmp filtering, requiring the provider to guarantee complete filtered responses.
+3. An empty result means no positions (if not found, it does not exist).
+4. Split out a generic RPC plugin.
+5. Host owns timeout, retry, and backoff, and they do not enter the business state machine.
+6. Only mainnet is supported; other networks report unsupported, never silently switch to mainnet.
+7. HTTP client dependencies may be added; all tests are offline, and real connections are only observed post-launch.
 
-## 預期結果
+## Expected result
 
-不連模擬來源時，CLI 對主網公開地址能經 RPC 交回 KLend 持倉（R4–R7 的借貸部分）並經 Portfolio API 交回持倉與欄位明細；來源失敗或截斷一律是缺口，不得變成空集合或零；測試以擷取回放與故障注入驗收，不連網。
+Without connecting to simulated sources, the CLI for a mainnet public address returns KLend positions via RPC (the lending part of R4–R7) and positions plus field details via Portfolio API; source failures or truncation are always gaps, never an empty set or zero; acceptance uses capture replay and fault injection without network.
 
-## 不在本計畫
+## Out of scope for this plan
 
-- 不改 R1–R8 的業務判定規則、欄位目錄與報告格式。
-- 不做 devnet/testnet 端點對應，不默換端點。
-- 不在自動測試中連真實網路或要求真實憑證。
+- Does not change business decision rules, field catalog, or report format of R1–R8.
+- Does not implement devnet/testnet endpoint mapping or silently switch endpoints.
+- Does not connect to the real network or require real credentials in automated tests.

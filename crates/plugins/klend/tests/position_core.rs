@@ -1567,7 +1567,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         "SimulationFailed",
     );
 
-    // Counterexample: missing one required post account (漏帳).
+    // Counterexample: missing one required post account.
     let mut missing = valid_diffs.clone();
     missing.pop();
     t24_expect_failure(

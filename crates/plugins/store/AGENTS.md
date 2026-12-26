@@ -1,13 +1,12 @@
 # store
 
-`kamino-agent-plugin-store` 管理本機持久化：唯讀設定 `config-v2`、共享設定的跨行程排他鎖與 revision-guarded conditional write、`position-previews/v2/<digest>.json` 預覽紀錄（0700 目錄、0600 檔、symlink/owner 檢查、atomic rename + fsync、revision CAS、load/claim/record signature 一次性狀態）與 store task 狀態機。不依賴 host 或其他插件；只依賴 `kernel`、`data`、`task-contract`。
+`kamino-agent-plugin-store` manages local persistence: read-only config `config-v2`, cross-process exclusive lock and revision-guarded conditional writes for shared settings, `position-previews/v2/<digest>.json` preview records (0700 directory, 0600 file, symlink/owner checks, atomic rename + fsync, revision CAS, load/claim/record signature one-time states), and the store task state machine. It does not depend on host or other plugins; depends only on `kernel`, `data`, and `task-contract`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`LocalStore`（`new`、`at_default_location`）、`StoreReadTask`／`StoreWriteTask`、`PreviewStoreTask`（`run`／`create`／`load`／`claim`／`record_signature`／`outcome`）、`store_write_flow`（`src/task.rs`，`machine!`）。
-- 安全：digest 只接受正規化 hex；過期、已用、損壞、revision 衝突、時鐘倒退均拒絕；`unknown` 紀錄即使過 TTL 仍保留供 status 查核。
-- 表格保留 conditional write、preview CAS／validation、task 分類；細部檔案路徑/錯誤 helper 部分 prune。
-
+- Public: `LocalStore` (`new`, `at_default_location`), `StoreReadTask`/`StoreWriteTask`, `PreviewStoreTask` (`run`/`create`/`load`/`claim`/`record_signature`/`outcome`), `store_write_flow` (`src/task.rs`, `machine!`).
+- Security: digest accepts only canonical hex; expired, consumed, corrupt, revision conflict, and clock regression are rejected; `unknown` records are retained for status lookup even beyond TTL.
+- Tables retain conditional write, preview CAS/validation, and task classification; detail file-path/error helpers are partially pruned.
 
 <!-- study:begin -->
 

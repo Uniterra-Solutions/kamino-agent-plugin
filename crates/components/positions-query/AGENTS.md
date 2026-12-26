@@ -1,13 +1,12 @@
 # positions-query
 
-`kamino-agent-component-positions-query` 擁有查詢任務狀態機、覆蓋率縮減、報告封存與缺口代碼；只消費 Host 注入的各來源回覆，不做 I/O。依賴 `kernel`、`data`、`task-contract`。
+`kamino-agent-component-positions-query` owns the query task state machine, coverage reduction, report sealing, and gap codes; it only consumes replies from sources injected by the Host and does no I/O. It depends on `kernel`, `data`, and `task-contract`.
 
-## 入口與契約
+## Entries and contracts
 
-- `QueryTask`／`QueryTaskSession`／`QueryStart`／`QueryReply`／`query_flow`，狀態機在 `src/query_task.rs`（`machine!`）。
-- 會話：`start_query`、`accept_reply`、`accept_collect_reply`、`accept_metrics_reply`、`on_collected`、`seal_and_terminal`；缺口映射 `issue_from_safe_error`，seal 階段規則在 `src/query/seal.rs`。
-- 對外只暴露 `query_task`，`query`／`results` 內部模組以 compile_fail 與負例測試約束。
-
+- `QueryTask`/`QueryTaskSession`/`QueryStart`/`QueryReply`/`query_flow`, state machine in `src/query_task.rs` (`machine!`).
+- Session: `start_query`, `accept_reply`, `accept_collect_reply`, `accept_metrics_reply`, `on_collected`, `seal_and_terminal`; gap mapping `issue_from_safe_error`, seal-stage rules in `src/query/seal.rs`.
+- Only `query_task` is public; `query`/`results` internal modules are constrained by compile_fail and negative tests.
 
 <!-- study:begin -->
 

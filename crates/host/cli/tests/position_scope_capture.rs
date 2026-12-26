@@ -1544,7 +1544,7 @@ fn t29_public_originals_and_corrected_vectors_validate() {
     assert_eq!(sha256_hex(&scope_types_bytes), SCOPE_TYPES_SHA256);
     assert_eq!(
         sha256_hex(&fs::read(dir.join(README_FILE)).expect("read README")),
-        "15d3e38410bb6a32f8de1e50d4635e4c85ae46075b986c5b63a168cd477b7490"
+        "f8932d00aebb5ab8a24380e10f81893d63b79ad915c8758866b82ea1a0deb36a"
     );
 
     let capture = fixture_json(CAPTURE_FILE);

@@ -1,13 +1,12 @@
 # solana-tx
 
-`kamino-agent-plugin-solana-tx` 負責 canonical Solana 交易編譯：legacy／v0 message、ALT 解壓縮、完整 instruction/account/meta 驗證、1,232-byte 界限、message digest、簽名組裝與本機嚴格 Ed25519 驗簽；含 compile／decode／assemble 任務狀態機（`src/task.rs` 多個 `machine!`）。只依賴 `kernel`、`data`。
+`kamino-agent-plugin-solana-tx` owns canonical Solana transaction compilation: legacy/v0 messages, ALT decompression, complete instruction/account/meta validation, 1,232-byte limit, message digest, signature assembly, and local strict Ed25519 verification; includes compile/decode/assemble task state machines (`src/task.rs` multiple `machine!`). Depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`compile_position_plan`、`validate_position_rules`、`assemble_position_signed`、任務 flow（`compile_flow`／`decode_flow`／`assemble_flow` 等，見 `src/task.rs`）。
-- 只編譯受檢 plan；拒絕額外 signer、未知 LUT、opaque KTX、錯誤 program/discriminator/meta/flag、簽名不符與超過 1,232 bytes。
-- 表格保留 task 分類、compile/position/sign 入口；深層 wire codec helper 已 prune。
-
+- Public: `compile_position_plan`, `validate_position_rules`, `assemble_position_signed`, task flows (`compile_flow`/`decode_flow`/`assemble_flow`, etc., see `src/task.rs`).
+- Only checked plans are compiled; extra signers, unknown LUTs, opaque KTX, wrong program/discriminator/meta/flag, signature mismatch, and over 1,232 bytes are rejected.
+- Tables retain task classification and compile/position/sign entries; deep wire codec helpers have been pruned.
 
 <!-- study:begin -->
 

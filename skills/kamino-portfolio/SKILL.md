@@ -1,9 +1,10 @@
 ---
 name: kamino-portfolio
 description: "Read Kamino positions with the read-only kamino-agent query/positions commands over the local wallet binding, including JSON output, Portfolio and Metrics endpoint overrides, coverage and completeness status, PnL gaps, and issue handling. Use when the user wants to inspect positions, LTV, net value, or portfolio data without signing or submitting transactions."
+license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-agent CLI on PATH and an existing local wallet binding."
 metadata:
-  author: "LaiTszKin"
+  author: "Uniterra Solutions"
   version: "0.1.0"
   tags: "kamino-agent, portfolio, positions, read-only, query, json"
   related-skills: "kamino-account-binding, kamino-collateral, kamino-debt"

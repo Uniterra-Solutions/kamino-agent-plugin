@@ -1,13 +1,12 @@
 # signer-client
 
-`kamino-agent-plugin-signer-client` 是 Unix sign socket 協議 client：只說 versioned、長度前綴框架的 `GetIdentity`／`SignMessage`，驗 protocol／provider／network／公鑰／request id／digest 關聯與錯誤碼映射；不含金鑰、passphrase、OpenSSL、key 路徑或 control protocol。只依賴 `kernel`、`data`。
+`kamino-agent-plugin-signer-client` is the Unix sign socket protocol client: it speaks only the versioned, length-prefixed frame `GetIdentity`/`SignMessage`, and checks protocol/provider/network/public-key/request-id/digest association and error-code mapping; it contains no keys, passphrase, OpenSSL, key paths, or control protocol. Depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`SignerClient`（connect／`get_identity`／`sign_message`）、`PrepareSignRequestTask`、`prepare_sign_request`、`DEFAULT_IO_TIMEOUT`；私有 protocol/client 模組以 compile_fail 驗證不可外達。
-- 失敗映射為固定 `WriteErrorCode`（`ContractViolation`、`SignerUnavailable`、`SignerIdentityMismatch`、`UnsupportedNetwork` 等）；client 不重試、不讀 control socket。
-- 表格保留 prepare request、frame I/O、identity/sign 回應驗證與錯誤映射分支。
-
+- Public: `SignerClient` (connect/`get_identity`/`sign_message`), `PrepareSignRequestTask`, `prepare_sign_request`, `DEFAULT_IO_TIMEOUT`; private protocol/client modules are unreachable outside via compile_fail verification.
+- Failures map to fixed `WriteErrorCode` (`ContractViolation`, `SignerUnavailable`, `SignerIdentityMismatch`, `UnsupportedNetwork`, etc.); the client does not retry and does not read the control socket.
+- Tables retain prepare request, frame I/O, identity/sign response validation, and error-mapping branches.
 
 <!-- study:begin -->
 

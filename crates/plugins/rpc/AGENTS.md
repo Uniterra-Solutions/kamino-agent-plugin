@@ -1,13 +1,12 @@
 # rpc
 
-`kamino-agent-plugin-rpc` 是通用 JSON-RPC 與單端點持倉讀取插件：URL 驗證、有界 HTTP/timeout、encode/decode base64、JSON-RPC error／HTTP 分類與重試終止原因、KLend 帳戶掃描（getProgramAccounts + context slot）與單批 `getMultipleAccounts`、以及 `rpc_exchange_flow` 任務狀態機。只依賴 `kernel`、`data`。
+`kamino-agent-plugin-rpc` is the generic JSON-RPC and single-endpoint position read plugin: URL validation, bounded HTTP/timeout, base64 encode/decode, JSON-RPC error/HTTP classification and retry stop reasons, KLend account scan (getProgramAccounts + context slot) and single-batch `getMultipleAccounts`, and the `rpc_exchange_flow` task state machine. Depends only on `kernel` and `data`.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`RpcTask`、`PositionReadEndpoint::parse`、`PositionReadTask`／`PositionBatchTask`、`rpc_exchange_flow`（`src/task.rs`，`machine!`）。
-- 端點規則：只接受 http(s)、合法 host/port、無片段／內嵌帳密／反斜線／控制字元；只支援 `mainnet-beta`；逾時／重試／退避由 Host 在狀態機外排程，插件只回分類與結果。
-- 表格保留 task 分類、exchange 主流程與 position read 的 parse/run/scan/batch；base64／JSON tokenizer 等深層 helper 已 prune。
-
+- Public: `RpcTask`, `PositionReadEndpoint::parse`, `PositionReadTask`/`PositionBatchTask`, `rpc_exchange_flow` (`src/task.rs`, `machine!`).
+- Endpoint rules: accept only http(s), valid host/port, no fragment/embedded credentials/backslash/control characters; only `mainnet-beta` supported; timeout/retry/backoff is scheduled by Host outside the state machine, and plugins return only classification and results.
+- Tables retain task classification, exchange main flow, and position read parse/run/scan/batch; deep helpers such as base64/JSON tokenizers have been pruned.
 
 <!-- study:begin -->
 

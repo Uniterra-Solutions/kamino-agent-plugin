@@ -1,14 +1,13 @@
 # terminal
 
-`kamino-agent-plugin-terminal` 是終端機介面層：v2 持倉管理 argv 解析與嚴格輸入驗證（金額 canonical 十進位 1..=18446744073709551614、模式與 digest 互斥、只允許 mainnet-beta、RPC URL 驗證）、文字／JSON 輸出投影（單一 `tx-output/v2` 與查詢／binding `cli-output/v1`）、exit code、敏感字串掃描與終端 I/O 任務。只依賴 `kernel`、`data`；不做網路或簽名。
+`kamino-agent-plugin-terminal` is the terminal interface layer: v2 position-management argv parsing and strict input validation (amount canonical decimal 1..=18446744073709551614, mutually exclusive mode and digest, only mainnet-beta allowed, RPC URL validation), text/JSON output projection (single `tx-output/v2` and query/binding `cli-output/v1`), exit codes, sensitive-string scanning, and terminal I/O task. Depends only on `kernel` and `data`; does no network or signing.
 
-## 入口與契約
+## Entries and contracts
 
-- 公開：`parse_position_argv`、`PositionParseOutcome`、`PositionReportProjectionTask`、`position_report_exit_code`、`OutputProjectionTask`、`WriteReportProjectionTask`／`WritePreviewProjectionTask`、`OutputWriteTask`、`terminal_task` 狀態機（`src/task.rs`）。
-- 模式語法：預設與 `--simulate-only` 等效；唯一送出文法為原命令加 `--execute --confirm-digest <64 hex>`；`--yes`、TTY、stdin、環境授權、舊 digest、混用模式、未知旗標、重複選項皆拒絕（exit 2，不輸出偽造報告）。
-- 輸出：status 與 exit code 對應固定（simulated／confirmed 0；其餘業務狀態 1；語法錯 2）；null 欄位必附 `missingReasons`；敏感內容命中即拒絕整份輸出。
-- 掃描器未展開本倉 `machine!`；表格保留 argv 解析、報告投影與退出碼主要分支；深層渲染格式 helper 已 prune。
-
+- Public: `parse_position_argv`, `PositionParseOutcome`, `PositionReportProjectionTask`, `position_report_exit_code`, `OutputProjectionTask`, `WriteReportProjectionTask`/`WritePreviewProjectionTask`, `OutputWriteTask`, `terminal_task` state machine (`src/task.rs`).
+- Mode syntax: default is equivalent to `--simulate-only`; the only send grammar is the original command plus `--execute --confirm-digest <64 hex>`; `--yes`, TTY, stdin, environment authorization, old digest, mixed modes, unknown flags, and duplicate options are all rejected (exit 2, no fabricated report).
+- Output: status and exit codes map fixed (simulated/confirmed 0; other business states 1; syntax error 2); null fields always include `missingReasons`; a sensitive-content hit rejects the entire output.
+- The scanner does not expand this repository's `machine!`; tables retain main branches of argv parsing, report projection, and exit codes; deep render-format helpers have been pruned.
 
 <!-- study:begin -->
 

@@ -1,6 +1,6 @@
 # Agent Plugin
 
-This repository is both the Rust workspace for `kamino-agent` / `kamino-signer` and an Agent Plugins 1.0.0 + Agent Skills plugin package. Agents can load the skills directly from the repository; the plugin does not add an MCP server or hooks and only guides agents to call the local CLI binaries.
+This repository is both the Rust workspace for `kamino-agent` / `kamino-signer` and an Agent Plugins 1.0.0 + Agent Skills plugin package. Copyright (c) 2026 Uniterra Solutions; the repository is licensed under the MIT License. Agents can load the skills directly from the repository; the plugin does not add an MCP server or hooks and only guides agents to call the local CLI binaries.
 
 ## Layout
 
@@ -9,12 +9,12 @@ This repository is both the Rust workspace for `kamino-agent` / `kamino-signer` 
 | `plugin.json` | Canonical Agent Plugins 1.0.0 manifest (`$schema` `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, name `kamino-agent-plugin`). Skills are discovered from `skills/<name>/SKILL.md` one directory deep; the manifest does not declare custom skill paths. |
 | `skills/<name>/SKILL.md` | English Agent Skill, with flat YAML frontmatter using the standard fields `name`, `description`, and optional `license`, `compatibility`, `metadata`, `allowed-tools`. The `name` matches the directory. |
 | `skills/kamino-agent-install/scripts/install.sh` | Installer script referenced by `kamino-agent-install`: checks Rust 2024 support, runs `cargo build --locked --release --bin kamino-agent --bin kamino-signer`, and installs into `~/.local/bin` without overwriting unconfirmed files. |
-| `.claude-plugin/plugin.json` | Claude Code compatible manifest with matching name, version, description, author, homepage, repository, and keywords. |
+| `.claude-plugin/plugin.json` | Claude Code compatible manifest with matching name, version, description, author, license, homepage, repository, and keywords. |
 | `.claude-plugin/marketplace.json` | Single-plugin marketplace index with `source: "./"` pointing at the repository root. |
 | `.agents/plugins/marketplace.json` | Codex-compatible marketplace index with `source.path: "./"`, installation/authentication policy, and category. |
 | `docs/agent-plugin.md` | This document. |
 
-The plugin files coexist with the Cargo workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `fixtures/`, `vendor/`); no Rust crate, build path, or test is modified by the plugin layout. No `LICENSE` file exists in the repository, so the manifests intentionally omit `license` until the owner decides licensing.
+The plugin files coexist with the Cargo workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `fixtures/`, `vendor/`); no Rust crate, build path, or test is modified by the plugin layout. The repository is licensed under the MIT License (`LICENSE`); the root `plugin.json`, `.claude-plugin/plugin.json`, and every `skills/<name>/SKILL.md` frontmatter declare `license: MIT`. The copyright notice is `Copyright (c) 2026 Uniterra Solutions`.
 
 ## Skills and boundaries
 
@@ -34,7 +34,7 @@ There is intentionally no dedicated farm skill: the CLI does not support standal
 The skills assume `kamino-agent` and (for signed execution) `kamino-signer` are installed on the user's machine by the `kamino-agent-install` skill. For a manual install from a clone:
 
 ```sh
-git clone https://github.com/LaiTszKin/kamino-agent-plugin.git
+git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
 cd kamino-agent-plugin
 bash skills/kamino-agent-install/scripts/install.sh
 ```

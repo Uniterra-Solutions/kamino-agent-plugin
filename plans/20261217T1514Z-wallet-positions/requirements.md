@@ -1,64 +1,64 @@
-# Kamino Agent Plugin｜第一階段 CLI 產品計劃
+# Kamino Agent Plugin | Phase 1 CLI product plan
 
-## 問題與目的
+## Problem and purpose
 
-同一錢包可在多個 Kamino 借貸市場有部位，同一市場也可有多個獨立借貸帳戶（Obligation）。使用者若只查到其中一個帳戶，可能漏看負債。第一版要讓使用者能核對查的是哪個錢包、每筆存借屬於哪個帳戶，以及這次查詢是否完整。
+The same wallet may have positions in multiple Kamino lending markets, and the same market may have multiple independent lending accounts (Obligations). If a user finds only one of those accounts, they may miss debt. The first version must let users check which wallet was queried, which account each deposit/borrow belongs to, and whether this query is complete.
 
-## 使用者與情境
+## Users and scenarios
 
-使用者在終端機直接操作 CLI。以下示例使用虛構測試資料。
+Users operate the CLI directly in a terminal. The examples below use fictional test data.
 
-1. **綁定地址**。使用者輸入公開地址，CLI 顯示完整地址與網路，說明只供查詢。下次執行仍可查看或解除綁定。
-2. **查詢持倉**。使用者執行查詢，無須提供市場名稱或帳戶編號。CLI 先列錢包、網路、資料時間與完整性，再按市場和帳戶列明存借。
-3. **更換地址**。CLI 列出新舊地址，經明確確認才替換。單純查詢不會改變綁定。
+1. **Bind address**. The user enters a public address; the CLI shows the full address and network and explains it is query-only. On the next run the binding can still be viewed or removed.
+2. **Query positions**. The user runs a query without providing a market name or account number. The CLI first lists wallet, network, data timestamp, and completeness, then lists deposits/borrows by market and account.
+3. **Change address**. The CLI shows old and new addresses and replaces only after explicit confirmation. A plain query never changes binding.
 
-**完整結果示例**　錢包 A 在兩個市場共有三筆持倉，其中兩筆有借款。實際輸出應提供可核對的地址與讀取時間。
+**Complete result example** Wallet A has three positions across two markets, two of them with borrows. Actual output must provide verifiable addresses and read time.
 
-| 市場 | 帳戶 | 存入 | 借入 |
+| Market | Account | Deposited | Borrowed |
 |---|---|---|---|
-| 甲 | A1 | 10 SOL | 250 USDC |
-| 甲 | A2 | 500 USDC | 無借款 |
-| 乙 | A3 | 2 SOL、30 USDC | 0.5 SOL |
+| Alpha | A1 | 10 SOL | 250 USDC |
+| Alpha | A2 | 500 USDC | no borrow |
+| Beta | A3 | 2 SOL, 30 USDC | 0.5 SOL |
 
-若市場乙無法讀取，CLI 顯示「目前只查到市場甲的兩筆持倉。市場乙讀取失敗，可能還有借款，請重試。」不得把兩筆當作錢包總數，也不得把 A2 的存款與 A1 的借款相抵。
+If market Beta cannot be read, the CLI shows "Only the two positions in market Alpha were found so far. Market Beta failed to read; there may be additional borrows, please retry." It must not treat two positions as the wallet total, nor net A2's deposit against A1's borrow.
 
-## 納入及排除範圍
+## Included and excluded scope
 
-- **本輪僅交付與驗收 CLI**。Agent Skill 的製作、安裝、調用及整合測試均不在本輪範圍內。所有驗收案例都可在未安裝 Agent 或插件的環境直接執行。
-- 綁定是記住查詢目標。建議每個本機使用者設定與網路各保留一個目前地址。綁定不證明所有權，也不授予簽名權。
-- 建議「所有持倉」涵蓋指定網路上，所有由該地址直接持有的 KLend 借貸帳戶中仍有存款或借款的部位。以帳戶地址識別一筆持倉，不按代幣、產品標籤或市場合併。包括純存款、槓桿策略所使用的直接持有帳戶及已停止新存款市場的未結清部位。
-- 不含空帳戶歷史、錢包閒置餘額、間接持有的金庫底層倉位、獨立流動性部位與獎勵。暫緩多錢包彙總、美元估值、借款能力與清算試算、私鑰管理、交易建立及發送。
+- **This round delivers and accepts CLI only**. Agent Skill creation, installation, invocation, and integration tests are out of scope. All acceptance cases can run directly without an installed Agent or plugin.
+- Binding remembers the query target. Recommended: keep one current address per local user configuration and network. Binding does not prove ownership or grant signing authority.
+- Recommended: "all positions" covers all positions in KLend lending accounts directly owned by that address on the specified network that still have deposits or borrows. Identify a position by account address, not merged by token, product label, or market. Includes pure deposits, direct-hold accounts used by leveraged strategies, and unsettled positions in markets that have stopped accepting new deposits.
+- Excludes empty account history, idle wallet balances, indirectly held vault underlying positions, standalone liquidity positions, and rewards. Defers multi-wallet aggregation, USD valuation, borrowing power and liquidation estimates, secret key management, transaction creation, and sending.
 
-## 優先次序
+## Priorities
 
-| 次序 | 使用者可以完成的事 | 驗收 |
+| Order | What the user can do | Acceptance |
 |---|---|---|
-| 1 | 儲存、核對、換綁與解除查詢地址 | R1–R3 |
-| 2 | 一次取得跨市場、逐帳戶的存借明細 | R4–R5 |
-| 3 | 從 CLI 輸出分辨查詢完整、資料不全及查詢失敗，並採取下一步 | R6–R8 |
+| 1 | Save, verify, rebind, and remove the query address | R1–R3 |
+| 2 | Obtain cross-market, per-account deposit/borrow details at once | R4–R5 |
+| 3 | Distinguish complete, partial, and failed queries from CLI output and take next steps | R6–R8 |
 
-三步均為首版必要條件。只有確認查詢涵蓋所有相關帳戶，CLI 才能標示結果完整。
+All three steps are required for the first version. Only when the query is confirmed to cover all relevant accounts may the CLI mark the result complete.
 
-## 驗收條件
+## Acceptance conditions
 
-| 編號 | 前提與操作 | 判定方式 |
+| ID | Precondition and action | Decision method |
 |---|---|---|
-| R1 | 在空設定綁定可解碼為 32 位元組的 Solana Base58 公開地址 A，重開 CLI 再查看 | 回傳同一完整地址、網路及唯讀用途。即使無持倉仍可綁定。其他設定或網路不得自動使用 A。 |
-| R2 | 已綁 A，分別輸入相同地址、錯誤長度、非法字元、模擬私鑰陣列及新地址 B | 重綁 A 不產生重複紀錄。拒絕無效或敏感輸入且不回顯內容。換綁取消或寫入失敗仍為 A。明確確認並成功後才為 B。 |
-| R3 | 未綁定時查詢，或解除後重開再查 | 提示先提供公開地址，無持倉查詢請求，無舊結果。解除只移除本機設定，無鏈上操作。 |
-| R4 | 用上表示例，另外加入其他錢包的帳戶、空帳戶、重複回傳的 A1，並將 A3 放在下一頁且市場乙已停收新存款 | 結果恰為 A1、A2、A3 各一次。更換回傳順序或策略標籤仍一樣。不得只查預設市場、第一頁或第一個帳戶。 |
-| R5 | 比對含不同小數位、同名不同 mint、極小非零金額、多資產及已累積利息的固定資料 | 每筆保留市場、帳戶、資產 mint、儲備地址、方向和數量。存款以標的資產單位顯示，借款反映資料時點的利息。依已知換算率和利息因子核對預期值，精確值用十進位字串保留。不得把憑證數量當本金或把非零顯示為零。 |
-| R6 | 對已綁地址分別模擬完整無部位、完整有部位、部分帳戶解碼失敗、分頁中斷及全面逾時 | 只有完整且零筆可說「沒有持倉」。有可用資料但覆蓋不全回報 partial，指出未查明範圍並保留已知明細。無可用結果回報 error。兩者均提示重試，不得推斷總額或無負債。 |
-| R7 | 查詢中切換錢包，或模擬缺少換算資料、資料過期、各市場讀取時點不同 | 結果附實際地址、網路、讀取時間及可用的資料 slot 或範圍。A 的結果不可歸到 B。缺少必要資料或已知過期時標記受影響值及不完整原因，不補零。不同時點不宣稱同一快照。 |
-| R8 | 以相同初始設定與測試資料，分別用 CLI 文字及 JSON 模式執行綁定、完整查詢、部分查詢、查詢失敗及解除 | 兩種輸出的綁定狀態、地址、完整性、帳戶集合與存借數量一致，均保留缺漏警示或失敗原因。JSON 可獨立解析且含格式版本。全程無須密鑰、簽名或發送交易。 |
+| R1 | Bind a public Solana Base58 address A decodable to 32 bytes in an empty configuration, reopen CLI, and view it | Returns the same full address, network, and read-only purpose. Binding works even with no positions. Other configurations or networks must not automatically use A. |
+| R2 | With A bound, enter the same address, wrong length, illegal characters, a simulated secret-key array, and a new address B respectively | Rebinding A creates no duplicate record. Reject invalid or sensitive input without echoing content. Cancelled rebind or write failure keeps A. B only after explicit confirmation and success. |
+| R3 | Query when unbound, or remove and reopen then query | Prompts for a public address first; no position query request and no old result. Removing only clears local configuration, with no on-chain operation. |
+| R4 | Use the example table, also add another wallet's account, an empty account, a duplicate A1, put A3 on the next page, and have market Beta stopped accepting new deposits | Result is exactly A1, A2, A3 once each. Changing response order or strategy labels still yields the same result. Must not query only the default market, first page, or first account. |
+| R5 | Compare fixed data with different decimals, same-name different mints, tiny non-zero amounts, multiple assets, and accrued interest | Each row keeps market, account, asset mint, reserve address, direction, and amount. Deposits display in underlying asset units, borrows reflect interest at data timestamp. Verify expected values against known exchange rates and interest factors, and keep exact values as decimal strings. Must not treat certificate amount as principal or display non-zero as zero. |
+| R6 | For a bound address, simulate complete no positions, complete with positions, partial account decode failure, pagination interruption, and total timeout | Only a complete zero-result may say "no positions". When usable data exists but coverage is incomplete, report partial, indicate unknown scope, and keep known details. With no usable result report error. Both prompt retry and must not infer totals or no debt. |
+| R7 | Switch wallet mid-query, or simulate missing conversion data, stale data, and different market read timestamps | Result includes actual address, network, read time, and available data slot or range. A's result must not be attributed to B. Missing required data or known staleness marks affected values and incomplete reason without filling zero. Different timestamps must not claim the same snapshot. |
+| R8 | With the same initial configuration and test data, run bind, complete query, partial query, failed query, and unbind in CLI text and JSON modes respectively | Binding state, address, completeness, account set, and deposit/borrow amounts match in both outputs, retaining gap warnings or failure reasons. JSON parses independently and includes format version. No keys, signing, or sending at any point. |
 
-## 限制與驗證
+## Limits and verification
 
-使用本機固定帳戶資料、模擬 RPC 與故障注入驗收。事先列出預期帳戶集合和金額，獨立核對結果。若資料來源無法證明已涵蓋全部相關帳戶，即使所有已知市場都查詢成功，仍須報告覆蓋不明。完整空集合與來源失敗回傳空清單須分別測試。
+Acceptance uses local fixed account data, simulated RPC, and fault injection. Pre-list expected account sets and amounts and verify results independently. If the data source cannot prove it covered all relevant accounts, even if all known markets queried successfully, coverage must still be reported unknown. Complete empty set and source failure returning an empty list must be tested separately.
 
-本機綁定設定不得進入版本庫。工具不得把模擬敏感輸入寫入設定、輸出或日誌。主網實際延遲、供應商限流及與官方介面顯示差異僅供上線後觀察，不作發布門檻。
+Local binding configuration must not enter version control. The tool must not write simulated sensitive input into configuration, output, or logs. Real mainnet latency, provider rate limits, and display differences from the official UI are post-launch observations only, not release gates.
 
-## 待確認的產品取捨
+## Open product trade-offs
 
-1. **單一預設地址或多錢包別名**。建議先用單一預設地址，讓每次查詢都有明確對象。若經常切換錢包，可增加別名、列表及指定查詢，不必覆蓋原地址。
-2. **KLend 直接持倉或 Kamino 全產品**。建議先做前者，能逐帳戶驗證負債是否遺漏。若要一併呈現 Vault、流動性及其他間接部位，須另定歸屬與消除重複計算的規則。
+1. **Single default address vs multi-wallet aliases**. Recommend starting with a single default address so each query has an explicit target. If users switch wallets often, aliases, list, and named queries can be added without overwriting the original address.
+2. **KLend direct positions vs all Kamino products**. Recommend the former first so debt omission can be verified per account. Presenting Vault, liquidity, and other indirect positions requires separate ownership and double-counting elimination rules.

@@ -1,8 +1,8 @@
 {
   "name": "kamino-agent-plugin",
   "owner": {
-    "name": "LaiTszKin",
-    "url": "https://github.com/LaiTszKin"
+    "name": "Uniterra Solutions",
+    "url": "https://github.com/Uniterra-Solutions"
   },
   "metadata": {
     "description": "Kamino Agent Plugin skills for Claude Code and compatible plugin hosts"

@@ -1,13 +1,12 @@
 # position-reconcile
 
-`kamino-agent-component-position-reconcile` 負責持倉歸屬、去重、衝突、欄位目錄映射與核對任務狀態機；不做 I/O。依賴 `kernel`、`data`、`task-contract`。
+`kamino-agent-component-position-reconcile` owns position ownership, deduplication, conflicts, field catalog mapping, and the reconciliation task state machine; it does no I/O. It depends on `kernel`, `data`, and `task-contract`.
 
-## 入口與契約
+## Entries and contracts
 
-- `reconcile` 模組公開 reconciliation task machine／session（`ReconcileSession`、`advance_stage`、`map_fields`、`run_to_terminal`）；狀態機在 `src/reconcile/session.rs`。
-- 欄位契約與缺口：`validate_field_catalog`、`validate_field_contract`、`validate_observation_against_catalog`、`field_requirement_from_contract`、`missing_reason_issue_code`。
-- 內部 helper 與 label 映射 rows 已 prune；只保留可觀察的核對／拒收／缺口結果。
-
+- The `reconcile` module exposes the reconciliation task machine/session (`ReconcileSession`, `advance_stage`, `map_fields`, `run_to_terminal`); the state machine is in `src/reconcile/session.rs`.
+- Field contracts and gaps: `validate_field_catalog`, `validate_field_contract`, `validate_observation_against_catalog`, `field_requirement_from_contract`, `missing_reason_issue_code`.
+- Internal helper and label-mapping rows have been pruned; only observable reconciliation/rejection/gap results are retained.
 
 <!-- study:begin -->
 

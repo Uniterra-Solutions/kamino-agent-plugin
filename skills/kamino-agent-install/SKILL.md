@@ -1,9 +1,10 @@
 ---
 name: kamino-agent-install
 description: "Install the kamino-agent CLI and its optional signer binary from a git clone of the kamino-agent-plugin repository: check prerequisites, build locked release binaries, install into a user PATH directory without overwriting unconfirmed files, and verify version and help output. Use when the user wants to install, update, or health-check the kamino-agent CLI on their machine."
+license: "MIT"
 compatibility: "macOS and Linux; requires git, a shell, and a stable Rust toolchain with Rust 2024 edition support (rustc >= 1.85)."
 metadata:
-  author: "LaiTszKin"
+  author: "Uniterra Solutions"
   version: "0.1.0"
   tags: "install, cli, rust, kamino-agent, kamino-signer"
   related-skills: "kamino-account-binding, kamino-portfolio, kamino-collateral, kamino-debt, kamino-signer"
@@ -11,7 +12,7 @@ metadata:
 
 # Install Kamino Agent CLI
 
-Use this skill to install the `kamino-agent` CLI (and the optional independent `kamino-signer` host) from a local checkout of `https://github.com/LaiTszKin/kamino-agent-plugin` on a macOS or Linux machine.
+Use this skill to install the `kamino-agent` CLI (and the optional independent `kamino-signer` host) from a local checkout of `https://github.com/Uniterra-Solutions/kamino-agent-plugin` on a macOS or Linux machine.
 
 ## What this covers
 
@@ -50,7 +51,7 @@ cargo --version
 Starting from a git clone:
 
 ```sh
-git clone https://github.com/LaiTszKin/kamino-agent-plugin.git
+git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
 cd kamino-agent-plugin
 ```
 

@@ -11,7 +11,7 @@
         {
           "record_id": "A1",
           "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "market_label": "甲",
+          "market_label": "A",
           "obligation": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
           "strategy_label": "lending",
           "lines": [
@@ -36,7 +36,7 @@
         {
           "record_id": "A1_duplicate",
           "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "market_label": "甲",
+          "market_label": "A",
           "obligation": "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
           "strategy_label": "different_label",
           "lines": [
@@ -62,7 +62,7 @@
         {
           "record_id": "A2",
           "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "market_label": "甲",
+          "market_label": "A",
           "obligation": "jwV7SyvqCSrVcKibYvurCCWr7DUmT7yRYPmY9QwvrGo",
           "strategy_label": "multiply",
           "lines": [
@@ -79,7 +79,7 @@
         {
           "record_id": "other_wallet_account",
           "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "market_label": "甲",
+          "market_label": "A",
           "obligation": "skJQSS6csSHJzZfcZToe3gyN8M2BMKnbH1YYY2wNTbV",
           "wallet": "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz",
           "strategy_label": "lending",
@@ -97,7 +97,7 @@
         {
           "record_id": "empty_account",
           "market": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-          "market_label": "甲",
+          "market_label": "A",
           "obligation": "wei3wABWhvzigge84jFXySCd8untJRhB9KS3jLw6GFq",
           "strategy_label": "lending",
           "lines": []
@@ -117,7 +117,7 @@
         {
           "record_id": "A3",
           "market": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
-          "market_label": "乙",
+          "market_label": "B",
           "market_new_deposits_halted": true,
           "obligation": "oqtkwi1j2wZuJSh74CMk7wk77nFUQDt1Qhf3Liweew9",
           "strategy_label": "leverage",
@@ -160,7 +160,7 @@
   "halted_markets": [
     {
       "market": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
-      "label": "丙",
+      "label": "C",
       "new_deposits_halted": true,
       "has_open_positions_in_wallet": false
     }
@@ -178,7 +178,7 @@
   "expected_accounts": [
     {
       "label": "A1",
-      "market_label": "甲",
+      "market_label": "A",
       "deposit": [
         {
           "symbol": "SOL",
@@ -194,7 +194,7 @@
     },
     {
       "label": "A2",
-      "market_label": "甲",
+      "market_label": "A",
       "deposit": [
         {
           "symbol": "USDC",
@@ -205,7 +205,7 @@
     },
     {
       "label": "A3",
-      "market_label": "乙",
+      "market_label": "B",
       "deposit": [
         {
           "symbol": "SOL",
