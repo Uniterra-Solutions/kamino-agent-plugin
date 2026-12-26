@@ -992,7 +992,18 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "stale",
         "Farm",
         "無債",
-        "真實主網成功模擬仍未證",
+        "T48",
+        "主網**無簽模擬**",
+        "withdraw-collateral --collateral-base-units 1000",
+        "deposit-collateral --liquidity-base-units 100",
+        "InsufficientAmount",
+        "NoDebt",
+        "NetValueRemainingTooSmall",
+        "真簽名／送出／上鏈未證",
+        "非 Scope 舊路徑",
+        "production constructor",
+        "Scope 或 stale／Farm 受限計劃",
+        "主網無簽模擬成功不等於真送出已驗",
         "synthetic: true",
         "position-scope-mainnet/replay",
         "T29",
@@ -1025,6 +1036,26 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
     assert!(readme.contains("SimulationOnly"));
     assert!(readme.contains("ExecutionDisabled"));
     assert!(readme.contains("20 個 crate"));
+    for required in [
+        "T48",
+        "主網**無簽模擬**",
+        "withdraw-collateral --collateral-base-units 1000",
+        "deposit-collateral --liquidity-base-units 100",
+        "InsufficientAmount",
+        "NoDebt",
+        "NetValueRemainingTooSmall",
+        "主網真簽名／送出／上鏈仍未證",
+        "非 Scope 舊路徑",
+        "production constructor",
+        "Scope 或 stale／Farm 受限計劃",
+        "主網無簽模擬成功（T48）不等於真簽名／送出已驗",
+    ] {
+        assert!(
+            readme.contains(required),
+            "README missing T48/D1 B rule {required:?}"
+        );
+    }
+    assert!(!readme.contains("真實主網成功模擬仍未證"));
     // Scope docs must not resurrect removed P0/TTY single-digest rules.
     for stale in [
         "P0 不提供真主網送出流程",
@@ -1032,6 +1063,8 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "報告為 `tx-output/v1`",
         "正規化為 KLend 快照需要的 mint layout",
         "mint layout normalized",
+        "真實主網成功模擬仍未證",
+        "主網成功仍未證",
     ] {
         assert!(!docs.contains(stale), "stale rule in Scope docs: {stale}");
     }
@@ -1208,7 +1241,18 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "非目標 stale Scope",
         "不支援獨立 Farm 操作",
         "無支援獨立 Farm 操作",
-        "主網成功仍未證",
+        "T48",
+        "主網**無簽模擬**",
+        "withdraw-collateral --collateral-base-units 1000",
+        "deposit-collateral --liquidity-base-units 100",
+        "InsufficientAmount",
+        "NoDebt",
+        "NetValueRemainingTooSmall",
+        "真簽名／送出／上鏈未證",
+        "非 Scope 舊路徑",
+        "production constructor",
+        "Scope 或 stale／Farm 受限計劃",
+        "主網無簽模擬成功不等於真送出已驗",
         "真實與合成互不冒充",
         "synthetic: true",
         "syntheticSimulationResponse",
@@ -1244,6 +1288,8 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "已完成主網成功模擬",
         "T47 執行主網 RPC",
         "T47 已證明主網成功",
+        "真實主網成功模擬仍未證",
+        "主網成功仍未證",
         "stale 與 Farm 不需 FarmState 回讀",
     ] {
         assert!(

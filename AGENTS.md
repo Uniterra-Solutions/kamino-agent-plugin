@@ -83,11 +83,11 @@
 - **主網手動 smoke（opt-in、非 CI／發布門檻）**：`crates/host/cli/tests/mainnet_smoke.rs` 兩個測試皆 `#[ignore]`，只在 `KAMINO_RUN_MAINNET_SMOKE=1` 執行；未設定時只印跳過。預設 `cargo test --locked --workspace --all-targets` 全程離線、不讀真金鑰、不碰 OS keychain、不連網。T47 起 smoke 支援 `KAMINO_SMOKE_OPERATION=deposit|withdraw|repay|borrow` 與金額／`KAMINO_SMOKE_ALL=1`，會明確檢查 simulated／exit0／`submitted=false`／signature,digest,expiresAt,nextAction=null／`SimulationOnly`／preview_files=0／零 signer,send,status／恰一次 simulate；`cargo test` exit 0 本身不是成功證據。
 - **文件與測試一致性**：`crates/host/cli/tests/position_docs.rs` 驗證 README／docs 與實際 CLI 契約；`write_boundaries.rs`／`signer_boundary_audit.rs` 驗證 CLI 不讀金鑰、binary 符號與依賴樹邊界。
 
-## 已知文件落差（只記錄、不改 README／docs／plans）
+## 已知限制與文件同步狀態
 
-- `README.md:128`（「真實主網成功模擬仍未證」）、`docs/position-scope.md:12`（同句）、`docs/position-stale-farm.md:11`（「主網成功仍未證」）是 T47 完成時的狀態；`plans/20261225T1140Z-position-management/acceptance.md` §9 的 T48 已記錄主網無簽模擬成功（withdraw 1000／deposit 100 成功；其他原案三項合法拒絕），以及真簽送仍未證。依本次任務規則不修改既有 README／docs／plans，僅在此記錄，實作現況仍以 main `3cbaca4` 程式碼與 T48 acceptance 為準。
-- 舊 `README.md` 第 57／128 行對 D1 B／Scope 的敘述合起來容易誤讀成所有命令都可主網真送出；實際程式對任何 Scope 或 stale／Farm 受限計劃一律 `SimulationOnly`，`--execute` 重規劃為受限計劃會 `ExecutionDisabled` 零效果；只有非 Scope 舊路徑的 `production_d1_b` constructor 保留 D1 B 真送出接線，且主網真簽送未經 T48 驗證。
-- `plans/` 內 T29–T48 與 amendments 已含 T39 真實 SPL Mint layout 修正與 T48 驗收；`docs/position-scope.md` 第 52 行已記載 T29 真實 mint layout 保留，但其開頭仍保留「主網成功未證」舊句，同上。
+- 文件已與 `plans/20261225T1140Z-position-management/acceptance.md` §9 T48 同步：`README.md`、`docs/position-scope.md`、`docs/position-stale-farm.md` 均記載主網**無簽模擬**成功（原錢包／market／obligation／USDC 目標 withdraw-collateral 1000 collateral 及另存 deposit-collateral 100 liquidity 成功；deposit 1000 → `InsufficientAmount`、repay 1000 → `NoDebt`、borrow 1000 → `NetValueRemainingTooSmall`；exit0 simulated／exit1 完整報告、零 signer/send/status/preview、恰一次 simulate、Farm 回讀通過），並明示**真簽名／送出／上鏈未證**；T47 合成劇本仍明確標示 `synthetic: true`，不冒充主網成功。
+- D1 B 真送出只屬**非 Scope 舊路徑**的受版本審查 production constructor；所有 Scope 或 stale／Farm 受限計劃一律 `SimulationOnly`，舊有效確認重規劃出受限計劃會以 `ExecutionDisabled`（exit 1）拒絕零效果。非 Scope D1 B 真送出的主網簽名／送出／上鏈未驗；主網無簽模擬成功不等於真送出已驗。
+- 知識庫工具限制（非專案行為落差）：本倉 `machine!` DSL 不在掃描器內建展開文法內（`machine_tables: 0`）；狀態機合法轉移以各 crate `src/task.rs`／`*_task.rs` 原始碼與上方契約入口為準，branch table 不假造 transition rows。
 
 ## 維護方式
 
