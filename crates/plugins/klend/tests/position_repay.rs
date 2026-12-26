@@ -1062,3 +1062,121 @@ fn t36_scope_repay_uses_refreshed_round_and_sixth_feed_meta() {
         target.as_str()
     );
 }
+
+#[test]
+fn t44_repay_debt_empty_keeps_placeholders_and_ignores_collateral_farm() {
+    let fixture = repay_fixture();
+    let vector = fixture
+        .get("accept")
+        .as_arr()
+        .iter()
+        .find(|case| case.get("id").as_str() == "repay_40")
+        .expect("repay_40 vector");
+    let feed = "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH".to_string();
+    let mut accounts = base_accounts(&fixture);
+    apply_patches(&mut accounts, vector);
+    let mut reserve_addresses = Vec::new();
+    for account in accounts.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            t36_configure_scope_reserve(&mut account.data, &feed);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let clock = clock_for(&fixture, 0);
+    let target = role_address(&fixture, "target_reserve");
+    let mut verified = verify_for_target(&fixture, &accounts, &target, clock).unwrap();
+    let farm_key = Pubkey::new_from_array([0xd8; 32]);
+    let farm_text = farm_key.to_string();
+    let target_index = verified
+        .reserves
+        .iter()
+        .position(|entry| entry.address == target)
+        .unwrap();
+    verified.reserves[target_index].reserve.farm_collateral = Some(farm_text.clone());
+    for entry in &mut verified.reserves {
+        entry.reserve.stale = true;
+        entry.reserve.price_status = 0;
+    }
+    verified.obligation.stale = true;
+    let quote = OracleQuote {
+        value: 1_000_000,
+        exponent: 6,
+        timestamp: clock.unix_timestamp,
+        confidence: None,
+        available: true,
+    };
+    let observation = OracleObservation {
+        kind: OracleKind::Scope,
+        address: feed.clone(),
+        twap_address: None,
+        price: quote.clone(),
+        twap: Some(quote),
+        full_verification: true,
+    };
+    let mut observations = BTreeMap::new();
+    for address in &reserve_addresses {
+        observations.insert(address.clone(), vec![observation.clone()]);
+    }
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    let mut source = ScriptedAccounts::new(accounts, &[]);
+    let plan = plan_repay_refreshed(&mut source, &verified, &refresh, 40).unwrap();
+    let kinds: Vec<InstructionKind> = plan
+        .instructions
+        .iter()
+        .map(|instruction| instruction.kind())
+        .collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    assert_eq!(instructions_refresh_count(&plan), verified.reserves().len());
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| **kind == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::RepayV2));
+    let main = plan.instructions.last().unwrap();
+    let metas = main.accounts();
+    assert_eq!(metas.len(), 13 + refresh.obligation.deposits.len());
+    assert_eq!(metas[9].address().as_str(), klend_program_text());
+    assert_eq!(metas[10].address().as_str(), klend_program_text());
+    assert_eq!(metas[12].address().as_str(), farms_program_text());
+    assert_eq!(
+        metas[11].address().as_str(),
+        Pubkey::find_program_address(
+            &[
+                b"lma",
+                Pubkey::from_str(fixture.get("roles").get("market").as_str())
+                    .unwrap()
+                    .as_ref()
+            ],
+            &Pubkey::from_str(&klend_program_text()).unwrap(),
+        )
+        .0
+        .to_string()
+    );
+    for index in [9, 10, 11, 12] {
+        assert!(!metas[index].is_signer());
+        assert!(!metas[index].is_writable());
+    }
+    assert!(
+        !metas
+            .iter()
+            .any(|meta| meta.address().as_str() == farm_text)
+    );
+    for (offset, deposit) in refresh.obligation.deposits.iter().enumerate() {
+        let meta = &metas[13 + offset];
+        assert_eq!(meta.address().as_str(), deposit.reserve.as_str());
+        assert!(meta.is_writable() && !meta.is_signer());
+    }
+    assert_eq!(&main.data()[..8], &REPAY_DISCRIMINATOR);
+    assert_eq!(&main.data()[8..], &40u64.to_le_bytes());
+}
+
+fn instructions_refresh_count(plan: &position_repay::RepayPlan) -> usize {
+    plan.instructions
+        .iter()
+        .filter(|instruction| instruction.kind() == InstructionKind::RefreshReserve)
+        .count()
+}

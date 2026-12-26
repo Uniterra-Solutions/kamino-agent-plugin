@@ -974,3 +974,373 @@ fn t36_scope_refresh_six_metas_roundtrip_with_readonly_feed() {
     assert_eq!(again.message_digest(), execution.message_digest());
     assert_eq!(again.message().bytes(), message.bytes());
 }
+
+const FARMS_PROGRAM_FOR_T44: &str = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";
+
+fn t44_farm_plan(action: PositionAction, configured: bool) -> PositionPlan {
+    let wallet = WalletAddress::from_bytes([7u8; 32]);
+    let wallet_account = wallet_id(&wallet);
+    let obligation = addr(2);
+    let market = addr(11);
+    let reserve = addr(3);
+    let deposit_a = addr(21);
+    let deposit_b = addr(22);
+    let farm_user = addr(40);
+    let farm_state = addr(41);
+    let farms_program = AccountId::new(FARMS_PROGRAM_FOR_T44);
+    let (main_kind, mut accounts) = match action {
+        PositionAction::Deposit(_) => {
+            let mut metas = vec![
+                meta(wallet_account.clone(), true, true),
+                meta(obligation.clone(), false, true),
+                meta(market.clone(), false, false),
+                meta(addr(12), false, false),
+                meta(reserve.clone(), false, true),
+                meta(addr(13), false, false),
+                meta(addr(14), false, true),
+                meta(addr(15), false, true),
+                meta(addr(16), false, true),
+                meta(addr(17), false, true),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(addr(18), false, false),
+                meta(addr(19), false, false),
+                meta(
+                    AccountId::new("Sysvar1nstructions1111111111111111111111111"),
+                    false,
+                    false,
+                ),
+            ];
+            metas.push(if configured {
+                meta(farm_user.clone(), false, true)
+            } else {
+                meta(AccountId::new(KLEND_PROGRAM), false, false)
+            });
+            metas.push(if configured {
+                meta(farm_state.clone(), false, true)
+            } else {
+                meta(AccountId::new(KLEND_PROGRAM), false, false)
+            });
+            metas.push(meta(farms_program.clone(), false, false));
+            (InstructionKind::DepositCollateralV2, metas)
+        }
+        PositionAction::Withdraw(_) => {
+            let mut metas = vec![
+                meta(wallet_account.clone(), true, true),
+                meta(obligation.clone(), false, true),
+                meta(market.clone(), false, false),
+                meta(addr(12), false, false),
+                meta(reserve.clone(), false, true),
+                meta(addr(13), false, false),
+                meta(addr(14), false, true),
+                meta(addr(15), false, true),
+                meta(addr(16), false, true),
+                meta(addr(17), false, true),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(addr(18), false, false),
+                meta(addr(19), false, false),
+                meta(
+                    AccountId::new("Sysvar1nstructions1111111111111111111111111"),
+                    false,
+                    false,
+                ),
+            ];
+            metas.push(if configured {
+                meta(farm_user.clone(), false, true)
+            } else {
+                meta(AccountId::new(KLEND_PROGRAM), false, false)
+            });
+            metas.push(if configured {
+                meta(farm_state.clone(), false, true)
+            } else {
+                meta(AccountId::new(KLEND_PROGRAM), false, false)
+            });
+            metas.push(meta(farms_program.clone(), false, false));
+            (InstructionKind::WithdrawCollateralV2, metas)
+        }
+        PositionAction::Repay(_) => {
+            let mut metas = vec![
+                meta(wallet_account.clone(), true, false),
+                meta(obligation.clone(), false, true),
+                meta(market.clone(), false, false),
+                meta(reserve.clone(), false, true),
+                meta(addr(13), false, false),
+                meta(addr(14), false, true),
+                meta(addr(17), false, true),
+                meta(addr(18), false, false),
+                meta(
+                    AccountId::new("Sysvar1nstructions1111111111111111111111111"),
+                    false,
+                    false,
+                ),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(addr(12), false, false),
+                meta(farms_program.clone(), false, false),
+            ];
+            metas.push(meta(deposit_a.clone(), false, true));
+            metas.push(meta(deposit_b.clone(), false, true));
+            (InstructionKind::RepayV2, metas)
+        }
+        PositionAction::Borrow(_) => {
+            let mut metas = vec![
+                meta(wallet_account.clone(), true, false),
+                meta(obligation.clone(), false, true),
+                meta(market.clone(), false, false),
+                meta(addr(12), false, false),
+                meta(reserve.clone(), false, true),
+                meta(addr(13), false, false),
+                meta(addr(14), false, true),
+                meta(addr(15), false, true),
+                meta(addr(17), false, true),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(addr(18), false, false),
+                meta(
+                    AccountId::new("Sysvar1nstructions1111111111111111111111111"),
+                    false,
+                    false,
+                ),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(farms_program.clone(), false, false),
+            ];
+            metas.push(meta(deposit_a.clone(), false, true));
+            metas.push(meta(deposit_b.clone(), false, true));
+            (InstructionKind::BorrowV2, metas)
+        }
+    };
+    let main_data = vec![1, 2, 3, 4, 5, 6, 7, 8];
+    let _ = &mut accounts;
+    let instructions = vec![
+        instruction(
+            InstructionKind::ComputeBudget,
+            COMPUTE_BUDGET_PROGRAM,
+            Vec::new(),
+            vec![2, 0, 0, 0],
+        ),
+        instruction(
+            InstructionKind::RefreshReserve,
+            KLEND_PROGRAM,
+            vec![
+                meta(reserve.clone(), false, true),
+                meta(market, false, false),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(AccountId::new(KLEND_PROGRAM), false, false),
+                meta(addr(20), false, false),
+            ],
+            vec![2, 218, 138, 235, 79, 201, 25, 102],
+        ),
+        instruction(main_kind, KLEND_PROGRAM, accounts, main_data),
+    ];
+    build_plan(wallet, action, instructions)
+}
+
+fn t44_static_flags(decoded: &DecodedMessage) -> Vec<(AccountId, bool, bool)> {
+    let required = usize::from(decoded.num_required_signatures);
+    let readonly_signed = usize::from(decoded.num_readonly_signed_accounts);
+    let readonly_unsigned = usize::from(decoded.num_readonly_unsigned_accounts);
+    let total = decoded.account_keys.len();
+    decoded
+        .account_keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| {
+            let signer = index < required;
+            let writable = if signer {
+                index < required - readonly_signed
+            } else {
+                index < total - readonly_unsigned
+            };
+            (key.clone(), writable, signer)
+        })
+        .collect()
+}
+
+#[test]
+fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
+    let decoder = TransactionDecoder::new();
+    let compiler = PositionTransactionCompiler::new();
+    for action in [
+        PositionAction::deposit(100).unwrap(),
+        PositionAction::withdraw_collateral(50).unwrap(),
+        PositionAction::repay(40).unwrap(),
+        PositionAction::borrow(100).unwrap(),
+    ] {
+        let configured = matches!(
+            action,
+            PositionAction::Deposit(_) | PositionAction::Withdraw(_)
+        );
+        for farm_configured in if configured {
+            vec![false, true]
+        } else {
+            vec![false]
+        } {
+            let plan = t44_farm_plan(action, farm_configured);
+            let outcome = compiler.compile(&plan, FIXED_BLOCKHASH);
+            assert_eq!(outcome.result_class, CompileResultClass::Compiled);
+            let execution = outcome.into_result().unwrap();
+            let decoded = decoder
+                .decode_message(&DecodeRequest {
+                    bytes: execution.message().bytes().to_vec(),
+                    lookup_tables: Vec::new(),
+                })
+                .into_result()
+                .unwrap();
+            assert_eq!(decoded.version, MessageVersion::V0);
+            assert_eq!(decoded.num_required_signatures, 1);
+            assert_eq!(decoded.required_signers, vec![wallet_id(plan.wallet())]);
+            assert_eq!(decoded.instructions.len(), plan.instructions().len());
+            let flags = t44_static_flags(&decoded);
+            let mut signer_set = std::collections::BTreeSet::new();
+            for (key, _, signer) in &flags {
+                if *signer {
+                    signer_set.insert(key.clone());
+                }
+            }
+            assert_eq!(signer_set.len(), 1);
+            assert!(signer_set.contains(&wallet_id(plan.wallet())));
+            for (decoded_instruction, planned) in
+                decoded.instructions.iter().zip(plan.instructions())
+            {
+                assert_eq!(decoded_instruction.program_id, *planned.program_id());
+                assert_eq!(decoded_instruction.data, planned.data());
+                assert_eq!(
+                    decoded_instruction.accounts,
+                    planned
+                        .accounts()
+                        .iter()
+                        .map(|account| account.address().clone())
+                        .collect::<Vec<_>>()
+                );
+                for planned_meta in planned.accounts() {
+                    let (_, writable, signer) = flags
+                        .iter()
+                        .find(|(key, _, _)| key == planned_meta.address())
+                        .expect("planned account in static keys");
+                    let expected_writable = planned_meta.is_writable()
+                        || planned_meta.address() == &wallet_id(plan.wallet());
+                    assert_eq!(*writable, expected_writable);
+                    assert_eq!(*signer, planned_meta.is_signer());
+                }
+            }
+            let main = decoded.instructions.last().unwrap();
+            let main_planned = plan.instructions().last().unwrap();
+            assert_eq!(main.data, main_planned.data());
+            match action {
+                PositionAction::Deposit(_) | PositionAction::Withdraw(_) => {
+                    assert_eq!(main.accounts.len(), 17);
+                    let user = &main.accounts[14];
+                    let farm = &main.accounts[15];
+                    let farms_program = &main.accounts[16];
+                    let (_, user_w, user_s) = flags.iter().find(|(k, _, _)| k == user).unwrap();
+                    let (_, farm_w, farm_s) = flags.iter().find(|(k, _, _)| k == farm).unwrap();
+                    let (_, prog_w, prog_s) =
+                        flags.iter().find(|(k, _, _)| k == farms_program).unwrap();
+                    assert_eq!(farms_program.as_str(), FARMS_PROGRAM_FOR_T44);
+                    assert!(!*prog_w && !*prog_s);
+                    if farm_configured {
+                        assert_eq!(user, &addr(40));
+                        assert_eq!(farm, &addr(41));
+                        assert!(*user_w && !*user_s);
+                        assert!(*farm_w && !*farm_s);
+                    } else {
+                        assert_eq!(user.as_str(), KLEND_PROGRAM);
+                        assert_eq!(farm.as_str(), KLEND_PROGRAM);
+                        assert!(!*user_w && !*user_s);
+                        assert!(!*farm_w && !*farm_s);
+                    }
+                }
+                PositionAction::Repay(_) => {
+                    assert_eq!(main.accounts.len(), 15);
+                    for index in [9, 10] {
+                        assert_eq!(main.accounts[index].as_str(), KLEND_PROGRAM);
+                    }
+                    assert_eq!(main.accounts[12].as_str(), FARMS_PROGRAM_FOR_T44);
+                    for index in [9, 10, 11, 12] {
+                        let (_, writable, signer) = flags
+                            .iter()
+                            .find(|(k, _, _)| k == &main.accounts[index])
+                            .unwrap();
+                        assert!(!*writable && !*signer);
+                    }
+                    assert_eq!(main.accounts[13], addr(21));
+                    assert_eq!(main.accounts[14], addr(22));
+                }
+                PositionAction::Borrow(_) => {
+                    assert_eq!(main.accounts.len(), 17);
+                    assert_eq!(main.accounts[14].as_str(), FARMS_PROGRAM_FOR_T44);
+                    for index in [12, 13] {
+                        assert_eq!(main.accounts[index].as_str(), KLEND_PROGRAM);
+                        let (_, writable, signer) = flags
+                            .iter()
+                            .find(|(k, _, _)| k == &main.accounts[index])
+                            .unwrap();
+                        assert!(!*writable && !*signer);
+                    }
+                    assert_eq!(main.accounts[15], addr(21));
+                    assert_eq!(main.accounts[16], addr(22));
+                }
+            }
+        }
+    }
+
+    // Exact 1232-byte accepted / 1233-byte rejected boundary with configured
+    // farm accounts present in the real V2 instruction shape.
+    let wallet = WalletAddress::from_bytes([7u8; 32]);
+    let wallet_account = wallet_id(&wallet);
+    let base_instruction_metas = t44_farm_plan(PositionAction::deposit(100).unwrap(), true)
+        .instructions()
+        .last()
+        .unwrap()
+        .accounts()
+        .to_vec();
+    let make_plan = |data_len: usize| {
+        build_plan(
+            wallet.clone(),
+            PositionAction::deposit(100).unwrap(),
+            vec![instruction(
+                InstructionKind::DepositCollateralV2,
+                KLEND_PROGRAM,
+                base_instruction_metas.clone(),
+                vec![0u8; data_len],
+            )],
+        )
+    };
+    let mut exact_len = None;
+    for data_len in 0..800usize {
+        let outcome = compiler.compile(&make_plan(data_len), ZERO_BLOCKHASH);
+        if outcome.result_class == CompileResultClass::Compiled {
+            let execution = outcome.into_result().unwrap();
+            if 1 + 64 + execution.message().bytes().len() == 1232 {
+                exact_len = Some(data_len);
+                break;
+            }
+        }
+    }
+    let exact_len = exact_len.expect("exact 1232-byte farm plan boundary");
+    let exact = compiler.compile(&make_plan(exact_len), ZERO_BLOCKHASH);
+    assert_eq!(exact.result_class, CompileResultClass::Compiled);
+    let exact_execution = exact.into_result().unwrap();
+    let exact_message = exact_execution.message();
+    assert_eq!(1 + 64 + exact_message.bytes().len(), 1232);
+    let too_large = compiler.compile(&make_plan(exact_len + 1), ZERO_BLOCKHASH);
+    assert_eq!(too_large.result_class, CompileResultClass::TooLarge);
+    assert_eq!(too_large.error, Some(TransactionError::TransactionTooLarge));
+    let mut envelope = vec![1u8];
+    envelope.extend_from_slice(&[0u8; 64]);
+    envelope.extend_from_slice(exact_message.bytes());
+    assert_eq!(envelope.len(), 1232);
+    let mut oversized = envelope.clone();
+    oversized.push(0);
+    assert_eq!(oversized.len(), 1233);
+    let too_large_decode = decoder.decode_signed_transaction(&DecodeRequest {
+        bytes: oversized,
+        lookup_tables: Vec::new(),
+    });
+    assert_eq!(too_large_decode.result_class, DecodeResultClass::TooLarge);
+    assert_eq!(
+        too_large_decode.error,
+        Some(TransactionError::TransactionTooLarge)
+    );
+    assert_eq!(wallet_account, wallet_id(&wallet));
+}

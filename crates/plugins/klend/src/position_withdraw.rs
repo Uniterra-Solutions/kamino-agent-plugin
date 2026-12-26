@@ -45,6 +45,9 @@ use super::fixed::{
 };
 use super::layout::DecodedObligation;
 
+#[path = "position_farm/metas.rs"]
+mod farm_metas;
+
 const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const COMPUTE_BUDGET_PROGRAM_ID: &str = "ComputeBudget111111111111111111111111111111";
 const TOKEN_PROGRAM_BYTES: [u8; 32] = [
@@ -296,7 +299,42 @@ fn withdraw_v2_instruction(
     let liquidity_supply = parse_pubkey_text(&reserve.supply_vault)?;
     let token_program_legacy = token_program_pubkey();
     let sysvar_instructions = parse_pubkey_text(SYSVAR_INSTRUCTIONS_ID)?;
-    let farms_program = parse_pubkey_text(FARMS_PROGRAM_ID)?;
+    let sensitive = [
+        *wallet,
+        *obligation,
+        *market,
+        *market_authority,
+        *reserve_key,
+        liquidity_mint,
+        collateral_supply,
+        collateral_mint,
+        liquidity_supply,
+        *destination_liquidity,
+        token_program_legacy,
+        *token_program,
+        sysvar_instructions,
+    ];
+    let action =
+        PositionAction::withdraw_collateral(collateral_amount.max(1)).map_err(|_| contract())?;
+    let farm = farm_metas::derive_v2_farm_metas(
+        action,
+        reserve.farm_collateral.as_deref(),
+        reserve.farm_debt.as_deref(),
+        obligation,
+        program_id,
+        &sensitive,
+    )
+    .map_err(farm_metas::FarmMetaError::write_error)?;
+    let farm_accounts = farm.account_metas(program_id).map_err(|_| contract())?;
+    farm_metas::validate_v2_farm_accounts(
+        action,
+        &farm_accounts,
+        obligation,
+        program_id,
+        &sensitive,
+    )
+    .map_err(farm_metas::FarmMetaError::write_error)?;
+    let [farm_user, farm_farm, farm_program] = farm_accounts;
     let mut data = WITHDRAW_V2_DISCRIMINATOR.to_vec();
     data.extend_from_slice(&collateral_amount.to_le_bytes());
     instruction(
@@ -317,9 +355,9 @@ fn withdraw_v2_instruction(
             meta(&token_program_legacy, false, false)?,
             meta(token_program, false, false)?,
             meta(&sysvar_instructions, false, false)?,
-            placeholder(program_id)?,
-            placeholder(program_id)?,
-            meta(&farms_program, false, false)?,
+            farm_user,
+            farm_farm,
+            farm_program,
         ],
         data,
     )

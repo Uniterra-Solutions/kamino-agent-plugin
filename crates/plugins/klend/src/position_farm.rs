@@ -28,6 +28,8 @@ use kamino_agent_data::write::WriteErrorCode;
 
 #[path = "position_farm/layout.rs"]
 pub(crate) mod layout;
+#[path = "position_farm/metas.rs"]
+pub(crate) mod metas;
 
 /// Side of a KLend reserve whose Farm configuration participates in V2.
 ///

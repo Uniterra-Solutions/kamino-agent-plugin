@@ -447,11 +447,8 @@ fn validate_reserve_for_borrow(
     if reserve.market_price_sf == 0 {
         return Err(PositionError::PriceInvalid);
     }
-    if reserve.farm_collateral.is_some() {
-        return Err(PositionError::from_write(
-            WriteErrorCode::CollateralStakedInFarm,
-        ));
-    }
+    // Target debt farm config is rejected (T41/T42); a collateral farm config
+    // on the same reserve does not participate in a Debt-side V2 CPI.
     if reserve.farm_debt.is_some() {
         return Err(PositionError::UnsupportedConfiguration);
     }
