@@ -7,11 +7,18 @@ Checks:
 - .claude-plugin/plugin.json, .claude-plugin/marketplace.json, and
   .agents/plugins/marketplace.json match the root manifest name/version and the
   required marketplace shape.
+- package.json is a valid pi package manifest with version/license/author
+  metadata, the pi-package keyword, pi.skills: ["./skills"], and repository URL.
+- .muse-plugin/plugin.json is a Muse schemaVersion 1 native manifest listing all
+  six skills with matching paths.
+- .codebuddy-plugin/plugin.json and .codebuddy-plugin/marketplace.json are valid
+  WorkBuddy Code / CodeBuddy Code manifests with matching name/version/license
+  metadata and skills from the repository-root skills/ directory.
 - every skills/<name>/SKILL.md has standard frontmatter fields only, a kebab-case
   name matching its directory, a description of 1..=1024 characters, an English
   body, and fewer than 500 lines.
-- the install skill's script exists, is executable, and contains the expected
-  locked release build command.
+- the install skill's scripts exist, are executable, and contain the expected
+  locked release build command and skills-only agent runtime installer options.
 """
 
 from __future__ import annotations
@@ -24,6 +31,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_PLUGIN_NAME = "kamino-agent-plugin"
+EXPECTED_VERSION = "0.1.0"
+EXPECTED_LICENSE = "MIT"
+EXPECTED_AUTHOR = "Uniterra Solutions"
+EXPECTED_HOMEPAGE = "https://github.com/Uniterra-Solutions/kamino-agent-plugin"
+EXPECTED_REPOSITORY = "https://github.com/Uniterra-Solutions/kamino-agent-plugin"
+EXPECTED_ORG_URL = "https://github.com/Uniterra-Solutions"
 EXPECTED_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
@@ -55,6 +68,71 @@ EXPECTED_SKILLS = {
     "kamino-debt",
     "kamino-portfolio",
     "kamino-signer",
+}
+ALLOWED_MUSE_FIELDS = {
+    "schemaVersion",
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "author",
+    "compat",
+    "capabilities",
+}
+ALLOWED_MUSE_CAPABILITIES = {
+    "skills",
+    "commands",
+    "hooks",
+    "mcpServers",
+    "reminders",
+}
+ALLOWED_CODEBUDDY_PLUGIN_FIELDS = {
+    "name",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "commands",
+    "agents",
+    "skills",
+    "hooks",
+    "mcpServers",
+    "outputStyles",
+    "lspServers",
+    "defaultEnabled",
+    "dependencies",
+    "experimental",
+    "userConfig",
+    "channels",
+}
+ALLOWED_CODEBUDDY_MARKETPLACE_FIELDS = {
+    "name",
+    "owner",
+    "description",
+    "version",
+    "plugins",
+    "allowCrossMarketplaceDependenciesOn",
+}
+ALLOWED_CODEBUDDY_MARKETPLACE_PLUGIN_FIELDS = {
+    "name",
+    "source",
+    "description",
+    "version",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "category",
+    "strict",
+    "commands",
+    "agents",
+    "skills",
+    "hooks",
+    "mcpServers",
 }
 
 
@@ -128,6 +206,16 @@ def validate_manifest(problems: list[str]) -> tuple[str | None, str | None]:
         problems.append("plugin.json: author must be an object with name")
     elif set(author) - {"name", "email", "url"}:
         problems.append("plugin.json: author has unsupported fields")
+    else:
+        require_author(problems, "plugin.json", author)
+    if manifest.get("license") != EXPECTED_LICENSE:
+        problems.append(f"plugin.json: license must be {EXPECTED_LICENSE}")
+    if manifest.get("version") != EXPECTED_VERSION:
+        problems.append(f"plugin.json: version must be {EXPECTED_VERSION}")
+    if manifest.get("homepage") != EXPECTED_HOMEPAGE:
+        problems.append(f"plugin.json: homepage must be {EXPECTED_HOMEPAGE}")
+    if manifest.get("repository") != EXPECTED_REPOSITORY:
+        problems.append(f"plugin.json: repository must be {EXPECTED_REPOSITORY}")
     keywords = manifest.get("keywords")
     if not isinstance(keywords, list) or not all(
         isinstance(item, str) and item.strip() for item in keywords
@@ -214,6 +302,269 @@ def validate_agents_marketplace(problems: list[str], name: str | None) -> None:
         )
     if not isinstance(entry.get("category"), str) or not entry["category"]:
         problems.append(".agents/plugins/marketplace.json: missing category")
+
+
+
+def require_string(problems: list[str], label: str, obj: dict, key: str) -> str | None:
+    value = obj.get(key)
+    if not isinstance(value, str) or not value.strip():
+        problems.append(f"{label}: {key} must be a non-empty string")
+        return None
+    return value
+
+
+def require_author(
+    problems: list[str],
+    label: str,
+    value: object,
+    *,
+    require_url: bool = False,
+) -> None:
+    if not isinstance(value, dict):
+        problems.append(f"{label}: author must be an object")
+        return
+    allowed = {"name", "email", "url"}
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        problems.append(f"{label}: author has unsupported fields {unknown}")
+    if value.get("name") != EXPECTED_AUTHOR:
+        problems.append(f"{label}: author.name must be {EXPECTED_AUTHOR!r}")
+    if require_url and value.get("url") != EXPECTED_ORG_URL:
+        problems.append(f"{label}: author.url must be {EXPECTED_ORG_URL}")
+    if "url" in value and value["url"] != EXPECTED_ORG_URL:
+        problems.append(f"{label}: author.url must be {EXPECTED_ORG_URL}")
+
+
+def require_keywords(problems: list[str], label: str, value: object) -> list[str]:
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        problems.append(f"{label}: keywords must be an array of non-empty strings")
+        return []
+    return list(value)
+
+
+def validate_pi_package(problems: list[str], name: str | None, version: str | None) -> None:
+    path = ROOT / "package.json"
+    try:
+        package = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        problems.append(f"package.json: cannot parse ({exc})")
+        return
+    if not isinstance(package, dict):
+        problems.append("package.json: top level must be an object")
+        return
+    label = "package.json"
+    if package.get("name") != name:
+        problems.append(f"{label}: name must match plugin.json")
+    if package.get("version") != version:
+        problems.append(f"{label}: version must match plugin.json")
+    require_string(problems, label, package, "description")
+    if package.get("license") != EXPECTED_LICENSE:
+        problems.append(f"{label}: license must be {EXPECTED_LICENSE}")
+    require_author(problems, label, package.get("author"), require_url=True)
+    if package.get("homepage") != EXPECTED_HOMEPAGE:
+        problems.append(f"{label}: homepage must be {EXPECTED_HOMEPAGE}")
+    repository = package.get("repository")
+    if isinstance(repository, dict):
+        if repository.get("url") not in {
+            f"{EXPECTED_REPOSITORY}.git",
+            EXPECTED_REPOSITORY,
+        }:
+            problems.append(f"{label}: repository.url must point to {EXPECTED_REPOSITORY}")
+    else:
+        problems.append(f"{label}: repository must be an object with a git url")
+    keywords = require_keywords(problems, label, package.get("keywords"))
+    if "pi-package" not in keywords:
+        problems.append(f'{label}: keywords must include "pi-package"')
+    pi_manifest = package.get("pi")
+    if not isinstance(pi_manifest, dict):
+        problems.append(f"{label}: pi must be an object")
+    else:
+        skills = pi_manifest.get("skills")
+        if not isinstance(skills, list) or "./skills" not in skills:
+            problems.append(f'{label}: pi.skills must include "./skills"')
+        for entry in skills if isinstance(skills, list) else []:
+            if not isinstance(entry, str):
+                problems.append(f"{label}: pi.skills entries must be strings")
+            elif entry.startswith("./") and not (ROOT / entry).is_dir():
+                problems.append(f"{label}: pi.skills path does not exist: {entry!r}")
+    files = package.get("files")
+    if files is not None:
+        if not isinstance(files, list) or not all(
+            isinstance(item, str) and item.strip() for item in files
+        ):
+            problems.append(f"{label}: files must be an array of non-empty strings")
+
+
+def validate_muse_manifest(problems: list[str], name: str | None, version: str | None) -> None:
+    path = ROOT / ".muse-plugin" / "plugin.json"
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        problems.append(f".muse-plugin/plugin.json: cannot parse ({exc})")
+        return
+    if not isinstance(manifest, dict):
+        problems.append(".muse-plugin/plugin.json: top level must be an object")
+        return
+    label = ".muse-plugin/plugin.json"
+    unknown = sorted(set(manifest) - ALLOWED_MUSE_FIELDS)
+    if unknown:
+        problems.append(f"{label}: disallowed top-level fields {unknown}")
+    if manifest.get("schemaVersion") != 1:
+        problems.append(f"{label}: schemaVersion must be 1")
+    if manifest.get("name") != name:
+        problems.append(f"{label}: name must match plugin.json")
+    if manifest.get("version") != version:
+        problems.append(f"{label}: version must match plugin.json")
+    require_string(problems, label, manifest, "displayName")
+    require_string(problems, label, manifest, "description")
+    require_author(problems, label, manifest.get("author"))
+    compat = manifest.get("compat")
+    if not isinstance(compat, dict):
+        problems.append(f"{label}: compat must be an object")
+    else:
+        if compat.get("source") != "native":
+            problems.append(f'{label}: compat.source must be "native"')
+        if compat.get("manifestDir") != ".muse-plugin":
+            problems.append(f'{label}: compat.manifestDir must be ".muse-plugin"')
+    capabilities = manifest.get("capabilities")
+    if not isinstance(capabilities, dict):
+        problems.append(f"{label}: capabilities must be an object")
+        return
+    unknown_caps = sorted(set(capabilities) - ALLOWED_MUSE_CAPABILITIES)
+    if unknown_caps:
+        problems.append(f"{label}: disallowed capabilities fields {unknown_caps}")
+    for capability in ("commands", "hooks", "mcpServers", "reminders"):
+        value = capabilities.get(capability)
+        if not isinstance(value, list):
+            problems.append(f"{label}: capabilities.{capability} must be an array")
+        elif value:
+            problems.append(
+                f"{label}: capabilities.{capability} must be empty (skills-only plugin)"
+            )
+    skills = capabilities.get("skills")
+    if not isinstance(skills, list):
+        problems.append(f"{label}: capabilities.skills must be an array")
+        return
+    seen: set[str] = set()
+    for entry in skills:
+        if not isinstance(entry, dict):
+            problems.append(f"{label}: capabilities.skills entries must be objects")
+            continue
+        skill_id = entry.get("id")
+        if not isinstance(skill_id, str) or skill_id not in EXPECTED_SKILLS:
+            problems.append(f"{label}: unknown or missing skill id {skill_id!r}")
+            continue
+        if skill_id in seen:
+            problems.append(f"{label}: duplicate skill id {skill_id!r}")
+        seen.add(skill_id)
+        expected_path = f"skills/{skill_id}/SKILL.md"
+        if entry.get("path") != expected_path:
+            problems.append(f"{label}: skill {skill_id!r} path must be {expected_path!r}")
+        elif not (ROOT / expected_path).is_file():
+            problems.append(f"{label}: skill path does not exist: {expected_path!r}")
+        if entry.get("enabledDefault") is not True:
+            problems.append(f"{label}: skill {skill_id!r} enabledDefault must be true")
+    missing = sorted(EXPECTED_SKILLS - seen)
+    if missing:
+        problems.append(f"{label}: capabilities.skills missing {missing}")
+
+
+def validate_codebuddy_manifests(
+    problems: list[str], name: str | None, version: str | None
+) -> None:
+    plugin_path = ROOT / ".codebuddy-plugin" / "plugin.json"
+    try:
+        plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        problems.append(f".codebuddy-plugin/plugin.json: cannot parse ({exc})")
+    else:
+        if not isinstance(plugin, dict):
+            problems.append(".codebuddy-plugin/plugin.json: top level must be an object")
+        else:
+            label = ".codebuddy-plugin/plugin.json"
+            unknown = sorted(set(plugin) - ALLOWED_CODEBUDDY_PLUGIN_FIELDS)
+            if unknown:
+                problems.append(f"{label}: disallowed fields {unknown}")
+            if plugin.get("name") != name:
+                problems.append(f"{label}: name must match plugin.json")
+            if plugin.get("version") != version:
+                problems.append(f"{label}: version must match plugin.json")
+            require_string(problems, label, plugin, "description")
+            require_author(problems, label, plugin.get("author"), require_url=True)
+            if plugin.get("homepage") != EXPECTED_HOMEPAGE:
+                problems.append(f"{label}: homepage must be {EXPECTED_HOMEPAGE}")
+            if plugin.get("repository") != EXPECTED_REPOSITORY:
+                problems.append(f"{label}: repository must be {EXPECTED_REPOSITORY}")
+            if plugin.get("license") != EXPECTED_LICENSE:
+                problems.append(f"{label}: license must be {EXPECTED_LICENSE}")
+            require_keywords(problems, label, plugin.get("keywords"))
+            if "skills" in plugin and plugin["skills"] not in ("./skills/", ["./skills/"]):
+                problems.append(
+                    f'{label}: skills must be omitted (root skills/) or "./skills/"'
+                )
+
+    marketplace_path = ROOT / ".codebuddy-plugin" / "marketplace.json"
+    try:
+        marketplace = json.loads(marketplace_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        problems.append(f".codebuddy-plugin/marketplace.json: cannot parse ({exc})")
+        return
+    if not isinstance(marketplace, dict):
+        problems.append(".codebuddy-plugin/marketplace.json: top level must be an object")
+        return
+    label = ".codebuddy-plugin/marketplace.json"
+    unknown = sorted(set(marketplace) - ALLOWED_CODEBUDDY_MARKETPLACE_FIELDS)
+    if unknown:
+        problems.append(f"{label}: disallowed top-level fields {unknown}")
+    if marketplace.get("name") != name:
+        problems.append(f"{label}: name must match plugin.json")
+    if "version" in marketplace and marketplace.get("version") != version:
+        problems.append(f"{label}: version must match plugin.json")
+    if "description" in marketplace:
+        require_string(problems, label, marketplace, "description")
+    require_author(problems, label, marketplace.get("owner"), require_url=True)
+    entries = marketplace.get("plugins")
+    if not isinstance(entries, list) or len(entries) != 1:
+        problems.append(f"{label}: plugins must contain one entry")
+        return
+    entry = entries[0]
+    if not isinstance(entry, dict):
+        problems.append(f"{label}: plugin entry must be an object")
+        return
+    entry_label = f"{label} plugins[0]"
+    unknown_entry = sorted(
+        set(entry) - ALLOWED_CODEBUDDY_MARKETPLACE_PLUGIN_FIELDS
+    )
+    if unknown_entry:
+        problems.append(f"{entry_label}: disallowed fields {unknown_entry}")
+    if entry.get("name") != name:
+        problems.append(f"{entry_label}: name mismatch")
+    if entry.get("source") != "./":
+        problems.append(f'{entry_label}: source must be "./"')
+    require_string(problems, entry_label, entry, "description")
+    if entry.get("version") != version:
+        problems.append(f"{entry_label}: version must match plugin.json")
+    if entry.get("license") != EXPECTED_LICENSE:
+        problems.append(f"{entry_label}: license must be {EXPECTED_LICENSE}")
+    require_author(problems, entry_label, entry.get("author"), require_url=True)
+    if entry.get("homepage") != EXPECTED_HOMEPAGE:
+        problems.append(f"{entry_label}: homepage must be {EXPECTED_HOMEPAGE}")
+    if entry.get("repository") != EXPECTED_REPOSITORY:
+        problems.append(f"{entry_label}: repository must be {EXPECTED_REPOSITORY}")
+    require_keywords(problems, entry_label, entry.get("keywords"))
+    require_string(problems, entry_label, entry, "category")
+
+    unexpected = sorted(
+        child.name
+        for child in (ROOT / ".codebuddy-plugin").iterdir()
+        if child.name not in {"plugin.json", "marketplace.json"}
+    )
+    if unexpected:
+        problems.append(
+            f".codebuddy-plugin/: unexpected entries {unexpected}; components must live at the plugin root"
+        )
 
 
 def validate_skills(problems: list[str]) -> None:
@@ -309,19 +660,59 @@ def validate_install_script(problems: list[str]) -> None:
     if "cargo install" in text:
         problems.append("install.sh must not use cargo install (workspace has publish = false)")
 
+    skills_script = (
+        ROOT
+        / "skills"
+        / "kamino-agent-install"
+        / "scripts"
+        / "install-skills.sh"
+    )
+    if not skills_script.is_file():
+        problems.append("missing skills/kamino-agent-install/scripts/install-skills.sh")
+        return
+    if not os.access(skills_script, os.X_OK):
+        problems.append("install-skills.sh is not executable")
+    skills_text = skills_script.read_text(encoding="utf-8")
+    for required in (
+        "--agent",
+        "--skill-agent",
+        "--copy",
+        "--link",
+        "--overwrite",
+        "--target-dir",
+        "pi|opencode|muse|dsh|workbuddy",
+        "opencode",
+        "muse",
+        "dsh",
+        "workbuddy",
+        "$HOME/.config/opencode/skills",
+        "$HOME/.codebuddy/skills",
+        ".agents/skills",
+    ):
+        if required not in skills_text:
+            problems.append(
+                f"install-skills.sh missing expected content: {required!r}"
+            )
+    if "cargo install" in skills_text:
+        problems.append("install-skills.sh must not use cargo install")
+
 
 def main() -> int:
     problems: list[str] = []
     name, version = validate_manifest(problems)
     validate_claude_compat(problems, name, version)
     validate_agents_marketplace(problems, name)
+    validate_pi_package(problems, name, version)
+    validate_muse_manifest(problems, name, version)
+    validate_codebuddy_manifests(problems, name, version)
     validate_skills(problems)
     validate_install_script(problems)
     if problems:
         print("\n".join(f"error: {problem}" for problem in problems))
         return 1
     print(
-        "ok: plugin.json, marketplace manifests, 6 skills, and install script pass Agent Plugins 1.0.0 checks"
+        "ok: plugin.json, pi package.json, Muse manifest, CodeBuddy/WorkBuddy manifests, "
+        "Claude/Codex marketplaces, 6 skills, and install scripts pass checks"
     )
     return 0
 

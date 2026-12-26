@@ -2,19 +2,36 @@
 
 This repository is both the Rust workspace for `kamino-agent` / `kamino-signer` and an Agent Plugins 1.0.0 + Agent Skills plugin package. Copyright (c) 2026 Uniterra Solutions; the repository is licensed under the MIT License. Agents can load the skills directly from the repository; the plugin does not add an MCP server or hooks and only guides agents to call the local CLI binaries.
 
+## Supported agent runtimes
+
+The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh (DeepSeek Harness), and workbuddy (Tencent WorkBuddy / WorkBuddy Code CLI, the same plugin and skill interface as CodeBuddy Code). Each runtime has a native package or plugin path and a direct skills-directory path; `skills/kamino-agent-install/scripts/install-skills.sh` implements the skills-only paths for all five.
+
+| Runtime | Repository support | Native installation | Skills-only installation |
+| --- | --- | --- | --- |
+| pi agent | `package.json` (`keywords` includes `pi-package`, `pi.skills: ["./skills"]`) | `pi install git:github.com/Uniterra-Solutions/kamino-agent-plugin` | `install-skills.sh --agent pi` targets `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills`; pi also reads shared `~/.agents/skills/` |
+| opencode | Skills discovered from global, compatibility, project, and `opencode.json` `skills` sources | Point the `opencode.json` or `opencode.jsonc` `skills` array at the checkout's `skills/` directory (use an absolute path) | `install-skills.sh --agent opencode` targets `~/.config/opencode/skills`; compatibility directories include `~/.agents/skills` and `~/.claude/skills` |
+| muse (Meta Muse Code) | `.muse-plugin/plugin.json` (`schemaVersion: 1`, all six skills listed under `capabilities.skills`); `.claude-plugin/marketplace.json` indexes the plugin | `MUSE_EXPERIMENTAL_PLUGINS=1` (older builds), `muse plugins marketplace add kamino-agent-plugin https://github.com/Uniterra-Solutions/kamino-agent-plugin`, `muse plugins install kamino-agent-plugin@kamino-agent-plugin`, `muse plugins approve kamino-agent-plugin` | `install-skills.sh --agent muse` targets `~/.agents/skills`; Muse also reads `~/.claude/skills` and project `.agents/skills`/`.claude/skills` |
+| dsh (DeepSeek Harness) | Standard directory bundles `<name>/SKILL.md` for the official filesystem skills provider; no custom JS plugin needed | Use the official skills roots directly or configure `customSkillDirs` in `@deepseek-ai/dsh-skill-filesystem` | `install-skills.sh --agent dsh` targets `${DSH_HOME:-$HOME/.dsh}/skills` (skips `.system`); shared `~/.agents/skills` and project `.dsh/skills` or `.agents/skills` are also scanned |
+| workbuddy (WorkBuddy / WorkBuddy Code CLI) | `.codebuddy-plugin/plugin.json` and `.codebuddy-plugin/marketplace.json`; skills discovered from root `skills/<name>/SKILL.md` | `/plugin marketplace add Uniterra-Solutions/kamino-agent-plugin`, `/plugin install kamino-agent-plugin@kamino-agent-plugin`, `/reload-plugins`; desktop app: Skills manager > Upload Skill | `install-skills.sh --agent workbuddy` targets `~/.codebuddy/skills`; CLI also reads `~/.agents/skills` and project `.codebuddy/skills`/`.agents/skills` |
+
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
 | `plugin.json` | Canonical Agent Plugins 1.0.0 manifest (`$schema` `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, name `kamino-agent-plugin`). Skills are discovered from `skills/<name>/SKILL.md` one directory deep; the manifest does not declare custom skill paths. |
+| `package.json` | pi agent package manifest: name `kamino-agent-plugin`, version `0.1.0`, MIT license, `keywords` includes `pi-package`, and `pi.skills: ["./skills"]`; it does not participate in the Cargo workspace. |
+| `.muse-plugin/plugin.json` | Muse native plugin manifest (`schemaVersion: 1`, `compat.source: native`, `manifestDir: .muse-plugin`) listing all six skills under `capabilities.skills` with `id`, `path`, and `enabledDefault: true`. |
+| `.codebuddy-plugin/plugin.json` | WorkBuddy Code / CodeBuddy Code plugin manifest with matching name, version, description, author, license, homepage, repository, and keywords; skills come from the plugin root `skills/` directory. |
+| `.codebuddy-plugin/marketplace.json` | WorkBuddy Code / CodeBuddy Code single-plugin marketplace index with `source: "./"`, owner, metadata, and license MIT. |
 | `skills/<name>/SKILL.md` | English Agent Skill, with flat YAML frontmatter using the standard fields `name`, `description`, and optional `license`, `compatibility`, `metadata`, `allowed-tools`. The `name` matches the directory. |
 | `skills/kamino-agent-install/scripts/install.sh` | Installer script referenced by `kamino-agent-install`: checks Rust 2024 support, runs `cargo build --locked --release --bin kamino-agent --bin kamino-signer`, and installs into `~/.local/bin` without overwriting unconfirmed files. |
+| `skills/kamino-agent-install/scripts/install-skills.sh` | Skills-only installer for pi, opencode, muse, dsh, and workbuddy: symlinks (`--link`, default) or copies (`--copy`) the six skills into the runtime's skills directory, prints targets, and refuses to overwrite different entries unless confirmed or `--overwrite` is passed. |
 | `.claude-plugin/plugin.json` | Claude Code compatible manifest with matching name, version, description, author, license, homepage, repository, and keywords. |
-| `.claude-plugin/marketplace.json` | Single-plugin marketplace index with `source: "./"` pointing at the repository root. |
+| `.claude-plugin/marketplace.json` | Single-plugin marketplace index with `source: "./"` pointing at the repository root; also read by Muse as a marketplace index. |
 | `.agents/plugins/marketplace.json` | Codex-compatible marketplace index with `source.path: "./"`, installation/authentication policy, and category. |
 | `docs/agent-plugin.md` | This document. |
 
-The plugin files coexist with the Cargo workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `fixtures/`, `vendor/`); no Rust crate, build path, or test is modified by the plugin layout. The repository is licensed under the MIT License (`LICENSE`); the root `plugin.json`, `.claude-plugin/plugin.json`, and every `skills/<name>/SKILL.md` frontmatter declare `license: MIT`. The copyright notice is `Copyright (c) 2026 Uniterra Solutions`.
+The plugin files coexist with the Cargo workspace (`Cargo.toml`, `Cargo.lock`, `crates/`, `fixtures/`, `vendor/`); no Rust crate, build path, or test is modified by the plugin layout. The repository is licensed under the MIT License (`LICENSE`); the root `plugin.json`, `package.json`, `.codebuddy-plugin/plugin.json`, `.codebuddy-plugin/marketplace.json`, `.claude-plugin/plugin.json`, and every `skills/<name>/SKILL.md` frontmatter declare `license: MIT`. The Muse manifest follows its native schema and carries name, version, display name, author, and the six skill entries. The copyright notice is `Copyright (c) 2026 Uniterra Solutions`.
 
 ## Skills and boundaries
 
@@ -53,6 +70,23 @@ kamino-signer --help
 
 Agent Plugins 1.0.0-compatible hosts can read `plugin.json` and `skills/` from the repository root. Claude Code-compatible hosts can use `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`; Codex-compatible hosts can use `.claude-plugin/marketplace.json` or `.agents/plugins/marketplace.json`. No host-specific installation command is required to consume the skills from a local checkout.
 
+Register the skills with an agent runtime using the native command from the table above, or install them into the runtime's skills directory from a checkout:
+
+```sh
+# Symlink the six skills for one runtime
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent opencode
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent muse
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent dsh
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent workbuddy
+
+# Copy instead of symlink, or install for all five runtimes
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi --copy
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent all --link
+```
+
+The script prints every destination path, never edits runtime settings, and refuses in a non-interactive shell to replace an existing different file, directory, or symlink unless `--overwrite` is passed or the user confirms on a TTY. `--target-dir <dir>` overrides the destination for exactly one selected agent.
+
 ## Safety model
 
 - All write skills start with simulate-only: default or `--simulate-only` only simulates, never signs or sends, and never opens a signer socket.
@@ -70,4 +104,4 @@ Run the plugin structure and frontmatter check from the repository root:
 python3 scripts/validate-agent-plugin.py
 ```
 
-It checks the root manifest and marketplace JSON files, verifies every `skills/<name>/SKILL.md` uses the standard frontmatter fields, enforces lowercase kebab-case names matching directories, limits descriptions to 1024 characters, checks that skills are English, and verifies the install script exists and is executable. Also run the repository checks documented in the root `README.md` (`cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo test --locked --workspace --all-targets`).
+It checks the root manifest, Claude/Codex marketplaces, the pi package manifest (`package.json` version/license/author/`pi-package` keyword/`pi.skills`), the Muse manifest (version/name and all six skill entries), the WorkBuddy Code / CodeBuddy Code plugin and marketplace manifests, verifies every `skills/<name>/SKILL.md` uses the standard frontmatter fields, enforces lowercase kebab-case names matching directories, limits descriptions to 1024 characters, checks that skills are English, and verifies both `install.sh` and `install-skills.sh` exist and are executable. Also run the repository checks documented in the root `README.md` (`cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo test --locked --workspace --all-targets`); the new JSON manifests and `package.json` do not change Cargo metadata or builds.
