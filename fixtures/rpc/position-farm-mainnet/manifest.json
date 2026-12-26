@@ -1,0 +1,518 @@
+{
+  "classification": {
+    "kind": "real-public-mainnet-read-only-supplemental-capture",
+    "neverSplicedIntoOldT28OrT29": "This capture is preserved as its own raw fixture; T29 original capture and T28 recordings are unchanged and not extended with these accounts.",
+    "summaryIsNotOracle": true
+  },
+  "exchanges": [
+    {
+      "id": 1,
+      "method": "getGenesisHash",
+      "params": [],
+      "responseContextSlot": null,
+      "responseResultType": "str",
+      "responseValueCount": null,
+      "sequence": 1
+    },
+    {
+      "id": 2,
+      "method": "getSlot",
+      "params": [
+        {
+          "commitment": "confirmed"
+        }
+      ],
+      "responseContextSlot": null,
+      "responseResultType": "int",
+      "responseValueCount": null,
+      "sequence": 2
+    },
+    {
+      "id": 3,
+      "method": "getProgramAccounts",
+      "params": [
+        "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+        {
+          "encoding": "base64",
+          "filters": [
+            {
+              "memcmp": {
+                "bytes": "sQhZK2RKlvlrUu5Pmn2k4/NmrkrcN/ZJ2hGckE3xoaE=",
+                "encoding": "base64",
+                "offset": 64
+              }
+            },
+            {
+              "memcmp": {
+                "bytes": "Znro1FhVqXVQU0ksgEoecNEAWBmoOividpsZDQ0t4RI=",
+                "encoding": "base64",
+                "offset": 32
+              }
+            }
+          ],
+          "withContext": true
+        }
+      ],
+      "responseContextSlot": 486184375,
+      "responseResultType": "dict",
+      "responseValueCount": 1,
+      "sequence": 3
+    },
+    {
+      "id": 4,
+      "method": "getMultipleAccounts",
+      "params": [
+        [
+          "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+          "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+          "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+          "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+          "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+          "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+          "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+          "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+          "SysvarC1ock11111111111111111111111111111111",
+          "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+          "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+          "B8V6WVjPxW1UGwVDfxH2d2r8SyT4cqn7dQRK6XneVa7D",
+          "B3ieCZaTUp8qM9zbPqH2WDhzWpwrvHB2Q2aWB25DW97U",
+          "Bgq7trRgVMeq33yt235zM2onQ4bRDBsY5EWiTetF4qw6",
+          "BbDUrk1bVtSixgQsPLBJFZEF7mwGstnD5joA1WzYvYFX",
+          "3DzjXRfxRm6iejfyyMynR4tScddaanrePJ1NJU2XnPPL",
+          "BcPpdmg4vxXSenvkp12XbVp6XnzwKChnzfNa6cQXLW96",
+          "7NSusA45pkEApHBVqS5CqnWW9WR98uEUT6d5hDPdgD8A",
+          "hY6yiVepYxxv6dpzayYQ9LnhkX7yrFFpep3oxFRKRgi",
+          "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG",
+          "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        ],
+        {
+          "commitment": "confirmed",
+          "encoding": "base64",
+          "minContextSlot": 486184375
+        }
+      ],
+      "responseContextSlot": 486184378,
+      "responseResultType": "dict",
+      "responseValueCount": 24,
+      "sequence": 4
+    }
+  ],
+  "fixtureSet": "rpc/position-farm-mainnet",
+  "gma": {
+    "accounts": [
+      {
+        "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+        "dataLen": 0,
+        "encoding": "base64",
+        "executable": false,
+        "index": 0,
+        "lamports": 104811734,
+        "null": false,
+        "owner": "11111111111111111111111111111111",
+        "role": "payerWallet",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "address": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+        "dataLen": 4664,
+        "encoding": "base64",
+        "executable": false,
+        "index": 1,
+        "lamports": 495636867,
+        "null": false,
+        "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+        "role": "market",
+        "sha256": "3e8c8ea325a55714e8d8eb77a01db026191097b232a3b9bf3be1bf167e4b1578"
+      },
+      {
+        "address": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+        "dataLen": 3344,
+        "encoding": "base64",
+        "executable": false,
+        "index": 2,
+        "lamports": 17637760,
+        "null": false,
+        "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+        "role": "obligation",
+        "sha256": "ac9fead86ee0f0e707cefc90eaedd19014ce46f0e790ea2471dd3b646c03ea69"
+      },
+      {
+        "address": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+        "dataLen": 8624,
+        "encoding": "base64",
+        "executable": false,
+        "index": 3,
+        "lamports": 70914159,
+        "null": false,
+        "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+        "role": "usdcReserve",
+        "sha256": "9bde2cbe29bb257f1b8e5a139268f2c7a0ca8bf6ddcb58140721dbad67b9360d"
+      },
+      {
+        "address": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+        "dataLen": 8624,
+        "encoding": "base64",
+        "executable": false,
+        "index": 4,
+        "lamports": 60913945,
+        "null": false,
+        "owner": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+        "role": "debtReserve",
+        "sha256": "985bc0cd9148bed4ed036ce1ea3d85e0c8710ec5b2a9605835b6ea0a874c70b5"
+      },
+      {
+        "address": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+        "dataLen": 36,
+        "encoding": "base64",
+        "executable": true,
+        "index": 5,
+        "lamports": 1141440,
+        "null": false,
+        "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+        "role": "farmsProgram",
+        "sha256": "f4aba07704156a828ec27a590398cc17b3227924465d012c6b2edf3163af05b3"
+      },
+      {
+        "address": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+        "dataLen": 8336,
+        "encoding": "base64",
+        "executable": false,
+        "index": 6,
+        "lamports": 58909679,
+        "null": false,
+        "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+        "role": "usdcFarmState",
+        "sha256": "675431f50124f082ccddda244a293acb091c1df6c49ec0af897a12bfa3b5eead"
+      },
+      {
+        "address": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+        "dataLen": 8336,
+        "encoding": "base64",
+        "executable": false,
+        "index": 7,
+        "lamports": 58909471,
+        "null": false,
+        "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+        "role": "debtFarmState",
+        "sha256": "e75e2206c2674cf32a63ec8f78d7cd83ddfcffd553837593e0bfbdd9e4ed65c7"
+      },
+      {
+        "address": "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+        "dataLen": 920,
+        "encoding": "base64",
+        "executable": false,
+        "index": 8,
+        "lamports": 5323840,
+        "null": false,
+        "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+        "role": "usdcUserState",
+        "sha256": "4a9eebb71c45eeecf4ebe8b0747fab33605a3df4f73379a454e98a117e28a0ec"
+      },
+      {
+        "address": "SysvarC1ock11111111111111111111111111111111",
+        "dataLen": 40,
+        "encoding": "base64",
+        "executable": false,
+        "index": 9,
+        "lamports": 1169280,
+        "null": false,
+        "owner": "Sysvar1111111111111111111111111111111111111",
+        "role": "clock",
+        "sha256": "94f42e83d1295d8769feebce2c62eef9b8ccb1bac78d28cf943b486d11ae9d8e"
+      },
+      {
+        "address": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+        "dataLen": 28712,
+        "encoding": "base64",
+        "executable": false,
+        "index": 10,
+        "lamports": 200726443,
+        "null": false,
+        "owner": "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+        "role": "scopeFeed",
+        "sha256": "926cd76031e6010930578bcf8e704ded6b74900510b907c78aafe245cc717182"
+      },
+      {
+        "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "dataLen": 82,
+        "encoding": "base64",
+        "executable": false,
+        "index": 11,
+        "lamports": 564857690633,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "usdcMint",
+        "sha256": "c4db71d1732d9597f948107203536061e2e665f1d9eb5197a0603705b8d968b3"
+      },
+      {
+        "address": "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+        "dataLen": 82,
+        "encoding": "base64",
+        "executable": false,
+        "index": 12,
+        "lamports": 216579402,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "cbbtcMint",
+        "sha256": "0449dac1079aba6ffab2fce2cff7161766d5d8e58a92b4e10fee9011b036c375"
+      },
+      {
+        "address": "B8V6WVjPxW1UGwVDfxH2d2r8SyT4cqn7dQRK6XneVa7D",
+        "dataLen": 82,
+        "encoding": "base64",
+        "executable": false,
+        "index": 13,
+        "lamports": 1461800,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "usdcCollateralMint",
+        "sha256": "c0d64ec93321f364c217f9d6a6e0082d3f8268e2703bf6cc142fdd440777fc63"
+      },
+      {
+        "address": "B3ieCZaTUp8qM9zbPqH2WDhzWpwrvHB2Q2aWB25DW97U",
+        "dataLen": 82,
+        "encoding": "base64",
+        "executable": false,
+        "index": 14,
+        "lamports": 1461600,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "cbbtcCollateralMint",
+        "sha256": "d4e3d8919f536031a0b35faa66e7c7320357f201f53a3c62d13601f1e1eb08a3"
+      },
+      {
+        "address": "Bgq7trRgVMeq33yt235zM2onQ4bRDBsY5EWiTetF4qw6",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 15,
+        "lamports": 2039481,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "usdcSupplyVault",
+        "sha256": "7691ac04f6b079af6e9e6400befd4c11a20627bf10ed28f24935921c4468230a"
+      },
+      {
+        "address": "BbDUrk1bVtSixgQsPLBJFZEF7mwGstnD5joA1WzYvYFX",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 16,
+        "lamports": 2039280,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "usdcFeeVault",
+        "sha256": "7e4cd6649b3353982519950e28a1f29f2b9faae341c46e183bec54fa7291a0dc"
+      },
+      {
+        "address": "3DzjXRfxRm6iejfyyMynR4tScddaanrePJ1NJU2XnPPL",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 17,
+        "lamports": 2039480,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "usdcCollateralSupplyVault",
+        "sha256": "5da17ecfe4a09c2cd0d6d19c0fdbefa5511d6d1b762e37dc29cc5ed4e0a7b566"
+      },
+      {
+        "address": "BcPpdmg4vxXSenvkp12XbVp6XnzwKChnzfNa6cQXLW96",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 18,
+        "lamports": 2039280,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "debtSupplyVault",
+        "sha256": "5c7ba3cdfa8a7da22a3ee4a92e5d4c4ecc6ffd909cb927a52f3cc9d66a200e78"
+      },
+      {
+        "address": "7NSusA45pkEApHBVqS5CqnWW9WR98uEUT6d5hDPdgD8A",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 19,
+        "lamports": 2039280,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "debtFeeVault",
+        "sha256": "7b3b97acba659bf65c10e5b7d6c4b8ae0aacb2c94411fc4293351cd160c694ea"
+      },
+      {
+        "address": "hY6yiVepYxxv6dpzayYQ9LnhkX7yrFFpep3oxFRKRgi",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 20,
+        "lamports": 2039280,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "debtCollateralSupplyVault",
+        "sha256": "d77d2812c309b32a4e156d823200ffeb7d13834b3b61685b286a89f23120bb04"
+      },
+      {
+        "address": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 21,
+        "lamports": 2039280,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "usdcWalletAta",
+        "sha256": "bc84503f5e382c77cf5d3e6da6c743dad1833fd50fbab3740090921b306e9ac0"
+      },
+      {
+        "address": "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG",
+        "dataLen": 165,
+        "encoding": "base64",
+        "executable": false,
+        "index": 22,
+        "lamports": 1488440,
+        "null": false,
+        "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "role": "cbbtcWalletAta",
+        "sha256": "66ab4892103d70fcb50e64fa1e787e5dbb64b5ddf7d5acd573158effb8c313ec"
+      },
+      {
+        "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "dataLen": 36,
+        "encoding": "base64",
+        "executable": true,
+        "index": 23,
+        "lamports": 326409566,
+        "null": false,
+        "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+        "role": "tokenProgram",
+        "sha256": "5b31219b7bc4060b1638b933be5f50df3400109acfef12408a196d57ad119748"
+      }
+    ],
+    "allNonNull": true,
+    "contextSlot": 486184378,
+    "exchangeSequence": 4,
+    "method": "getMultipleAccounts",
+    "minContextSlot": 486184375,
+    "nullCount": 0,
+    "order": [
+      "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+      "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+      "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+      "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+      "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+      "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+      "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+      "SysvarC1ock11111111111111111111111111111111",
+      "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+      "B8V6WVjPxW1UGwVDfxH2d2r8SyT4cqn7dQRK6XneVa7D",
+      "B3ieCZaTUp8qM9zbPqH2WDhzWpwrvHB2Q2aWB25DW97U",
+      "Bgq7trRgVMeq33yt235zM2onQ4bRDBsY5EWiTetF4qw6",
+      "BbDUrk1bVtSixgQsPLBJFZEF7mwGstnD5joA1WzYvYFX",
+      "3DzjXRfxRm6iejfyyMynR4tScddaanrePJ1NJU2XnPPL",
+      "BcPpdmg4vxXSenvkp12XbVp6XnzwKChnzfNa6cQXLW96",
+      "7NSusA45pkEApHBVqS5CqnWW9WR98uEUT6d5hDPdgD8A",
+      "hY6yiVepYxxv6dpzayYQ9LnhkX7yrFFpep3oxFRKRgi",
+      "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+      "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG",
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+    ],
+    "requestAddressCount": 24,
+    "requestEndpointEncoding": "base64",
+    "responseValueCount": 24
+  },
+  "originals": {
+    "raw/farm-batch-capture.json": {
+      "bytes": 120735,
+      "copiedUnchanged": true,
+      "sha256": "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6",
+      "sourceFile": "farm-batch-capture.json"
+    },
+    "raw/farm-batch-summary.json": {
+      "bytes": 8867,
+      "copiedUnchanged": true,
+      "note": "Navigation aid only; derived obligation.borrowAmountSf is truncated low64 (7533136453079928267) and is not an oracle; expected-corrected.json holds corrected values.",
+      "sha256": "bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2",
+      "sourceFile": "farm-batch-summary.json"
+    }
+  },
+  "plan": "20261225T1140Z-position-management",
+  "publicVector": {
+    "clock": "SysvarC1ock11111111111111111111111111111111",
+    "debtFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+    "debtReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+    "farmsProgram": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "payerWallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+    "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+    "usdcFarmState": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+    "usdcReserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "usdcUserState": "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp"
+  },
+  "requirements": [
+    "R1",
+    "R14",
+    "R16",
+    "R17",
+    "R18"
+  ],
+  "roles": {
+    "cbbtcCollateralMint": "B3ieCZaTUp8qM9zbPqH2WDhzWpwrvHB2Q2aWB25DW97U",
+    "cbbtcMint": "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
+    "cbbtcWalletAta": "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG",
+    "clock": "SysvarC1ock11111111111111111111111111111111",
+    "debtCollateralSupplyVault": "hY6yiVepYxxv6dpzayYQ9LnhkX7yrFFpep3oxFRKRgi",
+    "debtFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+    "debtFeeVault": "7NSusA45pkEApHBVqS5CqnWW9WR98uEUT6d5hDPdgD8A",
+    "debtReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+    "debtSupplyVault": "BcPpdmg4vxXSenvkp12XbVp6XnzwKChnzfNa6cQXLW96",
+    "farmsProgram": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+    "farmsProgramOwner": "BPFLoaderUpgradeab1e11111111111111111111111",
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "marketAuthority": "9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "payerWallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+    "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+    "usdcCollateralMint": "B8V6WVjPxW1UGwVDfxH2d2r8SyT4cqn7dQRK6XneVa7D",
+    "usdcCollateralSupplyVault": "3DzjXRfxRm6iejfyyMynR4tScddaanrePJ1NJU2XnPPL",
+    "usdcFarmState": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+    "usdcFeeVault": "BbDUrk1bVtSixgQsPLBJFZEF7mwGstnD5joA1WzYvYFX",
+    "usdcMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "usdcReserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "usdcSupplyVault": "Bgq7trRgVMeq33yt235zM2onQ4bRDBsY5EWiTetF4qw6",
+    "usdcUserState": "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+    "usdcWalletAta": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H"
+  },
+  "schemaVersion": 1,
+  "slots": {
+    "B": 486184378,
+    "BgeF": true,
+    "BminusF": 3,
+    "BminusS": 3,
+    "F": 486184375,
+    "S": 486184375,
+    "getSlot": 486184373,
+    "minContextSlot": 486184375,
+    "scanToBatchWithin32": true
+  },
+  "source": {
+    "capturedAt": "2026-12-26T11:42:58Z",
+    "endpoint": "https://api.mainnet-beta.solana.com",
+    "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "network": "mainnet-beta",
+    "note": "No authentication, credential, private key, keypair, seed phrase, signer socket, signed transaction, sendTransaction or getSignatureStatuses exchange is present; only public account addresses/bytes and read-only JSON-RPC exchanges are captured.",
+    "providedBy": "director read-only capture memory/2026-12-26-scope-capture (farm-batch-capture.json / farm-batch-summary.json)",
+    "readOnly": true,
+    "secretMaterial": false
+  },
+  "synthetic": false,
+  "task": "T40 public evidence: stale/Farm supplemental capture and independent vectors"
+}

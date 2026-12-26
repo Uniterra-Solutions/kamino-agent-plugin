@@ -1,0 +1,398 @@
+{
+  "commitment": "confirmed",
+  "corrections": [
+    "farm-batch-summary.json obligation.borrowAmountSf is only the low 64 bits (7533136453079928267); full offset-1296 u128 is 1511607529512508577549771 (decimal string). Low64 must never be used as principal.",
+    "farm-batch-summary.json has no F value; the raw GMA request minContextSlot is 486184375 and B=486184378, so F=486184375 and B>=F.",
+    "farm-batch-summary.json account order/key list is navigation only; final GMA raw request order and response 24 accounts are authoritative."
+  ],
+  "derivedFrom": {
+    "contextSlot": 486184378,
+    "exchangeId": 4,
+    "exchangeSequence": 4,
+    "file": "raw/farm-batch-capture.json",
+    "method": "getMultipleAccounts",
+    "minContextSlot": 486184375,
+    "rawResponseAccountCount": 24,
+    "sha256": "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6",
+    "sourceSummaryUsedAsOracle": false,
+    "summaryFile": "raw/farm-batch-summary.json",
+    "summarySha256": "bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2",
+    "verificationMethod": "Decoded independently from raw final getMultipleAccounts account bytes using fixed offsets and checked integer arithmetic; no production KLend or Farms decoder is used as an oracle."
+  },
+  "farm": {
+    "cbBtcFarmState": {
+      "address": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+      "authorityPda": "5AYJzd1Ao7XJF4nUC7UE9GAuA6BFzK7rBcUoXc5Y3kec",
+      "authorityPdaBump": 254,
+      "dataLen": 8336,
+      "delegateAuthority": "9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo",
+      "delegateAuthorityMatchesMarketAuthority": true,
+      "delegated": false,
+      "delegatedByte": 0,
+      "discriminatorHex": "c666d84a3f42a3be",
+      "executable": false,
+      "fieldU64At7240": "9707",
+      "lamports": 58909471,
+      "layout": {
+        "authorityPdaBumpOffset": 7320,
+        "authorityPdaOffset": 7288,
+        "delegateAuthorityOffset": 7328,
+        "delegatedOffset": 7232,
+        "discriminatorOffset": 0,
+        "totalStakedOffset": 7248,
+        "totalStakedWithInterestOffset": 7408
+      },
+      "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+      "role": "cbBtcCollateralFarmState",
+      "sha256": "e75e2206c2674cf32a63ec8f78d7cd83ddfcffd553837593e0bfbdd9e4ed65c7",
+      "totalStaked": "63195860310",
+      "totalStakedWithInterest": "63195860310",
+      "totalsConsistent": true
+    },
+    "initRequired": false,
+    "program": {
+      "address": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+      "dataLen": 36,
+      "executable": true,
+      "lamports": 1141440,
+      "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+      "sha256": "f4aba07704156a828ec27a590398cc17b3227924465d012c6b2edf3163af05b3"
+    },
+    "usdcFarmState": {
+      "address": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+      "authorityPda": "FdaqkxQdSJtvpAMmc2jjv6cCM2C3X8hoRBbtdazBTtBJ",
+      "authorityPdaBump": 252,
+      "dataLen": 8336,
+      "delegateAuthority": "9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo",
+      "delegateAuthorityMatchesMarketAuthority": true,
+      "delegated": true,
+      "delegatedByte": 1,
+      "discriminatorHex": "c666d84a3f42a3be",
+      "executable": false,
+      "fieldU64At7240": "154621",
+      "lamports": 58909679,
+      "layout": {
+        "authorityPdaBumpOffset": 7320,
+        "authorityPdaOffset": 7288,
+        "delegateAuthorityOffset": 7328,
+        "delegatedOffset": 7232,
+        "discriminatorOffset": 0,
+        "totalStakedOffset": 7248,
+        "totalStakedWithInterestOffset": 7408
+      },
+      "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+      "role": "usdcCollateralFarmState",
+      "sha256": "675431f50124f082ccddda244a293acb091c1df6c49ec0af897a12bfa3b5eead",
+      "totalStaked": "42700903494541",
+      "totalStakedWithInterest": "42700903494541",
+      "totalsConsistent": true
+    },
+    "usdcUserState": {
+      "activeStake": "1091015138",
+      "activeStakeAsU64": "1091015138",
+      "activeStakeEqualsDepositAmount": true,
+      "activeStakeFitsU64": true,
+      "address": "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+      "bump": 254,
+      "dataLen": 920,
+      "delegated": true,
+      "delegatedByte": 1,
+      "delegatee": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+      "delegateeIsObligation": true,
+      "discriminatorHex": "48b155f94ca7ba7e",
+      "executable": false,
+      "farmState": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+      "farmStateMatches": true,
+      "lamports": 5323840,
+      "lastUpdatedTimestampField": "1796190861",
+      "layout": {
+        "activeStakeOffset": 408,
+        "bumpOffset": 472,
+        "delegatedOffset": 80,
+        "delegateeOffset": 480,
+        "discriminatorOffset": 0,
+        "farmStateOffset": 16,
+        "ownerOffset": 48
+      },
+      "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "ownerMatchesWallet": true,
+      "sha256": "4a9eebb71c45eeecf4ebe8b0747fab33605a3df4f73379a454e98a117e28a0ec"
+    },
+    "usdcUserStateExists": true
+  },
+  "fixtureSet": "rpc/position-farm-mainnet",
+  "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "interest": {
+    "cbbtcCumulativeBorrowRateSf": "1158492194747761225",
+    "cbbtcReserveAgeSecondsAtB": 361,
+    "cbbtcReserveLastUpdateTimestamp": 1798285016,
+    "clockSlot": 486184378,
+    "clockUnixTimestamp": 1798285377,
+    "note": "Interest inputs are corrected raw values; reserve timestamps/slots and cumulative factors are facts, not a claim that stale flags are already refreshed.",
+    "obligationAgeSecondsAtB": 1844712,
+    "obligationFirstBorrowCumulativeBorrowRateSf": "1158347237423544001",
+    "obligationLastUpdateSlot": 477622556,
+    "obligationLastUpdateTimestamp": 1796440665,
+    "obligationSlotAgeAtB": 8561822,
+    "usdcCumulativeBorrowRateSf": "1521791097693486533",
+    "usdcReserveAgeSecondsAtB": 0,
+    "usdcReserveLastUpdateTimestamp": 1798285377
+  },
+  "network": "mainnet-beta",
+  "obligation": {
+    "address": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "allowedBorrowValueSf": "1220433572477382804883",
+    "borrowCount": 1,
+    "borrowFactorAdjustedDebtValueSf": "597046851362759638173",
+    "borrowedAssetsMarketValueSf": "519171175098051859438",
+    "dataLen": 3344,
+    "depositAmount": "1091015138",
+    "depositCount": 1,
+    "depositReserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "depositedValueSf": "1525541965596728507427",
+    "elevationGroup": 0,
+    "firstBorrow": {
+      "borrowFactorAdjustedDebtSf": "597046851362759638173",
+      "borrowedAmountOutsideElevationGroups": "1311111",
+      "borrowerAmountSf": "1511607529512508577549771",
+      "borrowerAmountSfHigh64": "81944",
+      "borrowerAmountSfLow64": "7533136453079928267",
+      "cumulativeBorrowRateSf": "1158347237423544001",
+      "lastBorrowedAtTimestamp": 1796440665,
+      "reserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK"
+    },
+    "hasDebt": 1,
+    "lastUpdatePriceStatus": 63,
+    "lastUpdateSlot": 477622556,
+    "lastUpdateTimestamp": 1796440665,
+    "numObsoleteBorrowReserves": 0,
+    "numObsoleteDepositReserves": 0,
+    "ownershipTransferState": 0,
+    "referrer": null,
+    "sha256": "ac9fead86ee0f0e707cefc90eaedd19014ce46f0e790ea2471dd3b646c03ea69",
+    "stale": true,
+    "staleByte": 1,
+    "tag": 0,
+    "unhealthyBorrowValueSf": "1372987769037055656155"
+  },
+  "pda": {
+    "marketAuthority": {
+      "address": "9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo",
+      "bump": 248,
+      "program": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+      "seeds": [
+        "lma",
+        "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+      ]
+    },
+    "userState": {
+      "address": "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+      "bump": 254,
+      "program": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+      "seeds": [
+        "user",
+        "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+        "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh"
+      ]
+    }
+  },
+  "plan": "20261225T1140Z-position-management",
+  "priceStatusAndSlots": {
+    "cbbtc": {
+      "crossSlot": true,
+      "lastUpdateSlot": 486182715,
+      "priceStatus": 63,
+      "slotDeltaFromB": 1663
+    },
+    "summary": "USDC same-slot B price_status=0; cbBTC cross-slot 1663 slots price_status=63",
+    "usdc": {
+      "crossSlot": false,
+      "lastUpdateSlot": 486184378,
+      "priceStatus": 0,
+      "slotDeltaFromB": 0
+    }
+  },
+  "reserves": [
+    {
+      "address": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+      "blockPriceUsage": 0,
+      "borrowedAmountSf": "6165163942345550875",
+      "collateralFarm": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+      "cumulativeBorrowRateSf": "1521791097693486533",
+      "dataLen": 8624,
+      "debtFarm": null,
+      "emergencyByte": 0,
+      "lastUpdatePriceStatus": 0,
+      "lastUpdateSlot": 486184378,
+      "lastUpdateTimestamp": 1798285377,
+      "marketPriceLastUpdatedTs": 1798285303,
+      "maxAgePriceSeconds": "180",
+      "maxAgeTwapSeconds": "240",
+      "maxTwapDivergenceBps": "300",
+      "role": "usdc",
+      "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+      "scopeSpot": [
+        13,
+        65535,
+        65535,
+        65535
+      ],
+      "scopeTwap": [
+        456,
+        65535,
+        65535,
+        65535
+      ],
+      "sha256": "9bde2cbe29bb257f1b8e5a139268f2c7a0ca8bf6ddcb58140721dbad67b9360d",
+      "slotDeltaFromB": 0,
+      "stale": true,
+      "staleByte": 1,
+      "status": 0,
+      "totalAvailable": "9710280470966",
+      "version": 1
+    },
+    {
+      "address": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "blockPriceUsage": 0,
+      "borrowedAmountSf": "2529884277285342166",
+      "collateralFarm": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
+      "cumulativeBorrowRateSf": "1158492194747761225",
+      "dataLen": 8624,
+      "debtFarm": null,
+      "emergencyByte": 0,
+      "lastUpdatePriceStatus": 63,
+      "lastUpdateSlot": 486182715,
+      "lastUpdateTimestamp": 1798285016,
+      "marketPriceLastUpdatedTs": 1798285007,
+      "maxAgePriceSeconds": "120",
+      "maxAgeTwapSeconds": "120",
+      "maxTwapDivergenceBps": "1000",
+      "role": "cbbtc",
+      "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+      "scopeSpot": [
+        175,
+        65535,
+        65535,
+        65535
+      ],
+      "scopeTwap": [
+        462,
+        65535,
+        65535,
+        65535
+      ],
+      "sha256": "985bc0cd9148bed4ed036ce1ea3d85e0c8710ec5b2a9605835b6ea0a874c70b5",
+      "slotDeltaFromB": 1663,
+      "stale": true,
+      "staleByte": 1,
+      "status": 0,
+      "totalAvailable": "62247018333",
+      "version": 1
+    }
+  ],
+  "schemaVersion": 1,
+  "scopeDivergenceChecks": {
+    "cbbtc": {
+      "absDiffScaled60": "65905879132130076063",
+      "maxDivergenceBps": 1000,
+      "passed": true,
+      "spotScaled60": "56727461430314482385666",
+      "twapScaled60": "56661555551182352309603"
+    },
+    "usdc": {
+      "absDiffScaled60": "10249472175955",
+      "maxDivergenceBps": 300,
+      "passed": true,
+      "spotScaled60": "1152727248862535768",
+      "twapScaled60": "1152737498334711723"
+    }
+  },
+  "scopePriceDecisions": [
+    {
+      "ageSecondsAtB": 11,
+      "exp": 17,
+      "floorScaled60": "1152727248862535768",
+      "lastUpdatedSlot": 486184330,
+      "maxAgeSeconds": 180,
+      "offset": 768,
+      "position": 13,
+      "reserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+      "role": "usdc_spot",
+      "trailingIndexField": 0,
+      "unixTimestamp": 1798285366,
+      "value": "99983151000000000",
+      "withinMaxAge": true
+    },
+    {
+      "ageSecondsAtB": 20,
+      "exp": 8,
+      "floorScaled60": "1152737498334711723",
+      "lastUpdatedSlot": 486184290,
+      "maxAgeSeconds": 240,
+      "offset": 25576,
+      "position": 456,
+      "reserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+      "role": "usdc_twap",
+      "trailingIndexField": 0,
+      "unixTimestamp": 1798285357,
+      "value": "99984040",
+      "withinMaxAge": true
+    },
+    {
+      "ageSecondsAtB": 25,
+      "exp": 13,
+      "floorScaled60": "56727461430314482385666",
+      "lastUpdatedSlot": 486184266,
+      "maxAgeSeconds": 120,
+      "offset": 9840,
+      "position": 175,
+      "reserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "role": "cbbtc_spot",
+      "trailingIndexField": 0,
+      "unixTimestamp": 1798285352,
+      "value": "492032295378676980",
+      "withinMaxAge": true
+    },
+    {
+      "ageSecondsAtB": 37,
+      "exp": 8,
+      "floorScaled60": "56661555551182352309603",
+      "lastUpdatedSlot": 486184215,
+      "maxAgeSeconds": 120,
+      "offset": 25912,
+      "position": 462,
+      "reserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+      "role": "cbbtc_twap",
+      "trailingIndexField": 0,
+      "unixTimestamp": 1798285340,
+      "value": "4914606530000",
+      "withinMaxAge": true
+    }
+  ],
+  "slots": {
+    "B": 486184378,
+    "BgeF": true,
+    "BminusF": 3,
+    "BminusS": 3,
+    "F": 486184375,
+    "F_rule": "recorded GMA minContextSlot (no separate exploration high-slot field in this supplemental capture)",
+    "S": 486184375,
+    "clock": {
+      "address": "SysvarC1ock11111111111111111111111111111111",
+      "dataLen": 40,
+      "executable": false,
+      "owner": "Sysvar1111111111111111111111111111111111111",
+      "slot": 486184378,
+      "unixTimestamp": 1798285377
+    },
+    "getSlot": 486184373
+  },
+  "staleBits": {
+    "allThreeStale": true,
+    "cbBtcReserve": 1,
+    "obligation": 1,
+    "pattern": "111",
+    "usdcReserve": 1
+  },
+  "task": "T40 corrected evidence vectors (stale/Farm supplemental capture)"
+}
