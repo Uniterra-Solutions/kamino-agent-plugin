@@ -259,9 +259,11 @@ fn mainnet_smoke_query_returns_parsed_report_without_stub_failures() {
 //
 // This test never reads a key, never contacts a signer, never signs, never
 // executes and never broadcasts a transaction. It drives the formal T27
-// Host position entry over real read-only mainnet RPC calls and, when a full
-// observed snapshot can be planned, an unsigned `simulateTransaction` request
-// with `sigVerify=false` / `replaceRecentBlockhash=false`. It never calls
+// Host position entry over real read-only mainnet RPC calls (single final
+// getMultipleAccounts batch plus same-batch Clock; no getSlot/getBlockTime pre-read)
+// and, when a full observed snapshot can be planned, an unsigned
+// `simulateTransaction` request with `sigVerify=false` /
+// `replaceRecentBlockhash=false`. It never calls
 // `sendTransaction` or `getSignatureStatuses`. The outcome is printed as an
 // observation and is not a release gate or a price/latency parity check.
 //
@@ -338,10 +340,9 @@ impl SmokeTransportInner {
             matches!(
                 method.as_str(),
                 "getGenesisHash"
-                    | "getSlot"
-                    | "getBlockTime"
                     | "getProgramAccounts"
                     | "getAccountInfo"
+                    | "getMultipleAccounts"
                     | "getLatestBlockhash"
                     | "getFeeForMessage"
                     | "getMinimumBalanceForRentExemption"
