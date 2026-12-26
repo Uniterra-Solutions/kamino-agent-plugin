@@ -1,0 +1,58 @@
+name: Bug report
+description: Report a reproducible bug in the CLI, skills, installer, or documentation.
+title: "bug: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secret keys, seed phrases, passphrases, real transaction secrets, or private RPC credentials in this issue.
+        For security vulnerabilities (signing, key handling, socket isolation, confirmation digest, or transaction authorization), do not open a public issue; follow SECURITY.md instead.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or steps, using placeholders for addresses or secrets.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Observed output
+      description: Paste relevant output or error codes with secrets and credentials removed.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `kamino-agent --version` and/or `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, architecture, Rust version, and agent runtime (if relevant).
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed secrets, seed phrases, passphrases, keys, and private credentials from this report.
+          required: true
+        - label: This is not a security vulnerability (security issues go through SECURITY.md).
+          required: true

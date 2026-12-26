@@ -1,0 +1,134 @@
+# Development guide
+
+This guide covers local tooling, required checks, plugin validation, documentation checks, and the knowledge-base workflow for `kamino-agent-plugin`.
+
+## Toolchain
+
+- Stable Rust with Rust 2024 edition support (`rustc >= 1.85`) and Cargo.
+- `rustfmt` and Clippy (`rustup component add rustfmt clippy`).
+- `git`.
+- Python 3 for `scripts/validate-agent-plugin.py`.
+- For building `kamino-signer`: a C toolchain, `pkg-config`, and OpenSSL 1.1.1+ development files with Ed25519 support.
+- No real keys, seed phrases, passphrases, or OS keychain entries are needed for development or tests. Tests generate throwaway keys at runtime in private temporary directories.
+
+Workspace settings live in the root `Cargo.toml` (`edition = "2024"`, `resolver = "3"`, `publish = false`). `vendor/` is excluded from the workspace and build; do not modify or commit generated build output there.
+
+## Cargo checks
+
+Run from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo clippy --workspace --all-targets --locked
+cargo test --locked --workspace --all-targets
+cargo test --locked --workspace --doc
+```
+
+Notes:
+
+- Always use `--locked`; do not bypass the lockfile.
+- The default test suite is fully offline: fake signer servers generate ephemeral test keys at runtime, RPC/HTTP transports are scripted, and fixtures contain public or synthetic data. Tests do not connect to the network and do not touch an OS keychain.
+- Two tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and require explicit `KAMINO_RUN_MAINNET_SMOKE=1`. They are manual observation only and are not part of CI or a release gate. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
+- Boundary tests (`crates/host/cli/tests/boundaries.rs`, `write_boundaries.rs`, `signer_boundary_audit.rs`) enforce crate dependency direction, public surfaces, and the signing boundary; docs-consistency tests live in `crates/host/cli/tests/position_docs.rs` and `crates/plugins/terminal/tests/write_projection.rs`.
+
+## Plugin and skill validation
+
+Run:
+
+```sh
+python3 scripts/validate-agent-plugin.py
+```
+
+It checks:
+
+- root `plugin.json` (Agent Plugins 1.0.0 schema, name, version, license, author, homepage, repository, and no custom `skills` field);
+- Claude Code and Codex marketplace manifests (`.claude-plugin/`, `.agents/plugins/`);
+- pi package manifest (`package.json`: version, license, author, `pi-package` keyword, `pi.skills: ["./skills"]`);
+- Muse native manifest (`.muse-plugin/plugin.json`: schema version, name, and all six skill entries);
+- WorkBuddy Code / CodeBuddy Code plugin and marketplace manifests (`.codebuddy-plugin/`);
+- every `skills/<name>/SKILL.md`: standard frontmatter fields, lowercase kebab-case name matching its directory, description length limit (1024 characters), English-only content, non-empty body, fewer than 500 lines;
+- `install.sh` and `install-skills.sh` exist, are executable, contain the expected locked release build/skills-target options (including `orca`), and never use `cargo install`;
+- README, `docs/agent-plugin.md`, and the install skill document the Orca shared agent skills path (`--agent orca`, `orca skills installed`, no shipped `orca-plugin.json`).
+
+## Installer and skills-install checks
+
+The installer scripts are shell scripts; verify them with temporary directories so you never overwrite real agent configuration:
+
+```sh
+tmp="$(mktemp -d)"
+
+# CLI install script help and argument validation (do not install into your real prefix)
+bash skills/kamino-agent-install/scripts/install.sh --help
+bash skills/kamino-agent-install/scripts/install-skills.sh --help
+
+# Skills-only install for one runtime into an isolated target (symlink, then idempotent repeat)
+bash skills/kamino-agent-install/scripts/install-skills.sh \
+  --agent pi --target-dir "$tmp/pi-skills" --link
+bash skills/kamino-agent-install/scripts/install-skills.sh \
+  --agent pi --target-dir "$tmp/pi-skills" --link
+
+# Copy mode and conflict refusal check for a different checkout-free target
+bash skills/kamino-agent-install/scripts/install-skills.sh \
+  --agent opencode --target-dir "$tmp/opencode-skills" --copy
+rm -rf "$tmp"
+```
+
+Expected behaviour: the script prints every destination path, leaves matching existing entries untouched, and refuses to overwrite different entries in a non-interactive shell unless `--overwrite` is passed. `--agent all` selects pi, opencode, muse, dsh, workbuddy, and orca; muse and orca both target `~/.agents/skills`, so selecting both is idempotent.
+
+## Documentation and link checks
+
+- Write all public documentation in English; keep technical identifiers, commands, flags, JSON fields, error codes, links, and mermaid structures exact.
+- Update [docs/README.md](README.md) when adding or moving guides, and fix relative links in the same change.
+- Keep internal governance jargon (approval notes, internal decision IDs) out of public docs; state public behaviour rules and honest limitations instead.
+- Do not claim unverified results. Mainnet real signing/sending/on-chain inclusion remain unproven; distinguish offline, synthetic, and unsigned-simulation evidence.
+- Before opening a pull request, verify every relative Markdown link target exists. One simple approach is a small Python check over tracked Markdown files that ignores external URLs and `#` anchors:
+
+```sh
+python3 - <<'PY'
+import pathlib, re, subprocess
+root = pathlib.Path(".")
+files = subprocess.check_output(["git", "ls-files", "*.md"], text=True).splitlines()
+missing = []
+for name in files:
+    path = root / name
+    text = path.read_text(encoding="utf-8")
+    for target in re.findall(r"\]\(([^)]+)\)", text):
+        target = target.strip()
+        if not target or target.startswith(("#", "http://", "https://", "mailto:")):
+            continue
+        target = target.split("#", 1)[0]
+        if not target:
+            continue
+        resolved = (path.parent / target).resolve()
+        if not resolved.exists():
+            missing.append((name, target))
+if missing:
+    raise SystemExit("\n".join(f"{src}: {dst}" for src, dst in missing))
+print(f"ok: checked {len(files)} markdown files")
+PY
+```
+
+- Also check that public docs contain no unintended CJK text and no personal identifiers; keep scripts and generated fixture READMEs unchanged when their hashes are asserted by tests.
+
+## Knowledge base and `AGENTS.md` updates
+
+- The repository knowledge base consists of the root [AGENTS.md](../AGENTS.md), per-crate `AGENTS.md` files under `crates/<layer>/<crate>/AGENTS.md`, and the shortest guide in [docs/knowledge-base-index.md](knowledge-base-index.md).
+- Root `AGENTS.md` holds the project overview, 20-crate index, contracts, and evidence paths; it does not repeat member branch tables.
+- Each crate's `AGENTS.md` contains a branch table and mermaid selection diagrams inside the `study` block. Those generated sections are maintained by the `engineering-judgement-toolkit/manage-repo-knowledge-base` script, not edited by hand.
+- After changing a crate's observable branches or behaviour, run the skill script with `--diff` on that unit, re-judge only affected rows, fill them with `--write --prune`, and run `--diff` again to confirm no missing rows. Follow the full tool and field rules in the skill (`engineering-judgement-toolkit/skills/manage-repo-knowledge-base/`).
+- This repository's `machine!` DSL is not expanded by the scanner (`machine_tables: 0`); legal state-machine transitions are defined by each crate's `src/task.rs` / `*_task.rs` source, and tables never fabricate transition rows.
+- Update documentation links and the root `AGENTS.md` operational-docs pointers when documentation is moved or renamed.
+
+## Design history in `plans/`
+
+`plans/` contains historical requirements, architecture, task, amendment, and acceptance records for past work. It is read-only design history for traceability, not current user instructions. Do not rewrite old plans to match later wording; when recording new work, follow the existing plan directory conventions and update `plans/README.md`.
+
+## Pull request flow
+
+1. Create a focused branch from the latest `main`.
+2. Make small, behaviour-scoped changes with tests and matching documentation updates.
+3. Run the checks in [CONTRIBUTING.md](../CONTRIBUTING.md): `fmt`, `check`, `clippy`, `test`, `doc` tests, and `python3 scripts/validate-agent-plugin.py`.
+4. Confirm no secret keys, seed phrases, passphrases, real key files, credentials, or build artifacts are staged.
+5. Open a pull request with the repository template, stating what changed, what was verified, and any remaining limitations.
+6. Report security issues privately per [SECURITY.md](../SECURITY.md), never in a public pull request or issue.
