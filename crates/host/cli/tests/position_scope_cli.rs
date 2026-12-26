@@ -40,6 +40,12 @@ use serde_json::{Value, json};
 
 const COMMON_FIXTURE: &str = "klend/position/common.json";
 const NON_TARGET_SCOPE_RESERVE: &str = "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK";
+const FARM_CLI_MANIFEST: &str = "klend/position/scope/farm-cli/manifest.json";
+const FARM_REPLAY_ENDPOINT: &str = "https://rpc.position-farm-mainnet.invalid/replay";
+const T40_USDC_FARM_STATE: &str = "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh";
+const T40_USDC_USER_STATE: &str = "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp";
+const T40_CBBTC_FARM_STATE: &str = "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs";
+const T40_FARMS_PROGRAM: &str = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";
 
 fn base_argv(action: &str, rpc_url: &str) -> Vec<String> {
     let (command, amount_flag) = match action {
@@ -135,26 +141,21 @@ fn run_scripted(
     (outcome, io)
 }
 
-fn pyth_preview_digest(root: &TempRoot) -> kamino_agent_data::write::ConfirmationDigest {
-    let request = PositionRequest::new(
-        Scope::new("default", Network::MainnetBeta),
-        Some(WalletAddress::parse(PUBLIC_WALLET).unwrap()),
-        AccountId::new(PUBLIC_MARKET),
-        Some(AccountId::new(PUBLIC_OBLIGATION)),
-        AccountId::new(PUBLIC_RESERVE),
-        PositionAction::deposit(1_000).unwrap(),
-        PositionMode::Simulate,
-    )
-    .unwrap();
+fn pyth_preview_digest_for(
+    root: &TempRoot,
+    request: &PositionRequest,
+    argv: &[String],
+    endpoint: &str,
+) -> kamino_agent_data::write::ConfirmationDigest {
     let (lookup, program_accounts, _present) = observed_position_fixture(
         COMMON_FIXTURE,
-        PUBLIC_RESERVE,
-        Some(PUBLIC_WALLET),
+        request.reserve().as_str(),
+        Some(request.wallet().expect("request wallet").as_str()),
         Some(10_000_000_000),
     );
     let (_snapshot, plan, _evidence, required) =
-        fixture_plan_evidence(&request, &lookup, &program_accounts);
-    let rpc = ScriptedRpc::empty(REPLAY_ENDPOINT);
+        fixture_plan_evidence(request, &lookup, &program_accounts);
+    let rpc = ScriptedRpc::empty(endpoint);
     rpc.set_account_lookup(lookup, program_accounts);
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
     rpc.push_http_json(
@@ -193,8 +194,7 @@ fn pyth_preview_digest(root: &TempRoot) -> kamino_agent_data::write::Confirmatio
             },
         }),
     );
-    let argv = base_argv("deposit", REPLAY_ENDPOINT);
-    let (outcome, io) = run_scripted(root, &rpc, &argv, None);
+    let (outcome, io) = run_scripted(root, &rpc, argv, None);
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("Pyth preview report");
@@ -202,6 +202,113 @@ fn pyth_preview_digest(root: &TempRoot) -> kamino_agent_data::write::Confirmatio
     report
         .confirmation_digest()
         .expect("Pyth preview digest for old valid confirmation")
+}
+
+fn pyth_preview_digest(root: &TempRoot) -> kamino_agent_data::write::ConfirmationDigest {
+    let request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(WalletAddress::parse(PUBLIC_WALLET).unwrap()),
+        AccountId::new(PUBLIC_MARKET),
+        Some(AccountId::new(PUBLIC_OBLIGATION)),
+        AccountId::new(PUBLIC_RESERVE),
+        PositionAction::deposit(1_000).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    let argv = base_argv("deposit", REPLAY_ENDPOINT);
+    pyth_preview_digest_for(root, &request, &argv, REPLAY_ENDPOINT)
+}
+
+fn load_farm_case(id: &str) -> Value {
+    scope::load_json(&format!("rpc/position-farm-mainnet/replay/{id}.json"))
+}
+
+fn farm_argv(fixture: &Value) -> Vec<String> {
+    fixture["argv"]
+        .as_array()
+        .expect("farm argv")
+        .iter()
+        .map(|value| value.as_str().expect("farm argv string").to_string())
+        .collect()
+}
+
+fn mutate_account_data(value: &mut Value, mutate: impl FnOnce(&mut Vec<u8>)) {
+    let encoded = value["data"][0].as_str().expect("account data");
+    let mut data = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .expect("account base64");
+    mutate(&mut data);
+    value["data"][0] = json!(base64::engine::general_purpose::STANDARD.encode(data));
+}
+
+fn clear_target_farm_and_stale(value: &mut Value) {
+    mutate_account_data(value, |data| {
+        data[24] = 0;
+        data[64..96].fill(0);
+    });
+}
+
+fn clear_obligation_stale(value: &mut Value) {
+    mutate_account_data(value, |data| data[24] = 0);
+}
+
+fn mutate_farm_replay_non_target_only(
+    fixture: &mut Value,
+    target_reserve: &str,
+    obligation: &str,
+    target_farm_state: &str,
+    target_user_state: &str,
+) {
+    let exchanges = fixture["exchanges"].as_array_mut().expect("farm exchanges");
+    let mut kept = Vec::with_capacity(exchanges.len());
+    for mut exchange in exchanges.drain(..) {
+        let method = exchange["method"].as_str().expect("method").to_string();
+        if method == "getAccountInfo" {
+            let address = exchange["params"][0]
+                .as_str()
+                .expect("account address")
+                .to_string();
+            if address == target_farm_state || address == target_user_state {
+                continue;
+            }
+            if address == target_reserve {
+                clear_target_farm_and_stale(&mut exchange["result"]["value"]);
+            } else if address == obligation {
+                clear_obligation_stale(&mut exchange["result"]["value"]);
+            }
+            kept.push(exchange);
+        } else if method == "getMultipleAccounts" {
+            let addresses = exchange["params"][0]
+                .as_array()
+                .expect("gma addresses")
+                .clone();
+            let values = exchange["result"]["value"]
+                .as_array()
+                .expect("gma values")
+                .clone();
+            let mut kept_addresses = Vec::new();
+            let mut kept_values = Vec::new();
+            for (address, mut value) in addresses.into_iter().zip(values) {
+                let address_text = address.as_str().expect("gma address").to_string();
+                if address_text == target_farm_state || address_text == target_user_state {
+                    continue;
+                }
+                if address_text == target_reserve {
+                    clear_target_farm_and_stale(&mut value);
+                } else if address_text == obligation {
+                    clear_obligation_stale(&mut value);
+                }
+                kept_addresses.push(address);
+                kept_values.push(value);
+            }
+            exchange["params"][0] = json!(kept_addresses);
+            exchange["result"]["value"] = json!(kept_values);
+            kept.push(exchange);
+        } else {
+            kept.push(exchange);
+        }
+    }
+    *exchanges = kept;
 }
 
 #[test]
@@ -701,4 +808,539 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     assert_eq!(document["submitted"], false);
     assert!(document["signature"].is_null());
     assert!(document["confirmationDigest"].is_null());
+}
+
+#[test]
+fn t47_stale_farm_four_action_replay_default_and_simulate_only() {
+    let manifest = scope::load_json(FARM_CLI_MANIFEST);
+    assert_eq!(manifest["synthetic"], Value::Bool(true));
+    assert_eq!(manifest["fixtureSet"], "klend/position/scope/farm-cli");
+    assert_eq!(
+        manifest["baseCaptureSha256"],
+        "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6"
+    );
+    let cases = manifest["cases"].as_array().expect("farm manifest cases");
+    assert_eq!(cases.len(), 4);
+    let mut seen = Vec::new();
+    for case in cases {
+        let id = case["id"].as_str().expect("case id");
+        seen.push(id.to_string());
+        let fixture_key = case["fixture"].as_str().expect("fixture path");
+        let fixture = scope::load_json(fixture_key);
+        assert_eq!(fixture["synthetic"], Value::Bool(true));
+        assert_eq!(fixture["caseId"], id);
+        assert_eq!(fixture["expected"]["status"], "simulated");
+        assert_eq!(fixture["expected"]["exitCode"], 0);
+        assert_eq!(fixture["expected"]["submitted"], false);
+        assert_eq!(fixture["expected"]["simulateTransactionCalls"], 1);
+        assert_eq!(fixture["expected"]["signerContacts"], 0);
+        assert_eq!(fixture["expected"]["sendTransactionCalls"], 0);
+        assert_eq!(fixture["expected"]["signatureStatusCalls"], 0);
+        assert_eq!(fixture["expected"]["previewFiles"], 0);
+        assert_eq!(fixture["expected"]["warning"], "SimulationOnly");
+        assert_eq!(fixture["syntheticSimulationResponse"], Value::Bool(true));
+        assert_eq!(fixture["explorationResponsesSynthetic"], Value::Bool(true));
+        let tokens = &fixture["publicVector"];
+        let argv = farm_argv(&fixture);
+        assert_eq!(argv, case_argv_strings(&fixture));
+        for simulate_only in [false, true] {
+            let root = TempRoot::new(&format!("t47-farm-cli-{id}-{simulate_only}"));
+            let key = RuntimeKey::generate();
+            let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+            let replay = ReplayHandle::new(FARM_REPLAY_ENDPOINT, parse_exchanges(&fixture));
+            let mut run_argv = argv.clone();
+            if simulate_only {
+                run_argv.push("--simulate-only".to_string());
+            }
+            run_argv.push("--signer-socket".to_string());
+            run_argv.push(signer.socket_path().as_str().to_string());
+            let (outcome, io) = run_replay(
+                &root,
+                &replay,
+                &run_argv,
+                Some(signer.socket_path().as_str()),
+            );
+            assert_eq!(
+                outcome.status,
+                HostStatus::Reported,
+                "{id}: {:?}",
+                outcome.errors
+            );
+            assert_eq!(hosted_exit_code(&outcome), 0, "{id}");
+            assert_eq!(io.outputs.len(), 1, "{id}");
+            io.assert_no_prompts();
+            let report = outcome.report.as_ref().expect("farm simulated report");
+            assert_eq!(report.status(), PositionStatus::Simulated, "{id}");
+            assert_eq!(report.submitted(), Some(false));
+            assert!(report.signature().is_none());
+            assert!(report.confirmation_digest().is_none());
+            assert!(report.expires_at().is_none());
+            assert!(report.next_action().is_none());
+            assert!(report.error().is_none());
+            assert!(
+                report
+                    .warnings()
+                    .iter()
+                    .any(|warning| warning == "SimulationOnly")
+            );
+            assert!(
+                report
+                    .warnings()
+                    .iter()
+                    .all(|warning| warning != "PreviewExpiresIn300Seconds")
+            );
+            assert!(report.quote().is_some());
+            assert!(report.risk().is_some());
+            assert!(report.simulation().is_some());
+            assert!(!report.accounts().is_empty());
+            let fees = report.fees().expect("fees present");
+            assert!(fees.network_fee_lamports().unwrap_or(0) <= 5_000);
+            assert!(fees.rent_lamports() <= 10_000_000);
+            assert!(report.rent().is_empty(), "existing accounts add no rent");
+            assert!(root.snapshot_files().is_empty(), "no preview may be stored");
+            let stats = signer.stats();
+            assert_eq!(stats.connections, 0);
+            assert_eq!(stats.identity_calls, 0);
+            assert_eq!(stats.sign_calls, 0);
+            assert!(signer.requests().is_empty());
+            assert_eq!(replay.remaining(), 0, "{id}: all exchanges used");
+            assert_eq!(
+                replay.tx_calls(),
+                vec![
+                    "getLatestBlockhash".to_string(),
+                    "getFeeForMessage".to_string(),
+                    "simulateTransaction".to_string(),
+                ]
+            );
+            let methods = replay.methods();
+            assert_eq!(
+                methods
+                    .iter()
+                    .filter(|method| method.as_str() == "simulateTransaction")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                methods
+                    .iter()
+                    .filter(|method| method.as_str() == "getMultipleAccounts")
+                    .count(),
+                1
+            );
+            assert!(!methods.iter().any(|method| matches!(
+                method.as_str(),
+                "sendTransaction" | "getSignatureStatuses" | "getSlot" | "getBlockTime"
+            )));
+            let output: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+            assert_eq!(output["schemaVersion"], "tx-output/v2");
+            assert_eq!(output["mode"], "simulate");
+            assert_eq!(output["status"], "simulated");
+            assert_eq!(output["submitted"], false);
+            assert!(output["signature"].is_null());
+            assert!(output["confirmationDigest"].is_null());
+            assert!(output["expiresAt"].is_null());
+            assert!(output["nextAction"].is_null());
+            assert_eq!(output["command"], fixture["command"]);
+            assert_eq!(output["wallet"], tokens["wallet"]);
+            assert_eq!(output["market"], tokens["market"]);
+            assert_eq!(output["obligation"], tokens["obligation"]);
+            assert_eq!(output["reserve"], tokens["reserve"]);
+            let trace = replay.trace();
+            let batch = trace
+                .iter()
+                .find(|entry| entry.method == "getMultipleAccounts")
+                .unwrap();
+            assert_eq!(batch.transport, "read");
+            assert_eq!(batch.params[1]["commitment"], "confirmed");
+            assert_eq!(batch.params[1]["encoding"], "base64");
+            let slot_b = fixture["slots"]["B"].as_u64().unwrap();
+            let slot_f = fixture["slots"]["F"].as_u64().unwrap();
+            let blockhash_slot = fixture["slots"]["blockhashContextSlot"].as_u64().unwrap();
+            assert!(slot_b > slot_f);
+            assert!(blockhash_slot > slot_b);
+            assert_eq!(batch.params[1]["minContextSlot"], slot_f);
+            let batch_addresses: Vec<&str> = batch.params[0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect();
+            assert!(batch_addresses.contains(&T40_FARMS_PROGRAM));
+            let collateral = matches!(id, "deposit" | "withdraw");
+            for farm in [
+                T40_USDC_FARM_STATE,
+                T40_USDC_USER_STATE,
+                T40_CBBTC_FARM_STATE,
+            ] {
+                assert_eq!(
+                    batch_addresses.contains(&farm),
+                    collateral,
+                    "{id}: Farm role demand side mismatch for {farm}"
+                );
+            }
+            let latest = trace
+                .iter()
+                .find(|entry| entry.method == "getLatestBlockhash")
+                .unwrap();
+            assert_eq!(latest.transport, "tx");
+            assert_eq!(latest.params[0]["minContextSlot"], slot_b);
+            let fee = trace
+                .iter()
+                .find(|entry| entry.method == "getFeeForMessage")
+                .unwrap();
+            assert_eq!(fee.transport, "tx");
+            assert_eq!(fee.params[1]["minContextSlot"], blockhash_slot);
+            let simulate = trace
+                .iter()
+                .find(|entry| entry.method == "simulateTransaction")
+                .unwrap();
+            assert_eq!(simulate.transport, "tx");
+            assert_eq!(simulate.params[1]["encoding"], "base64");
+            assert_eq!(simulate.params[1]["commitment"], "confirmed");
+            assert_eq!(simulate.params[1]["sigVerify"], false);
+            assert_eq!(simulate.params[1]["replaceRecentBlockhash"], false);
+            assert_eq!(simulate.params[1]["minContextSlot"], blockhash_slot);
+            let payload = base64::engine::general_purpose::STANDARD
+                .decode(simulate.params[0].as_str().unwrap())
+                .unwrap();
+            let inspected = inspect_transaction(&payload, &[]).expect("valid v0 envelope");
+            assert_eq!(inspected.message.version, WireVersion::V0);
+            assert_eq!(inspected.signatures.len(), 1);
+            assert_eq!(inspected.signatures[0], [0u8; 64]);
+            for entry in &trace {
+                assert_eq!(entry.url, FARM_REPLAY_ENDPOINT);
+            }
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, vec!["borrow", "deposit", "repay", "withdraw"]);
+}
+
+fn case_argv_strings(fixture: &Value) -> Vec<String> {
+    fixture["argv"]
+        .as_array()
+        .expect("fixture argv")
+        .iter()
+        .map(|value| value.as_str().expect("argv string").to_string())
+        .collect()
+}
+
+#[test]
+fn t47_stale_farm_refusal_matrix_early_failed_and_syntax() {
+    let deposit = load_farm_case("deposit");
+    let argv = farm_argv(&deposit);
+    let root = TempRoot::new("t47-farm-early-refusal");
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let mut exchanges = parse_exchanges(&deposit);
+    let mut fee_result = exchanges
+        .iter()
+        .find(|exchange| exchange.method == "getFeeForMessage")
+        .expect("fee exchange")
+        .result
+        .clone();
+    fee_result["value"] = json!(5_001u64);
+    set_exchange_result(&mut exchanges, "getFeeForMessage", fee_result);
+    let replay = ReplayHandle::new(FARM_REPLAY_ENDPOINT, exchanges);
+    let mut run_argv = argv.clone();
+    run_argv.push("--signer-socket".to_string());
+    run_argv.push(signer.socket_path().as_str().to_string());
+    let (outcome, io) = run_replay(
+        &root,
+        &replay,
+        &run_argv,
+        Some(signer.socket_path().as_str()),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("early refused report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(kamino_agent_data::position::PositionError::FeeExceeded)
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert!(report.simulation().is_none());
+    assert!(root.snapshot_files().is_empty());
+    let methods = replay.methods();
+    assert!(!methods.iter().any(|method| matches!(
+        method.as_str(),
+        "simulateTransaction" | "sendTransaction" | "getSignatureStatuses"
+    )));
+    assert_eq!(
+        replay.remaining(),
+        1,
+        "only unused simulate exchange remains"
+    );
+    assert_eq!(
+        replay.tx_calls(),
+        vec!["getLatestBlockhash", "getFeeForMessage"]
+    );
+    let stats = signer.stats();
+    assert_eq!(stats.connections, 0);
+    assert_eq!(stats.sign_calls, 0);
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["status"], "refused");
+    assert_eq!(document["error"], "FeeExceeded");
+    assert_eq!(document["submitted"], false);
+    assert!(document["signature"].is_null());
+    assert!(document["confirmationDigest"].is_null());
+
+    // Failed simulation: exactly one simulate, exit 1, no preview/signer/send/status.
+    let failed_root = TempRoot::new("t47-farm-sim-failed");
+    let failed_key = RuntimeKey::generate();
+    let failed_signer = FakeSignerServer::start(failed_root.path(), failed_key, SignerMode::Normal);
+    let mut exchanges = parse_exchanges(&deposit);
+    let simulate_result = exchanges
+        .iter()
+        .find(|exchange| exchange.method == "simulateTransaction")
+        .expect("simulate exchange")
+        .result
+        .clone();
+    let mut failed_result = simulate_result;
+    failed_result["value"]["err"] = json!({"InstructionError": [0, {"Custom": 1}]});
+    set_exchange_result(&mut exchanges, "simulateTransaction", failed_result);
+    let replay = ReplayHandle::new(FARM_REPLAY_ENDPOINT, exchanges);
+    let mut run_argv = argv.clone();
+    run_argv.push("--signer-socket".to_string());
+    run_argv.push(failed_signer.socket_path().as_str().to_string());
+    let (outcome, io) = run_replay(
+        &failed_root,
+        &replay,
+        &run_argv,
+        Some(failed_signer.socket_path().as_str()),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("failed simulation report");
+    assert_eq!(report.status(), PositionStatus::SimulationFailed);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert!(failed_root.snapshot_files().is_empty());
+    assert_eq!(replay.remaining(), 0);
+    assert_eq!(
+        replay
+            .methods()
+            .iter()
+            .filter(|method| method.as_str() == "simulateTransaction")
+            .count(),
+        1
+    );
+    assert!(
+        !replay
+            .methods()
+            .iter()
+            .any(|method| matches!(method.as_str(), "sendTransaction" | "getSignatureStatuses"))
+    );
+    let stats = failed_signer.stats();
+    assert_eq!(stats.connections, 0);
+    assert_eq!(stats.sign_calls, 0);
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["status"], "simulation_failed");
+    assert_eq!(document["submitted"], false);
+    assert!(document["signature"].is_null());
+
+    // Syntax error: exit 2, stderr only, zero RPC or signer calls.
+    let syntax_root = TempRoot::new("t47-farm-syntax");
+    let syntax_replay = ReplayHandle::new(FARM_REPLAY_ENDPOINT, Vec::new());
+    let mut bad_argv = argv.clone();
+    let amount_index = bad_argv
+        .iter()
+        .position(|arg| arg == "--liquidity-base-units")
+        .expect("amount flag");
+    bad_argv.drain(amount_index..amount_index + 2);
+    let clock = TestClock::standard();
+    let mut io = ScriptedHostIo::new();
+    let terminal = run_production_with(
+        &bad_argv,
+        None,
+        None,
+        ProductionHostDependencies {
+            clock: &clock,
+            io: &mut io,
+            read_transport: Box::new(syntax_replay.read_transport()),
+            tx_transport: Box::new(syntax_replay.tx_transport()),
+            execution_write_transport: Box::new(syntax_replay.tx_transport()),
+            retry_policy: HostRetryPolicy::standard(),
+            sleeper: Box::new(RecordingSleeper::new()),
+            store: syntax_root.store(),
+        },
+    );
+    match terminal {
+        CliTerminal::Exit {
+            code,
+            stdout,
+            stderr,
+        } => {
+            assert_eq!(code, 2);
+            assert!(stdout.is_empty());
+            assert!(!stderr.is_empty());
+        }
+        CliTerminal::Hosted(_) => panic!("syntax error must not host"),
+    }
+    assert!(syntax_replay.methods().is_empty());
+    assert!(io.outputs.is_empty());
+}
+
+#[test]
+fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_non_target() {
+    let fixture = load_farm_case("deposit");
+    let argv = farm_argv(&fixture);
+    let request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(WalletAddress::parse(PUBLIC_WALLET).unwrap()),
+        AccountId::new(PUBLIC_MARKET),
+        Some(AccountId::new(PUBLIC_OBLIGATION)),
+        AccountId::new(PUBLIC_RESERVE),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+
+    // Named target stale/Farm replay: target USDC Farm plus non-target cbBTC Farm/stale.
+    let root = TempRoot::new("t47-farm-old-confirm");
+    let digest = pyth_preview_digest_for(&root, &request, &argv, FARM_REPLAY_ENDPOINT);
+    let files_before = root.snapshot_files();
+    assert!(!files_before.is_empty());
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let replay = ReplayHandle::new(FARM_REPLAY_ENDPOINT, parse_exchanges(&fixture));
+    let mut execute_argv = argv.clone();
+    execute_argv.push("--execute".to_string());
+    execute_argv.push("--confirm-digest".to_string());
+    execute_argv.push(digest.to_hex());
+    execute_argv.push("--signer-socket".to_string());
+    execute_argv.push(signer.socket_path().as_str().to_string());
+    let (outcome, io) = run_replay(
+        &root,
+        &replay,
+        &execute_argv,
+        Some(signer.socket_path().as_str()),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("farm execute refusal");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.simulation().is_none());
+    assert_eq!(root.snapshot_files().len(), files_before.len());
+    let methods = replay.methods();
+    assert!(!methods.iter().any(|method| matches!(
+        method.as_str(),
+        "simulateTransaction" | "sendTransaction" | "getSignatureStatuses" | "getLatestBlockhash"
+    )));
+    assert!(replay.tx_calls().is_empty());
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "getMultipleAccounts")
+            .count(),
+        1
+    );
+    assert!(replay.remaining() > 0, "tx tail remains unconsumed");
+    assert_eq!(signer.stats().connections, 0);
+    assert_eq!(signer.stats().identity_calls, 0);
+    assert_eq!(signer.stats().sign_calls, 0);
+    assert!(signer.requests().is_empty());
+    assert!(outcome.task_order.iter().any(|kind| *kind
+        == kamino_agent_component_task_contract::contracts::TaskKind::DecodeScopePrices));
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["status"], "refused");
+    assert_eq!(document["error"], "ExecutionDisabled");
+    assert_eq!(document["submitted"], false);
+    assert!(document["signature"].is_null());
+    assert!(document["confirmationDigest"].is_null());
+
+    // Non-target-only Farm/stale: clear target Farm and target/obligation stale
+    // flags in both exploration and final batch, leaving only non-target cbBTC
+    // collateral Farm/stale as the restricted extension trigger.
+    let mut non_target_fixture = fixture.clone();
+    let target_reserve = fixture["publicVector"]["usdcReserve"]
+        .as_str()
+        .expect("usdc reserve");
+    let obligation = fixture["publicVector"]["obligation"]
+        .as_str()
+        .expect("obligation");
+    mutate_farm_replay_non_target_only(
+        &mut non_target_fixture,
+        target_reserve,
+        obligation,
+        T40_USDC_FARM_STATE,
+        T40_USDC_USER_STATE,
+    );
+    let non_target_root = TempRoot::new("t47-farm-nontarget-old-confirm");
+    let non_target_digest =
+        pyth_preview_digest_for(&non_target_root, &request, &argv, FARM_REPLAY_ENDPOINT);
+    let non_target_files = non_target_root.snapshot_files();
+    assert!(!non_target_files.is_empty());
+    let non_target_key = RuntimeKey::generate();
+    let non_target_signer =
+        FakeSignerServer::start(non_target_root.path(), non_target_key, SignerMode::Normal);
+    let replay = ReplayHandle::new(FARM_REPLAY_ENDPOINT, parse_exchanges(&non_target_fixture));
+    let mut non_target_argv = argv.clone();
+    non_target_argv.push("--execute".to_string());
+    non_target_argv.push("--confirm-digest".to_string());
+    non_target_argv.push(non_target_digest.to_hex());
+    non_target_argv.push("--signer-socket".to_string());
+    non_target_argv.push(non_target_signer.socket_path().as_str().to_string());
+    let (outcome, io) = run_replay(
+        &non_target_root,
+        &replay,
+        &non_target_argv,
+        Some(non_target_signer.socket_path().as_str()),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("non-target farm refusal");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.simulation().is_none());
+    assert_eq!(
+        non_target_root.snapshot_files().len(),
+        non_target_files.len()
+    );
+    let methods = replay.methods();
+    assert!(!methods.iter().any(|method| matches!(
+        method.as_str(),
+        "simulateTransaction" | "sendTransaction" | "getSignatureStatuses" | "getLatestBlockhash"
+    )));
+    assert!(replay.tx_calls().is_empty());
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "getMultipleAccounts")
+            .count(),
+        1
+    );
+    assert!(
+        outcome.task_order.iter().any(|kind| *kind
+            == kamino_agent_component_task_contract::contracts::TaskKind::DecodeScopePrices),
+        "non-target stale/Farm must trigger Scope decode before refusing execute"
+    );
+    assert_eq!(non_target_signer.stats().connections, 0);
+    assert_eq!(non_target_signer.stats().sign_calls, 0);
+    assert!(non_target_signer.requests().is_empty());
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["status"], "refused");
+    assert_eq!(document["error"], "ExecutionDisabled");
+    assert_eq!(document["submitted"], false);
 }
