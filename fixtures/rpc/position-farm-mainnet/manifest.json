@@ -100,6 +100,7 @@
       "sequence": 4
     }
   ],
+  "farmStateLayoutSource": "kfarms 1.5.1 commit c2141a40216cfa6f4ca2d272fed351d0b0a0b981 (vendor/klend/Cargo.lock); offsets include the 8-byte Anchor discriminator at 0",
   "fixtureSet": "rpc/position-farm-mainnet",
   "gma": {
     "accounts": [
@@ -196,7 +197,7 @@
         "lamports": 58909471,
         "null": false,
         "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
-        "role": "debtFarmState",
+        "role": "cbbtcCollateralFarmState",
         "sha256": "e75e2206c2674cf32a63ec8f78d7cd83ddfcffd553837593e0bfbdd9e4ed65c7"
       },
       {
@@ -445,8 +446,8 @@
   },
   "plan": "20261225T1140Z-position-management",
   "publicVector": {
+    "cbbtcCollateralFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
     "clock": "SysvarC1ock11111111111111111111111111111111",
-    "debtFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
     "debtReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
     "farmsProgram": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
     "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
@@ -465,12 +466,12 @@
     "R18"
   ],
   "roles": {
+    "cbbtcCollateralFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
     "cbbtcCollateralMint": "B3ieCZaTUp8qM9zbPqH2WDhzWpwrvHB2Q2aWB25DW97U",
     "cbbtcMint": "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
     "cbbtcWalletAta": "EMQtXM23qYZ8YVJZ8jbe4PGZo5YxGtyf6b4UonQtpwEG",
     "clock": "SysvarC1ock11111111111111111111111111111111",
     "debtCollateralSupplyVault": "hY6yiVepYxxv6dpzayYQ9LnhkX7yrFFpep3oxFRKRgi",
-    "debtFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs",
     "debtFeeVault": "7NSusA45pkEApHBVqS5CqnWW9WR98uEUT6d5hDPdgD8A",
     "debtReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
     "debtSupplyVault": "BcPpdmg4vxXSenvkp12XbVp6XnzwKChnzfNa6cQXLW96",

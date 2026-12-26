@@ -48,10 +48,16 @@ const USER_STATE_DELEGATED_OFFSET: usize = 80;
 const USER_STATE_ACTIVE_STAKE_OFFSET: usize = 408;
 const USER_STATE_BUMP_OFFSET: usize = 472;
 const USER_STATE_DELEGATEE_OFFSET: usize = 480;
-const FARM_STATE_DELEGATED_OFFSET: usize = 7232;
-const FARM_STATE_TOTAL_STAKED_OFFSET: usize = 7248;
+const FARM_STATE_NUM_REWARD_TOKENS_OFFSET: usize = 7232;
+const FARM_STATE_NUM_USERS_OFFSET: usize = 7240;
+const FARM_STATE_TOTAL_STAKED_AMOUNT_OFFSET: usize = 7248;
+const FARM_STATE_FARM_VAULTS_AUTHORITY_OFFSET: usize = 7288;
+const FARM_STATE_FARM_VAULTS_AUTHORITY_BUMP_OFFSET: usize = 7320;
 const FARM_STATE_DELEGATE_AUTHORITY_OFFSET: usize = 7328;
-const FARM_STATE_TOTAL_STAKED_WITH_INTEREST_OFFSET: usize = 7408;
+const FARM_STATE_TIME_UNIT_OFFSET: usize = 7360;
+const FARM_STATE_FROZEN_OFFSET: usize = 7361;
+const FARM_STATE_DELEGATED_OFFSET: usize = 7362;
+const FARM_STATE_TOTAL_ACTIVE_STAKE_SCALED_OFFSET: usize = 7408;
 
 const OBL_LAST_UPDATE_SLOT: usize = 16;
 const OBL_STALE: usize = 24;
@@ -741,7 +747,7 @@ fn validate_evidence(
         ("debtReserve", DEBT_RESERVE),
         ("farmsProgram", FARMS_PROGRAM),
         ("usdcFarmState", USDC_FARM_STATE),
-        ("debtFarmState", DEBT_FARM_STATE),
+        ("cbbtcCollateralFarmState", DEBT_FARM_STATE),
         ("usdcUserState", USDC_USER_STATE),
         ("clock", CLOCK),
         ("scopeFeed", SCOPE_FEED),
@@ -1440,10 +1446,13 @@ fn validate_evidence(
         Ok(())
     };
     decode_user_state(USDC_USER_STATE, "farm.usdcUserState")?;
-    let decode_farm_state = |address: &str,
-                             key: &str,
-                             expected_delegated: u8|
-     -> Result<(), String> {
+    let layout_source = expected_farm["layoutSource"]
+        .as_str()
+        .ok_or("farm.layoutSource")?;
+    if !layout_source.contains("c2141a40216cfa6f4ca2d272fed351d0b0a0b981") {
+        return Err("FarmState layout source commit missing".to_string());
+    }
+    let decode_farm_state = |address: &str, key: &str| -> Result<(), String> {
         let data = account(address)?;
         let metadata = meta(address)?;
         if data.len() != FARMS_FARM_STATE_LEN
@@ -1456,8 +1465,37 @@ fn validate_evidence(
             ));
         }
         let expected_entry = &expected_farm[key];
-        if data[FARM_STATE_DELEGATED_OFFSET] != expected_delegated
-            || expected_entry["delegatedByte"].as_u64() != Some(u64::from(expected_delegated))
+        let num_reward_tokens = u64_le(data, FARM_STATE_NUM_REWARD_TOKENS_OFFSET, key)?;
+        let num_users = u64_le(data, FARM_STATE_NUM_USERS_OFFSET, key)?;
+        let time_unit = data[FARM_STATE_TIME_UNIT_OFFSET];
+        let frozen_byte = data[FARM_STATE_FROZEN_OFFSET];
+        let delegated_byte = data[FARM_STATE_DELEGATED_OFFSET];
+        let expected_time_unit = expected_entry["timeUnit"]
+            .as_u64()
+            .ok_or("FarmState timeUnit")?;
+        let expected_frozen_byte = if expected_entry["isFarmFrozen"]
+            .as_bool()
+            .ok_or("FarmState isFarmFrozen")?
+        {
+            1
+        } else {
+            0
+        };
+        if num_reward_tokens.to_string()
+            != get_str(
+                expected_entry["numRewardTokens"]
+                    .as_str()
+                    .ok_or("numRewardTokens")?,
+                key,
+            )?
+            || num_users.to_string()
+                != get_str(expected_entry["numUsers"].as_str().ok_or("numUsers")?, key)?
+            || u64::from(time_unit) != expected_time_unit
+            || frozen_byte != expected_frozen_byte
+            || delegated_byte != 1
+            || expected_entry["delegated"].as_bool() != Some(true)
+            || expected_entry["delegatedByte"].as_u64() != Some(1)
+            || expected_entry["isFarmDelegated"].as_bool() != Some(true)
             || pubkey_text(
                 &data[FARM_STATE_DELEGATE_AUTHORITY_OFFSET
                     ..FARM_STATE_DELEGATE_AUTHORITY_OFFSET + 32],
@@ -1465,17 +1503,30 @@ fn validate_evidence(
             || expected_entry["delegateAuthority"].as_str() != Some(MARKET_AUTHORITY)
             || expected_entry["delegateAuthorityMatchesMarketAuthority"].as_bool() != Some(true)
             || expected_entry["discriminatorHex"].as_str() != Some("c666d84a3f42a3be")
+            || expected_entry["layout"]["accountBytes"].as_u64() != Some(8_336)
             || expected_entry["layout"]["discriminatorOffset"].as_u64() != Some(0)
-            || expected_entry["layout"]["delegatedOffset"].as_u64()
-                != Some(FARM_STATE_DELEGATED_OFFSET as u64)
-            || expected_entry["layout"]["totalStakedOffset"].as_u64()
-                != Some(FARM_STATE_TOTAL_STAKED_OFFSET as u64)
+            || expected_entry["layout"]["numRewardTokensOffset"].as_u64()
+                != Some(FARM_STATE_NUM_REWARD_TOKENS_OFFSET as u64)
+            || expected_entry["layout"]["numUsersOffset"].as_u64()
+                != Some(FARM_STATE_NUM_USERS_OFFSET as u64)
+            || expected_entry["layout"]["totalStakedAmountOffset"].as_u64()
+                != Some(FARM_STATE_TOTAL_STAKED_AMOUNT_OFFSET as u64)
+            || expected_entry["layout"]["farmVaultsAuthorityOffset"].as_u64()
+                != Some(FARM_STATE_FARM_VAULTS_AUTHORITY_OFFSET as u64)
+            || expected_entry["layout"]["farmVaultsAuthorityBumpOffset"].as_u64()
+                != Some(FARM_STATE_FARM_VAULTS_AUTHORITY_BUMP_OFFSET as u64)
             || expected_entry["layout"]["delegateAuthorityOffset"].as_u64()
                 != Some(FARM_STATE_DELEGATE_AUTHORITY_OFFSET as u64)
-            || expected_entry["layout"]["totalStakedWithInterestOffset"].as_u64()
-                != Some(FARM_STATE_TOTAL_STAKED_WITH_INTEREST_OFFSET as u64)
-            || expected_entry["layout"]["authorityPdaOffset"].as_u64() != Some(7288)
-            || expected_entry["layout"]["authorityPdaBumpOffset"].as_u64() != Some(7320)
+            || expected_entry["layout"]["timeUnitOffset"].as_u64()
+                != Some(FARM_STATE_TIME_UNIT_OFFSET as u64)
+            || expected_entry["layout"]["isFarmFrozenOffset"].as_u64()
+                != Some(FARM_STATE_FROZEN_OFFSET as u64)
+            || expected_entry["layout"]["isFarmDelegatedOffset"].as_u64()
+                != Some(FARM_STATE_DELEGATED_OFFSET as u64)
+            || expected_entry["layout"]["delegatedOffset"].as_u64()
+                != Some(FARM_STATE_DELEGATED_OFFSET as u64)
+            || expected_entry["layout"]["totalActiveStakeScaledOffset"].as_u64()
+                != Some(FARM_STATE_TOTAL_ACTIVE_STAKE_SCALED_OFFSET as u64)
         {
             return Err(format!(
                 "{key}: FarmState layout/delegated/authority mismatch"
@@ -1492,37 +1543,41 @@ fn validate_evidence(
         );
         if expected_entry["authorityPda"].as_str() != Some(derived_authority.0.to_string().as_str())
             || expected_entry["authorityPdaBump"].as_u64() != Some(u64::from(derived_authority.1))
-            || pubkey_text(&data[7288..7320])? != derived_authority.0.to_string()
-            || u64_le(data, 7320, key)? != u64::from(derived_authority.1)
+            || pubkey_text(
+                &data[FARM_STATE_FARM_VAULTS_AUTHORITY_OFFSET
+                    ..FARM_STATE_FARM_VAULTS_AUTHORITY_OFFSET + 32],
+            )? != derived_authority.0.to_string()
+            || u64_le(data, FARM_STATE_FARM_VAULTS_AUTHORITY_BUMP_OFFSET, key)?
+                != u64::from(derived_authority.1)
         {
             return Err(format!("{key}: FarmState authority PDA/bump mismatch"));
         }
-        let total_staked = u128_le(data, FARM_STATE_TOTAL_STAKED_OFFSET, key)?;
-        let total_with_interest = u128_le(data, FARM_STATE_TOTAL_STAKED_WITH_INTEREST_OFFSET, key)?;
-        if total_staked != total_with_interest
+        let total_staked = u64_le(data, FARM_STATE_TOTAL_STAKED_AMOUNT_OFFSET, key)?;
+        let total_active = u128_le(data, FARM_STATE_TOTAL_ACTIVE_STAKE_SCALED_OFFSET, key)?;
+        if total_active != u128::from(total_staked)
             || total_staked.to_string()
                 != get_str(
-                    expected_entry["totalStaked"]
+                    expected_entry["totalStakedAmount"]
                         .as_str()
-                        .ok_or("totalStaked")?,
+                        .ok_or("totalStakedAmount")?,
                     key,
                 )?
-            || total_with_interest.to_string()
+            || total_active.to_string()
                 != get_str(
-                    expected_entry["totalStakedWithInterest"]
+                    expected_entry["totalActiveStakeScaled"]
                         .as_str()
-                        .ok_or("totalStakedWithInterest")?,
+                        .ok_or("totalActiveStakeScaled")?,
                     key,
                 )?
             || expected_entry["totalsConsistent"].as_bool() != Some(true)
-            || total_staked < u128::from(deposit_amount)
+            || total_staked < deposit_amount
         {
             return Err(format!("{key}: FarmState totals mismatch"));
         }
         Ok(())
     };
-    decode_farm_state(USDC_FARM_STATE, "usdcFarmState", 1)?;
-    decode_farm_state(DEBT_FARM_STATE, "cbBtcFarmState", 0)?;
+    decode_farm_state(USDC_FARM_STATE, "usdcFarmState")?;
+    decode_farm_state(DEBT_FARM_STATE, "cbBtcFarmState")?;
 
     // Envelope/correction bookkeeping.
     if manifest
@@ -1829,7 +1884,7 @@ fn t40_farm_capture_counterexamples_then_positive_evidence() {
     assert!(validate_evidence(&bad_farm_delegate, &summary, &manifest, &expected).is_err());
     let bad_farm_total = capture_with_mutated_account(&capture, USDC_FARM_STATE, |account| {
         let mut bytes = decode_base64_account(account, "farm")?;
-        bytes[FARM_STATE_TOTAL_STAKED_OFFSET] ^= 0x01;
+        bytes[FARM_STATE_TOTAL_STAKED_AMOUNT_OFFSET] ^= 0x01;
         set_account_data_bytes(account, bytes);
         Ok(())
     })
@@ -1858,6 +1913,59 @@ fn t40_farm_capture_counterexamples_then_positive_evidence() {
     let mut bad_manifest_role = manifest.clone();
     bad_manifest_role["roles"]["marketAuthority"] = json!(WALLET);
     assert!(validate_evidence(&capture, &summary, &bad_manifest_role, &expected).is_err());
+
+    let bad_farm_delegated_btc =
+        capture_with_mutated_account(&capture, DEBT_FARM_STATE, |account| {
+            let mut bytes = decode_base64_account(account, "farm")?;
+            bytes[FARM_STATE_DELEGATED_OFFSET] = 0;
+            set_account_data_bytes(account, bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert!(validate_evidence(&bad_farm_delegated_btc, &summary, &manifest, &expected).is_err());
+    let bad_farm_num_reward = capture_with_mutated_account(&capture, USDC_FARM_STATE, |account| {
+        let mut bytes = decode_base64_account(account, "farm")?;
+        bytes[FARM_STATE_NUM_REWARD_TOKENS_OFFSET] ^= 0x01;
+        set_account_data_bytes(account, bytes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(validate_evidence(&bad_farm_num_reward, &summary, &manifest, &expected).is_err());
+    let bad_farm_7232_not_delegated =
+        capture_with_mutated_account(&capture, DEBT_FARM_STATE, |account| {
+            let mut bytes = decode_base64_account(account, "farm")?;
+            bytes[FARM_STATE_NUM_REWARD_TOKENS_OFFSET] = 1;
+            set_account_data_bytes(account, bytes);
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        validate_evidence(&bad_farm_7232_not_delegated, &summary, &manifest, &expected).is_err()
+    );
+    let bad_farm_num_users = capture_with_mutated_account(&capture, USDC_FARM_STATE, |account| {
+        let mut bytes = decode_base64_account(account, "farm")?;
+        bytes[FARM_STATE_NUM_USERS_OFFSET] ^= 0x01;
+        set_account_data_bytes(account, bytes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(validate_evidence(&bad_farm_num_users, &summary, &manifest, &expected).is_err());
+    let bad_farm_time_unit = capture_with_mutated_account(&capture, USDC_FARM_STATE, |account| {
+        let mut bytes = decode_base64_account(account, "farm")?;
+        bytes[FARM_STATE_TIME_UNIT_OFFSET] = 2;
+        set_account_data_bytes(account, bytes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(validate_evidence(&bad_farm_time_unit, &summary, &manifest, &expected).is_err());
+    let bad_farm_frozen = capture_with_mutated_account(&capture, USDC_FARM_STATE, |account| {
+        let mut bytes = decode_base64_account(account, "farm")?;
+        bytes[FARM_STATE_FROZEN_OFFSET] = 1;
+        set_account_data_bytes(account, bytes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(validate_evidence(&bad_farm_frozen, &summary, &manifest, &expected).is_err());
 
     // ------------------------------ positive evidence ------------------------------
     validate_raw_file_bytes(&manifest, &capture_bytes, &summary_bytes).expect("original files");
@@ -1902,14 +2010,50 @@ fn t40_farm_capture_counterexamples_then_positive_evidence() {
         expected["farm"]["usdcUserState"]["activeStake"],
         "1091015138"
     );
+    assert_eq!(expected["farm"]["usdcFarmState"]["delegated"], true);
     assert_eq!(expected["farm"]["usdcFarmState"]["delegatedByte"], 1);
-    assert_eq!(expected["farm"]["cbBtcFarmState"]["delegatedByte"], 0);
+    assert_eq!(expected["farm"]["cbBtcFarmState"]["delegated"], true);
+    assert_eq!(expected["farm"]["cbBtcFarmState"]["delegatedByte"], 1);
     assert_eq!(
-        expected["farm"]["usdcFarmState"]["totalStaked"],
+        expected["farm"]["usdcFarmState"]["layout"]["delegatedOffset"],
+        7362
+    );
+    assert_eq!(
+        expected["farm"]["cbBtcFarmState"]["layout"]["delegatedOffset"],
+        7362
+    );
+    assert_eq!(
+        expected["farm"]["usdcFarmState"]["layout"]["numRewardTokensOffset"],
+        7232
+    );
+    assert_eq!(expected["farm"]["cbBtcFarmState"]["numRewardTokens"], "0");
+    assert_eq!(expected["farm"]["usdcFarmState"]["numRewardTokens"], "1");
+    assert_eq!(expected["farm"]["cbBtcFarmState"]["numUsers"], "9707");
+    assert_eq!(expected["farm"]["usdcFarmState"]["numUsers"], "154621");
+    assert_eq!(
+        expected["farm"]["usdcUserState"]["layout"]["delegatedOffset"],
+        80
+    );
+    assert_eq!(
+        expected["farm"]["usdcFarmState"]["totalStakedAmount"],
         "42700903494541"
     );
     assert_eq!(
-        expected["farm"]["cbBtcFarmState"]["totalStaked"],
+        expected["farm"]["cbBtcFarmState"]["totalStakedAmount"],
         "63195860310"
+    );
+    assert_eq!(
+        expected["farm"]["usdcFarmState"]["totalActiveStakeScaled"],
+        "42700903494541"
+    );
+    assert_eq!(
+        expected["farm"]["cbBtcFarmState"]["totalActiveStakeScaled"],
+        "63195860310"
+    );
+    assert!(
+        expected["farm"]["layoutSource"]
+            .as_str()
+            .unwrap()
+            .contains("c2141a40216cfa6f4ca2d272fed351d0b0a0b981")
     );
 }
