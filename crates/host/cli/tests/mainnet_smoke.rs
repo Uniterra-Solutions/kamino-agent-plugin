@@ -640,11 +640,11 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
                                     && simulate_calls == 1;
                                 observed_simulated = checks;
                                 println!(
-                                    "mainnet simulation smoke checks: operation={} simulated={} exit_code={} status=simulated submitted={} signature=null confirmationDigest=null expiresAt=null nextAction=null warnings={:?} preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed={}",
+                                    "mainnet simulation smoke checks: operation={} simulated={} exit_code={} status=simulated submitted={:?} signature=null confirmationDigest=null expiresAt=null nextAction=null warnings={:?} preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed={}",
                                     operation,
                                     checks,
                                     exit_code,
-                                    report.submitted() == Some(false),
+                                    report.submitted(),
                                     warnings,
                                     preview_files,
                                     send_calls,
