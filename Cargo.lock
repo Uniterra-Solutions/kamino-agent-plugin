@@ -479,6 +479,7 @@ dependencies = [
  "kamino-agent-plugin-metrics",
  "kamino-agent-plugin-portfolio",
  "kamino-agent-plugin-rpc",
+ "kamino-agent-plugin-scope",
  "kamino-agent-plugin-signer-client",
  "kamino-agent-plugin-solana-tx",
  "kamino-agent-plugin-store",
@@ -554,6 +555,16 @@ dependencies = [
  "kamino-agent-data",
  "kamino-agent-kernel",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kamino-agent-plugin-scope"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "kamino-agent-data",
+ "kamino-agent-kernel",
  "serde_json",
 ]
 

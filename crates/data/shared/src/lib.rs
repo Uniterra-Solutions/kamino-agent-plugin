@@ -59,5 +59,8 @@ pub mod write;
 /// Frozen v2 KLend position-management data shapes.
 pub mod position;
 
+/// Frozen Scope price decoding shapes and source-usage limits.
+pub mod oracle;
+
 /// Pure CLI-facing signer protocol data (no control protocol or secrets).
 pub mod signer;

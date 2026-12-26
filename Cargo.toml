@@ -21,6 +21,7 @@ kamino-agent-plugin-metrics = { path = "crates/plugins/metrics" }
 kamino-agent-plugin-openssl-signer = { path = "crates/plugins/openssl-signer" }
 kamino-agent-plugin-portfolio = { path = "crates/plugins/portfolio" }
 kamino-agent-plugin-rpc = { path = "crates/plugins/rpc" }
+kamino-agent-plugin-scope = { path = "crates/plugins/scope" }
 kamino-agent-plugin-signer-client = { path = "crates/plugins/signer-client" }
 kamino-agent-plugin-solana-tx = { path = "crates/plugins/solana-tx" }
 kamino-agent-plugin-store = { path = "crates/plugins/store" }

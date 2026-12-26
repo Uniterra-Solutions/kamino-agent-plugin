@@ -13,11 +13,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use kamino_agent_component_task_contract::contracts::{
-    PositionPlannerTask as PlannerDescriptor, TaskContract,
+    PositionPlannerTask as PlannerDescriptor, ReadPositionSnapshotTask as ReadDescriptor,
+    TaskContract,
 };
 use kamino_agent_data::contracts::OutputMode;
+use kamino_agent_data::oracle::OraclePlanEvidence;
 use kamino_agent_data::position::{
-    PositionError, PositionFailure, PositionPlan, PositionRequest, PositionSnapshot,
+    PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanUsage,
+    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
     PositionTaskResult,
 };
 use kamino_agent_data::shapes::{AccountId, RequestId, Slot, Timestamp};
@@ -363,13 +366,36 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
         input: (PositionRequest, PositionSnapshot),
     ) -> PositionTaskResult<PositionPlan> {
-        let expected = PlannerDescriptor::descriptor().kind;
-        if task.kind != expected {
+        let expected = PlannerDescriptor::descriptor();
+        if task != expected {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        KlendPlannerTask.plan_position(&input.0, &input.1)
+        // Transitional type-compatible adapter: the K plugin still exposes its
+        // legacy planner entry until T33/T35 wire the oracle description and
+        // decoding steps. The checked input requires explicit oracle evidence,
+        // and the resulting bare plan is wrapped conservatively as
+        // SimulationOnly so it can never become an implicitly authorized plan.
+        let planning = match PositionPlanningInput::new(
+            input.0,
+            input.1,
+            OraclePlanEvidence::NoExternalDecode,
+        ) {
+            Ok(planning) => planning,
+            Err(_) => {
+                return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                    code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                }));
+            }
+        };
+        match KlendPlannerTask.plan_position(planning.request(), planning.snapshot()) {
+            PositionTaskResult::Completed(plan) => {
+                let planned = PlannedPosition::new(plan, PositionPlanUsage::SimulationOnly);
+                PositionTaskResult::Completed(planned.plan().clone())
+            }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -383,21 +409,27 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         observed_at: Timestamp,
         caller_floor: Option<Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
-        let expected =
-            kamino_agent_component_task_contract::contracts::ReadPositionSnapshotTask::descriptor()
-                .kind;
-        if task.kind != expected {
+        let expected = ReadDescriptor::descriptor();
+        if task != expected {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
             }));
         }
+        let read_input = match PositionReadInput::new(request, caller_floor) {
+            Ok(input) => input,
+            Err(_) => {
+                return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                    code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                }));
+            }
+        };
         KlendPlannerTask.read_observed(
             source,
-            &request,
+            read_input.request(),
             genesis_hash,
             block_time,
             observed_at,
-            caller_floor,
+            read_input.caller_floor(),
         )
     }
 

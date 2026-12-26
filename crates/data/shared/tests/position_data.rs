@@ -2,6 +2,7 @@
 //! illegal domains, units, exact decimal boundaries, constructor-backed
 //! deserialization and preserved v1 compatibility.
 
+use kamino_agent_data::oracle::*;
 use kamino_agent_data::position::*;
 use kamino_agent_data::shapes::{
     AccountId, ExactDecimal, FormatVersion, MintId, Network, Revision, Scope, Slot, Timestamp,
@@ -518,6 +519,11 @@ fn every_position_shape_is_declared_with_private_invariants() {
     assert_valid_shape::<PositionStatus>();
     assert_valid_shape::<PositionReportVariant>();
     assert_valid_shape::<PositionReport>();
+    assert_valid_shape::<PositionPlanUsage>();
+    assert_valid_shape::<PositionReadInput>();
+    assert_valid_shape::<PositionBatchInput>();
+    assert_valid_shape::<PlannedPosition>();
+    assert_valid_shape::<PositionPlanningInput>();
 
     for shape in [
         PositionRequest::DATA_SPEC,
@@ -3410,4 +3416,573 @@ fn t21_early_refusal_report_requires_reasons_and_success_cannot_drop_plan_fields
         .unwrap()
         .retain(|entry| entry["field"] != "signature");
     assert!(t21_validate_schema(&schema_missing_reason, &schema, &schema).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// T30 Scope contract inputs, B/T evidence and plan usage ceiling
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t30_account_snapshot_retains_executable_flag_and_rejects_bad_identity() {
+    assert_valid_shape::<PositionAccountSnapshot>();
+
+    // Negative samples first: invalid identities and oversized bytes are
+    // rejected through both constructors, and executable cannot be forged as
+    // a non-boolean through JSON.
+    assert!(
+        PositionAccountSnapshot::with_executable(
+            AccountId::new("bad"),
+            addr(1),
+            0,
+            false,
+            Vec::new(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionAccountSnapshot::with_executable(
+            addr(2),
+            AccountId::new("bad"),
+            0,
+            false,
+            Vec::new(),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionAccountSnapshot::with_executable(
+            addr(2),
+            addr(1),
+            0,
+            false,
+            vec![0u8; MAX_ACCOUNT_DATA_BYTES + 1],
+        )
+        .is_err()
+    );
+
+    let legacy = PositionAccountSnapshot::new(addr(2), addr(1), 5, vec![1]).unwrap();
+    assert!(!legacy.executable());
+    let executable =
+        PositionAccountSnapshot::with_executable(addr(2), addr(1), 5, true, vec![1]).unwrap();
+    assert!(executable.executable());
+    let json = serde_json::to_value(&executable).unwrap();
+    assert_eq!(json["executable"], true);
+    assert_eq!(
+        serde_json::from_value::<PositionAccountSnapshot>(json.clone()).unwrap(),
+        executable
+    );
+    let mut tampered = json;
+    tampered["executable"] = serde_json::json!("true");
+    assert!(serde_json::from_value::<PositionAccountSnapshot>(tampered).is_err());
+
+    // Older snapshot JSON without the executable field remains readable with
+    // the safe non-executable default.
+    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
+    legacy_json.as_object_mut().unwrap().remove("executable");
+    assert_eq!(
+        serde_json::from_value::<PositionAccountSnapshot>(legacy_json).unwrap(),
+        legacy
+    );
+}
+
+#[test]
+fn t30_read_and_batch_inputs_reject_bad_floor_duplicates_and_shape() {
+    assert_valid_shape::<PositionReadInput>();
+    assert_valid_shape::<PositionBatchInput>();
+
+    let bound_request = request(
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    );
+
+    // Negative samples: zero caller floor and JSON tampering must be refused.
+    assert!(PositionReadInput::new(bound_request.clone(), Some(Slot(0))).is_err());
+    let read_input = PositionReadInput::new(bound_request.clone(), Some(Slot(42))).unwrap();
+    assert_eq!(read_input.request(), &bound_request);
+    assert_eq!(read_input.caller_floor(), Some(Slot(42)));
+    let read_json = serde_json::to_value(&read_input).unwrap();
+    assert_eq!(
+        serde_json::from_value::<PositionReadInput>(read_json.clone()).unwrap(),
+        read_input
+    );
+    let mut tampered = read_json;
+    tampered["callerFloor"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<PositionReadInput>(tampered).is_err());
+    // Absent or null optional callerFloor both mean no caller floor.
+    let mut missing = serde_json::to_value(&read_input).unwrap();
+    missing.as_object_mut().unwrap().remove("callerFloor");
+    assert_eq!(
+        serde_json::from_value::<PositionReadInput>(missing)
+            .unwrap()
+            .caller_floor(),
+        None
+    );
+
+    let s = Slot(T21_SCAN_SLOT);
+    let scan =
+        ScanEvidence::new(addr(9), s, vec![s, s], vec![addr(2)], vec![], true, true).unwrap();
+    let caller_floor = Some(Slot(T21_FLOOR_SLOT));
+    let demand = AccountDemand::new(caller_floor, vec![addr(2), addr(3), addr(4)]).unwrap();
+    let exploration = Some(Slot(T21_SCAN_SLOT + 7));
+
+    // Negative samples: duplicate/out-of-range demand is rejected by
+    // AccountDemand; zero slots and demand/caller-floor mismatches by input.
+    assert!(AccountDemand::new(caller_floor, vec![addr(2), addr(2)]).is_err());
+    assert!(AccountDemand::new(caller_floor, vec![AccountId::new("bad")]).is_err());
+    assert!(
+        PositionBatchInput::new(scan.clone(), Some(Slot(0)), caller_floor, demand.clone()).is_err()
+    );
+    assert!(
+        PositionBatchInput::new(scan.clone(), exploration, Some(Slot(0)), demand.clone()).is_err()
+    );
+    let mismatched_demand = AccountDemand::new(Some(Slot(42)), vec![addr(2)]).unwrap();
+    assert!(
+        PositionBatchInput::new(scan.clone(), exploration, caller_floor, mismatched_demand)
+            .is_err()
+    );
+    assert!(PositionBatchInput::new(scan.clone(), exploration, None, demand.clone()).is_err());
+
+    let batch_input =
+        PositionBatchInput::new(scan.clone(), exploration, caller_floor, demand.clone()).unwrap();
+    assert_eq!(batch_input.scan(), &scan);
+    assert_eq!(batch_input.exploration_high_slot(), exploration);
+    assert_eq!(batch_input.caller_floor(), caller_floor);
+    assert_eq!(batch_input.demand(), &demand);
+    assert_eq!(
+        batch_input.min_context_slot(),
+        Slot(T21_SCAN_SLOT + 7),
+        "F = max(callerFloor, S, explorationHighSlot)"
+    );
+    let batch_json = serde_json::to_value(&batch_input).unwrap();
+    assert_eq!(
+        serde_json::from_value::<PositionBatchInput>(batch_json.clone()).unwrap(),
+        batch_input
+    );
+    let mut tampered = batch_json.clone();
+    tampered["callerFloor"] = serde_json::json!(42);
+    assert!(serde_json::from_value::<PositionBatchInput>(tampered).is_err());
+    let mut tampered = batch_json.clone();
+    tampered["explorationHighSlot"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<PositionBatchInput>(tampered).is_err());
+    let mut tampered = batch_json;
+    tampered["demand"]["addresses"][1] = tampered["demand"]["addresses"][0].clone();
+    assert!(serde_json::from_value::<PositionBatchInput>(tampered).is_err());
+
+    // The matching observed batch accepts B == F and rejects a wrong B below F.
+    let entries = vec![
+        ObservedAccountEntry::present(t21_account(addr(2), vec![1])).unwrap(),
+        ObservedAccountEntry::present(t21_account(addr(3), vec![2])).unwrap(),
+        ObservedAccountEntry::present(t21_account(addr(4), vec![3])).unwrap(),
+    ];
+    let floor = batch_input.min_context_slot();
+    assert!(
+        ObservedBatch::new(
+            demand.clone(),
+            s,
+            exploration,
+            Slot(floor.get() - 1),
+            floor,
+            entries.clone(),
+        )
+        .is_err()
+    );
+    let observed = ObservedBatch::new(demand, s, exploration, floor, floor, entries).unwrap();
+    assert_eq!(observed.slot(), floor);
+    assert_eq!(observed.min_context_slot(), floor);
+}
+
+#[test]
+fn t30_snapshot_retains_selection_review_t_and_rejects_before_batch() {
+    let base = t21_full_snapshot();
+    let b = base.batch().slot();
+    assert_eq!(base.selection_review_slot(), None);
+
+    let make = |review: Option<Slot>| {
+        PositionSnapshot::with_observed_review(
+            base.scope().clone(),
+            base.chain().clone(),
+            base.scan().clone(),
+            base.batch().clone(),
+            base.wallet().clone(),
+            base.market().clone(),
+            base.obligation().cloned(),
+            base.target_reserve().clone(),
+            review,
+        )
+    };
+
+    // Negative samples: zero T and T before B are rejected.
+    assert!(make(Some(Slot(0))).is_err());
+    assert!(make(Some(Slot(b.get() - 1))).is_err());
+
+    // Positive T evidence: T == B and T > B are retained as real values.
+    for review in [Slot(b.get()), Slot(b.get() + 9)] {
+        let snapshot = make(Some(review)).unwrap();
+        assert_eq!(snapshot.selection_review_slot(), Some(review));
+        assert_eq!(snapshot.batch().slot(), b);
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(json["selectionReviewSlot"], serde_json::json!(review.get()));
+        assert_eq!(
+            serde_json::from_value::<PositionSnapshot>(json.clone()).unwrap(),
+            snapshot
+        );
+        let mut tampered = json;
+        tampered["selectionReviewSlot"] = serde_json::json!(b.get() - 1);
+        assert!(serde_json::from_value::<PositionSnapshot>(tampered).is_err());
+    }
+
+    // Legacy snapshot JSON without the T field remains readable as absent T.
+    let mut legacy = serde_json::to_value(&base).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("selectionReviewSlot");
+    assert_eq!(
+        serde_json::from_value::<PositionSnapshot>(legacy).unwrap(),
+        base
+    );
+}
+
+#[test]
+fn t30_planning_input_and_planned_position_require_oracle_evidence_and_usage() {
+    assert_valid_shape::<PlannedPosition>();
+    assert_valid_shape::<PositionPlanningInput>();
+
+    let bound_request = request(
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    );
+    let snapshot = t21_full_snapshot();
+    let b = snapshot.batch().slot();
+
+    // Negative samples: request/snapshot identity mismatches are rejected.
+    let wrong_wallet = PositionRequest::new(
+        scope(),
+        Some(WalletAddress::from_bytes([6u8; 32])),
+        addr(1),
+        Some(addr(2)),
+        addr(3),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    assert!(
+        PositionPlanningInput::new(
+            wrong_wallet,
+            snapshot.clone(),
+            OraclePlanEvidence::NoExternalDecode,
+        )
+        .is_err()
+    );
+    let wrong_market = PositionRequest::new(
+        scope(),
+        Some(wallet()),
+        addr(4),
+        Some(addr(2)),
+        addr(3),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    assert!(
+        PositionPlanningInput::new(
+            wrong_market,
+            snapshot.clone(),
+            OraclePlanEvidence::NoExternalDecode,
+        )
+        .is_err()
+    );
+    let wrong_reserve = PositionRequest::new(
+        scope(),
+        Some(wallet()),
+        addr(1),
+        Some(addr(2)),
+        addr(4),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    assert!(
+        PositionPlanningInput::new(
+            wrong_reserve,
+            snapshot.clone(),
+            OraclePlanEvidence::NoExternalDecode,
+        )
+        .is_err()
+    );
+    let wrong_obligation = PositionRequest::new(
+        scope(),
+        Some(wallet()),
+        addr(1),
+        Some(addr(4)),
+        addr(3),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    assert!(
+        PositionPlanningInput::new(
+            wrong_obligation,
+            snapshot.clone(),
+            OraclePlanEvidence::NoExternalDecode,
+        )
+        .is_err()
+    );
+    let wrong_scope = PositionRequest::new(
+        Scope::new("other-config", Network::MainnetBeta),
+        Some(wallet()),
+        addr(1),
+        Some(addr(2)),
+        addr(3),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    assert!(
+        PositionPlanningInput::new(
+            wrong_scope,
+            snapshot.clone(),
+            OraclePlanEvidence::NoExternalDecode,
+        )
+        .is_err()
+    );
+
+    // Negative samples: decoded facts from the wrong batch, wrong usage and
+    // forged JSON are rejected.
+    let feed = AccountId::new("3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH");
+    let index = OraclePriceIndex::new(13).unwrap();
+    let fact_for = |batch: Slot| {
+        OraclePriceFact::new(
+            feed.clone(),
+            index,
+            99_986_626_000_000_000,
+            17,
+            Slot(batch.get() - 1),
+            1_798_233_372,
+            batch,
+            PositionPlanUsage::SimulationOnly,
+        )
+        .unwrap()
+    };
+    let wrong_batch_facts = OracleFacts::new(
+        Network::MainnetBeta,
+        Slot(b.get() + 1),
+        vec![fact_for(Slot(b.get() + 1))],
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    let wrong_batch_answer = OracleDecodeAnswer::Decoded(wrong_batch_facts);
+    assert!(
+        PositionPlanningInput::new(
+            bound_request.clone(),
+            snapshot.clone(),
+            OraclePlanEvidence::DecodeScopePrices(wrong_batch_answer),
+        )
+        .is_err(),
+        "facts from a different batch slot B must be rejected"
+    );
+    assert!(
+        OracleFacts::new(
+            Network::MainnetBeta,
+            b,
+            vec![fact_for(b)],
+            PositionPlanUsage::ExecuteAllowed,
+        )
+        .is_err()
+    );
+    assert!(
+        OraclePriceFact::new(
+            feed.clone(),
+            index,
+            99_986_626_000_000_000,
+            17,
+            b,
+            1_798_233_372,
+            b,
+            PositionPlanUsage::ExecuteAllowed,
+        )
+        .is_err()
+    );
+
+    // Legal answers: explicit NoExternalDecode, typed failure (mapped later by
+    // K), and decoded facts from the same snapshot batch slot B.
+    let facts = OracleFacts::new(
+        Network::MainnetBeta,
+        b,
+        vec![fact_for(b)],
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    let decoded_answer = OracleDecodeAnswer::Decoded(facts);
+    let failed_answer = OracleDecodeAnswer::Failed(
+        OracleDecodeFailure::new(
+            OracleDecodeFailureReason::MissingPrice,
+            Some(feed),
+            Some(index),
+        )
+        .unwrap(),
+    );
+    let no_external = PositionPlanningInput::new(
+        bound_request.clone(),
+        snapshot.clone(),
+        OraclePlanEvidence::NoExternalDecode,
+    )
+    .unwrap();
+    let decoded = PositionPlanningInput::new(
+        bound_request.clone(),
+        snapshot.clone(),
+        OraclePlanEvidence::DecodeScopePrices(decoded_answer.clone()),
+    )
+    .unwrap();
+    let failed = PositionPlanningInput::new(
+        bound_request,
+        snapshot,
+        OraclePlanEvidence::DecodeScopePrices(failed_answer),
+    )
+    .unwrap();
+    assert!(matches!(
+        no_external.oracle(),
+        OraclePlanEvidence::NoExternalDecode
+    ));
+    assert!(matches!(
+        decoded.oracle(),
+        OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(_))
+    ));
+    assert!(matches!(
+        failed.oracle(),
+        OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Failed(_))
+    ));
+    assert_eq!(decoded.snapshot().batch().slot(), b);
+
+    // In-process inputs and trusted answers cannot be forged via JSON, and an
+    // absent oracle field is not silently interpreted as NoExternalDecode.
+    for value in [
+        serde_json::to_value(&no_external).unwrap(),
+        serde_json::to_value(&decoded).unwrap(),
+        serde_json::to_value(&failed).unwrap(),
+        serde_json::to_value(&decoded_answer).unwrap(),
+        serde_json::to_value(OracleWork::NoExternalDecode).unwrap(),
+    ] {
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(serde_json::from_str::<PositionPlanningInput>(&text).is_err());
+        assert!(serde_json::from_str::<OraclePlanEvidence>(&text).is_err());
+        assert!(serde_json::from_str::<OracleDecodeAnswer>(&text).is_err());
+        assert!(serde_json::from_str::<OracleWork>(&text).is_err());
+    }
+    let mut missing_oracle = serde_json::to_value(&no_external).unwrap();
+    missing_oracle.as_object_mut().unwrap().remove("oracle");
+    assert!(serde_json::from_value::<PositionPlanningInput>(missing_oracle).is_err());
+
+    // PlannedPosition requires an explicit usage ceiling and never turns a
+    // bare plan into an authorized plan by deserialization.
+    let plan = deposit_plan();
+    let planned = PlannedPosition::new(plan.clone(), PositionPlanUsage::SimulationOnly);
+    assert_eq!(planned.plan(), &plan);
+    assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
+    let planned_json = serde_json::to_value(&planned).unwrap();
+    assert_eq!(planned_json["usage"], "simulation_only");
+    assert!(serde_json::from_value::<PlannedPosition>(planned_json.clone()).is_err());
+    let mut forged = planned_json;
+    forged["usage"] = serde_json::json!("execute_allowed");
+    assert!(serde_json::from_value::<PlannedPosition>(forged).is_err());
+    let mut missing_usage = serde_json::to_value(&planned).unwrap();
+    missing_usage.as_object_mut().unwrap().remove("usage");
+    assert!(serde_json::from_value::<PlannedPosition>(missing_usage).is_err());
+
+    // A bare plan still round-trips as a plan, but that plan carries no
+    // authorization and cannot be promoted without an explicit usage ceiling.
+    let bare: PositionPlan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+    assert_eq!(bare, plan);
+}
+
+#[test]
+fn t30_schema_allows_simulated_without_digest_and_expiry_only_as_both_null() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../contracts/position/tx-output-v2.schema.json"
+    ))
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/transactions/position-output.json"
+    ))
+    .unwrap();
+    t21_validate_schema(&fixture, &schema, &schema).expect("fixture satisfies schema");
+
+    // Negative samples first: one null while the other is present is rejected.
+    let mut one_null = fixture.clone();
+    one_null["confirmationDigest"] = serde_json::Value::Null;
+    one_null["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "field": "confirmationDigest",
+            "reason": "simulation has no confirmation digest"
+        }));
+    assert!(t21_validate_schema(&one_null, &schema, &schema).is_err());
+    let mut other_null = fixture.clone();
+    other_null["expiresAt"] = serde_json::Value::Null;
+    other_null["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "field": "expiresAt",
+            "reason": "simulation has no expiry"
+        }));
+    assert!(t21_validate_schema(&other_null, &schema, &schema).is_err());
+
+    // Scope simulation-only success keeps status simulated with both fields
+    // null and unique missingReasons entries.
+    let mut both_null = fixture.clone();
+    both_null["confirmationDigest"] = serde_json::Value::Null;
+    both_null["expiresAt"] = serde_json::Value::Null;
+    both_null["missingReasons"].as_array_mut().unwrap().extend([
+        serde_json::json!({
+            "field": "confirmationDigest",
+            "reason": "simulation-only plans never issue a confirmation digest"
+        }),
+        serde_json::json!({
+            "field": "expiresAt",
+            "reason": "simulation-only plans never expire a preview"
+        }),
+    ]);
+    t21_validate_schema(&both_null, &schema, &schema)
+        .expect("simulated with both null must satisfy schema");
+    let report = PositionReport::new(
+        PolicyVersion(POSITION_POLICY_VERSION),
+        PositionMode::Simulate,
+        PositionStatus::Simulated,
+        Some(false),
+        None,
+        wallet(),
+        wallet(),
+        addr(1),
+        Some(addr(2)),
+        PositionAction::deposit(100).unwrap(),
+        addr(3),
+        mint(),
+        vec![meta(wallet_to_account(), true, true)],
+        Some(deposit_quote(2_000_000)),
+        Some(fees_with_rent(2_000_000)),
+        vec![RentEstimate::new(2_000_000, 3_344, Slot(42)).unwrap()],
+        Some(risk()),
+        Some(receipt()),
+        Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        vec![
+            PositionFieldReason::new(
+                "confirmationDigest",
+                "simulation-only plans never issue a confirmation digest",
+            )
+            .unwrap(),
+            PositionFieldReason::new("expiresAt", "simulation-only plans never expire a preview")
+                .unwrap(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert_eq!(report.submitted(), Some(false));
 }

@@ -15,6 +15,7 @@
 use std::marker::PhantomData;
 
 use kamino_agent_data::contracts::*;
+use kamino_agent_data::oracle::*;
 use kamino_agent_data::position::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
@@ -80,6 +81,12 @@ data! {
         ProjectWriteOutput,
         /// Full v2 position scan and consistent account batch through one endpoint.
         ReadPositionSnapshot,
+        /// Single final getMultipleAccounts batch over retained scan evidence.
+        ReadPositionBatch,
+        /// Describes whether a snapshot needs external oracle decoding.
+        DescribePositionOracles,
+        /// Decodes one round of Scope prices without network, clock or KLend rules.
+        DecodeScopePrices,
         /// Plans one v2 position action from a request and verified snapshot.
         PlanPosition,
         /// Compiles one v2 position plan into an unsigned message and digest.
@@ -352,21 +359,51 @@ impl TaskContract for ProjectWriteOutputTask {
 
 /// Performs the complete v2 position scan and returns one complete,
 /// slot-bounded snapshot from the single selected endpoint. The input carries
-/// the parsed request plus K's explicit account demand and caller floor.
+/// the bound request plus the caller floor; endpoint, clock and transport come
+/// from the injected execution context.
 pub struct ReadPositionSnapshotTask;
 impl TaskContract for ReadPositionSnapshotTask {
-    type Input = (PositionRequest, AccountDemand);
+    type Input = PositionReadInput;
     type Output = PositionTaskResult<PositionSnapshot>;
     const KIND: TaskKind = TaskKind::ReadPositionSnapshot;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Single v2 position planner for all four actions; the K plugin keeps its
-/// private exhaustive registry and refuses unregistered actions.
+/// Performs only the single final getMultipleAccounts batch, retaining the
+/// original scan evidence S and computed floor F.
+pub struct ReadPositionBatchTask;
+impl TaskContract for ReadPositionBatchTask {
+    type Input = PositionBatchInput;
+    type Output = PositionTaskResult<ObservedBatch>;
+    const KIND: TaskKind = TaskKind::ReadPositionBatch;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Describes whether a snapshot needs an external oracle decode round.
+pub struct DescribePositionOraclesTask;
+impl TaskContract for DescribePositionOraclesTask {
+    type Input = (PositionRequest, PositionSnapshot);
+    type Output = PositionTaskResult<OracleWork>;
+    const KIND: TaskKind = TaskKind::DescribePositionOracles;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Decodes one round of Scope prices through the Scope plugin task machine.
+pub struct DecodeScopePricesTask;
+impl TaskContract for DecodeScopePricesTask {
+    type Input = OracleDecodeInput;
+    type Output = OracleDecodeAnswer;
+    const KIND: TaskKind = TaskKind::DecodeScopePrices;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Single v2 position planner for all four actions; it accepts the request,
+/// the same snapshot and explicit oracle evidence, and returns the plan with
+/// its per-round usage ceiling.
 pub struct PositionPlannerTask;
 impl TaskContract for PositionPlannerTask {
-    type Input = (PositionRequest, PositionSnapshot);
-    type Output = PositionTaskResult<PositionPlan>;
+    type Input = PositionPlanningInput;
+    type Output = PositionTaskResult<PlannedPosition>;
     const KIND: TaskKind = TaskKind::PlanPosition;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }

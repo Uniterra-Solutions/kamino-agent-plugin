@@ -7,6 +7,7 @@
 
 use kamino_agent_component_task_contract::contracts::*;
 use kamino_agent_data::contracts::{ProcessResult, RenderedOutput};
+use kamino_agent_data::oracle::*;
 use kamino_agent_data::position::*;
 use kamino_agent_data::shapes::{
     AccountId, ExactDecimal, MintId, Network, RequestId, Revision, SafeError, Scope, Slot,
@@ -223,6 +224,9 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         CheckSignatureStatusTask::descriptor(),
         ProjectWriteOutputTask::descriptor(),
         ReadPositionSnapshotTask::descriptor(),
+        ReadPositionBatchTask::descriptor(),
+        DescribePositionOraclesTask::descriptor(),
+        DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         CompilePositionPlanTask::descriptor(),
         SimulatePositionTransactionTask::descriptor(),
@@ -621,7 +625,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 36);
+    assert_eq!(seen.len(), 39);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));
@@ -630,16 +634,16 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
 #[test]
 fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     // Compile-time proofs for each declared I/O pair.
+    assert_io::<ReadPositionSnapshotTask, PositionReadInput, PositionTaskResult<PositionSnapshot>>(
+    );
+    assert_io::<ReadPositionBatchTask, PositionBatchInput, PositionTaskResult<ObservedBatch>>();
     assert_io::<
-        ReadPositionSnapshotTask,
-        (PositionRequest, AccountDemand),
-        PositionTaskResult<PositionSnapshot>,
-    >();
-    assert_io::<
-        PositionPlannerTask,
+        DescribePositionOraclesTask,
         (PositionRequest, PositionSnapshot),
-        PositionTaskResult<PositionPlan>,
+        PositionTaskResult<OracleWork>,
     >();
+    assert_io::<DecodeScopePricesTask, OracleDecodeInput, OracleDecodeAnswer>();
+    assert_io::<PositionPlannerTask, PositionPlanningInput, PositionTaskResult<PlannedPosition>>();
     assert_io::<CompilePositionPlanTask, (PositionPlan, String), ProcessResult<PositionExecution>>(
     );
     assert_io::<
@@ -668,18 +672,60 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
 
     let read = ReadPositionSnapshotTask::descriptor();
     assert_eq!(read.kind, TaskKind::ReadPositionSnapshot);
-    assert!(read.input_type.contains("PositionRequest"));
-    assert!(read.input_type.contains("AccountDemand"));
-    assert!(read.output_type.contains("PositionTaskResult"));
-    assert!(read.output_type.contains("PositionSnapshot"));
+    assert_eq!(read.input_type, std::any::type_name::<PositionReadInput>());
+    assert_eq!(
+        read.output_type,
+        std::any::type_name::<PositionTaskResult<PositionSnapshot>>()
+    );
+    assert_eq!(read.authority, WriteAuthority::ReadOnly);
+
+    let batch = ReadPositionBatchTask::descriptor();
+    assert_eq!(batch.kind, TaskKind::ReadPositionBatch);
+    assert_eq!(
+        batch.input_type,
+        std::any::type_name::<PositionBatchInput>()
+    );
+    assert_eq!(
+        batch.output_type,
+        std::any::type_name::<PositionTaskResult<ObservedBatch>>()
+    );
+    assert_eq!(batch.authority, WriteAuthority::ReadOnly);
+
+    let describe = DescribePositionOraclesTask::descriptor();
+    assert_eq!(describe.kind, TaskKind::DescribePositionOracles);
+    assert_eq!(
+        describe.input_type,
+        std::any::type_name::<(PositionRequest, PositionSnapshot)>()
+    );
+    assert_eq!(
+        describe.output_type,
+        std::any::type_name::<PositionTaskResult<OracleWork>>()
+    );
+    assert_eq!(describe.authority, WriteAuthority::ReadOnly);
+
+    let decode = DecodeScopePricesTask::descriptor();
+    assert_eq!(decode.kind, TaskKind::DecodeScopePrices);
+    assert_eq!(
+        decode.input_type,
+        std::any::type_name::<OracleDecodeInput>()
+    );
+    assert_eq!(
+        decode.output_type,
+        std::any::type_name::<OracleDecodeAnswer>()
+    );
+    assert_eq!(decode.authority, WriteAuthority::ReadOnly);
 
     let planner = PositionPlannerTask::descriptor();
     assert_eq!(planner.kind, TaskKind::PlanPosition);
     assert_eq!(planner.authority, WriteAuthority::ReadOnly);
-    assert!(planner.input_type.contains("PositionRequest"));
-    assert!(planner.input_type.contains("PositionSnapshot"));
-    assert!(planner.output_type.contains("PositionTaskResult"));
-    assert!(planner.output_type.contains("PositionPlan"));
+    assert_eq!(
+        planner.input_type,
+        std::any::type_name::<PositionPlanningInput>()
+    );
+    assert_eq!(
+        planner.output_type,
+        std::any::type_name::<PositionTaskResult<PlannedPosition>>()
+    );
 
     let preview = PreviewStoreTask::descriptor();
     assert_eq!(preview.kind, TaskKind::PreviewStore);
@@ -714,6 +760,9 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     // All new non-write tasks remain read-only.
     for task in [
         ReadPositionSnapshotTask::descriptor(),
+        ReadPositionBatchTask::descriptor(),
+        DescribePositionOraclesTask::descriptor(),
+        DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         CompilePositionPlanTask::descriptor(),
         SimulatePositionTransactionTask::descriptor(),
@@ -733,6 +782,12 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
 fn positive_task_kind_names_and_roundtrip_are_stable() {
     let expected = [
         (TaskKind::ReadPositionSnapshot, "\"read_position_snapshot\""),
+        (TaskKind::ReadPositionBatch, "\"read_position_batch\""),
+        (
+            TaskKind::DescribePositionOracles,
+            "\"describe_position_oracles\"",
+        ),
+        (TaskKind::DecodeScopePrices, "\"decode_scope_prices\""),
         (TaskKind::PlanPosition, "\"plan_position\""),
         (TaskKind::CompilePositionPlan, "\"compile_position_plan\""),
         (
