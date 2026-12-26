@@ -24,8 +24,9 @@ use crate::collateral::position_risk::{
     OracleKind, OracleObservation, OracleQuote, ScopeRole, scope_quote,
 };
 use crate::collateral::snapshot::{
-    ObservedSelection, ObservedSelectionRequest, verify_observed_selection,
+    ObservedSelection, ObservedSelectionRequest, verify_observed_selection_with_side,
 };
+use crate::layout::farm_layout::FarmSide;
 
 fn snapshot_incomplete() -> PositionError {
     PositionError::SnapshotIncomplete
@@ -73,6 +74,28 @@ fn validate_request_snapshot_identity(
     Ok(wallet)
 }
 
+/// Farm side is only offered to the extension branch when the final batch
+/// demand actually carries the Farms extension role set. Older T29/T37 batches
+/// predate that role set and must keep their original stale/Farm rejection
+/// instead of being reinterpreted as incomplete extension evidence.
+pub(crate) fn observed_action_side(
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+) -> Option<FarmSide> {
+    let farms_program = crate::layout::farm_layout::farms_program_key().to_string();
+    if snapshot
+        .batch()
+        .demand()
+        .addresses()
+        .iter()
+        .any(|address| address.as_str() == farms_program.as_str())
+    {
+        Some(FarmSide::for_action(request.action()))
+    } else {
+        None
+    }
+}
+
 fn selection_scope_roles(selection: &ObservedSelection) -> Vec<ScopeRole> {
     match selection {
         ObservedSelection::Existing(observed) => observed.scope_roles.clone(),
@@ -99,15 +122,18 @@ pub(crate) fn describe_oracles(
     let wallet = validate_request_snapshot_identity(request, snapshot)?;
     let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
     let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
-    let selection = verify_observed_selection(&ObservedSelectionRequest {
-        snapshot,
-        wallet: &wallet,
-        market: request.market(),
-        requested_obligation: request.obligation(),
-        target_reserve: request.reserve(),
-        target_requires_referrer_state,
-        allow_create_new,
-    })?;
+    let selection = verify_observed_selection_with_side(
+        &ObservedSelectionRequest {
+            snapshot,
+            wallet: &wallet,
+            market: request.market(),
+            requested_obligation: request.obligation(),
+            target_reserve: request.reserve(),
+            target_requires_referrer_state,
+            allow_create_new,
+        },
+        observed_action_side(request, snapshot),
+    )?;
     let scope_roles = selection_scope_roles(&selection);
     if scope_roles.is_empty() {
         return Ok(OracleWork::NoExternalDecode);
@@ -244,6 +270,33 @@ fn validate_decoded_facts(
     Ok(quotes)
 }
 
+/// Extension capability ceiling derived from the checked selection: any stale
+/// obligation/reserve or Farm configuration admitted by the restricted path
+/// can only ever be simulated in this round, regardless of oracle evidence.
+pub(crate) fn extension_usage_requirement(selection: &ObservedSelection) -> PositionPlanUsage {
+    match selection {
+        ObservedSelection::Existing(observed) if observed.farm.extension_active => {
+            PositionPlanUsage::SimulationOnly
+        }
+        _ => PositionPlanUsage::ExecuteAllowed,
+    }
+}
+
+/// Strictest (most restrictive) of two usage ceilings. Usage can only be
+/// narrowed to `SimulationOnly`, never widened back to `ExecuteAllowed`.
+pub(crate) fn strictest_usage(
+    first: PositionPlanUsage,
+    second: PositionPlanUsage,
+) -> PositionPlanUsage {
+    if matches!(first, PositionPlanUsage::SimulationOnly)
+        || matches!(second, PositionPlanUsage::SimulationOnly)
+    {
+        PositionPlanUsage::SimulationOnly
+    } else {
+        PositionPlanUsage::ExecuteAllowed
+    }
+}
+
 /// Resolve the oracle evidence supplied to planning into the complete
 /// per-reserve observation map and the strict per-round usage ceiling.
 pub(crate) fn resolve_oracle_evidence(
@@ -253,13 +306,21 @@ pub(crate) fn resolve_oracle_evidence(
 ) -> Result<(BTreeMap<String, Vec<OracleObservation>>, PositionPlanUsage), PositionError> {
     let scope_roles = selection_scope_roles(selection);
     let has_scope = !scope_roles.is_empty();
+    let extension_usage = extension_usage_requirement(selection);
+    let extension_required = matches!(extension_usage, PositionPlanUsage::SimulationOnly);
+    if extension_required && !has_scope {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
     let mut observations = selection_observations(selection);
     match evidence {
         OraclePlanEvidence::NoExternalDecode => {
-            if has_scope {
+            if has_scope || extension_required {
                 return Err(PositionError::UnsupportedConfiguration);
             }
-            Ok((observations, PositionPlanUsage::ExecuteAllowed))
+            Ok((
+                observations,
+                strictest_usage(PositionPlanUsage::ExecuteAllowed, extension_usage),
+            ))
         }
         OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Failed(failure)) => {
             if !has_scope {
@@ -296,7 +357,10 @@ pub(crate) fn resolve_oracle_evidence(
                     }],
                 );
             }
-            Ok((observations, PositionPlanUsage::SimulationOnly))
+            Ok((
+                observations,
+                strictest_usage(PositionPlanUsage::SimulationOnly, extension_usage),
+            ))
         }
     }
 }
