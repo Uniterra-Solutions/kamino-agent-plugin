@@ -26,6 +26,9 @@
 use kamino_agent_data::position::{PositionAction, PositionError, PositionPlanUsage};
 use kamino_agent_data::write::WriteErrorCode;
 
+#[path = "position_farm/layout.rs"]
+pub(crate) mod layout;
+
 /// Side of a KLend reserve whose Farm configuration participates in V2.
 ///
 /// The mapping is exhaustive over the full action shape. Callers must not

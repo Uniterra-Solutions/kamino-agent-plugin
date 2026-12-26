@@ -4,6 +4,11 @@
 //! borrow accrual are decoded. Byte slices are length-checked and every field
 //! read is bounded before use; malformed data is returned as an explicit error.
 
+/// Private T42 Farms account layout helpers (shared source file with
+/// `position_farm::layout`; kept private to the KLend crate).
+#[path = "position_farm/layout.rs"]
+pub(crate) mod farm_layout;
+
 use std::fmt;
 
 use kamino_agent_data::shapes::{AccountFilter, AccountId, WalletAddress};
