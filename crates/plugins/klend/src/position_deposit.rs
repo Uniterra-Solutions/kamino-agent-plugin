@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
+use kamino_agent_data::position::PositionAction;
 use kamino_agent_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAddress};
 use kamino_agent_data::write::*;
 use solana_pubkey::Pubkey;
@@ -46,6 +47,9 @@ use super::layout::{
     decode_user_metadata,
 };
 use super::rpc::{AccountResponse, KlendAccountSource};
+
+#[path = "position_farm/metas.rs"]
+mod farm_metas;
 
 const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const TOKEN_PROGRAM_BYTES: [u8; 32] = [
@@ -763,7 +767,40 @@ fn deposit_v2_instruction(
     )?;
     let token_program_legacy = token_program_pubkey();
     let sysvar_instructions = parse_pubkey_text(SYSVAR_INSTRUCTIONS_ID)?;
-    let farms_program = parse_pubkey_text(FARMS_PROGRAM_ID)?;
+    let sensitive = [
+        *wallet,
+        *obligation,
+        *market,
+        *market_authority,
+        *reserve_key,
+        liquidity_mint,
+        liquidity_supply,
+        collateral_mint,
+        collateral_supply,
+        *source_liquidity,
+        token_program_legacy,
+        *token_program,
+        sysvar_instructions,
+    ];
+    let farm = farm_metas::derive_v2_farm_metas(
+        PositionAction::deposit(liquidity_amount.max(1)).map_err(|_| code())?,
+        reserve.farm_collateral.as_deref(),
+        reserve.farm_debt.as_deref(),
+        obligation,
+        program_id,
+        &sensitive,
+    )
+    .map_err(farm_metas::FarmMetaError::write_error)?;
+    let farm_accounts = farm.account_metas(program_id).map_err(|_| code())?;
+    farm_metas::validate_v2_farm_accounts(
+        PositionAction::deposit(liquidity_amount.max(1)).map_err(|_| code())?,
+        &farm_accounts,
+        obligation,
+        program_id,
+        &sensitive,
+    )
+    .map_err(farm_metas::FarmMetaError::write_error)?;
+    let [farm_user, farm_farm, farm_program] = farm_accounts;
     let mut data = DEPOSIT_V2_DISCRIMINATOR.to_vec();
     data.extend_from_slice(&liquidity_amount.to_le_bytes());
     instruction(
@@ -784,9 +821,9 @@ fn deposit_v2_instruction(
             meta(&token_program_legacy, false, false)?,
             meta(token_program, false, false)?,
             meta(&sysvar_instructions, false, false)?,
-            placeholder(program_id)?,
-            placeholder(program_id)?,
-            meta(&farms_program, false, false)?,
+            farm_user,
+            farm_farm,
+            farm_program,
         ],
         data,
     )
