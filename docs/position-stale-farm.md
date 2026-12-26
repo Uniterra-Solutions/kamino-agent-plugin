@@ -8,7 +8,8 @@
 - 准入明示 stale：obligation 的 stale=1，以及目標／非目標單段 Scope reserve 的 stale=1 可在同一交易一起刷新；**每個准入 stale reserve 本身必須是單段 Scope**（不能因另一 reserve 有 Scope 而放行 stale Pyth）。非此受限分支、非 Scope、新倉、legacy、缺完整 B 維持原拒絕；非 Scope 舊流程與 R11–R13 不變。
 - 支援目標及非目標既有 delegated 抵押 Farm 的 V2 自動同步；`repay`／`borrow` 目標 debt farm 必須為空（合法配置維持兩個唯讀 KLend ID 佔位加 Farms program）；**目標 debt farm 一經配置即拒絕**（`UnsupportedConfiguration`）。非目標 stale Scope 可准入；非目標 Farm 配置只核對，不進本次 CPI。
 - 首版 **不做 Init**：UserState 已存在（必須已存在且已委派、owner／delegatee 正確）；缺戶一律拒絕，不自動建戶、不申請 Farm 租金、不領獎。**不支援獨立 Farm 操作（無支援獨立 Farm 操作）**（stake／unstake／claim／reward 操作均不提供），也不新增 V1 Farm refresh 或自行拆單。
-- 主網成功仍未證：T47 只建立離線合成重播與更新手動 smoke 入口，沒有執行任何真主網 RPC；需要主任按 R19 另以公開端點、隔離空環境、無 signer／金鑰、小額（原提取 1000 collateral 或另存 100 liquidity）實測後才可宣稱主網成功。
+- T48 已驗收主網**無簽模擬**事實（僅無簽、僅模擬）：原錢包／market／obligation／USDC 目標 `withdraw-collateral --collateral-base-units 1000` 及另存 `deposit-collateral --liquidity-base-units 100` 成功（exit0、`status=simulated`、`submitted=false`、signature／confirmationDigest／expiresAt／nextAction 全 null、warnings 含 `SimulationOnly`、零 signer/send/status、無 preview 落盤、恰一次 `simulateTransaction`、Farm 回讀通過）；其餘原案 `deposit-collateral 1000` → `InsufficientAmount`、`repay 1000` → `NoDebt`、`borrow 1000` → `NetValueRemainingTooSmall`（exit1 完整報告、零模擬／簽送／preview）。**真簽名／送出／上鏈未證**。T47 只建立離線合成重播（`synthetic: true`）與更新手動 smoke 入口，沒有執行任何真主網 RPC；T47 合成劇本不可冒充主網成功。
+- **D1 B 真送出只屬非 Scope 舊路徑的受版本審查 production constructor**；所有 Scope 或 stale／Farm 受限計劃一律 `SimulationOnly`，舊有效確認重規劃出受限計劃以 `ExecutionDisabled` 拒絕零效果；主網無簽模擬成功不等於真送出已驗。
 
 ## 明示 stale 刷新安全條件
 
