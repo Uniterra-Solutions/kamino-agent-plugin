@@ -2336,3 +2336,1548 @@ fn t36_create_new_scope_target_passes_price_checks_and_keeps_feed_meta() {
     assert_eq!(metas[5].address().as_str(), feed.as_str());
     assert!(!metas[5].is_writable() && !metas[5].is_signer());
 }
+
+// ------------------------- T45 FarmState/UserState receipts -------------------------
+
+use kamino_agent_data::position::{
+    CollateralN, PositionBorrowQuote, PositionRepayQuote, PositionWithdrawQuote, WithdrawAmount,
+};
+
+fn t45_write_pubkey(data: &mut [u8], offset: usize, key: &Pubkey) {
+    data[offset..offset + 32].copy_from_slice(&key.to_bytes());
+}
+
+fn t45_write_u128(data: &mut [u8], offset: usize, value: u128) {
+    data[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
+}
+
+fn t45_farms_program() -> Pubkey {
+    layout::farm_layout::farms_program_key()
+}
+
+fn t45_market_authority(market: &str) -> Pubkey {
+    Pubkey::find_program_address(
+        &[b"lma", market.parse::<Pubkey>().unwrap().as_ref()],
+        &Pubkey::new_from_array(KLEND_PROGRAM_BYTES),
+    )
+    .0
+}
+
+fn t45_farm_state_data(farm_key: &Pubkey, market_authority: &Pubkey, total: u64) -> Vec<u8> {
+    use layout::farm_layout::{
+        FARM_DELEGATE_AUTHORITY_OFFSET, FARM_DELEGATED_OFFSET, FARM_FROZEN_OFFSET,
+        FARM_STATE_DISCRIMINATOR, FARM_STATE_LEN, FARM_TIME_UNIT_OFFSET,
+        FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET, FARM_TOTAL_STAKED_AMOUNT_OFFSET,
+        FARM_VAULTS_AUTHORITY_BUMP_OFFSET, FARM_VAULTS_AUTHORITY_OFFSET,
+    };
+    let farms = t45_farms_program();
+    let (authority, bump) =
+        Pubkey::find_program_address(&[b"authority", farm_key.as_ref()], &farms);
+    let mut data = vec![0u8; FARM_STATE_LEN];
+    data[..8].copy_from_slice(&FARM_STATE_DISCRIMINATOR);
+    write_u64(&mut data, FARM_TOTAL_STAKED_AMOUNT_OFFSET, total);
+    t45_write_pubkey(&mut data, FARM_VAULTS_AUTHORITY_OFFSET, &authority);
+    write_u64(
+        &mut data,
+        FARM_VAULTS_AUTHORITY_BUMP_OFFSET,
+        u64::from(bump),
+    );
+    t45_write_pubkey(&mut data, FARM_DELEGATE_AUTHORITY_OFFSET, market_authority);
+    data[FARM_TIME_UNIT_OFFSET] = 0;
+    data[FARM_FROZEN_OFFSET] = 0;
+    data[FARM_DELEGATED_OFFSET] = 1;
+    t45_write_u128(
+        &mut data,
+        FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET,
+        u128::from(total),
+    );
+    data
+}
+
+fn t45_user_state_data(
+    farm_key: &Pubkey,
+    user_key: &Pubkey,
+    wallet: &Pubkey,
+    obligation: &Pubkey,
+    stake: u64,
+    last_stake_ts: u64,
+) -> Vec<u8> {
+    use layout::farm_layout::{
+        USER_ACTIVE_STAKE_SCALED_OFFSET, USER_BUMP_OFFSET, USER_DELEGATED_OFFSET,
+        USER_DELEGATEE_OFFSET, USER_FARM_STATE_OFFSET, USER_LAST_STAKE_TS_OFFSET,
+        USER_OWNER_OFFSET, USER_STATE_DISCRIMINATOR, USER_STATE_LEN,
+    };
+    let farms = t45_farms_program();
+    let (derived_user, bump) =
+        Pubkey::find_program_address(&[b"user", farm_key.as_ref(), obligation.as_ref()], &farms);
+    assert_eq!(&derived_user, user_key);
+    let mut data = vec![0u8; USER_STATE_LEN];
+    data[..8].copy_from_slice(&USER_STATE_DISCRIMINATOR);
+    t45_write_pubkey(&mut data, USER_FARM_STATE_OFFSET, farm_key);
+    t45_write_pubkey(&mut data, USER_OWNER_OFFSET, wallet);
+    data[USER_DELEGATED_OFFSET] = 1;
+    t45_write_u128(
+        &mut data,
+        USER_ACTIVE_STAKE_SCALED_OFFSET,
+        u128::from(stake),
+    );
+    write_u64(&mut data, USER_BUMP_OFFSET, u64::from(bump));
+    t45_write_pubkey(&mut data, USER_DELEGATEE_OFFSET, obligation);
+    write_u64(&mut data, USER_LAST_STAKE_TS_OFFSET, last_stake_ts);
+    data
+}
+
+struct T45FarmScenario {
+    snapshot: PositionSnapshot,
+    plan: PositionPlan,
+    slot: Slot,
+    farm_key_level: Pubkey,
+    user_key_level: Pubkey,
+    old_stake: u64,
+}
+
+fn t45_farm_scenario() -> T45FarmScenario {
+    let common = common_fixture();
+    let deposit_fixture =
+        position_support::load_json("../../../fixtures/klend/position/deposit.json");
+    let roles = common.get("roles");
+    let slot = Slot(common.get("slot").as_u64());
+    let wallet = roles.get("wallet").as_str().to_string();
+    let market = roles.get("market").as_str().to_string();
+    let obligation = roles.get("obligation").as_str().to_string();
+    let target_reserve = address_by_role(&common, "reserve_dep1");
+    let mint = roles.get("mints").get("reserve_dep1").as_str().to_string();
+    let role_accounts = fixture_accounts_by_role(&common);
+    let reserve_account = role_accounts.get("reserve_dep1").unwrap();
+    let decoded = layout::decode_reserve(&reserve_account.data).unwrap();
+    let supply_vault = decoded.supply_vault.clone();
+    let fee_vault = decoded.fee_vault.clone();
+    let mut accounts: BTreeMap<String, ChainAccount> = role_accounts
+        .values()
+        .map(|account| (account.address.as_str().to_string(), account.clone()))
+        .collect();
+    let ata = t24_derive_ata(&wallet, &mint);
+    let source = t24_token_account(&ata, &mint, &wallet, 10_000_000, slot);
+    accounts.insert(ata.clone(), source.clone());
+    accounts.entry(supply_vault.clone()).or_insert_with(|| {
+        t24_token_account(
+            &supply_vault,
+            &mint,
+            &Pubkey::new_from_array([5u8; 32]).to_string(),
+            5_000_000,
+            slot,
+        )
+    });
+    accounts.entry(fee_vault.clone()).or_insert_with(|| {
+        t24_token_account(
+            &fee_vault,
+            &mint,
+            &Pubkey::new_from_array([5u8; 32]).to_string(),
+            0,
+            slot,
+        )
+    });
+    let request = PositionVerifyRequest {
+        program_id: AccountId::new(klend_program_text()),
+        market: AccountId::new(&market),
+        wallet: WalletAddress::parse(&wallet).unwrap(),
+        obligation: AccountId::new(&obligation),
+        target_reserve: AccountId::new(&target_reserve),
+        observed_slot: slot,
+        min_context_slot: Some(slot),
+        clock: ChainClock {
+            slot: slot.get(),
+            unix_timestamp: common.get("unix_timestamp").as_u64(),
+        },
+        target_requires_referrer_state: false,
+    };
+    let mut source_accounts = ScriptedAccounts::new(accounts.clone());
+    let mut verified = verify_position(&mut source_accounts, &request).unwrap();
+    let obligation_account = role_accounts.get("obligation").unwrap();
+    let decoded_obligation = layout::decode_obligation(&obligation_account.data).unwrap();
+    let old_stake = decoded_obligation
+        .deposits
+        .iter()
+        .find(|deposit| deposit.reserve == target_reserve)
+        .map(|deposit| deposit.deposited_certificate_atoms)
+        .expect("target deposit");
+    assert!(old_stake > 0);
+    let farm_key = Pubkey::new_from_array([0xa7; 32]);
+    let obligation_key = obligation.parse::<Pubkey>().unwrap();
+    let wallet_key = wallet.parse::<Pubkey>().unwrap();
+    let market_authority = t45_market_authority(&market);
+    let farms = t45_farms_program();
+    let (user_key, _) = Pubkey::find_program_address(
+        &[b"user", farm_key.as_ref(), obligation_key.as_ref()],
+        &farms,
+    );
+    let farm_data = t45_farm_state_data(&farm_key, &market_authority, old_stake);
+    let user_data = t45_user_state_data(
+        &farm_key,
+        &user_key,
+        &wallet_key,
+        &obligation_key,
+        old_stake,
+        common.get("unix_timestamp").as_u64(),
+    );
+    let target_index = verified
+        .reserves
+        .iter()
+        .position(|entry| entry.address == target_reserve)
+        .unwrap();
+    verified.reserves[target_index].reserve.farm_collateral = Some(farm_key.to_string());
+    let plan_request = position_deposit::DepositPlanRequest {
+        requested_liquidity: 100_000,
+        source_liquidity: source,
+        rent: t24_rent_context(&deposit_fixture, slot),
+        quote_bounds: None,
+    };
+    let deposit_plan = position_deposit::plan_existing_deposit(&verified, &plan_request).unwrap();
+    let plan = t24_to_position_plan(
+        deposit_plan,
+        Scope::new("t24-sim-evidence", Network::MainnetBeta),
+        WalletAddress::parse(&wallet).unwrap(),
+        t24_policy(),
+    );
+    // B snapshot: reserve carries farm_collateral pointer plus the two live
+    // Farm accounts (non-executable, owned by Farms).
+    let reserve_chain = accounts.get_mut(&target_reserve).unwrap();
+    reserve_chain.data[64..96].copy_from_slice(farm_key.to_bytes().as_slice());
+    accounts.insert(
+        farm_key.to_string(),
+        ChainAccount {
+            address: AccountId::new(farm_key.to_string()),
+            owner: AccountId::new(farms.to_string()),
+            data: farm_data,
+            slot: Some(slot),
+        },
+    );
+    accounts.insert(
+        user_key.to_string(),
+        ChainAccount {
+            address: AccountId::new(user_key.to_string()),
+            owner: AccountId::new(farms.to_string()),
+            data: user_data,
+            slot: Some(slot),
+        },
+    );
+    let snapshot = t24_snapshot(
+        &accounts,
+        &wallet,
+        &market,
+        Some(&obligation),
+        &target_reserve,
+        slot.get(),
+    );
+    T45FarmScenario {
+        snapshot,
+        plan,
+        slot,
+        farm_key_level: farm_key,
+        user_key_level: user_key,
+        old_stake,
+    }
+}
+
+fn t45_rebuild_snapshot(
+    scenario: &T45FarmScenario,
+    mutate: impl FnOnce(&mut Vec<PositionAccountSnapshot>),
+) -> PositionSnapshot {
+    let mut accounts = scenario.snapshot.accounts().to_vec();
+    mutate(&mut accounts);
+    let evidence = scenario.snapshot.evidence();
+    let rebuilt_evidence = PositionCompletenessEvidence::with_scan_slot(
+        evidence.scanned_program().clone(),
+        evidence.min_context_slot(),
+        evidence.scan_slot(),
+        evidence.scan_pages(),
+        u32::try_from(accounts.len()).unwrap(),
+        true,
+        true,
+    )
+    .unwrap();
+    PositionSnapshot::new(
+        scenario.snapshot.scope().clone(),
+        scenario.snapshot.chain().clone(),
+        rebuilt_evidence,
+        scenario.snapshot.wallet().clone(),
+        scenario.snapshot.market().clone(),
+        scenario.snapshot.obligation().cloned(),
+        scenario.snapshot.target_reserve().clone(),
+        accounts,
+    )
+    .unwrap()
+}
+
+fn t45_replace_snapshot_account(
+    accounts: &mut Vec<PositionAccountSnapshot>,
+    address: &AccountId,
+    f: impl FnOnce(PositionAccountSnapshot) -> PositionAccountSnapshot,
+) {
+    let index = accounts
+        .iter()
+        .position(|account| account.address() == address)
+        .expect("snapshot account present");
+    let old = accounts[index].clone();
+    accounts[index] = f(old);
+}
+
+fn t45_replace_diff_data(
+    diffs: &mut Vec<SimulatedAccountDiff>,
+    expectation: &position_core::SimulationAccountExpectation,
+    after_data: Vec<u8>,
+) {
+    let index = diffs
+        .iter()
+        .position(|diff| diff.address() == expectation.address())
+        .expect("diff present");
+    let before = expectation.before().expect("existing before");
+    diffs[index] = SimulatedAccountDiff::new(
+        expectation.address().clone(),
+        expectation.owner().clone(),
+        before.lamports(),
+        before.lamports(),
+        before.data().to_vec(),
+        after_data,
+    )
+    .unwrap();
+}
+
+fn t45_build_diffs(
+    evidence: &SimulationEvidence,
+    receipt_slot: Slot,
+    reward_update: bool,
+) -> Vec<SimulatedAccountDiff> {
+    let mut diffs = t24_build_diffs(evidence, receipt_slot);
+    for expectation in evidence.accounts() {
+        if let Some(farm) = expectation.farm_state() {
+            use layout::farm_layout::{
+                FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET, FARM_TOTAL_STAKED_AMOUNT_OFFSET,
+            };
+            let before = expectation.before().unwrap();
+            let (_, _, total_after) = farm.stakes();
+            let mut after = before.data().to_vec();
+            write_u64(&mut after, FARM_TOTAL_STAKED_AMOUNT_OFFSET, total_after);
+            t45_write_u128(
+                &mut after,
+                FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET,
+                u128::from(total_after),
+            );
+            if reward_update {
+                after[200] ^= 0x5a;
+            }
+            t45_replace_diff_data(&mut diffs, expectation, after);
+        }
+        if let Some(user) = expectation.user_state() {
+            use layout::farm_layout::USER_ACTIVE_STAKE_SCALED_OFFSET;
+            let before = expectation.before().unwrap();
+            let mut after = before.data().to_vec();
+            t45_write_u128(
+                &mut after,
+                USER_ACTIVE_STAKE_SCALED_OFFSET,
+                u128::from(user.stake_after()),
+            );
+            if reward_update && user.stake_after() != 0 {
+                after[88] ^= 0x5a;
+            }
+            t45_replace_diff_data(&mut diffs, expectation, after);
+        }
+    }
+    diffs
+}
+
+fn t45_rebuilt_plan(
+    base: &PositionPlan,
+    action: PositionAction,
+    quote: PositionQuote,
+    main: InstructionPlan,
+) -> PositionPlan {
+    let mut instructions = base.instructions().to_vec();
+    let last = instructions.len() - 1;
+    instructions[last] = main;
+    PositionPlan::new(
+        base.scope().clone(),
+        base.wallet().clone(),
+        base.payer().clone(),
+        base.signer().clone(),
+        base.market().clone(),
+        base.obligation().cloned(),
+        base.reserve().clone(),
+        base.liquidity_mint().clone(),
+        action,
+        base.obligation_resolution().clone(),
+        instructions,
+        base.compute_unit_limit(),
+        base.rent().to_vec(),
+        base.requires_ata_creation(),
+        quote,
+        base.risk().clone(),
+        base.policy(),
+    )
+    .unwrap()
+}
+
+fn t45_withdraw_plan(
+    base: &PositionPlan,
+    old_stake: u64,
+    actual_collateral: u64,
+    after_collateral: u64,
+    expected_liquidity: u64,
+    closes: bool,
+) -> PositionPlan {
+    let wallet_before = 10_000_000u64;
+    let wallet_after = wallet_before + expected_liquidity;
+    let zero = t24_zero();
+    let before = PositionTargetView::new(old_stake, zero.clone(), Some(wallet_before)).unwrap();
+    let after = PositionTargetView::new(after_collateral, zero, Some(wallet_after)).unwrap();
+    let requested = if closes {
+        WithdrawAmount::All
+    } else {
+        WithdrawAmount::Collateral(CollateralN::new(actual_collateral).unwrap())
+    };
+    let fees = PositionFeeBreakdown::new(None, 0, 0, 0, 0, 0).unwrap();
+    let quote = PositionWithdrawQuote::new(
+        requested,
+        actual_collateral,
+        expected_liquidity,
+        6,
+        6,
+        QuoteBounds::new(expected_liquidity, expected_liquidity).unwrap(),
+        before,
+        after,
+        fees,
+        closes,
+    )
+    .unwrap();
+    let action = if closes {
+        PositionAction::withdraw_all()
+    } else {
+        PositionAction::withdraw_collateral(actual_collateral).unwrap()
+    };
+    let base_main = base.instructions().last().unwrap();
+    let mut data = vec![235, 52, 119, 152, 149, 197, 20, 7];
+    data.extend_from_slice(&actual_collateral.to_le_bytes());
+    let main = InstructionPlan::new(
+        InstructionKind::WithdrawCollateralV2,
+        AccountId::new(klend_program_text()),
+        base_main.accounts().to_vec(),
+        data,
+    )
+    .unwrap();
+    t45_rebuilt_plan(base, action, PositionQuote::Withdraw(quote), main)
+}
+
+fn t45_debt_meta(address: AccountId) -> AccountMetaPlan {
+    AccountMetaPlan::new(address, false, false).unwrap()
+}
+
+fn t45_debt_plan(base: &PositionPlan, old_stake: u64, action: PositionAction) -> PositionPlan {
+    let zero = t24_zero();
+    let fees = PositionFeeBreakdown::new(None, 0, 0, 0, 0, 0).unwrap();
+    let program = AccountId::new(klend_program_text());
+    let farms = AccountId::new(t45_farms_program().to_string());
+    match action {
+        PositionAction::Repay(_) => {
+            let before = PositionTargetView::new(
+                old_stake,
+                ExactDecimal::parse("100").unwrap(),
+                Some(10_000_000),
+            )
+            .unwrap();
+            let after = PositionTargetView::new(
+                old_stake,
+                ExactDecimal::parse("60").unwrap(),
+                Some(9_999_960),
+            )
+            .unwrap();
+            let quote = PositionRepayQuote::new(
+                40,
+                ExactDecimal::parse("40").unwrap(),
+                40,
+                0,
+                QuoteBounds::new(40, 40).unwrap(),
+                before,
+                after,
+                fees,
+            )
+            .unwrap();
+            let mut metas: Vec<AccountMetaPlan> = (0..9u8)
+                .map(|i| {
+                    t45_debt_meta(AccountId::new(
+                        Pubkey::new_from_array([0x60 + i; 32]).to_string(),
+                    ))
+                })
+                .collect();
+            metas.push(t45_debt_meta(program.clone()));
+            metas.push(t45_debt_meta(program));
+            metas.push(t45_debt_meta(AccountId::new(
+                t45_market_authority(base.market().as_str()).to_string(),
+            )));
+            metas.push(t45_debt_meta(farms));
+            let mut data = vec![116, 174, 213, 76, 180, 53, 210, 144];
+            data.extend_from_slice(&40u64.to_le_bytes());
+            let main = InstructionPlan::new(
+                InstructionKind::RepayV2,
+                AccountId::new(klend_program_text()),
+                metas,
+                data,
+            )
+            .unwrap();
+            t45_rebuilt_plan(base, action, PositionQuote::Repay(quote), main)
+        }
+        PositionAction::Borrow(_) => {
+            let before =
+                PositionTargetView::new(old_stake, zero.clone(), Some(10_000_000)).unwrap();
+            let after = PositionTargetView::new(
+                old_stake,
+                ExactDecimal::parse("40").unwrap(),
+                Some(10_000_040),
+            )
+            .unwrap();
+            let quote = PositionBorrowQuote::new(
+                40,
+                40,
+                QuoteBounds::new(40, 40).unwrap(),
+                before,
+                after,
+                fees,
+            )
+            .unwrap();
+            let mut metas: Vec<AccountMetaPlan> = (0..12u8)
+                .map(|i| {
+                    t45_debt_meta(AccountId::new(
+                        Pubkey::new_from_array([0x70 + i; 32]).to_string(),
+                    ))
+                })
+                .collect();
+            metas.push(t45_debt_meta(program.clone()));
+            metas.push(t45_debt_meta(program));
+            metas.push(t45_debt_meta(farms));
+            let mut data = vec![0xa1, 0x80, 0x8f, 0xf5, 0xab, 0xc7, 0xc2, 0x06];
+            data.extend_from_slice(&40u64.to_le_bytes());
+            let main = InstructionPlan::new(
+                InstructionKind::BorrowV2,
+                AccountId::new(klend_program_text()),
+                metas,
+                data,
+            )
+            .unwrap();
+            t45_rebuilt_plan(base, action, PositionQuote::Borrow(quote), main)
+        }
+        _ => panic!("expected debt action"),
+    }
+}
+
+#[test]
+fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
+    let scenario = t45_farm_scenario();
+    let base_slot = scenario.slot;
+    let review_slot = Slot(base_slot.get() + 2);
+    let blockhash_slot = Slot(base_slot.get() + 3);
+    let evidence = build_simulation_evidence(
+        &scenario.plan,
+        &scenario.snapshot,
+        Some(review_slot),
+        blockhash_slot,
+    )
+    .completed()
+    .expect("farm deposit evidence");
+    assert_eq!(evidence.minimum_slot(), blockhash_slot);
+    let farm_expectation = evidence
+        .accounts()
+        .iter()
+        .find(|account| account.farm_state().is_some())
+        .expect("farm state expectation");
+    let user_expectation = evidence
+        .accounts()
+        .iter()
+        .find(|account| account.user_state().is_some())
+        .expect("user state expectation");
+    assert_eq!(
+        farm_expectation.address().as_str(),
+        scenario.farm_key_level.to_string()
+    );
+    assert_eq!(
+        user_expectation.address().as_str(),
+        scenario.user_key_level.to_string()
+    );
+    assert_eq!(farm_expectation.lifecycle(), AccountLifecycle::Existing);
+    assert_eq!(user_expectation.lifecycle(), AccountLifecycle::Existing);
+    let required_post = evidence.required_post_accounts().completed().unwrap();
+    assert!(
+        required_post
+            .iter()
+            .any(|account| account.address() == farm_expectation.address())
+    );
+    assert!(
+        required_post
+            .iter()
+            .any(|account| account.address() == user_expectation.address())
+    );
+    let mut not_closable = evidence.clone();
+    t24_expect_failure(
+        not_closable.expect_account_closed(farm_expectation.address()),
+        "ContractViolation",
+    );
+    t24_expect_failure(
+        not_closable.expect_account_closed(user_expectation.address()),
+        "ContractViolation",
+    );
+    let farm_exp = farm_expectation.farm_state().unwrap();
+    let user_exp = user_expectation.user_state().unwrap();
+    let (stake_before, stake_after, total_after) = farm_exp.stakes();
+    assert_eq!(stake_before, scenario.old_stake);
+    assert!(stake_after > stake_before);
+    assert_eq!(total_after, stake_after);
+    assert_eq!(user_exp.stake_after(), stake_after);
+
+    // Counterexamples first: malformed/executable/owner/lamports B evidence
+    // or missing farm accounts must reject before any positive receipt.
+    let farm_address = AccountId::new(scenario.farm_key_level.to_string());
+    let user_address = AccountId::new(scenario.user_key_level.to_string());
+    for address in [&farm_address, &user_address] {
+        let executable_snapshot = t45_rebuild_snapshot(&scenario, |accounts| {
+            t45_replace_snapshot_account(accounts, address, |old| {
+                PositionAccountSnapshot::with_executable(
+                    old.address().clone(),
+                    old.owner().clone(),
+                    old.lamports(),
+                    true,
+                    old.data().to_vec(),
+                )
+                .unwrap()
+            });
+        });
+        t24_expect_failure(
+            build_simulation_evidence(
+                &scenario.plan,
+                &executable_snapshot,
+                Some(review_slot),
+                blockhash_slot,
+            ),
+            "ContractViolation",
+        );
+        let wrong_owner_source = t45_rebuild_snapshot(&scenario, |accounts| {
+            t45_replace_snapshot_account(accounts, address, |old| {
+                PositionAccountSnapshot::with_executable(
+                    old.address().clone(),
+                    AccountId::new(klend_program_text()),
+                    old.lamports(),
+                    false,
+                    old.data().to_vec(),
+                )
+                .unwrap()
+            });
+        });
+        t24_expect_failure(
+            build_simulation_evidence(
+                &scenario.plan,
+                &wrong_owner_source,
+                Some(review_slot),
+                blockhash_slot,
+            ),
+            "SnapshotIncomplete",
+        );
+        let zero_lamports = t45_rebuild_snapshot(&scenario, |accounts| {
+            t45_replace_snapshot_account(accounts, address, |old| {
+                PositionAccountSnapshot::with_executable(
+                    old.address().clone(),
+                    old.owner().clone(),
+                    0,
+                    false,
+                    old.data().to_vec(),
+                )
+                .unwrap()
+            });
+        });
+        t24_expect_failure(
+            build_simulation_evidence(
+                &scenario.plan,
+                &zero_lamports,
+                Some(review_slot),
+                blockhash_slot,
+            ),
+            "SnapshotIncomplete",
+        );
+        let short_data = t45_rebuild_snapshot(&scenario, |accounts| {
+            t45_replace_snapshot_account(accounts, address, |old| {
+                let mut data = old.data().to_vec();
+                data.truncate(data.len() - 1);
+                PositionAccountSnapshot::with_executable(
+                    old.address().clone(),
+                    old.owner().clone(),
+                    old.lamports(),
+                    false,
+                    data,
+                )
+                .unwrap()
+            });
+        });
+        t24_expect_failure(
+            build_simulation_evidence(
+                &scenario.plan,
+                &short_data,
+                Some(review_slot),
+                blockhash_slot,
+            ),
+            "SimulationFailed",
+        );
+        let missing_account = t45_rebuild_snapshot(&scenario, |accounts| {
+            accounts.retain(|account| account.address() != address);
+        });
+        t24_expect_failure(
+            build_simulation_evidence(
+                &scenario.plan,
+                &missing_account,
+                Some(review_slot),
+                blockhash_slot,
+            ),
+            "SnapshotIncomplete",
+        );
+    }
+    // B old user stake must match the obligation's target collateral.
+    let bad_old_stake = t45_rebuild_snapshot(&scenario, |accounts| {
+        t45_replace_snapshot_account(accounts, &user_address, |old| {
+            let mut data = old.data().to_vec();
+            t45_write_u128(
+                &mut data,
+                layout::farm_layout::USER_ACTIVE_STAKE_SCALED_OFFSET,
+                u128::from(scenario.old_stake + 1),
+            );
+            PositionAccountSnapshot::with_executable(
+                old.address().clone(),
+                old.owner().clone(),
+                old.lamports(),
+                false,
+                data,
+            )
+            .unwrap()
+        });
+    });
+    t24_expect_failure(
+        build_simulation_evidence(
+            &scenario.plan,
+            &bad_old_stake,
+            Some(review_slot),
+            blockhash_slot,
+        ),
+        "ContractViolation",
+    );
+    // Target debt farm configured must be rejected at evidence derivation.
+    let debt_configured = t45_rebuild_snapshot(&scenario, |accounts| {
+        t45_replace_snapshot_account(accounts, scenario.plan.reserve(), |old| {
+            let mut data = old.data().to_vec();
+            data[96..128].copy_from_slice(scenario.farm_key_level.to_bytes().as_slice());
+            PositionAccountSnapshot::with_executable(
+                old.address().clone(),
+                old.owner().clone(),
+                old.lamports(),
+                old.executable(),
+                data,
+            )
+            .unwrap()
+        });
+    });
+    t24_expect_failure(
+        build_simulation_evidence(
+            &scenario.plan,
+            &debt_configured,
+            Some(review_slot),
+            blockhash_slot,
+        ),
+        "ContractViolation",
+    );
+
+    // Wrong instruction order (main before RefreshObligation) is rejected.
+    let mut bad_order_instructions = scenario.plan.instructions().to_vec();
+    let last = bad_order_instructions.len() - 1;
+    bad_order_instructions.swap(last - 1, last);
+    let bad_order_plan = PositionPlan::new(
+        scenario.plan.scope().clone(),
+        scenario.plan.wallet().clone(),
+        scenario.plan.payer().clone(),
+        scenario.plan.signer().clone(),
+        scenario.plan.market().clone(),
+        scenario.plan.obligation().cloned(),
+        scenario.plan.reserve().clone(),
+        scenario.plan.liquidity_mint().clone(),
+        scenario.plan.action(),
+        scenario.plan.obligation_resolution().clone(),
+        bad_order_instructions,
+        scenario.plan.compute_unit_limit(),
+        scenario.plan.rent().to_vec(),
+        scenario.plan.requires_ata_creation(),
+        scenario.plan.quote().clone(),
+        scenario.plan.risk().clone(),
+        scenario.plan.policy(),
+    )
+    .unwrap();
+    t24_expect_failure(
+        build_simulation_evidence(
+            &bad_order_plan,
+            &scenario.snapshot,
+            Some(review_slot),
+            blockhash_slot,
+        ),
+        "ContractViolation",
+    );
+
+    let receipt_slot = Slot(base_slot.get() + 5);
+    let valid_diffs = t45_build_diffs(&evidence, receipt_slot, false);
+    let valid_receipt = t24_receipt(&evidence, receipt_slot, valid_diffs.clone());
+    // Counterexample: missing farm or user post account.
+    for address in [farm_expectation.address(), user_expectation.address()] {
+        let missing = valid_diffs
+            .iter()
+            .filter(|diff| diff.address() != address)
+            .cloned()
+            .collect();
+        t24_expect_failure(
+            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, missing)),
+            "SimulationFailed",
+        );
+    }
+
+    // Counterexample: wrong owner on post farm/user account.
+    for expectation in [farm_expectation, user_expectation] {
+        let mut wrong_owner = valid_diffs.clone();
+        let index = wrong_owner
+            .iter()
+            .position(|diff| diff.address() == expectation.address())
+            .unwrap();
+        let old = wrong_owner[index].clone();
+        wrong_owner[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            AccountId::new(klend_program_text()),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            old.data_after().to_vec(),
+        )
+        .unwrap();
+        t24_expect_failure(
+            validate_simulation_evidence(
+                &evidence,
+                &t24_receipt(&evidence, receipt_slot, wrong_owner),
+            ),
+            "SimulationFailed",
+        );
+    }
+
+    // Counterexample: missing/short farm or user data or bad discriminator.
+    for expectation in [farm_expectation, user_expectation] {
+        for mutate in [0u8, 1] {
+            let mut bad = valid_diffs.clone();
+            let index = bad
+                .iter()
+                .position(|diff| diff.address() == expectation.address())
+                .unwrap();
+            let old = bad[index].clone();
+            let mut data = old.data_after().to_vec();
+            if mutate == 0 {
+                data.truncate(data.len() - 1);
+            } else {
+                data[0] ^= 0xff;
+            }
+            bad[index] = SimulatedAccountDiff::new(
+                old.address().clone(),
+                old.owner().clone(),
+                old.lamports_before(),
+                old.lamports_after(),
+                old.data_before().to_vec(),
+                data,
+            )
+            .unwrap();
+            t24_expect_failure(
+                validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+                "SimulationFailed",
+            );
+        }
+    }
+
+    // Counterexample: lamports disappear or change after simulation.
+    for expectation in [farm_expectation, user_expectation] {
+        for after_lamports in [0u64, expectation.before().unwrap().lamports() + 1] {
+            let mut bad = valid_diffs.clone();
+            let index = bad
+                .iter()
+                .position(|diff| diff.address() == expectation.address())
+                .unwrap();
+            let old = bad[index].clone();
+            bad[index] = SimulatedAccountDiff::new(
+                old.address().clone(),
+                old.owner().clone(),
+                old.lamports_before(),
+                after_lamports,
+                old.data_before().to_vec(),
+                old.data_after().to_vec(),
+            )
+            .unwrap();
+            t24_expect_failure(
+                validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+                "SimulationFailed",
+            );
+        }
+    }
+
+    // Counterexample: Farm total off by one or user stake inconsistent with
+    // post obligation/quote.
+    let mut off_total = valid_diffs.clone();
+    {
+        use layout::farm_layout::FARM_TOTAL_STAKED_AMOUNT_OFFSET;
+        let index = off_total
+            .iter()
+            .position(|diff| diff.address() == farm_expectation.address())
+            .unwrap();
+        let old = off_total[index].clone();
+        let mut data = old.data_after().to_vec();
+        write_u64(&mut data, FARM_TOTAL_STAKED_AMOUNT_OFFSET, total_after + 1);
+        t45_write_u128(
+            &mut data,
+            layout::farm_layout::FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET,
+            u128::from(total_after + 1),
+        );
+        off_total[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            old.owner().clone(),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+        )
+        .unwrap();
+    }
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, off_total)),
+        "SimulationFailed",
+    );
+    let mut wrong_stake = valid_diffs.clone();
+    {
+        let index = wrong_stake
+            .iter()
+            .position(|diff| diff.address() == user_expectation.address())
+            .unwrap();
+        let old = wrong_stake[index].clone();
+        let mut data = old.data_after().to_vec();
+        t45_write_u128(
+            &mut data,
+            layout::farm_layout::USER_ACTIVE_STAKE_SCALED_OFFSET,
+            u128::from(stake_after + 1),
+        );
+        wrong_stake[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            old.owner().clone(),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+        )
+        .unwrap();
+    }
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, wrong_stake),
+        ),
+        "SimulationFailed",
+    );
+
+    let mut wrong_obligation_collateral = valid_diffs.clone();
+    let obligation_address_for_collateral = evidence.obligation_address().clone();
+    t24_replace_diff(
+        &mut wrong_obligation_collateral,
+        &obligation_address_for_collateral,
+        |old| {
+            let mut data = old.data_after().to_vec();
+            let obligation = evidence
+                .account(&obligation_address_for_collateral)
+                .and_then(|account| account.obligation())
+                .unwrap();
+            let target = obligation.target_reserve().parse::<Pubkey>().unwrap();
+            for index in 0..8usize {
+                let base = 96 + index * 136;
+                if &data[base..base + 32] == target.as_ref() {
+                    write_u64(
+                        &mut data,
+                        base + 32,
+                        obligation.expected_collateral().saturating_add(1),
+                    );
+                    break;
+                }
+            }
+            (
+                old.lamports_before(),
+                old.lamports_after(),
+                old.data_before().to_vec(),
+                data,
+                old.owner().clone(),
+            )
+        },
+    );
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, wrong_obligation_collateral),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: wrong update slot and stale non-target vs allowed target
+    // re-marked stale.
+    let mut wrong_slot = valid_diffs.clone();
+    t24_replace_diff(&mut wrong_slot, scenario.plan.reserve(), |old| {
+        let mut data = old.data_after().to_vec();
+        write_u64(&mut data, 16, receipt_slot.get() - 1);
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, wrong_slot)),
+        "SimulationFailed",
+    );
+    let non_target_reserve = scenario
+        .snapshot
+        .accounts()
+        .iter()
+        .filter(|account| account.owner().as_str() == klend_program_text())
+        .filter(|account| account.address() != scenario.plan.reserve())
+        .find(|account| layout::decode_reserve(account.data()).is_ok())
+        .map(|account| account.address().clone())
+        .expect("non-target reserve");
+    {
+        let non_target = non_target_reserve;
+        let mut stale_non_target = valid_diffs.clone();
+        t24_replace_diff(&mut stale_non_target, &non_target, |old| {
+            let mut data = old.data_after().to_vec();
+            data[24] = 1;
+            (
+                old.lamports_before(),
+                old.lamports_after(),
+                old.data_before().to_vec(),
+                data,
+                old.owner().clone(),
+            )
+        });
+        t24_expect_failure(
+            validate_simulation_evidence(
+                &evidence,
+                &t24_receipt(&evidence, receipt_slot, stale_non_target),
+            ),
+            "SimulationFailed",
+        );
+    }
+    let mut target_stale = valid_diffs.clone();
+    t24_replace_diff(&mut target_stale, scenario.plan.reserve(), |old| {
+        let mut data = old.data_after().to_vec();
+        data[24] = 1;
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    validate_simulation_evidence(
+        &evidence,
+        &t24_receipt(&evidence, receipt_slot, target_stale),
+    )
+    .completed()
+    .expect("target reserve may be marked stale after V2 main");
+
+    // Counterexample: obligation update slot wrong/stale allow? obligation
+    // stale is allowed after V2, but wrong slot rejects.
+    let obligation_address = evidence.obligation_address().clone();
+    let mut obligation_slot = valid_diffs.clone();
+    t24_replace_diff(&mut obligation_slot, &obligation_address, |old| {
+        let mut data = old.data_after().to_vec();
+        write_u64(&mut data, 16, receipt_slot.get() - 1);
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, obligation_slot),
+        ),
+        "SimulationFailed",
+    );
+    let mut obligation_stale = valid_diffs.clone();
+    t24_replace_diff(&mut obligation_stale, &obligation_address, |old| {
+        let mut data = old.data_after().to_vec();
+        data[24] = 1;
+        (
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+            old.owner().clone(),
+        )
+    });
+    validate_simulation_evidence(
+        &evidence,
+        &t24_receipt(&evidence, receipt_slot, obligation_stale),
+    )
+    .completed()
+    .expect("obligation may be marked stale after V2 main");
+
+    // Counterexample: someone else changes the supply vault balance.
+    let supply_vault = layout::decode_reserve(
+        scenario
+            .snapshot
+            .accounts()
+            .iter()
+            .find(|account| account.address() == scenario.plan.reserve())
+            .unwrap()
+            .data(),
+    )
+    .unwrap()
+    .supply_vault;
+    let mut vault_tamper = valid_diffs.clone();
+    t24_replace_diff(
+        &mut vault_tamper,
+        &AccountId::new(supply_vault.clone()),
+        |old| {
+            let mut data = old.data_after().to_vec();
+            let amount = u64::from_le_bytes(data[64..72].try_into().unwrap());
+            write_u64(&mut data, 64, amount.saturating_add(1));
+            (
+                old.lamports_before(),
+                old.lamports_after(),
+                old.data_before().to_vec(),
+                data,
+                old.owner().clone(),
+            )
+        },
+    );
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &evidence,
+            &t24_receipt(&evidence, receipt_slot, vault_tamper),
+        ),
+        "SimulationFailed",
+    );
+
+    // Counterexample: fixed FarmState/UserState fields, totals columns and
+    // close preconditions are checked.
+    for (offset, value) in [
+        (layout::farm_layout::FARM_DELEGATE_AUTHORITY_OFFSET, 0x5au8),
+        (layout::farm_layout::FARM_VAULTS_AUTHORITY_OFFSET, 0x5a),
+        (layout::farm_layout::FARM_VAULTS_AUTHORITY_BUMP_OFFSET, 0x01),
+        (layout::farm_layout::FARM_TIME_UNIT_OFFSET, 0x02),
+        (layout::farm_layout::FARM_FROZEN_OFFSET, 0x01),
+        (layout::farm_layout::FARM_DELEGATED_OFFSET, 0x00),
+    ] {
+        let mut bad = valid_diffs.clone();
+        let index = bad
+            .iter()
+            .position(|diff| diff.address() == farm_expectation.address())
+            .unwrap();
+        let old = bad[index].clone();
+        let mut data = old.data_after().to_vec();
+        data[offset] = value;
+        bad[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            old.owner().clone(),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+        )
+        .unwrap();
+        t24_expect_failure(
+            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+            "SimulationFailed",
+        );
+    }
+    for offset in [layout::farm_layout::FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET] {
+        let mut bad = valid_diffs.clone();
+        let index = bad
+            .iter()
+            .position(|diff| diff.address() == farm_expectation.address())
+            .unwrap();
+        let old = bad[index].clone();
+        let mut data = old.data_after().to_vec();
+        data[offset] = data[offset].wrapping_add(1);
+        bad[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            old.owner().clone(),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+        )
+        .unwrap();
+        t24_expect_failure(
+            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+            "SimulationFailed",
+        );
+    }
+    for (offset, value) in [
+        (layout::farm_layout::USER_FARM_STATE_OFFSET, 0x5au8),
+        (layout::farm_layout::USER_OWNER_OFFSET, 0x5a),
+        (layout::farm_layout::USER_DELEGATED_OFFSET, 0x00),
+        (layout::farm_layout::USER_DELEGATEE_OFFSET, 0x5a),
+        (layout::farm_layout::USER_BUMP_OFFSET, 0x01),
+    ] {
+        let mut bad = valid_diffs.clone();
+        let index = bad
+            .iter()
+            .position(|diff| diff.address() == user_expectation.address())
+            .unwrap();
+        let old = bad[index].clone();
+        let mut data = old.data_after().to_vec();
+        data[offset] = value;
+        bad[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            old.owner().clone(),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+        )
+        .unwrap();
+        t24_expect_failure(
+            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+            "SimulationFailed",
+        );
+    }
+    // A close plan whose quote still leaves target collateral is rejected
+    // before accepting a zero-stake close.
+    let bad_close_plan = t45_withdraw_plan(
+        &scenario.plan,
+        scenario.old_stake,
+        scenario.old_stake,
+        100,
+        1_000_000,
+        true,
+    );
+    t24_expect_failure(
+        build_simulation_evidence(
+            &bad_close_plan,
+            &scenario.snapshot,
+            Some(review_slot),
+            blockhash_slot,
+        ),
+        "ContractViolation",
+    );
+
+    // Positive success evidence: valid farm receipt and legitimate reward-page    // Positive success evidence: valid farm receipt and legitimate reward-page
+    // update without changing fixed fields/stake.
+    validate_simulation_evidence(&evidence, &valid_receipt)
+        .completed()
+        .expect("valid farm deposit receipt");
+    let reward_diffs = t45_build_diffs(&evidence, receipt_slot, true);
+    validate_simulation_evidence(
+        &evidence,
+        &t24_receipt(&evidence, receipt_slot, reward_diffs),
+    )
+    .completed()
+    .expect("reward update accepted");
+
+    // Positive negative signed delta: withdraw reduces stake and farm totals.
+    let withdraw_amount = 1_000_000_000u64;
+    let after_withdraw = scenario.old_stake - withdraw_amount;
+    let withdraw_plan = t45_withdraw_plan(
+        &scenario.plan,
+        scenario.old_stake,
+        withdraw_amount,
+        after_withdraw,
+        1_000_000,
+        false,
+    );
+    let withdraw_evidence = build_simulation_evidence(
+        &withdraw_plan,
+        &scenario.snapshot,
+        Some(review_slot),
+        blockhash_slot,
+    )
+    .completed()
+    .expect("withdraw farm evidence");
+    let farm_exp = withdraw_evidence
+        .accounts()
+        .iter()
+        .find_map(|account| account.farm_state())
+        .unwrap();
+    let (before, after, total) = farm_exp.stakes();
+    assert_eq!(before, scenario.old_stake);
+    assert_eq!(after, after_withdraw);
+    assert!(after < before);
+    // Farm total after is old total - (before-after) = old_stake - withdraw.
+    assert_eq!(total, scenario.old_stake - withdraw_amount);
+    validate_simulation_evidence(
+        &withdraw_evidence,
+        &t24_receipt(
+            &withdraw_evidence,
+            receipt_slot,
+            t45_build_diffs(&withdraw_evidence, receipt_slot, false),
+        ),
+    )
+    .completed()
+    .expect("valid negative-delta withdraw receipt");
+
+    // Positive zero signed delta: stake unchanged allows CPI skipped (bytes
+    // identical) and reward updates are accepted.
+    let zero_plan = t45_withdraw_plan(
+        &scenario.plan,
+        scenario.old_stake,
+        1,
+        scenario.old_stake,
+        1,
+        false,
+    );
+    let zero_evidence = build_simulation_evidence(
+        &zero_plan,
+        &scenario.snapshot,
+        Some(review_slot),
+        blockhash_slot,
+    )
+    .completed()
+    .expect("zero-delta evidence");
+    let zero_diff = t45_build_diffs(&zero_evidence, receipt_slot, false);
+    for expectation in zero_evidence.accounts() {
+        if expectation.farm_state().is_some() || expectation.user_state().is_some() {
+            let diff = zero_diff
+                .iter()
+                .find(|diff| diff.address() == expectation.address())
+                .unwrap();
+            assert_eq!(
+                diff.data_after(),
+                diff.data_before(),
+                "CPI skipped bytes equal"
+            );
+        }
+    }
+    validate_simulation_evidence(
+        &zero_evidence,
+        &t24_receipt(&zero_evidence, receipt_slot, zero_diff),
+    )
+    .completed()
+    .expect("zero-delta skipped CPI receipt");
+    let mut zero_off_total = t45_build_diffs(&zero_evidence, receipt_slot, false);
+    {
+        use layout::farm_layout::FARM_TOTAL_STAKED_AMOUNT_OFFSET;
+        let farm_expect = zero_evidence
+            .accounts()
+            .iter()
+            .find(|account| account.farm_state().is_some())
+            .unwrap();
+        let index = zero_off_total
+            .iter()
+            .position(|diff| diff.address() == farm_expect.address())
+            .unwrap();
+        let old = zero_off_total[index].clone();
+        let mut data = old.data_after().to_vec();
+        let total = u64::from_le_bytes(
+            data[FARM_TOTAL_STAKED_AMOUNT_OFFSET..FARM_TOTAL_STAKED_AMOUNT_OFFSET + 8]
+                .try_into()
+                .unwrap(),
+        );
+        write_u64(&mut data, FARM_TOTAL_STAKED_AMOUNT_OFFSET, total + 1);
+        t45_write_u128(
+            &mut data,
+            layout::farm_layout::FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET,
+            u128::from(total + 1),
+        );
+        zero_off_total[index] = SimulatedAccountDiff::new(
+            old.address().clone(),
+            old.owner().clone(),
+            old.lamports_before(),
+            old.lamports_after(),
+            old.data_before().to_vec(),
+            data,
+        )
+        .unwrap();
+    }
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &zero_evidence,
+            &t24_receipt(&zero_evidence, receipt_slot, zero_off_total),
+        ),
+        "SimulationFailed",
+    );
+    validate_simulation_evidence(
+        &zero_evidence,
+        &t24_receipt(
+            &zero_evidence,
+            receipt_slot,
+            t45_build_diffs(&zero_evidence, receipt_slot, true),
+        ),
+    )
+    .completed()
+    .expect("zero-delta reward update receipt");
+
+    // Close: open obligation is rejected before accepting zero user stake;
+    // explicit closure + zero stake accepted; nonzero user stake rejected.
+    let close_plan = t45_withdraw_plan(
+        &scenario.plan,
+        scenario.old_stake,
+        scenario.old_stake,
+        0,
+        1_000_000,
+        true,
+    );
+    let mut close_evidence = build_simulation_evidence(
+        &close_plan,
+        &scenario.snapshot,
+        Some(review_slot),
+        blockhash_slot,
+    )
+    .completed()
+    .expect("close evidence");
+    let close_user_address = close_evidence
+        .accounts()
+        .iter()
+        .find(|account| account.user_state().is_some())
+        .expect("close user expectation")
+        .address()
+        .clone();
+    let close_user = close_evidence
+        .accounts()
+        .iter()
+        .find(|account| account.address() == &close_user_address)
+        .unwrap();
+    assert_eq!(close_user.user_state().unwrap().stake_after(), 0);
+    assert_eq!(
+        close_evidence
+            .accounts()
+            .iter()
+            .find_map(|account| account.farm_state())
+            .unwrap()
+            .stakes(),
+        (scenario.old_stake, 0, 0)
+    );
+    // Without explicit obligation close the zero-stake close readback fails.
+    let open_close_diffs = t45_build_diffs(&close_evidence, receipt_slot, false);
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &close_evidence,
+            &t24_receipt(&close_evidence, receipt_slot, open_close_diffs),
+        ),
+        "SimulationFailed",
+    );
+    // Closing Farm/User expectations is not allowed (must remain Existing).
+    let obligation_address = close_evidence.obligation_address().clone();
+    close_evidence
+        .expect_account_closed(&obligation_address)
+        .completed()
+        .expect("obligation closure marker");
+    let closed_diffs = t45_build_diffs(&close_evidence, receipt_slot, false);
+    validate_simulation_evidence(
+        &close_evidence,
+        &t24_receipt(&close_evidence, receipt_slot, closed_diffs.clone()),
+    )
+    .completed()
+    .expect("closed obligation with zero user stake");
+    // Nonzero user stake after close rejects.
+    let mut close_nonzero = closed_diffs;
+    let user_index = close_nonzero
+        .iter()
+        .position(|diff| diff.address() == &close_user_address)
+        .unwrap();
+    let old = close_nonzero[user_index].clone();
+    let mut data = old.data_after().to_vec();
+    t45_write_u128(
+        &mut data,
+        layout::farm_layout::USER_ACTIVE_STAKE_SCALED_OFFSET,
+        1,
+    );
+    close_nonzero[user_index] = SimulatedAccountDiff::new(
+        old.address().clone(),
+        old.owner().clone(),
+        old.lamports_before(),
+        old.lamports_after(),
+        old.data_before().to_vec(),
+        data,
+    )
+    .unwrap();
+    t24_expect_failure(
+        validate_simulation_evidence(
+            &close_evidence,
+            &t24_receipt(&close_evidence, receipt_slot, close_nonzero),
+        ),
+        "SimulationFailed",
+    );
+}
+
+#[test]
+fn t45_debt_actions_keep_placeholders_and_require_no_farm_readback() {
+    let scenario = t45_farm_scenario();
+    let blockhash_slot = Slot(scenario.slot.get() + 1);
+    for action in [
+        PositionAction::repay(40).unwrap(),
+        PositionAction::borrow(40).unwrap(),
+    ] {
+        let plan = t45_debt_plan(&scenario.plan, scenario.old_stake, action);
+        let evidence = build_simulation_evidence(&plan, &scenario.snapshot, None, blockhash_slot)
+            .completed()
+            .unwrap_or_else(|| panic!("{action:?}: evidence build failed"));
+        assert!(
+            evidence
+                .accounts()
+                .iter()
+                .all(|account| account.farm_state().is_none() && account.user_state().is_none())
+        );
+        assert!(!evidence.addresses().iter().any(|address| address
+            == &AccountId::new(scenario.farm_key_level.to_string())
+            || address == &AccountId::new(scenario.user_key_level.to_string())));
+        // Wrong placeholder slot rejects (farm/user account must not enter CPI).
+        let bad_plan = plan.clone();
+        let mut instructions = bad_plan.instructions().to_vec();
+        let last = instructions.len() - 1;
+        let mut metas = instructions[last].accounts().to_vec();
+        let replace = if matches!(action, PositionAction::Repay(_)) {
+            9
+        } else {
+            12
+        };
+        metas[replace] = AccountMetaPlan::new(
+            AccountId::new(scenario.user_key_level.to_string()),
+            false,
+            true,
+        )
+        .unwrap();
+        instructions[last] = InstructionPlan::new(
+            instructions[last].kind(),
+            instructions[last].program_id().clone(),
+            metas,
+            instructions[last].data().to_vec(),
+        )
+        .unwrap();
+        let rebuilt = PositionPlan::new(
+            plan.scope().clone(),
+            plan.wallet().clone(),
+            plan.payer().clone(),
+            plan.signer().clone(),
+            plan.market().clone(),
+            plan.obligation().cloned(),
+            plan.reserve().clone(),
+            plan.liquidity_mint().clone(),
+            plan.action(),
+            plan.obligation_resolution().clone(),
+            instructions,
+            plan.compute_unit_limit(),
+            plan.rent().to_vec(),
+            plan.requires_ata_creation(),
+            plan.quote().clone(),
+            plan.risk().clone(),
+            plan.policy(),
+        )
+        .unwrap();
+        assert!(
+            build_simulation_evidence(&rebuilt, &scenario.snapshot, None, blockhash_slot)
+                .failure()
+                .is_some()
+        );
+    }
+}
