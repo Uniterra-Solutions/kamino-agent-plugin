@@ -9,14 +9,19 @@
 
 mod position_support;
 
+#[path = "position_cases/scope.rs"]
+mod scope;
+
 #[path = "../src/host/tasks/authorization.rs"]
 mod authorization;
 
 #[path = "../src/host/tasks/execution.rs"]
 mod execution;
 
+use std::cell::Cell;
 use std::fs;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
@@ -31,6 +36,13 @@ use kamino_agent_data::contracts::{
     KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
     ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
 };
+use kamino_agent_data::oracle::{
+    OracleDecodeAnswer, OracleDecodeInput, OracleFeedView, OraclePlanEvidence, OraclePriceIndex,
+};
+use kamino_agent_data::position::{
+    AccountDemand, PositionAction, PositionBatchInput, PositionChainContext, PositionPlanningInput,
+    PositionTaskResult as SharedTaskResult, ScanEvidence,
+};
 use kamino_agent_data::position::{
     PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
     PositionTaskResult, PreviewRecord, PreviewState,
@@ -38,6 +50,7 @@ use kamino_agent_data::position::{
 use kamino_agent_data::shapes::{
     AccountId, Binding, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
 };
+use kamino_agent_data::shapes::{Network, Slot};
 use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
 use kamino_agent_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
@@ -47,7 +60,12 @@ use kamino_agent_host::{
     HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
     PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
-use kamino_agent_plugin_rpc::PositionReadEndpoint;
+use kamino_agent_plugin_klend::PositionPlannerTask as KlendPlannerTask;
+use kamino_agent_plugin_rpc::{
+    PositionBatchTask, PositionReadEndpoint, PositionReadResultClass, RpcHttpRequest,
+    RpcHttpResponse, RpcTransport, RpcTransportError,
+};
+use kamino_agent_plugin_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
 use kamino_agent_plugin_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
 use kamino_agent_plugin_tx_submit::SendOutcome;
 use serde_json::{Value, json};
@@ -1135,4 +1153,222 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
         task.claim(digest, Revision::INITIAL, now),
         ProcessResult::Refused(_)
     ));
+}
+
+struct CaptureBatchTransport {
+    endpoint: String,
+    expected_params: Value,
+    response: Value,
+    calls: Rc<Cell<usize>>,
+}
+
+impl RpcTransport for CaptureBatchTransport {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        assert_eq!(request.url, self.endpoint);
+        let body: Value = serde_json::from_str(&request.body).expect("batch request JSON");
+        assert_eq!(body["method"], "getMultipleAccounts");
+        assert_eq!(body["params"], self.expected_params);
+        self.calls.set(self.calls.get() + 1);
+        Ok(RpcHttpResponse {
+            status: 200,
+            body: self.response.to_string(),
+        })
+    }
+}
+
+#[test]
+fn t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli() {
+    use scope::{T29_CAPTURE, T29_EXPECTED, load_json};
+    let capture = load_json(T29_CAPTURE);
+    let expected = load_json(T29_EXPECTED);
+    let endpoint = capture["endpoint"].as_str().expect("capture endpoint");
+    let genesis = capture["genesisHash"].as_str().expect("capture genesis");
+    let scan_slot = capture["slots"]["scanSlot"].as_u64().unwrap();
+    let f_slot = capture["slots"]["F"].as_u64().unwrap();
+    let b_slot = capture["slots"]["B"].as_u64().unwrap();
+    assert_eq!(scan_slot, 485_943_884);
+    assert_eq!(f_slot, 485_943_898);
+    assert_eq!(b_slot, 485_943_898);
+    assert_eq!(
+        capture["publicVector"]["wallet"],
+        expected["publicVector"]["wallet"]
+    );
+    assert_eq!(expected["slots"]["B"], b_slot);
+    assert_eq!(expected["slots"]["F"], f_slot);
+
+    let requested_order: Vec<AccountId> = capture["batch"]["requestedOrder"]
+        .as_array()
+        .expect("requestedOrder")
+        .iter()
+        .map(|address| AccountId::new(address.as_str().unwrap()))
+        .collect();
+    assert_eq!(requested_order.len(), 21);
+    let obligation = AccountId::new(scope::PUBLIC_OBLIGATION);
+    let scan = ScanEvidence::new(
+        AccountId::new(KLEND_PROGRAM_ID),
+        Slot(scan_slot),
+        vec![Slot(scan_slot)],
+        vec![obligation.clone()],
+        Vec::new(),
+        true,
+        true,
+    )
+    .expect("T29 scan evidence");
+    let demand = AccountDemand::new(None, requested_order.clone()).expect("T29 demand");
+    let batch_input = PositionBatchInput::new(scan.clone(), Some(Slot(f_slot)), None, demand)
+        .expect("T29 batch input");
+    assert_eq!(batch_input.min_context_slot(), Slot(f_slot));
+    assert_eq!(batch_input.scan().scan_slot(), Slot(scan_slot));
+
+    // Layer Q: replay the one original final getMultipleAccounts response.
+    let exchanges = capture["exchanges"].as_array().expect("exchanges");
+    assert_eq!(exchanges.len(), 25);
+    let gma = &exchanges[24];
+    assert_eq!(gma["method"], "getMultipleAccounts");
+    assert_eq!(gma["params"][0], capture["batch"]["requestedOrder"]);
+    assert_eq!(gma["params"][1]["commitment"], "confirmed");
+    assert_eq!(gma["params"][1]["encoding"], "base64");
+    assert_eq!(gma["params"][1]["minContextSlot"], f_slot);
+    let calls = Rc::new(Cell::new(0usize));
+    let mut captured_response = gma["response"].clone();
+    captured_response["id"] = json!(1);
+    let transport = CaptureBatchTransport {
+        endpoint: endpoint.to_string(),
+        expected_params: gma["params"].clone(),
+        response: captured_response,
+        calls: Rc::clone(&calls),
+    };
+    let q_endpoint = PositionReadEndpoint::parse(endpoint).expect("Q endpoint");
+    let q_outcome = PositionBatchTask::new(&transport).run(&q_endpoint, &batch_input);
+    assert_eq!(q_outcome.result_class, PositionReadResultClass::Complete);
+    assert_eq!(
+        q_outcome.terminal,
+        kamino_agent_plugin_rpc::position_batch_flow::State::Complete
+    );
+    assert_eq!(calls.get(), 1);
+    let batch = match q_outcome.task_result() {
+        SharedTaskResult::Completed(batch) => batch,
+        SharedTaskResult::Failed(failure) => panic!("Q batch replay failed: {failure:?}"),
+    };
+    assert_eq!(batch.slot(), Slot(b_slot));
+    assert_eq!(batch.scan_slot(), Slot(scan_slot));
+    assert_eq!(batch.min_context_slot(), Slot(f_slot));
+    assert_eq!(batch.demand(), batch_input.demand());
+    assert_eq!(batch.entries().len(), 21);
+    for (entry, expected_address) in batch.entries().iter().zip(&requested_order) {
+        assert_eq!(entry.address(), expected_address);
+        assert!(entry.account().is_some(), "T29 batch has no null accounts");
+    }
+
+    // Layer O: decode the Scope feed from the same final batch B and compare
+    // every raw value/exp/slot/timestamp against expected-corrected.json.
+    let feed_address = AccountId::new(scope::PUBLIC_SCOPE_FEED);
+    let feed = batch
+        .entry(&feed_address)
+        .and_then(|entry| entry.account())
+        .expect("T29 feed account");
+    assert_eq!(feed.data().len(), 28_712);
+    let indices: Vec<OraclePriceIndex> = [13u16, 456, 175, 462]
+        .into_iter()
+        .map(|index| OraclePriceIndex::new(index).unwrap())
+        .collect();
+    let feed_view = OracleFeedView::new(
+        feed_address.clone(),
+        feed.address().clone(),
+        feed.owner().clone(),
+        feed.executable(),
+        feed.data().to_vec(),
+        indices,
+    )
+    .unwrap();
+    let decode_input =
+        OracleDecodeInput::new(Network::MainnetBeta, batch.slot(), vec![feed_view]).unwrap();
+    let answer = ScopeDecodePricesTask.run(&decode_input);
+    let facts = match answer {
+        OracleDecodeAnswer::Decoded(facts) => facts,
+        OracleDecodeAnswer::Failed(failure) => panic!("O T29 decode failed: {failure:?}"),
+    };
+    assert_eq!(facts.batch_slot(), Slot(b_slot));
+    assert_eq!(
+        facts.usage(),
+        kamino_agent_data::position::PositionPlanUsage::SimulationOnly
+    );
+    assert_eq!(facts.facts().len(), 4);
+    for expected_price in expected["scopeFeed"]["prices"].as_array().unwrap() {
+        let position = expected_price["position"].as_u64().unwrap() as u16;
+        let fact = facts
+            .facts()
+            .iter()
+            .find(|fact| fact.index().get() == position)
+            .unwrap_or_else(|| panic!("missing decoded T29 position {position}"));
+        assert_eq!(
+            fact.value().to_string(),
+            expected_price["value"].as_str().unwrap()
+        );
+        assert_eq!(fact.exponent(), expected_price["exp"].as_u64().unwrap());
+        assert_eq!(
+            fact.last_updated_slot().get(),
+            expected_price["lastUpdatedSlot"].as_u64().unwrap()
+        );
+        assert_eq!(
+            fact.unix_timestamp(),
+            expected_price["unixTimestamp"].as_u64().unwrap()
+        );
+    }
+
+    // Layer K: feed the exact T29 batch into K's planning boundary. The raw
+    // original obligation is stale (expected-corrected staleByte=1), so K must
+    // fail with its preserved business refusal, not bypass stale/Farm checks.
+    let chain = PositionChainContext::new(
+        Network::MainnetBeta,
+        AccountId::new(genesis),
+        batch.slot(),
+        None,
+        None,
+        Timestamp::from_millis(1_798_233_425_000),
+    )
+    .unwrap();
+    let snapshot = PositionSnapshot::with_observed(
+        Scope::new("default", Network::MainnetBeta),
+        chain,
+        scan,
+        batch.clone(),
+        WalletAddress::parse(scope::PUBLIC_WALLET).unwrap(),
+        AccountId::new(scope::PUBLIC_MARKET),
+        Some(obligation),
+        AccountId::new(scope::PUBLIC_RESERVE),
+    )
+    .unwrap();
+    let request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(WalletAddress::parse(scope::PUBLIC_WALLET).unwrap()),
+        AccountId::new(scope::PUBLIC_MARKET),
+        Some(AccountId::new(scope::PUBLIC_OBLIGATION)),
+        AccountId::new(scope::PUBLIC_RESERVE),
+        PositionAction::deposit(1_000).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    let k_work = KlendPlannerTask.describe_position_oracles(&request, &snapshot);
+    let failure = match k_work {
+        SharedTaskResult::Failed(failure) => failure,
+        SharedTaskResult::Completed(work) => panic!("T29 K must refuse stale original: {work:?}"),
+    };
+    assert_eq!(failure.error().code(), "ObligationStale");
+    let planning = PositionPlanningInput::new(
+        request,
+        snapshot,
+        OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)),
+    )
+    .unwrap();
+    let k_planned = KlendPlannerTask.plan_position_input(planning);
+    match k_planned {
+        SharedTaskResult::Failed(failure) => {
+            assert_eq!(failure.error().code(), "ObligationStale");
+        }
+        SharedTaskResult::Completed(_) => panic!("T29 K must not accept stale original"),
+    }
+    // Layered boundaries are explicit: Q used the final GMA only, O decoded
+    // the shared feed from that same B, and K consumed that same batch; the
+    // capture's independent exploration order is not spliced into old T28 CLI.
 }

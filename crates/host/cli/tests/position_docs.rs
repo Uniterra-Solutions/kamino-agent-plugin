@@ -916,6 +916,9 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
             "mainnet smoke missing observation marker {required:?}"
         );
     }
+    assert!(source.contains("getMultipleAccounts"));
+    assert!(!source.contains("\"getSlot\""));
+    assert!(!source.contains("\"getBlockTime\""));
     // Only the passed branch prints the success line.
     let passed_position = source
         .find("SimulationOutcome::Passed")
@@ -960,4 +963,220 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
         seen += 1;
     }
     assert_eq!(seen, 3);
+}
+
+#[test]
+fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
+    let readme = read_repo("README.md");
+    let docs = read_repo("docs/position-scope.md");
+    assert!(!docs.trim().is_empty());
+    for required in [
+        "Scope 單段 spot 與單段 TWAP",
+        "scope-types 1.0.0",
+        "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ",
+        "28,712",
+        "598076dd0648b492",
+        "SimulationOnly",
+        "ExecutionDisabled",
+        "submitted=false",
+        "signature=null",
+        "confirmationDigest=null",
+        "expiresAt=null",
+        "nextAction=null",
+        "missingReasons",
+        "no stored preview digest",
+        "no preview expiry",
+        "no executable next action in this outcome",
+        "無法取得交易真值",
+        "明列缺失",
+        "stale",
+        "Farm",
+        "無債",
+        "真實主網成功模擬仍未證",
+        "synthetic: true",
+        "position-scope-mainnet/replay",
+        "T29",
+        "Q／O／K",
+        "ObligationStale",
+        "T28",
+        "不連網",
+        "不讀真金鑰",
+        "KAMINO_RUN_MAINNET_SMOKE=1",
+        "不得當成成功模擬",
+        "只讀取所求位置",
+        "scope-types",
+        "--simulate-only",
+        "--execute --confirm-digest <64 hex>",
+        "getMultipleAccounts",
+        "getSlot",
+        "getBlockTime",
+        "真實 SPL Mint base layout",
+    ] {
+        assert!(
+            docs.contains(required),
+            "docs/position-scope.md missing required rule {required:?}"
+        );
+    }
+    assert!(
+        readme.contains("docs/position-scope.md"),
+        "README must link docs/position-scope.md"
+    );
+    assert!(readme.contains("Scope 預言機定價與只模擬模式"));
+    assert!(readme.contains("SimulationOnly"));
+    assert!(readme.contains("ExecutionDisabled"));
+    assert!(readme.contains("20 個 crate"));
+    // Scope docs must not resurrect removed P0/TTY single-digest rules.
+    for stale in [
+        "P0 不提供真主網送出流程",
+        "TTY 文字模式須輸入完整 digest 才繼續",
+        "報告為 `tx-output/v1`",
+        "正規化為 KLend 快照需要的 mint layout",
+        "mint layout normalized",
+    ] {
+        assert!(!docs.contains(stale), "stale rule in Scope docs: {stale}");
+    }
+}
+
+#[test]
+fn scope_synthetic_replay_and_original_fixture_integrity_are_explicit() {
+    let manifest = read_json("fixtures/klend/position/scope/cli/manifest.json");
+    assert_eq!(manifest["synthetic"], Value::Bool(true));
+    assert_eq!(manifest["fixtureSet"], "klend/position/scope/cli");
+    assert_eq!(manifest["publicVector"]["wallet"], WALLET);
+    assert_eq!(manifest["publicVector"]["market"], MARKET);
+    assert_eq!(manifest["publicVector"]["obligation"], OBLIGATION);
+    assert_eq!(manifest["publicVector"]["reserve"], RESERVE);
+    assert_eq!(
+        manifest["publicVector"]["scopeFeed"],
+        "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH"
+    );
+    let cases = manifest["cases"].as_array().expect("manifest cases");
+    assert_eq!(cases.len(), 4);
+    let mut commands = Vec::new();
+    for case in cases {
+        let id = case["id"].as_str().expect("case id");
+        commands.push(case["command"].as_str().unwrap().to_string());
+        assert_eq!(case["amount"], "1000");
+        assert_eq!(
+            case["unit"],
+            if id == "withdraw" {
+                "collateral-base-units"
+            } else {
+                "liquidity-base-units"
+            }
+        );
+        let fixture = read_json(&format!(
+            "fixtures/{}",
+            case["fixture"].as_str().expect("fixture path")
+        ));
+        assert_eq!(fixture["synthetic"], Value::Bool(true));
+        assert_eq!(fixture["caseId"], id);
+        assert_eq!(fixture["expected"]["status"], "simulated");
+        assert_eq!(fixture["expected"]["submitted"], false);
+        assert_eq!(fixture["expected"]["simulateTransactionCalls"], 1);
+        assert_eq!(fixture["expected"]["warning"], "SimulationOnly");
+        let argv = fixture["argv"].as_array().unwrap();
+        assert!(argv.iter().any(|arg| arg == "--json"));
+        assert!(argv.iter().any(|arg| arg == "1000"));
+        assert!(
+            argv.iter().any(|arg| arg == "--simulate-only"
+                || arg == "--json"
+                || arg == "0"
+                || arg == "1000")
+        );
+        let exchanges = fixture["exchanges"].as_array().expect("exchanges");
+        assert!(!exchanges.is_empty());
+        let mut simulate = 0usize;
+        let mut batch = 0usize;
+        for exchange in exchanges {
+            let method = exchange["method"].as_str().unwrap();
+            assert!(matches!(
+                exchange["transport"].as_str(),
+                Some("read" | "tx")
+            ));
+            assert!(!matches!(
+                method,
+                "sendTransaction" | "getSignatureStatuses" | "getSlot" | "getBlockTime"
+            ));
+            if method == "simulateTransaction" {
+                simulate += 1;
+                assert_eq!(exchange["transport"], "tx");
+                assert_eq!(exchange["params"][1]["sigVerify"], false);
+                assert_eq!(exchange["params"][1]["replaceRecentBlockhash"], false);
+                assert_eq!(exchange["params"][1]["commitment"], "confirmed");
+                assert_eq!(
+                    exchange["params"][1]["minContextSlot"],
+                    fixture["slots"]["blockhashContextSlot"]
+                );
+                assert_eq!(exchange["result"]["value"]["err"], Value::Null);
+            }
+            if method == "getMultipleAccounts" {
+                batch += 1;
+                assert_eq!(exchange["transport"], "read");
+                assert_eq!(exchange["params"][1]["commitment"], "confirmed");
+                assert_eq!(exchange["params"][1]["encoding"], "base64");
+                assert_eq!(
+                    exchange["params"][1]["minContextSlot"],
+                    fixture["slots"]["B"]
+                );
+            }
+            if method == "getLatestBlockhash" {
+                assert_eq!(
+                    exchange["params"][0]["minContextSlot"],
+                    fixture["slots"]["B"]
+                );
+            }
+        }
+        assert_eq!(simulate, 1, "{id}: exactly one synthetic simulate");
+        assert_eq!(batch, 1, "{id}: exactly one final batch");
+    }
+    for command in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+    ] {
+        assert!(commands.iter().any(|item| item == command));
+    }
+
+    // T29 originals: manifest hashes and original files are preserved unchanged;
+    // the existing independent capture test verifies the actual SHA-256 bytes.
+    let t29 = read_json("fixtures/rpc/position-scope-mainnet/manifest.json");
+    for (name, expected) in [
+        (
+            "independent-exploration-capture.json",
+            "3af1bfbe6f86ae18947fc61a4b483fbb37126425b85b66d7641be8071c92536e",
+        ),
+        (
+            "scope-types-and-feed-decode.json",
+            "d23ccb08e8d5596e09d853dd51a7b6a36b105ab629810b4538157315aa9aa50b",
+        ),
+    ] {
+        assert_eq!(t29["originals"][name]["sha256"], expected);
+        assert_eq!(t29["originals"][name]["copiedUnchanged"], true);
+        assert!(
+            workspace_root()
+                .join("fixtures/rpc/position-scope-mainnet")
+                .join(name)
+                .is_file()
+        );
+    }
+    assert!(
+        read_repo("crates/host/cli/tests/position_scope_capture.rs")
+            .contains("3af1bfbe6f86ae18947fc61a4b483fbb37126425b85b66d7641be8071c92536e")
+    );
+    assert!(
+        read_repo("crates/host/cli/tests/position_replay.rs")
+            .contains("t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli")
+    );
+
+    // T28 original recordings remain separate and failed closed historically.
+    let t28 = read_json("fixtures/rpc/position-mainnet/manifest.json");
+    assert_eq!(t28["cases"].as_array().unwrap().len(), 4);
+    for id in ["deposit_1000", "withdraw_1000", "repay_1000", "borrow_1000"] {
+        let case = read_json(&format!("fixtures/rpc/position-mainnet/cases/{id}.json"));
+        assert_eq!(case["expected"]["incompleteSimulation"], true);
+        assert_eq!(case["expected"]["exitCode"], 1);
+        assert_eq!(case["exchanges"].as_array().unwrap().len(), 12);
+    }
 }

@@ -1,6 +1,6 @@
 # Kamino Agent Plugin
 
-Rust 工作區依五層責任拆分為 19 個 crate，路徑採 `crates/<layer>/<crate>` 配置：`kernel`、`data`、`components`、`plugins`、`host`。`host` 提供兩個獨立執行檔：`kamino-agent`（CLI Host：唯讀查詢、KLend 四項持倉管理操作與報告，不讀金鑰）與 `kamino-signer`（獨立 Signer Host：OpenSSL EVP 金鑰解密／簽名與記憶體快取解鎖）。CLI 啟動時會印出名稱與版本；唯讀查詢無需簽名或送交易。產品需求見 [plans/](plans/README.md)，簽名邊界與金鑰操作見 [docs/signing/](docs/signing/README.md)。
+Rust 工作區依五層責任拆分為 20 個 crate，路徑採 `crates/<layer>/<crate>` 配置：`kernel`、`data`、`components`、`plugins`、`host`。`host` 提供兩個獨立執行檔：`kamino-agent`（CLI Host：唯讀查詢、KLend 四項持倉管理操作與報告，不讀金鑰）與 `kamino-signer`（獨立 Signer Host：OpenSSL EVP 金鑰解密／簽名與記憶體快取解鎖）。CLI 啟動時會印出名稱與版本；唯讀查詢無需簽名或送交易。產品需求見 [plans/](plans/README.md)，簽名邊界與金鑰操作見 [docs/signing/](docs/signing/README.md)。
 
 | 路徑 | 套件與用途 |
 | --- | --- |
@@ -14,6 +14,7 @@ Rust 工作區依五層責任拆分為 19 個 crate，路徑採 `crates/<layer>/
 | [crates/plugins/portfolio](crates/plugins/portfolio) | `kamino-agent-plugin-portfolio` 插件層：portfolio 外部 I/O 邊界、純判斷與任務狀態機 |
 | [crates/plugins/klend](crates/plugins/klend) | `kamino-agent-plugin-klend` 插件層：KLend 帳戶掃描、解碼、換算、持倉管理四操作計劃與任務狀態機 |
 | [crates/plugins/metrics](crates/plugins/metrics) | `kamino-agent-plugin-metrics` 插件層：metrics 補充查詢、來源品質判斷與任務狀態機 |
+| [crates/plugins/scope](crates/plugins/scope) | `kamino-agent-plugin-scope` 插件層：Scope OraclePrices 唯讀解碼 task machine 與受檢價格事實（只依 kernel、data） |
 | [crates/plugins/rpc](crates/plugins/rpc) | `kamino-agent-plugin-rpc` 插件層：通用 JSON-RPC 交換、逾時／速率限制／錯誤分類、單端點持倉讀取與任務狀態機 |
 | [crates/plugins/solana-tx](crates/plugins/solana-tx) | `kamino-agent-plugin-solana-tx` 插件層：canonical 交易編譯、v0／ALT 解壓縮、1,232-byte 界限、message digest 與簽名組裝驗簽 |
 | [crates/plugins/tx-submit](crates/plugins/tx-submit) | `kamino-agent-plugin-tx-submit` 插件層：`getLatestBlockhash`／`simulateTransaction`／`sendTransaction`／status／rent／fee 呼叫與分類，只送凍結已簽 bytes |
@@ -117,6 +118,16 @@ kamino-agent borrow              --market <account> --reserve <account> --liquid
   - 舊 `deposit-collateral`/`withdraw-collateral` 的 TTY 互動確認與單一 `--confirm-digest <hex>` 流程已移除（D2 A）；舊 v1 digest 不再有效，必須重新產生 v2 preview。舊腳本改為：先以原參數執行一次取得 `tx-output/v2` 的 `status=simulated`、`confirmationDigest`、`expiresAt`（確認金額、費用、風險與 TTL 未過期），再由持有人明示以完全相同參數加上 `--execute --confirm-digest <64 hex>` 重跑。只有 `status=confirmed` 可入帳；`unknown` 先以報告 `signature` 查 `getSignatureStatuses` 再決定。
   - 輸出由舊 `tx-preview/v1`／`tx-output/v1` 改為單份 `tx-output/v2`：舊 `{"schemaVersion":"tx-preview/v1"}` 無 `status`，新文件必有 `schemaVersion:"tx-output/v2"`、`mode`、`status`、`submitted`、`signature`、`confirmationDigest`、`expiresAt`、`error`、`nextAction` 與 `missingReasons`；例如 `repay` 模擬成功包含 `"mode":"simulate","status":"simulated","submitted":false,"signature":null,"command":"repay","amount":{"unit":"liquidity-base-units","value":"40"},"quote":{"kind":"repay","requestedCap":"40","settledDebt":"40","actualDebit":"40"}`；執行成功則是 `"mode":"execute","status":"confirmed","submitted":true,"signature":"<base58>"`。唯讀查詢與 binding 的 `cli-output/v1` 不變。
 
+#### Scope 預言機定價與只模擬模式（2026-12-26 增補）
+
+完整限制、版本相容範圍、`tx-output/v2` 無可用確認範例與合成重播說明見 [docs/position-scope.md](docs/position-scope.md)。摘要：
+
+- 只支援本倉公開證據核實的 Scope 單段 spot／TWAP（`scope-types 1.0.0`、feed owner `HFn8Gn…9MF2fWJ`、28,712 bytes、discriminator `598076dd0648b492`、共用 feed 兩條單段鏈）；多段、Switchboard、同一 reserve 混配或其他鏈形拒絕，Pyth-only 原路徑不變。價格時效只取自同一最終批次 B 的 Clock，不可用本機時間、`getBlockTime` 或舊價。
+- 任何存款／借款／非目標 reserve／新建目標依賴 Scope 時，用量上限為 **SimulationOnly**：預設與 `--simulate-only` 只做恰一次 `simulateTransaction`，輸出 `status=simulated`、`submitted=false`、`signature=null`、`confirmationDigest=null`、`expiresAt=null`、`nextAction=null`、warnings 含 `SimulationOnly`，**不寫入可執行 preview**、不連 signer、不送出、不查 status。
+- 即使持有舊的有效非 Scope 確認，`--execute --confirm-digest <64 hex>` 重規劃出 Scope（含只有非目標 reserve 依賴 Scope）時，必須在簽名前以 `ExecutionDisabled`（exit 1）拒絕，原 preview 與所有 signer／簽名／送出／status／preview 寫入維持 0 效果。
+- 原 stale、Farm、緊急停用、缺價、無債、額度不足、提後不健康、超額還款、交易過大等拒絕碼保留；Scope 只放寬預言機來源，不放寬倉位或風險政策。真實主網成功模擬仍未證（舊 T28 錄影為舊引擎的 fail-closed 拒絕，不是成功證據）；主網手動 smoke 仍為 `KAMINO_RUN_MAINNET_SMOKE=1` ignored／非發布門檻。
+- 離線合成完整劇本位於 `fixtures/rpc/position-scope-mainnet/replay/{deposit,withdraw,repay,borrow}.json`（manifest `fixtures/klend/position/scope/cli/manifest.json`，全部明列 `synthetic: true`），經正式 Host、真插件、隔離 transport 重播並由 `crates/host/cli/tests/position_scope_cli.rs` 檢核；T29 原檔 SHA-256／內容不變，最終 GMA 以 Q／O／K 分層重播，T28 原錄製保留歷史前綴回歸。
+
 #### 公開範例 obligation 與市場
 
 - 範例錢包 `Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r`：
@@ -145,7 +156,7 @@ kamino-agent borrow              --market <account> --reserve <account> --liquid
 
 #### 測試、離線政策與主網手動 smoke
 
-- 預設測試全程離線：使用 fake signer server（執行時動態產生測試金鑰）、scripted RPC／時間／sleeper 與合成公開 fixtures（`fixtures/klend/`、`fixtures/rpc/`、`fixtures/transactions/`）；不讀真金鑰、不連網、不碰 keychain。相關驗收位於 `crates/host/cli/tests/{position_cli,position_modes,position_flow,position_execute,position_replay,position_tracking,position_endpoint,position_docs,write_acceptance,write_wiring,write_boundaries,signer_boundary_audit}.rs`、`crates/plugins/terminal/tests/{position_cli,write_projection}.rs` 與各插件自身測試；CLI 不讀金鑰的相依樹／binary 符號／原始碼／repo 秘密掃描由 `write_boundaries.rs` 與 `signer_boundary_audit.rs` 斷言。
+- 預設測試全程離線：使用 fake signer server（執行時動態產生測試金鑰）、scripted RPC／時間／sleeper 與合成公開 fixtures（`fixtures/klend/`、`fixtures/rpc/`、`fixtures/transactions/`）；不讀真金鑰、不連網、不碰 keychain。相關驗收位於 `crates/host/cli/tests/{position_cli,position_modes,position_flow,position_execute,position_replay,position_tracking,position_endpoint,position_scope_cli,position_scope_capture,position_docs,write_acceptance,write_wiring,write_boundaries,signer_boundary_audit}.rs`、`crates/plugins/terminal/tests/{position_cli,write_projection}.rs` 與各插件自身測試；CLI 不讀金鑰的相依樹／binary 符號／原始碼／repo 秘密掃描由 `write_boundaries.rs` 與 `signer_boundary_audit.rs` 斷言。
 - 主網 smoke：`crates/host/cli/tests/mainnet_smoke.rs` 內兩個測試皆為 `#[ignore = "requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1"]`，**手動設定 `KAMINO_RUN_MAINNET_SMOKE=1` 才執行，未設定時只印跳過訊息**；兩者分開：既有唯讀查詢 smoke 與 KLend collateral 未簽交易**模擬** smoke。手動 smoke **不得納入 CI 或發布門檻**，預設 `cargo test` 不執行。
   - 既有唯讀查詢 smoke（`mainnet_smoke_query_returns_parsed_report_without_stub_failures`）：
 

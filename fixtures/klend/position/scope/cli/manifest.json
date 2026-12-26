@@ -1,0 +1,67 @@
+{
+  "cases": [
+    {
+      "amount": "1000",
+      "command": "deposit-collateral",
+      "fixture": "rpc/position-scope-mainnet/replay/deposit.json",
+      "id": "deposit",
+      "unit": "liquidity-base-units"
+    },
+    {
+      "amount": "1000",
+      "command": "withdraw-collateral",
+      "fixture": "rpc/position-scope-mainnet/replay/withdraw.json",
+      "id": "withdraw",
+      "unit": "collateral-base-units"
+    },
+    {
+      "amount": "1000",
+      "command": "repay",
+      "fixture": "rpc/position-scope-mainnet/replay/repay.json",
+      "id": "repay",
+      "unit": "liquidity-base-units"
+    },
+    {
+      "amount": "1000",
+      "command": "borrow",
+      "fixture": "rpc/position-scope-mainnet/replay/borrow.json",
+      "id": "borrow",
+      "unit": "liquidity-base-units"
+    }
+  ],
+  "fixtureSet": "klend/position/scope/cli",
+  "history": {
+    "t28OriginalRecordings": "fixtures/rpc/position-mainnet/ preserved unchanged",
+    "t29Originals": "fixtures/rpc/position-scope-mainnet/{independent-exploration-capture.json,scope-types-and-feed-decode.json,expected-corrected.json,manifest.json,README.md,cli/*}"
+  },
+  "note": "T37 synthetic complete offline replay manifest for the four formal Scope operations; all scripts are synthetic and not mainnet captures; T29 real SPL Mint base-layout bytes are preserved unchanged for the four mint accounts.",
+  "publicVector": {
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "reserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+    "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r"
+  },
+  "refusalCases": [
+    {
+      "exitCode": 1,
+      "id": "early-refusal",
+      "simulateTransactionCalls": 0,
+      "source": "deposit.json mutated fee quote 5001"
+    },
+    {
+      "exitCode": 1,
+      "id": "simulation-failed",
+      "simulateTransactionCalls": 1,
+      "source": "deposit.json mutated simulateTransaction err"
+    },
+    {
+      "exitCode": 2,
+      "id": "syntax-error",
+      "simulateTransactionCalls": 0,
+      "source": "missing required amount"
+    }
+  ],
+  "schemaVersion": 1,
+  "synthetic": true
+}
