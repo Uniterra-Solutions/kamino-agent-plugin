@@ -1,0 +1,157 @@
+---
+name: kamino-signer
+description: "Operate the independent kamino-signer host used for explicit kamino-agent execution: serve, unlock, lock, status, encrypted key and Unix socket permissions, idle timeout and lockout limits, and the --execute --confirm-digest confirmation gate. Use when starting, locking, unlocking, or checking the signer before a confirmed kamino-agent transaction."
+compatibility: "macOS and Linux; requires the kamino-signer binary and OpenSSL 1.1.1+ with Ed25519 support; local Unix sockets only."
+metadata:
+  author: "LaiTszKin"
+  version: "0.1.0"
+  tags: "kamino-signer, signer, unlock, lock, ed25519, security"
+  related-skills: "kamino-collateral, kamino-debt, kamino-agent-install"
+---
+
+# Kamino Signer Host
+
+Use this skill to operate the independent `kamino-signer` process and to guide the explicit confirmation gate for signed `kamino-agent` execution.
+
+## What this covers
+
+- `kamino-signer serve`, `unlock`, `lock`, and `status`.
+- Required key format/permissions and sign/control socket separation and permissions.
+- Default locked startup, idle timeout, explicit/idle/key-change locking, unlock failure counters and cooldown.
+- The execute-only `--signer-socket` / `KAMINO_SIGNER_SOCKET` selector used by `kamino-agent` and the exact `--execute --confirm-digest <64 hex>` confirmation protocol.
+- Fixed error codes, privacy boundaries, and safe recovery for `unknown` or failed results.
+
+## What this does not cover
+
+- Choosing a collateral or debt operation, amount, market, or reserve; use `kamino-collateral` or `kamino-debt` after simulation.
+- Read-only portfolio queries or local wallet binding; use `kamino-portfolio` or `kamino-account-binding`.
+- OS keychain, hardware wallets, or `hardware` provider signing. `hardware` is present only as a fixed protocol value and fails closed (`SignerProviderUnsupported` / `HardwareSignerUnavailable`); no keychain or hardware wallet integration exists.
+- Storing passphrases, exporting keys, or scanning keys; never ask the user to paste a private key, seed phrase, or passphrase into chat, CLI arguments, environment variables, or repository files.
+- Building transaction plans, digest payloads, risk calculations, or settlement logic; `kamino-agent` owns those.
+
+## Prechecks
+
+1. Install binaries with `kamino-agent-install` so both `kamino-agent` and `kamino-signer` are on PATH. `kamino-signer --version` should print `kamino-signer 0.1.0 (signer_unlock_flow)` (or the current version string).
+2. Signer binary prerequisites: OpenSSL 1.1.1 or newer with Ed25519. Startup probes OpenSSL capability and fails closed (`OpenSslUnsupported`/`OpenSslUnavailable`) if unsupported.
+3. Key file requirements (see `docs/signing/key-generation.md`):
+   - Absolute path, regular file (not a symlink), owned by the signer's effective UID, mode `0600`, parent directory owner-only `0700` and not a symlink, size <= 64 KiB.
+   - Exactly one PEM block: an encrypted PKCS#8 v1 `ENCRYPTED PRIVATE KEY` containing an Ed25519 key. Unencrypted PEM, legacy PEM, multiple blocks, and non-Ed25519 keys are rejected at unlock (`KeyUnreadable` / `KeyPermissionRejected`).
+   - Configured `--public-key` must be the canonical Base58 32-byte Ed25519 public key matching the key and the wallet in `kamino-agent`.
+   - Generate the encrypted key separately with OpenSSL per `docs/signing/key-generation.md`; `kamino-signer` has no `init` command and does not store plaintext keypair files. Never put keys or passphrases in the repo, args, env, logs, or fixtures.
+4. Socket requirements:
+   - Two distinct absolute paths, each <= 107 bytes, with no whitespace or NUL: `--socket` (sign socket) and `--control-socket` (control socket).
+   - Parent directories must be owner-only `0700` (created if missing) and not symlinks; socket files are `0600`; peers are checked by UID. Only local Unix domain sockets; no TCP or network listener.
+   - The sign socket accepts only `GetIdentity`/`SignMessage`; the control socket accepts only `Unlock`/`Lock`/`Status`. `kamino-agent` connects only to the sign socket and never to the control socket.
+5. For execution, the wallet in the `kamino-agent` operation must equal the signer's configured public key, and the signer must report `state=unlocked`, `provider=openssl`, protocol v1, and support for `mainnet-beta`.
+6. Never use the signer with devnet/testnet; the CLI supports `mainnet-beta` only.
+
+## Commands
+
+### Start the signer host (`serve`)
+
+Start in the foreground (or under the user's process supervisor) with a dedicated 0700 directory for sockets:
+
+```sh
+mkdir -p "$HOME/.kamino-signer"
+chmod 700 "$HOME/.kamino-signer"
+
+kamino-signer serve \
+  --socket "$HOME/.kamino-signer/sign.sock" \
+  --control-socket "$HOME/.kamino-signer/control.sock" \
+  --key "$HOME/.kamino-signer/key.pem" \
+  --public-key '<base58-ed25519-public-key>' \
+  --idle-timeout 300
+```
+
+Required options: `--socket`, `--control-socket`, `--key` (absolute path), `--public-key` (Base58). Optional options and bounds:
+
+- `--idle-timeout <secs>` default `300`, range `1..=86400`; 0/infinite is rejected. Only a successful `SignMessage` resets the idle deadline; `GetIdentity`/`Status` and failures do not.
+- `--provider openssl|hardware` default `openssl`; `hardware` fails closed.
+- `--openssl-path <path>` optional configuration record only; P0 performs in-process OpenSSL EVP operations and does not run OpenSSL CLI subprocesses.
+- `--max-frame-bytes <n>` default `65536`, range `128..=1048576` (control frames fixed at 4096).
+- `--max-unlock-attempts <n>` default `5`, range `1..=100`; `--cooldown-secs <n>` default `30`, range `1..=3600`; `--socket-timeout-secs <n>` default `5`, range `1..=60`.
+
+On success the process prints `kamino-signer ready` and starts `Locked`. It checks OpenSSL capability, sets `RLIMIT_CORE=0` (fail closed if it cannot), validates socket parent directories and socket paths, checks key metadata without decrypting, binds sockets `0600`, and waits. On `SIGTERM`/`SIGINT` it locks, flushes audit, removes sockets, and exits successfully.
+
+### Unlock
+
+```sh
+# Interactive TTY: prompts on /dev/tty with echo disabled
+kamino-signer unlock --control-socket "$HOME/.kamino-signer/control.sock"
+
+# Inherited numeric file descriptor (for example fd 3)
+kamino-signer unlock --control-socket "$HOME/.kamino-signer/control.sock" --passphrase-fd 3
+```
+
+- `unlock` reads one passphrase line (max 1,024 bytes; trailing CR/LF stripped) from `/dev/tty` with echo disabled or from the inherited numeric fd.
+- It succeeds only when decryption works, the key is Ed25519, and the derived public key equals `--public-key`; otherwise it remains `Locked` with a fixed error such as `WrongPassphrase`, `KeyUnreadable`, `SignerIdentityMismatch`, `KeyPermissionRejected`, or `UnlockFailed`.
+- Passphrase is never accepted as `--passphrase <string>`, an environment variable, or a file path. Do not ask the user to send it in chat or put it in shell history. Both unlock client and host zeroize the passphrase buffer after the single control request.
+- Success prints `unlocked`. Repeated unlocks while already unlocked return `unlocked` without replacing the cached key or resetting the idle deadline.
+- Failed attempts accumulate; after `--max-unlock-attempts` (default 5), the host enters cooldown (`TooManyUnlockAttempts`, default 30 seconds) and refuses even a correct passphrase until it ends.
+- Any key file metadata change (dev, inode, size, mtime, ctime, mode, uid, nlink) locks the host (`KeyFileChanged`); re-unlock requires the key still matching `--public-key`.
+
+### Lock and status
+
+```sh
+kamino-signer lock --control-socket "$HOME/.kamino-signer/control.sock"
+# Output: locked
+
+kamino-signer status --control-socket "$HOME/.kamino-signer/control.sock"
+# Output: locked or unlocked
+```
+
+`lock` drops the cached `EVP_PKEY`, clears unlock timestamps/deadline, and returns to `Locked`; it prints `locked`. `status` only queries the control socket. Idle timeout, process end, and key-file changes also drop the cached key and return to `Locked`; audit events on stderr never include passphrase, key material, or secrets.
+
+## Explicit execution gate (for `kamino-collateral` and `kamino-debt`)
+
+The signer is used only after a `kamino-agent` simulation and the user's explicit confirmation:
+
+1. Run the operation with default or `--simulate-only` first. This never opens a signer socket. Inspect the `tx-output/v2` report (`status: "simulated"`, `submitted: false`, quote/risk/fees/warnings, `confirmationDigest`, `expiresAt`).
+2. For a `SimulationOnly` report (Scope or restricted stale/Farm path), `confirmationDigest` and `expiresAt` are `null` and there is no preview; execution is not possible and must not be attempted. An execute attempt on a Scope/restricted plan returns `ExecutionDisabled` (exit 1) before signing.
+3. For an executable preview, the digest TTL is fixed 300000 ms (300 seconds), `expiresAt = issuedAt + 300000 ms`. Confirm the user explicitly approves the exact 64-hex `confirmationDigest` before it expires; never extend, edit, or reuse an expired preview. Full expiry and clock regression are rejected (`ConfirmationExpired`).
+4. Rerun the exact same command/arguments plus `--execute --confirm-digest <64 hex>`. Only the pair is accepted; there is no `--yes`, TTY/stdin/environment authorization, and mixing with `--simulate-only` is a syntax error (exit 2). Execute re-simulates every time, checks signer identity, CAS-claims the preview, signs once, verifies locally, freezes signed bytes, sends once (explicit resend only same frozen bytes, at most two additional sends, never re-sign), then checks `getSignatureStatuses` (`searchTransactionHistory: true`).
+5. Socket selection in execute mode: `--signer-socket <path>` overrides `KAMINO_SIGNER_SOCKET`. In default/simulate mode both are ignored and no socket is opened. The path must be absolute, <= 107 bytes, with no whitespace/NUL; sign socket and control socket must never be the same path.
+6. Only `status: "confirmed"` (on-chain `confirmed` or `finalized` with `err=null`) is success; `processed` is never final. If `status: "unknown"` (`submitted: null`, local signature retained), do not re-sign and do not rerun execute; check `getSignatureStatuses` with that signature before deciding. `failed` retains the signature; `rejected`/`refused`/`needs_preview`/`simulation_failed` were not sent.
+
+Example explicit execute flow after the user confirms the simulated digest:
+
+```sh
+# 1. Start signer (separate terminal / service), initially locked
+kamino-signer serve \
+  --socket "$HOME/.kamino-signer/sign.sock" \
+  --control-socket "$HOME/.kamino-signer/control.sock" \
+  --key "$HOME/.kamino-signer/key.pem" \
+  --public-key '<base58-ed25519-public-key>' \
+  --idle-timeout 300
+
+# 2. Unlock interactive from a TTY, then confirm state
+kamino-signer unlock --control-socket "$HOME/.kamino-signer/control.sock"
+kamino-signer status --control-socket "$HOME/.kamino-signer/control.sock"
+
+# 3. Simulate first and inspect the digest (no signer opened)
+kamino-agent repay \
+  --market <market> --reserve <reserve> \
+  --wallet <wallet> --liquidity-base-units 40 \
+  --network mainnet-beta --json
+
+# 4. Only after explicit user confirmation of the 64-hex digest:
+kamino-agent repay \
+  --market <market> --reserve <reserve> \
+  --wallet <wallet> --liquidity-base-units 40 \
+  --network mainnet-beta --json \
+  --execute --confirm-digest <64-hex-digest> \
+  --signer-socket "$HOME/.kamino-signer/sign.sock"
+
+# 5. Lock when finished
+kamino-signer lock --control-socket "$HOME/.kamino-signer/control.sock"
+```
+
+## Error handling
+
+- Signer availability/identity: `SignerUnavailable` (not running/unreachable), `SignerLocked` (not unlocked, expired by idle timeout, or key changed), `SignerIdentityMismatch` (configured public key does not match unlocked key or wallet), `SignerDenied`, `SignerProviderUnsupported`, `HardwareSignerUnavailable`.
+- Unlock/key: `UnlockFailed`, `TooManyUnlockAttempts` (wait for cooldown), `WrongPassphrase`, `KeyUnreadable`, `KeyPermissionRejected`, `OpenSslUnavailable`, `OpenSslUnsupported`. Never display passphrase or key bytes; stderr returns fixed codes only.
+- Protocol/config: `ContractViolation` (bad arguments/frame/peer/socket), `UnsupportedNetwork`.
+- Preview/confirmation: `PreviewUnavailable`, `PreviewConsumed`, `ConfirmationRequired`, `ConfirmationDigestMismatch`, `ConfirmationExpired`, `ExecutionDisabled`, `InvalidSignature`. Fix by running a fresh simulation and obtaining fresh explicit confirmation; do not forge or edit preview files or reuse an old digest.
+- Submit/status: `SubmitRejected`, `SubmitUnknown`, `NotConfirmed`, `BlockhashExpired`, `ExpiredBeforeBroadcast`, `FeeUnavailable`, `FeeExceeded`, `SimulationFailed`.
+- If `status: "unknown"`, preserve the reported `signature`, keep the signer consistent, and verify the same signature with RPC `getSignatureStatuses` using `{"searchTransactionHistory":true}` before any decision; never re-sign or swap the transaction. Only a confirmed/finalized status with `err=null` may be treated as completed.
+- If the signer fails to start, check OpenSSL version/capability, directory `0700`, socket path length/characters, key file mode/owner/non-symlink status, and that the two socket paths differ. Fix the environment; do not bypass the permission or encryption checks.
