@@ -629,7 +629,7 @@ pub(crate) fn plan_repay_refreshed(
     Ok(RepayPlan {
         instructions,
         quote,
-        health_before: refreshed.health_before,
+        health_before: refreshed.health_after,
         health_after,
     })
 }

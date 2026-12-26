@@ -1442,6 +1442,126 @@ pub(crate) fn refresh_reserve_with_oracles(
     refresh_reserve(address, reserve, market, clock, price.as_ref())
 }
 
+/// Validate the refreshed cumulative borrow factor against the pre-refresh
+/// factor: scale must stay U68F60, factor must stay non-zero and must never
+/// regress. Overflow is rejected by the underlying factor multiplication.
+pub(crate) fn validate_refreshed_cumulative_factor(
+    before: &ScaledFactor,
+    after: &ScaledFactor,
+) -> Result<(), RiskError> {
+    if before.scale_exponent() != SCALE_EXPONENT || after.scale_exponent() != SCALE_EXPONENT {
+        return Err(RiskError::FactorScaleMismatch);
+    }
+    if after.is_zero() {
+        return Err(RiskError::ZeroFactor);
+    }
+    if after.value() < before.value() {
+        return Err(RiskError::FactorRegression);
+    }
+    Ok(())
+}
+
+/// Resolve exactly one explicit current-round price for the strict refresh
+/// entry. A missing/zero/emergency price is never allowed to fall back to old
+/// reserve price fields or old full status flags; future timestamps and any
+/// missing ALL_CHECKS bit are rejected before interest/refresh runs.
+pub(crate) fn resolve_explicit_price(
+    reserve: &DecodedReserve,
+    clock: &ChainClock,
+    observations: &[OracleObservation],
+) -> Result<ValidatedPrice, RiskError> {
+    if reserve.emergency_mode {
+        return Err(RiskError::PriceNotValid);
+    }
+    let Some(validated) = resolve_reserve_price(reserve, clock, observations)? else {
+        return Err(RiskError::PriceNotValid);
+    };
+    if validated.price_sf == 0 || validated.timestamp > clock.unix_timestamp {
+        return Err(RiskError::PriceNotValid);
+    }
+    if !validated.status.contains(PriceStatusFlags::ALL_CHECKS) {
+        return Err(RiskError::PriceNotValid);
+    }
+    Ok(validated)
+}
+
+/// Strict explicit-price reserve refresh: reuses `refresh_reserve` with one
+/// already-resolved `ValidatedPrice` and verifies every postcondition before
+/// the caller may refresh the obligation.
+pub(crate) fn refresh_reserve_with_explicit_price(
+    address: &str,
+    reserve: &DecodedReserve,
+    market: &DecodedMarket,
+    clock: &ChainClock,
+    price: &ValidatedPrice,
+) -> Result<PositionReserve, RiskError> {
+    if reserve.emergency_mode {
+        return Err(RiskError::PriceNotValid);
+    }
+    if price.price_sf == 0
+        || price.timestamp > clock.unix_timestamp
+        || !price.status.contains(PriceStatusFlags::ALL_CHECKS)
+    {
+        return Err(RiskError::PriceNotValid);
+    }
+    let refreshed = refresh_reserve(address, reserve, market, clock, Some(price))?;
+    let timestamp =
+        u32::try_from(clock.unix_timestamp).map_err(|_| RiskError::TimestampOutOfRange)?;
+    if refreshed.reserve.last_update_slot != clock.slot
+        || refreshed.reserve.last_update_timestamp != timestamp
+        || refreshed.reserve.stale
+        || refreshed.reserve.market_price_sf != price.price_sf
+        || refreshed.reserve.market_price_last_updated_ts != price.timestamp
+        || PriceStatusFlags::from_bits_truncate(refreshed.reserve.price_status).bits()
+            != PriceStatusFlags::ALL_CHECKS.bits()
+    {
+        return Err(RiskError::PriceNotValid);
+    }
+    validate_refreshed_cumulative_factor(
+        &reserve.cumulative_borrow_rate_sf,
+        &refreshed.reserve.cumulative_borrow_rate_sf,
+    )?;
+    Ok(refreshed)
+}
+
+/// Single private strict reserve entry: resolve one explicit current-round
+/// price, pass that exact price into the existing refresh algorithm, and
+/// return only after all postconditions are verified.
+pub(crate) fn refresh_reserve_strict(
+    address: &str,
+    reserve: &DecodedReserve,
+    market: &DecodedMarket,
+    clock: &ChainClock,
+    observations: &[OracleObservation],
+) -> Result<PositionReserve, RiskError> {
+    let price = resolve_explicit_price(reserve, clock, observations)?;
+    refresh_reserve_with_explicit_price(address, reserve, market, clock, &price)
+}
+
+/// Verify refreshed obligation postconditions: B slot/timestamp, stale
+/// cleared and every ALL_CHECKS price bit present.
+pub(crate) fn validate_refreshed_obligation(
+    obligation: &DecodedObligation,
+    clock: &ChainClock,
+) -> Result<(), RiskError> {
+    let timestamp =
+        u32::try_from(clock.unix_timestamp).map_err(|_| RiskError::TimestampOutOfRange)?;
+    if obligation.stale {
+        return Err(RiskError::ObligationStale);
+    }
+    if obligation.last_update_slot > clock.slot {
+        return Err(RiskError::SlotRegression);
+    }
+    if obligation.last_update_slot != clock.slot
+        || obligation.last_update_timestamp != timestamp
+        || (obligation.price_status & PriceStatusFlags::ALL_CHECKS.bits())
+            != PriceStatusFlags::ALL_CHECKS.bits()
+    {
+        return Err(RiskError::PriceNotValid);
+    }
+    Ok(())
+}
+
 // ---------------------------- obligation refresh / health ----------------------------
 
 fn resolve_elevation_group(
