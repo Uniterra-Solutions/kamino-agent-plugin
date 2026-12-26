@@ -93,6 +93,7 @@ mod position_borrow;
 mod position_core;
 #[path = "position_deposit.rs"]
 mod position_deposit;
+mod position_oracle;
 #[path = "position_repay.rs"]
 mod position_repay;
 #[path = "position_withdraw.rs"]
@@ -113,12 +114,14 @@ pub use collateral::{
 };
 pub use position::PositionPlannerTask;
 pub use read::KlendTask;
-pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
 pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};
 
+use kamino_agent_data::oracle::OracleWork;
 use kamino_agent_data::position::{
-    PositionAccountSnapshot, PositionAction, PositionError, PositionFailure, PositionPlan,
-    PositionRequest, PositionSnapshot, PositionTaskResult, SimulationReceipt,
+    PlannedPosition, PositionAccountSnapshot, PositionAction, PositionError, PositionFailure,
+    PositionPlan, PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
+    PositionTaskResult, SimulationReceipt,
 };
 use kamino_agent_data::shapes::{AccountId, Slot, Timestamp};
 
@@ -144,6 +147,47 @@ impl SimulationEvidence {
 }
 
 impl PositionPlannerTask {
+    /// Read one complete position snapshot through the injected exploration
+    /// source and the injected single final-batch port (B values only, same
+    /// batch Clock, real S/F/B/T evidence).
+    pub fn read_position_snapshot(
+        &self,
+        source: &mut dyn rpc::KlendAccountSource,
+        batch_source: &mut dyn rpc::KlendBatchSource,
+        input: PositionReadInput,
+        genesis_hash: AccountId,
+        observed_at: Timestamp,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        crate::collateral::snapshot::read_observed_snapshot_batch(
+            source,
+            batch_source,
+            &input,
+            genesis_hash,
+            observed_at,
+        )
+    }
+
+    /// Describe whether the bound request and B snapshot need an external
+    /// Scope decode round, returning `NoExternalDecode` or one complete
+    /// `DecodeScopePrices(OracleDecodeInput)`.
+    pub fn describe_position_oracles(
+        &self,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<OracleWork> {
+        PositionTaskResult::from_result(crate::position_oracle::describe_oracles(request, snapshot))
+    }
+
+    /// Plan with explicit oracle evidence and return the plan plus its strict
+    /// per-round usage ceiling (`SimulationOnly` whenever any Scope role is
+    /// involved).
+    pub fn plan_position_input(
+        &self,
+        input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
+        PositionTaskResult::from_result(crate::position::plan_with_input(input))
+    }
+
     /// Run one complete T23 observed read through the injected single-endpoint
     /// account source and return the frozen typed snapshot answer.
     pub fn read_observed(

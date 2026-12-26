@@ -844,6 +844,106 @@ pub(crate) fn price_to_fraction_sf(value: u128, exponent: u32) -> Result<u128, R
     quotient.to_u128().ok_or(RiskError::Overflow)
 }
 
+/// Validated single-segment Scope-only reserve price mapping. The spot and
+/// TWAP chains are both exactly `[index, 65535, 65535, 65535]` with a valid
+/// array index (0..=511), sharing the reserve's one Scope feed account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScopeReserveConfig {
+    pub(crate) feed: String,
+    pub(crate) spot_index: u16,
+    pub(crate) twap_index: u16,
+}
+
+/// One reserve's Scope role mapping retained privately by K.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScopeRole {
+    pub(crate) reserve_address: String,
+    pub(crate) feed: String,
+    pub(crate) spot_index: u16,
+    pub(crate) twap_index: u16,
+}
+
+fn parse_scope_chain(chain: [u16; 4]) -> Result<u16, RiskError> {
+    if chain == [0, 0, 0, 0] || chain == [u16::MAX; 4] {
+        return Err(RiskError::InvalidOracleConfig);
+    }
+    if chain[1] != u16::MAX || chain[2] != u16::MAX || chain[3] != u16::MAX {
+        return Err(RiskError::InvalidOracleConfig);
+    }
+    let index = chain[0];
+    if index == u16::MAX || usize::from(index) >= 512 {
+        return Err(RiskError::InvalidOracleConfig);
+    }
+    Ok(index)
+}
+
+/// Classify one reserve's oracle configuration. Pyth-only reserves keep the
+/// existing path (`Ok(None)`); Scope-only reserves must have one feed, two
+/// single-segment chains and an enabled TWAP window; mixed/switchboard/empty
+/// configurations are rejected.
+pub(crate) fn reserve_scope_config(
+    reserve: &DecodedReserve,
+) -> Result<Option<ScopeReserveConfig>, RiskError> {
+    let has_pyth = reserve.pyth_oracle.is_some();
+    let has_switchboard =
+        reserve.switchboard_price_oracle.is_some() || reserve.switchboard_twap_oracle.is_some();
+    let has_scope = reserve.scope_prices.is_some();
+    if has_pyth {
+        if has_scope || has_switchboard {
+            return Err(RiskError::InvalidOracleConfig);
+        }
+        return Ok(None);
+    }
+    if has_switchboard || !has_scope {
+        return Err(RiskError::InvalidOracleConfig);
+    }
+    let feed = reserve
+        .scope_prices
+        .as_ref()
+        .filter(|feed| !feed.is_empty())
+        .cloned()
+        .ok_or(RiskError::InvalidOracleConfig)?;
+    let spot_index = parse_scope_chain(reserve.scope_price_chain)?;
+    let twap_index = parse_scope_chain(reserve.scope_twap_chain)?;
+    if reserve.max_twap_divergence_bps == 0 || reserve.max_age_twap_seconds == 0 {
+        return Err(RiskError::InvalidTwapConfig);
+    }
+    Ok(Some(ScopeReserveConfig {
+        feed,
+        spot_index,
+        twap_index,
+    }))
+}
+
+/// Convert one decoded Scope fact into a checked quote: exact integer value
+/// and exponent, no fabricated confidence, exponent <= 36 and a non-zero
+/// scaled U68F60 value.
+pub(crate) fn scope_quote(
+    value: u64,
+    exponent: u64,
+    timestamp: u64,
+) -> Result<OracleQuote, RiskError> {
+    if value == 0 || timestamp == 0 {
+        return Err(RiskError::PriceNotValid);
+    }
+    let exponent =
+        u32::try_from(exponent).map_err(|_| RiskError::InvalidPriceExponent(u32::MAX))?;
+    if exponent > MAX_TEN_POW_EXPONENT {
+        return Err(RiskError::InvalidPriceExponent(exponent));
+    }
+    let price_sf = price_to_fraction_sf(u128::from(value), exponent)?;
+    if price_sf == 0 {
+        return Err(RiskError::PriceNotValid);
+    }
+    Ok(OracleQuote {
+        value: u128::from(value),
+        exponent,
+        timestamp,
+        confidence: None,
+        available: true,
+    })
+}
+
 fn pyth_confidence_ok(quote: &OracleQuote) -> Result<bool, RiskError> {
     if quote.value == 0 {
         return Ok(true);
@@ -1040,10 +1140,22 @@ fn validate_selected_price(
     if feed.price.value == 0 {
         return Ok(None);
     }
+    if feed.kind == OracleKind::Scope && feed.price.timestamp > clock.unix_timestamp {
+        return Err(RiskError::PriceNotValid);
+    }
+    if feed.kind == OracleKind::Scope
+        && let Some(twap) = &feed.twap
+        && twap.timestamp > clock.unix_timestamp
+    {
+        return Err(RiskError::PriceNotValid);
+    }
     if feed.kind == OracleKind::Switchboard && !switchboard_confidence_ok(&feed.price)? {
         return Ok(None);
     }
     let price_sf = price_to_fraction_sf(feed.price.value, feed.price.exponent)?;
+    if price_sf == 0 {
+        return Err(RiskError::PriceNotValid);
+    }
     let twap_enabled = reserve.max_twap_divergence_bps > 0;
     let mut status = PriceStatusFlags::empty();
     status.insert(PriceStatusFlags::PRICE_LOADED);
