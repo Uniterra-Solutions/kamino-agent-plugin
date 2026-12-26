@@ -2921,3 +2921,363 @@ fn simulation_result_reuses_typed_k_answer_and_preserves_fixed_failure_code() {
     }
     no_effect_after_terminal(&mut task, &fx.plan, &fx);
 }
+
+// ---------------------------------------------------------------------------
+// T34 restricted SimulationOnly plan ceiling and single checked entry
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t34_simulation_only_simulate_uses_dedicated_transition_without_preview() {
+    let fx = fixture();
+    let request = request_for(&fx.plan, PositionMode::Simulate);
+    let mut task = PositionTask::new(request, PositionExecutionAuthority::Disabled).unwrap();
+    let mut requirements = Vec::new();
+    match task.start().unwrap() {
+        PositionTaskStep::NextTask(requirement) => requirements.push(requirement),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        task.plan_planned(PlannedPosition::new(
+            fx.plan.clone(),
+            PositionPlanUsage::SimulationOnly,
+        ))
+        .unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
+    );
+    assert_eq!(task.plan_usage(), Some(PositionPlanUsage::SimulationOnly));
+    requirements.push(PositionTaskRequirement::CompilePositionPlan);
+    assert_eq!(
+        task.compiled().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::SimulatePositionTransaction)
+    );
+    requirements.push(PositionTaskRequirement::SimulatePositionTransaction);
+
+    let receipt = receipt_for(&fx.plan);
+    let report = match task
+        .simulation_result(
+            PositionTaskResult::Completed(receipt.clone()),
+            &fx.nonce,
+            fx.issued_at,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => report,
+        other => panic!("restricted simulation must terminate directly, got {other:?}"),
+    };
+    assert_eq!(
+        task.confirmation_state(),
+        position_confirmation_flow::State::Simulated
+    );
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert_eq!(report.submitted(), Some(false));
+    assert_eq!(report.signature(), None);
+    assert_eq!(report.error(), None);
+    assert_eq!(report.confirmation_digest(), None);
+    assert_eq!(report.expires_at(), None);
+    assert_eq!(report.next_action(), None);
+    assert_eq!(report.simulation(), Some(&receipt));
+    assert!(
+        report
+            .warnings()
+            .iter()
+            .any(|warning| warning == "SimulationOnly")
+    );
+    assert!(
+        !report
+            .warnings()
+            .iter()
+            .any(|warning| warning == "PreviewExpiresIn300Seconds")
+    );
+    assert!(
+        !report
+            .warnings()
+            .iter()
+            .any(|warning| warning == "PreviewUnavailable")
+    );
+    let fields: Vec<&str> = report
+        .missing_reasons()
+        .iter()
+        .map(|reason| reason.field())
+        .collect();
+    for required in [
+        "signature",
+        "error",
+        "confirmationDigest",
+        "expiresAt",
+        "nextAction",
+    ] {
+        assert!(fields.contains(&required), "missing reason for {required}");
+    }
+    let mut unique = fields.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), fields.len());
+    for requirement in &requirements {
+        match requirement {
+            PositionTaskRequirement::CompilePositionPlan
+            | PositionTaskRequirement::SimulatePositionTransaction => {}
+            PositionTaskRequirement::StorePreview { .. }
+            | PositionTaskRequirement::ClaimPreview { .. }
+            | PositionTaskRequirement::CheckSignerIdentity
+            | PositionTaskRequirement::PrepareSignRequest
+            | PositionTaskRequirement::PersistFrozenSignature { .. }
+            | PositionTaskRequirement::BroadcastFrozenTransaction
+            | PositionTaskRequirement::CheckSignatureStatus { .. }
+            | PositionTaskRequirement::ResendFrozenTransaction
+            | PositionTaskRequirement::LoadOriginalPreview { .. } => {
+                panic!("restricted simulate emitted forbidden requirement {requirement:?}")
+            }
+            _ => {}
+        }
+    }
+    // Restrictive preview persistence effects cannot be entered after direct
+    // terminal success, and no second terminal can replace the report.
+    assert!(task.preview_stored(fx.issued_at).is_err());
+    assert!(task.preview_unavailable(fx.issued_at).is_err());
+    assert!(
+        task.plan_planned(PlannedPosition::new(
+            fx.plan.clone(),
+            PositionPlanUsage::SimulationOnly,
+        ))
+        .is_err()
+    );
+    no_effect_after_terminal(&mut task, &fx.plan, &fx);
+
+    // Simulation failure under the restricted ceiling stays simulation_failed
+    // and never asks for StorePreview.
+    let mut failed_task = PositionTask::new(
+        request_for(&fx.plan, PositionMode::Simulate),
+        PositionExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    failed_task.start().unwrap();
+    failed_task
+        .plan_planned(PlannedPosition::new(
+            fx.plan.clone(),
+            PositionPlanUsage::SimulationOnly,
+        ))
+        .unwrap();
+    failed_task.compiled().unwrap();
+    match failed_task
+        .simulation_result(
+            PositionTaskResult::Failed(PositionFailure::new(PositionError::FeeUnavailable)),
+            &fx.nonce,
+            fx.issued_at,
+        )
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(report.submitted(), Some(false));
+            assert_eq!(report.signature(), None);
+            assert_eq!(report.confirmation_digest(), None);
+            assert_eq!(report.expires_at(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn t34_simulation_only_execute_is_refused_before_resimulation_or_signer() {
+    let fx = fixture();
+    let request = request_for(&fx.plan, PositionMode::Execute(fx.digest));
+    let mut task =
+        PositionTask::new(request, PositionExecutionAuthority::ExplicitlyAuthorized).unwrap();
+    assert_eq!(
+        task.start().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::LoadOriginalPreview {
+            digest: fx.digest
+        })
+    );
+    assert_eq!(
+        task.load_original(record_for(&fx), fx.valid_now).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
+    );
+    let report = match task
+        .plan_planned(PlannedPosition::new(
+            fx.plan.clone(),
+            PositionPlanUsage::SimulationOnly,
+        ))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => report,
+        other => panic!("restricted execute must refuse before resimulation, got {other:?}"),
+    };
+    assert_eq!(task.plan_usage(), Some(PositionPlanUsage::SimulationOnly));
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::ExecutionDisabled));
+    assert_eq!(report.submitted(), Some(false));
+    assert_eq!(report.signature(), None);
+    assert_eq!(report.confirmation_digest(), None);
+    assert_eq!(report.expires_at(), None);
+    assert_eq!(
+        report.next_action(),
+        Some(PositionError::ExecutionDisabled.next_action())
+    );
+    assert_eq!(
+        task.execution_state(),
+        position_execution_flow::State::Refused
+    );
+    assert_eq!(
+        task.confirmation_state(),
+        position_confirmation_flow::State::Refused
+    );
+    // Every later effect is rejected as a contract violation: no resimulation,
+    // signer identity, claim, signing, submission or status requirement can
+    // ever be reached after this refusal.
+    let receipt = receipt_for(&fx.plan);
+    assert!(
+        task.resimulation_result(PositionTaskResult::Completed(receipt), fx.valid_now)
+            .is_err()
+    );
+    assert!(task.compiled().is_err());
+    assert!(
+        task.signer_identity(fx.valid_now, signer_key(&fx.plan))
+            .is_err()
+    );
+    assert!(task.claim(fx.valid_now, true).is_err());
+    assert!(
+        task.signature_verified(
+            SignatureBytes::from_bytes([0x55; 64]),
+            signer_key(&fx.plan),
+            true
+        )
+        .is_err()
+    );
+    assert!(task.frozen(fx.valid_now, 100, 100).is_err());
+    assert!(
+        task.broadcast_accepted(SignatureBytes::from_bytes([0x55; 64]), fx.valid_now)
+            .is_err()
+    );
+    assert!(task.status_confirmed(Slot(43), fx.valid_now).is_err());
+    no_effect_after_terminal(&mut task, &fx.plan, &fx);
+
+    // Invalid original preview still follows the existing two exits before any
+    // plan is requested: expired/consumed with identity -> needs_preview;
+    // damaged without identity -> early refusal.
+    let mut expired = PositionTask::new(
+        request_for(&fx.plan, PositionMode::Execute(fx.digest)),
+        PositionExecutionAuthority::ExplicitlyAuthorized,
+    )
+    .unwrap();
+    expired.start().unwrap();
+    match expired
+        .load_original(record_for(&fx), fx.expired_now)
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::NeedsPreview);
+            assert_eq!(
+                report.error(),
+                Some(PositionError::Write {
+                    code: WriteErrorCode::ConfirmationExpired
+                })
+            );
+            assert_eq!(report.confirmation_digest(), None);
+            assert_eq!(report.expires_at(), None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(
+        expired
+            .plan_planned(PlannedPosition::new(
+                fx.plan.clone(),
+                PositionPlanUsage::SimulationOnly,
+            ))
+            .is_err()
+    );
+
+    // SimulateOnly usage cannot be forged through JSON, missing usage or
+    // stripped markers are rejected rather than treated as executable.
+    let planned = PlannedPosition::new(fx.plan.clone(), PositionPlanUsage::SimulationOnly);
+    let mut value = serde_json::to_value(&planned).unwrap();
+    value.as_object_mut().unwrap().remove("usage");
+    assert!(serde_json::from_value::<PlannedPosition>(value).is_err());
+    let mut forged = serde_json::to_value(&planned).unwrap();
+    forged["usage"] = serde_json::Value::String("ExecuteAllowed".to_string());
+    assert!(serde_json::from_value::<PlannedPosition>(forged).is_err());
+    let bare = serde_json::to_value(&fx.plan).unwrap();
+    assert!(serde_json::from_value::<PlannedPosition>(bare).is_err());
+}
+
+#[test]
+fn t34_execute_allowed_checked_plan_keeps_non_scope_execute_flow() {
+    let fx = fixture();
+    let request = request_for(&fx.plan, PositionMode::Execute(fx.digest));
+    let mut task =
+        PositionTask::new(request, PositionExecutionAuthority::ExplicitlyAuthorized).unwrap();
+    assert_eq!(
+        task.start().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::LoadOriginalPreview {
+            digest: fx.digest
+        })
+    );
+    assert_eq!(
+        task.load_original(record_for(&fx), fx.valid_now).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
+    );
+    assert_eq!(
+        task.plan_planned(PlannedPosition::new(
+            fx.plan.clone(),
+            PositionPlanUsage::ExecuteAllowed,
+        ))
+        .unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
+    );
+    assert_eq!(task.plan_usage(), Some(PositionPlanUsage::ExecuteAllowed));
+    assert_eq!(
+        task.compiled().unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::SimulatePositionTransaction)
+    );
+    let receipt = receipt_for(&fx.plan);
+    // TTL boundary remains checked on the non-Scope execute path.
+    let mut expired = task.clone();
+    match expired
+        .resimulation_ready(receipt.clone(), fx.expired_now)
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::NeedsPreview);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        task.resimulation_ready(receipt, fx.valid_now).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CheckSignerIdentity)
+    );
+    let signer = signer_key(&fx.plan);
+    assert_eq!(
+        task.signer_identity(fx.valid_now, signer.clone()).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::ClaimPreview {
+            digest: fx.digest,
+            expected_revision: Revision::INITIAL,
+        })
+    );
+    assert_eq!(
+        task.claim(fx.valid_now, true).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::PrepareSignRequest)
+    );
+    let signature = SignatureBytes::from_bytes([0x55; 64]);
+    assert_eq!(
+        task.signature_verified(signature, signer, true).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::PersistFrozenSignature { signature })
+    );
+    assert_eq!(
+        task.frozen(fx.valid_now, 100, 100).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::BroadcastFrozenTransaction)
+    );
+    assert_eq!(
+        task.broadcast_accepted(signature, fx.valid_now).unwrap(),
+        PositionTaskStep::NextTask(PositionTaskRequirement::CheckSignatureStatus { signature })
+    );
+    match task.status_confirmed(Slot(43), fx.valid_now).unwrap() {
+        PositionTaskStep::Terminal(report) => {
+            assert_eq!(report.status(), PositionStatus::Confirmed);
+            assert_eq!(report.submitted(), Some(true));
+            assert_eq!(report.signature(), Some(signature));
+            assert_eq!(report.error(), None);
+            assert!(report.simulation().is_some());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}

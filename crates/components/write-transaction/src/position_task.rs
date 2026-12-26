@@ -64,7 +64,8 @@ kamino_agent_kernel::machine! {
             ClockRegressed,
             Confirmed,
             ConfirmMismatch,
-            ExecutionDisabled
+            ExecutionDisabled,
+            RestrictedSimulationAccepted
         }
         open {}
         transitions {
@@ -84,6 +85,7 @@ kamino_agent_kernel::machine! {
                 Confirmed => Draft,
                 ConfirmMismatch => Draft,
                 ExecutionDisabled => Refused,
+                RestrictedSimulationAccepted => Draft,
             }
             Permitted {
                 PolicyPermitted => Permitted,
@@ -101,6 +103,7 @@ kamino_agent_kernel::machine! {
                 Confirmed => Permitted,
                 ConfirmMismatch => Permitted,
                 ExecutionDisabled => Permitted,
+                RestrictedSimulationAccepted => Simulated,
             }
             PreviewReady {
                 PolicyPermitted => PreviewReady,
@@ -118,6 +121,7 @@ kamino_agent_kernel::machine! {
                 Confirmed => PreviewReady,
                 ConfirmMismatch => PreviewReady,
                 ExecutionDisabled => PreviewReady,
+                RestrictedSimulationAccepted => PreviewReady,
             }
             Stored {
                 PolicyPermitted => Stored,
@@ -135,6 +139,7 @@ kamino_agent_kernel::machine! {
                 Confirmed => Stored,
                 ConfirmMismatch => Stored,
                 ExecutionDisabled => Stored,
+                RestrictedSimulationAccepted => Stored,
             }
             OriginalLoaded {
                 PolicyPermitted => OriginalLoaded,
@@ -152,6 +157,7 @@ kamino_agent_kernel::machine! {
                 Confirmed => OriginalLoaded,
                 ConfirmMismatch => OriginalLoaded,
                 ExecutionDisabled => OriginalLoaded,
+                RestrictedSimulationAccepted => OriginalLoaded,
             }
             OriginalValidated {
                 PolicyPermitted => OriginalValidated,
@@ -169,6 +175,7 @@ kamino_agent_kernel::machine! {
                 Confirmed => Confirmed,
                 ConfirmMismatch => NeedsPreview,
                 ExecutionDisabled => OriginalValidated,
+                RestrictedSimulationAccepted => OriginalValidated,
             }
         }
     }
@@ -332,6 +339,7 @@ pub struct PositionTask {
     confirmation: position_confirmation_flow::State,
     execution: position_execution_flow::State,
     plan: Option<PositionPlan>,
+    plan_usage: Option<PositionPlanUsage>,
     plan_accepted: bool,
     compiled: bool,
     receipt: Option<SimulationReceipt>,
@@ -375,6 +383,7 @@ impl PositionTask {
             confirmation: position_confirmation_flow::State::Draft,
             execution: position_execution_flow::State::Execute,
             plan: None,
+            plan_usage: None,
             plan_accepted: false,
             compiled: false,
             receipt: None,
@@ -424,6 +433,11 @@ impl PositionTask {
 
     pub fn signature(&self) -> Option<SignatureBytes> {
         self.signature
+    }
+
+    /// Usage ceiling of the accepted plan for this round when a plan exists.
+    pub fn plan_usage(&self) -> Option<PositionPlanUsage> {
+        self.plan_usage
     }
 
     fn record_contract_error(&mut self) -> PositionError {
@@ -555,6 +569,9 @@ impl PositionTask {
         }
         if parts.expires_at.is_none() {
             push_reason("expiresAt", "no preview expiry")?;
+        }
+        if parts.next_action.is_none() {
+            push_reason("nextAction", "no executable next action in this outcome")?;
         }
 
         PositionReport::new(
@@ -723,11 +740,42 @@ impl PositionTask {
         }
     }
 
-    /// Accept one frozen plan. It is validated against the request, action
-    /// amounts, quote variant, policy version and inclusive fee/rent limits.
-    /// Any pre-simulation plan failure is refused, never `simulation_failed`
-    /// or `rejected`.
+    /// Transitional compatibility entry for the old non-Scope bare-plan flow.
+    /// It is equivalent to supplying an explicit `ExecuteAllowed` ceiling; T35
+    /// removes the formal Host bare-plan call path. New callers must use
+    /// [`PositionTask::plan_planned`] with the checked usage ceiling.
     pub fn plan_ready(&mut self, plan: PositionPlan) -> Result<PositionTaskStep, PositionError> {
+        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed)
+    }
+
+    /// Single checked plan entry: accept the frozen plan together with its
+    /// per-round usage ceiling. Any Scope role carries `SimulationOnly` and can
+    /// never reach an execution effect; execute replanning under that ceiling
+    /// converges early to `ExecutionDisabled`.
+    pub fn plan_planned(
+        &mut self,
+        planned: PlannedPosition,
+    ) -> Result<PositionTaskStep, PositionError> {
+        self.accept_plan(planned.plan().clone(), planned.usage())
+    }
+
+    /// Insert a terminal report for a SimulationOnly deposit. Other operations
+    /// remain unchanged.
+    pub fn plan_planned_result(
+        &mut self,
+        result: PositionTaskResult<PlannedPosition>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(planned) => self.plan_planned(planned),
+            PositionTaskResult::Failed(failure) => self.plan_failed(failure),
+        }
+    }
+
+    fn accept_plan(
+        &mut self,
+        plan: PositionPlan,
+        usage: PositionPlanUsage,
+    ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if !self.started || self.plan_accepted || self.plan.is_some() {
             return Err(self.record_contract_error());
@@ -739,6 +787,7 @@ impl PositionTask {
                 }
                 if let Err(error) = validate_plan(&self.request, &plan) {
                     self.plan = Some(plan);
+                    self.plan_usage = Some(usage);
                     self.advance_confirmation(
                         position_confirmation_flow::Event::PolicyRefused,
                         Some(error),
@@ -746,6 +795,7 @@ impl PositionTask {
                     return self.finish_failure(PositionStatus::Refused, error, Vec::new(), None);
                 }
                 self.plan = Some(plan);
+                self.plan_usage = Some(usage);
                 self.plan_accepted = true;
                 Ok(PositionTaskStep::NextTask(
                     PositionTaskRequirement::CompilePositionPlan,
@@ -759,6 +809,21 @@ impl PositionTask {
                 }
                 if let Err(error) = validate_plan(&self.request, &plan) {
                     self.plan = Some(plan);
+                    self.plan_usage = Some(usage);
+                    self.advance_execution(
+                        position_execution_flow::Event::PlanRejected,
+                        Some(error),
+                    )?;
+                    self.advance_confirmation(
+                        position_confirmation_flow::Event::PolicyRefused,
+                        Some(error),
+                    )?;
+                    return self.finish_failure(PositionStatus::Refused, error, Vec::new(), None);
+                }
+                if usage == PositionPlanUsage::SimulationOnly {
+                    let error = PositionError::ExecutionDisabled;
+                    self.plan = Some(plan);
+                    self.plan_usage = Some(usage);
                     self.advance_execution(
                         position_execution_flow::Event::PlanRejected,
                         Some(error),
@@ -770,6 +835,7 @@ impl PositionTask {
                     return self.finish_failure(PositionStatus::Refused, error, Vec::new(), None);
                 }
                 self.plan = Some(plan);
+                self.plan_usage = Some(usage);
                 self.plan_accepted = true;
                 self.advance_execution(position_execution_flow::Event::Replanned, None)?;
                 Ok(PositionTaskStep::NextTask(
@@ -780,8 +846,9 @@ impl PositionTask {
         }
     }
 
-    /// Apply the typed T21 planner result directly. `Failed` carries a fixed
-    /// code and stage and converges into one early refusal without any plan.
+    /// Apply the typed compatibility planner result directly. `Failed` carries
+    /// a fixed code and stage and converges into one early refusal without any
+    /// plan.
     pub fn plan_result(
         &mut self,
         result: PositionTaskResult<PositionPlan>,
@@ -986,6 +1053,26 @@ impl PositionTask {
             )?;
             return self.finish_failure(PositionStatus::SimulationFailed, error, Vec::new(), None);
         }
+        if self.plan_usage == Some(PositionPlanUsage::SimulationOnly) {
+            self.receipt = Some(receipt);
+            self.clock = Some(issued_at);
+            self.advance_confirmation(
+                position_confirmation_flow::Event::RestrictedSimulationAccepted,
+                None,
+            )?;
+            let warnings = self.restricted_plan_warnings();
+            return self.finish(ReportParts {
+                status: PositionStatus::Simulated,
+                submitted: Some(false),
+                signature: None,
+                error: None,
+                next_action: None,
+                warnings,
+                digest: None,
+                expires_at: None,
+                mint_override: None,
+            });
+        }
         let expires_at = issued_at
             .as_millis()
             .checked_add(PREVIEW_TTL_MILLIS)
@@ -1096,7 +1183,9 @@ impl PositionTask {
     /// digest and expiry.
     pub fn preview_stored(&mut self, now: Timestamp) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.confirmation != position_confirmation_flow::State::PreviewReady {
+        if self.confirmation != position_confirmation_flow::State::PreviewReady
+            || self.plan_usage == Some(PositionPlanUsage::SimulationOnly)
+        {
             return Err(self.record_contract_error());
         }
         let Some(preview) = self.preview.clone() else {
@@ -1126,7 +1215,9 @@ impl PositionTask {
         now: Timestamp,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.confirmation != position_confirmation_flow::State::PreviewReady {
+        if self.confirmation != position_confirmation_flow::State::PreviewReady
+            || self.plan_usage == Some(PositionPlanUsage::SimulationOnly)
+        {
             return Err(self.record_contract_error());
         }
         self.clock = Some(now);
@@ -1156,6 +1247,25 @@ impl PositionTask {
 
     fn plan_warnings(&self) -> Vec<String> {
         let mut warnings = vec!["PreviewExpiresIn300Seconds".to_string()];
+        if let Some(plan) = &self.plan {
+            if matches!(
+                plan.obligation_resolution(),
+                kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+            ) {
+                warnings.push("ObligationWillBeCreated".to_string());
+            }
+            if matches!(
+                plan.quote(),
+                PositionQuote::Withdraw(quote) if quote.closes_obligation()
+            ) {
+                warnings.push("ObligationWillClose".to_string());
+            }
+        }
+        warnings
+    }
+
+    fn restricted_plan_warnings(&self) -> Vec<String> {
+        let mut warnings = vec!["SimulationOnly".to_string()];
         if let Some(plan) = &self.plan {
             if matches!(
                 plan.obligation_resolution(),
@@ -1344,6 +1454,7 @@ impl PositionTask {
             || !self.plan_accepted
             || !self.compiled
             || self.receipt.is_some()
+            || self.plan_usage != Some(PositionPlanUsage::ExecuteAllowed)
         {
             return Err(self.record_contract_error());
         }
@@ -1478,6 +1589,7 @@ impl PositionTask {
                     || !self.plan_accepted
                     || !self.compiled
                     || self.receipt.is_some()
+                    || self.plan_usage != Some(PositionPlanUsage::ExecuteAllowed)
                 {
                     return Err(self.record_contract_error());
                 }

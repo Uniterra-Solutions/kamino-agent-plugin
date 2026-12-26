@@ -1,0 +1,149 @@
+{
+  "accounts": [
+    {
+      "address": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+      "isSigner": true,
+      "isWritable": true
+    }
+  ],
+  "action": {
+    "repay": "40"
+  },
+  "amount": {
+    "unit": "liquidity-base-units",
+    "value": "40"
+  },
+  "command": "repay",
+  "confirmationDigest": null,
+  "error": null,
+  "expectedSigner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+  "expiresAt": null,
+  "fees": {
+    "networkFeeLamports": "5000",
+    "originationFeeLiquidity": "0",
+    "protocolFeeLiquidity": "0",
+    "referralFeeLiquidity": "0",
+    "rentLamports": "0",
+    "repaymentPenaltyLiquidity": "0"
+  },
+  "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+  "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "missingReasons": [
+    {
+      "field": "signature",
+      "reason": "simulation mode never signs or sends"
+    },
+    {
+      "field": "error",
+      "reason": "simulation succeeded without error"
+    },
+    {
+      "field": "rent",
+      "reason": "repay does not create accounts"
+    },
+    {
+      "field": "confirmationDigest",
+      "reason": "simulation-only plans never issue a confirmation digest"
+    },
+    {
+      "field": "expiresAt",
+      "reason": "simulation-only plans never expire a preview"
+    },
+    {
+      "field": "nextAction",
+      "reason": "simulation-only plans have no executable next action"
+    }
+  ],
+  "mode": "simulate",
+  "network": "mainnet-beta",
+  "nextAction": null,
+  "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+  "policyVersion": 2,
+  "quote": {
+    "actualDebit": "40",
+    "after": {
+      "collateral": "198",
+      "debt": "60",
+      "walletLiquidity": "960"
+    },
+    "before": {
+      "collateral": "198",
+      "debt": "100",
+      "walletLiquidity": "1000"
+    },
+    "bounds": {
+      "maxLiquidity": "40",
+      "minLiquidity": "40"
+    },
+    "fees": {
+      "networkFeeLamports": "5000",
+      "originationFeeLiquidity": "0",
+      "protocolFeeLiquidity": "0",
+      "referralFeeLiquidity": "0",
+      "rentLamports": "0",
+      "repaymentPenaltyLiquidity": "0"
+    },
+    "kind": "repay",
+    "penaltyLiquidity": "0",
+    "requestedCap": "40",
+    "settledDebt": "40"
+  },
+  "rent": [],
+  "reserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+  "risk": {
+    "after": {
+      "allowedBorrowValue": "150",
+      "borrowableValue": "100",
+      "health": "4",
+      "healthReason": null,
+      "liquidationThreshold": "160",
+      "ltv": "0.2",
+      "ltvReason": null,
+      "rawLtv": "0.2",
+      "totalDepositValue": "200",
+      "unweightedDebt": "50",
+      "weightedDebt": "50"
+    },
+    "before": {
+      "allowedBorrowValue": "150",
+      "borrowableValue": "100",
+      "health": "3.2",
+      "healthReason": null,
+      "liquidationThreshold": "160",
+      "ltv": "0.25",
+      "ltvReason": null,
+      "rawLtv": "0.25",
+      "totalDepositValue": "200",
+      "unweightedDebt": "50",
+      "weightedDebt": "50"
+    }
+  },
+  "schemaVersion": "tx-output/v2",
+  "signature": null,
+  "simulation": {
+    "accountDiffs": [
+      {
+        "address": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+        "dataAfter": "0304",
+        "dataBefore": "0102",
+        "lamportsAfter": "7100",
+        "lamportsBefore": "7000",
+        "owner": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF"
+      }
+    ],
+    "messageDigest": "0101010101010101010101010101010101010101010101010101010101010101",
+    "outcome": {
+      "error": null,
+      "kind": "passed",
+      "unitsConsumed": "120000"
+    },
+    "slot": "42"
+  },
+  "status": "simulated",
+  "submitted": false,
+  "totalRentLamports": "0",
+  "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+  "warnings": [
+    "SimulationOnly"
+  ]
+}

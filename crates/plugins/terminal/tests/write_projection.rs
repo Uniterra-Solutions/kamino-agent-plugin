@@ -2136,3 +2136,120 @@ fn t26_host_diagnostic_channel_and_migration_doc_match_v2_contract() {
     assert!(!doc.contains("tx-output/v3"));
     assert!(!doc.to_ascii_lowercase().contains("private key"));
 }
+
+fn t34_restricted_simulated_report() -> PositionReport {
+    position_report(
+        PositionMode::Simulate,
+        PositionStatus::Simulated,
+        Some(false),
+        None,
+        PositionAction::repay(40).unwrap(),
+        Some(AccountId::new(OBLIGATION)),
+        Some(position_repay_quote(0)),
+        Some(position_fees(Some(5_000), 0)),
+        Vec::new(),
+        Some(position_risk(true)),
+        Some(position_simulation()),
+        vec!["SimulationOnly"],
+        None,
+        None,
+        None,
+        None,
+        vec![
+            ("signature", "simulation mode never signs or sends"),
+            ("error", "simulation succeeded without error"),
+            ("rent", "repay does not create accounts"),
+            (
+                "confirmationDigest",
+                "simulation-only plans never issue a confirmation digest",
+            ),
+            ("expiresAt", "simulation-only plans never expire a preview"),
+            (
+                "nextAction",
+                "simulation-only plans have no executable next action",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn t34_restricted_simulated_projection_has_null_digest_expiry_and_next_action() {
+    let report = t34_restricted_simulated_report();
+    let schema = position_schema();
+    let fixture_path = format!(
+        "{}/../../../fixtures/positions/scope-output/simulated-simulation-only.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&fixture_path).unwrap()).unwrap();
+    validate_against_schema(&fixture, &schema, &schema).unwrap();
+
+    let json = position_rendered(&report, OutputMode::Json);
+    let value: serde_json::Value = serde_json::from_str(&json.content).unwrap();
+    assert_eq!(value, fixture);
+    validate_against_schema(&value, &schema, &schema).unwrap();
+    assert_eq!(value["schemaVersion"], "tx-output/v2");
+    assert_eq!(value["status"], "simulated");
+    assert_eq!(value["mode"], "simulate");
+    assert_eq!(value["submitted"], false);
+    assert_eq!(value["signature"], serde_json::Value::Null);
+    assert_eq!(value["confirmationDigest"], serde_json::Value::Null);
+    assert_eq!(value["expiresAt"], serde_json::Value::Null);
+    assert_eq!(value["nextAction"], serde_json::Value::Null);
+    assert_eq!(value["warnings"], serde_json::json!(["SimulationOnly"]));
+    assert!(
+        value["missingReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["field"] == "confirmationDigest")
+    );
+    assert!(
+        value["missingReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["field"] == "expiresAt")
+    );
+    assert!(
+        value["missingReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["field"] == "nextAction")
+    );
+    let reason_fields: std::collections::BTreeSet<String> = value["missingReasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["field"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        reason_fields.len(),
+        value["missingReasons"].as_array().unwrap().len()
+    );
+    assert_eq!(position_report_exit_code(&report), 0);
+
+    let text = position_rendered(&report, OutputMode::Text);
+    assert!(text.content.contains("Schema version: tx-output/v2"));
+    assert!(text.content.contains("Mode: simulate"));
+    assert!(text.content.contains("Status: simulated"));
+    assert!(text.content.contains(
+        "Confirmation digest: null (simulation-only plans never issue a confirmation digest)"
+    ));
+    assert!(
+        text.content
+            .contains("Expires at: null (simulation-only plans never expire a preview)")
+    );
+    assert!(
+        text.content
+            .contains("Next action: null (simulation-only plans have no executable next action)")
+    );
+    assert!(text.content.contains("Warnings: SimulationOnly"));
+    let combined = format!("{}\n{}", text.content, json.content);
+    assert!(!combined.contains("Confirm with the digest"));
+    assert!(!combined.contains("PreviewExpiresIn300Seconds"));
+    assert!(!combined.contains("PreviewUnavailable"));
+    assert_sensitive_scan_free(&text.content);
+    assert_sensitive_scan_free(&json.content);
+}
