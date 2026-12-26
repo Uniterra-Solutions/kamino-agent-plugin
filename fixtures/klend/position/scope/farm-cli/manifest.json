@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "fixtureSet": "klend/position/scope/farm-cli",
+  "baseCapture": "fixtures/rpc/position-farm-mainnet/raw/farm-batch-capture.json",
+  "baseCaptureSha256": "c2f811650e2d797e7162cc03df8954cec64552ff2fc87bf70353211306483ad6",
+  "rawCaptureSummarySha256": "bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2",
+  "note": "T47 synthetic complete offline replay manifest for four stale/Farm Scope simulation-only operations. Account bytes of the final B batch come unchanged from the T40 true raw capture (except explicitly declared synthetic adjustments); exploration getAccountInfo and all tx/simulateTransaction responses are synthetic offline responses and must not be represented as mainnet simulation captures.",
+  "publicVector": {
+    "wallet": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+    "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
+    "usdcReserve": "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59",
+    "debtReserve": "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK",
+    "scopeFeed": "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH",
+    "farmsProgram": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
+    "usdcFarmState": "JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh",
+    "usdcUserState": "4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp",
+    "cbbtcCollateralFarmState": "9CinLHLAcMkzs4Ji8pwS2qwyz1LU46A4Ry7BNLGLubxs"
+  },
+  "cases": [
+    {
+      "id": "deposit",
+      "command": "deposit-collateral",
+      "amount": "100",
+      "unit": "liquidity-base-units",
+      "target": "usdc",
+      "fixture": "rpc/position-farm-mainnet/replay/deposit.json",
+      "synthetic": true,
+      "reason": "原目標另存 100 liquidity 合成案例"
+    },
+    {
+      "id": "withdraw",
+      "command": "withdraw-collateral",
+      "amount": "1000",
+      "unit": "collateral-base-units",
+      "target": "usdc",
+      "fixture": "rpc/position-farm-mainnet/replay/withdraw.json",
+      "synthetic": true,
+      "reason": "原提取 1000 collateral 合成案例"
+    },
+    {
+      "id": "repay",
+      "command": "repay",
+      "amount": "100",
+      "unit": "liquidity-base-units",
+      "target": "debtReserve",
+      "fixture": "rpc/position-farm-mainnet/replay/repay.json",
+      "synthetic": true,
+      "reason": "合成合法還款案例：cbBTC 錢包 ATA 合成資金調整，仍為 stale/Farm 只模擬；非原錢包真主網成功"
+    },
+    {
+      "id": "borrow",
+      "command": "borrow",
+      "amount": "1000000",
+      "unit": "liquidity-base-units",
+      "target": "usdc",
+      "fixture": "rpc/position-farm-mainnet/replay/borrow.json",
+      "synthetic": true,
+      "reason": "合成合法借款案例：1000000 base units 以符合合成環境淨值規則；非原錢包真主網成功"
+    }
+  ],
+  "refusalCases": [
+    {
+      "id": "early-refusal",
+      "exitCode": 1,
+      "simulateTransactionCalls": 0,
+      "source": "deposit.json mutated getFeeForMessage value 5001"
+    },
+    {
+      "id": "simulation-failed",
+      "exitCode": 1,
+      "simulateTransactionCalls": 1,
+      "source": "deposit.json mutated simulateTransaction err"
+    },
+    {
+      "id": "syntax-error",
+      "exitCode": 2,
+      "simulateTransactionCalls": 0,
+      "source": "missing required amount"
+    }
+  ],
+  "history": {
+    "t28OriginalRecordings": "fixtures/rpc/position-mainnet/ preserved unchanged",
+    "t29Originals": "fixtures/rpc/position-scope-mainnet/ originals and T37 replay scripts preserved unchanged",
+    "t37Originals": "fixtures/rpc/position-scope-mainnet/replay and fixtures/klend/position/scope/cli preserved unchanged",
+    "t38Originals": "T38 acceptance fixtures preserved unchanged",
+    "t40Raw": "fixtures/rpc/position-farm-mainnet/raw/farm-batch-capture.json preserved unchanged (T40 true raw bytes; synthetic tx responses are only under replay/)"
+  }
+}
