@@ -192,6 +192,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         ("task.rs", "pub rpc_exchange_flow {"),
         ("task.rs", "pub position_read_flow {"),
+        ("task.rs", "pub position_batch_flow {"),
         ("task.rs", "pub enum RpcResultClass {"),
         ("task.rs", "pub enum PositionReadResultClass {"),
         (
@@ -249,6 +250,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("position_read.rs", "pub address: AccountId,"),
         ("position_read.rs", "pub owner: AccountId,"),
         ("position_read.rs", "pub lamports: u64,"),
+        ("position_read.rs", "pub executable: bool,"),
         ("position_read.rs", "pub data: Vec<u8>,"),
         ("position_read.rs", "pub slot: Option<Slot>,"),
         ("position_read.rs", "pub struct PositionReadBatchEntry {"),
@@ -287,8 +289,32 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         (
             "position_read.rs",
+            "pub fn new(transport: &'a dyn RpcTransport) -> Self {",
+        ),
+        (
+            "position_read.rs",
             "pub fn run(&self, request: &PositionReadRequest) -> PositionReadOutcome {",
         ),
+        ("position_read.rs", "pub struct PositionBatchOutcome {"),
+        (
+            "position_read.rs",
+            "pub terminal: position_batch_flow::State,",
+        ),
+        (
+            "position_read.rs",
+            "pub result_class: PositionReadResultClass,",
+        ),
+        ("position_read.rs", "pub context_slot: Option<Slot>,"),
+        ("position_read.rs", "pub min_context_slot: Slot,"),
+        ("position_read.rs", "pub batch: Option<ObservedBatch>,"),
+        ("position_read.rs", "pub stop_reason: Option<StopReason>,"),
+        ("position_read.rs", "pub error: Option<PositionReadError>,"),
+        (
+            "position_read.rs",
+            "pub fn task_result(&self) -> PositionTaskResult<ObservedBatch> {",
+        ),
+        ("position_read.rs", "pub struct PositionBatchTask<'a> {"),
+        ("position_read.rs", "pub fn run("),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))

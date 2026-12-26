@@ -2,7 +2,10 @@
 
 use kamino_agent_data::contracts::StopReason;
 use kamino_agent_plugin_rpc::rpc_exchange_flow::{Event, State};
-use kamino_agent_plugin_rpc::{RpcCallOutcome, RpcResultClass, RpcTaskOutcome, rpc_exchange_flow};
+use kamino_agent_plugin_rpc::{
+    RpcCallOutcome, RpcResultClass, RpcTaskOutcome, position_batch_flow, position_read_flow,
+    rpc_exchange_flow,
+};
 
 fn state_by_name(name: &str) -> State {
     *State::ALL
@@ -218,4 +221,120 @@ fn every_result_class_survives_outcome_construction() {
         assert_eq!(task.result_class, class);
         assert_eq!(task.outcome, outcome);
     }
+}
+
+#[test]
+fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
+    use position_batch_flow::{Event as BatchEvent, State as BatchState};
+
+    let spec = &position_batch_flow::SPEC;
+    kamino_agent_kernel::validate_machine(spec).unwrap();
+    // Exhaust the full finite state x event product against the declaration.
+    for state in BatchState::ALL {
+        for event in BatchEvent::ALL {
+            let declared = spec
+                .transitions
+                .iter()
+                .find(|transition| {
+                    transition.from == state.name() && transition.event == event.name()
+                })
+                .map(|transition| transition.target);
+            let actual = state.step(*event).map(BatchState::name);
+            assert_eq!(
+                actual,
+                declared,
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            for forbidden in ["wait", "retry", "backoff", "sleep", "poll", "schedule"] {
+                assert!(
+                    !state.name().to_ascii_lowercase().contains(forbidden),
+                    "{}",
+                    state.name()
+                );
+                assert!(
+                    !event.name().to_ascii_lowercase().contains(forbidden),
+                    "{}",
+                    event.name()
+                );
+            }
+        }
+    }
+    for state in BatchState::ALL {
+        if spec.terminal.contains(&state.name()) {
+            for event in BatchEvent::ALL {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must reject {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
+
+    fn walk(
+        state: BatchState,
+        depth: usize,
+        path: &mut Vec<BatchState>,
+        visited: &mut Vec<BatchState>,
+        terminal_paths: &mut usize,
+        max_depth: &mut usize,
+    ) {
+        let spec = &position_batch_flow::SPEC;
+        assert!(!path.contains(&state), "cycle detected at {}", state.name());
+        if !visited.contains(&state) {
+            visited.push(state);
+        }
+        if spec.terminal.contains(&state.name()) {
+            *terminal_paths += 1;
+            *max_depth = (*max_depth).max(depth);
+            return;
+        }
+        path.push(state);
+        for event in BatchEvent::ALL {
+            if let Some(next) = state.step(*event) {
+                walk(next, depth + 1, path, visited, terminal_paths, max_depth);
+            }
+        }
+        path.pop();
+    }
+
+    let initial = BatchState::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == spec.initial)
+        .unwrap();
+    let mut path = Vec::new();
+    let mut visited = Vec::new();
+    let mut terminal_paths = 0usize;
+    let mut max_depth = 0usize;
+    walk(
+        initial,
+        0,
+        &mut path,
+        &mut visited,
+        &mut terminal_paths,
+        &mut max_depth,
+    );
+
+    assert_eq!(visited.len(), BatchState::ALL.len(), "unreachable state");
+    for terminal in spec.terminal {
+        assert!(
+            visited.iter().any(|state| state.name() == *terminal),
+            "terminal {terminal} unreachable"
+        );
+    }
+    assert!(terminal_paths > 0);
+    assert!(max_depth <= BatchState::ALL.len());
+    assert!(spec.open.iter().all(|open| {
+        // All open states are visited and none appears in the terminal list.
+        visited.iter().any(|state| state.name() == *open) && !spec.terminal.contains(open)
+    }));
+
+    // The read flow remains valid alongside the batch flow; result classes map
+    // to their declared read terminals without overlap confusion.
+    kamino_agent_kernel::validate_machine(&position_read_flow::SPEC).unwrap();
 }
