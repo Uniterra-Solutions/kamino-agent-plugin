@@ -93,6 +93,7 @@ mod position_borrow;
 mod position_core;
 #[path = "position_deposit.rs"]
 mod position_deposit;
+mod position_farm;
 mod position_oracle;
 #[path = "position_repay.rs"]
 mod position_repay;
