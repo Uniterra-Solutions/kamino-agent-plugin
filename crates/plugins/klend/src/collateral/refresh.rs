@@ -17,8 +17,9 @@ use solana_pubkey::Pubkey;
 use super::super::layout::{DecodedMarket, DecodedObligation, DecodedReserve};
 use super::position_risk::{
     ChainClock, HealthMetrics, OracleObservation, PositionRefresh, PositionReserve,
-    PriceStatusFlags, ReserveLimits, RiskError, refresh_obligation, refresh_reserve_with_oracles,
-    reserve_limits,
+    PriceStatusFlags, ReserveLimits, RiskError, refresh_obligation, refresh_reserve_strict,
+    refresh_reserve_with_explicit_price, reserve_limits, resolve_explicit_price,
+    validate_refreshed_obligation,
 };
 use super::snapshot::{VerifiedPosition, VerifiedReferrerTokenState};
 use super::{
@@ -419,7 +420,7 @@ pub(crate) fn refresh_position(
     for entry in &verified.reserves {
         let empty = Vec::new();
         let reserve_observations = observations.get(&entry.address).unwrap_or(&empty);
-        let refreshed = refresh_reserve_with_oracles(
+        let refreshed = refresh_reserve_strict(
             &entry.address,
             &entry.reserve,
             &verified.market,
@@ -439,6 +440,7 @@ pub(crate) fn refresh_position(
         &verified.clock,
         &refreshed_reserves,
     )?;
+    validate_refreshed_obligation(&refreshed.obligation, &verified.clock)?;
     if (refreshed.obligation.price_status & PriceStatusFlags::ALL_CHECKS.bits())
         != PriceStatusFlags::ALL_CHECKS.bits()
     {
@@ -466,7 +468,8 @@ pub(crate) fn refresh_create_reserve(
     if reserve.emergency_mode {
         return Err(RiskError::InvalidOracleConfig);
     }
-    let refreshed = refresh_reserve_with_oracles(address, reserve, market, clock, observations)?;
+    let price = resolve_explicit_price(reserve, clock, observations)?;
+    let refreshed = refresh_reserve_with_explicit_price(address, reserve, market, clock, &price)?;
     if !PriceStatusFlags::from_bits_truncate(refreshed.reserve.price_status)
         .contains(PriceStatusFlags::ALL_CHECKS)
     {

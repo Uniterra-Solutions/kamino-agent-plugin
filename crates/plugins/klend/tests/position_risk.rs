@@ -1,18 +1,27 @@
 #![allow(dead_code)]
 
+#[path = "../src/collateral.rs"]
+mod collateral;
 #[path = "../src/fixed.rs"]
 mod fixed;
 #[path = "../src/layout.rs"]
 mod layout;
-#[path = "../src/position_risk.rs"]
-mod position_risk;
+#[path = "../src/position_repay.rs"]
+mod position_repay;
+#[path = "../src/rpc.rs"]
+mod rpc;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::str::FromStr;
 
+use base64::Engine as _;
+use collateral::position_risk::*;
 use fixed::{SCALE_SF, ScaledFactor, WideUint};
+use kamino_agent_data::shapes::{ChainAccount, Slot};
 use layout::*;
-use position_risk::*;
+use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use solana_pubkey::Pubkey;
 
 // ------------------------- minimal fixture JSON reader -------------------------
 
@@ -210,6 +219,14 @@ impl<'a> JsonParser<'a> {
                         b'n' => text.push('\n'),
                         b'r' => text.push('\r'),
                         b't' => text.push('\t'),
+                        b'u' => {
+                            let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+                                .expect("utf8 unicode escape");
+                            let value = u32::from_str_radix(hex, 16).expect("unicode escape");
+                            let ch = char::from_u32(value).expect("valid unicode escape");
+                            text.push(ch);
+                            self.pos += 4;
+                        }
                         other => panic!("unsupported escape \\{}", other as char),
                     }
                 }
@@ -1777,4 +1794,983 @@ fn t11b_limits_caps_and_comparisons_reject_before_accept() {
             .unwrap_or_else(|error| panic!("{}: {error:?}", vector.get("id").as_str()));
     }
     assert!(!check_accepts.is_empty());
+}
+
+// ------------------------- T43 strict explicit-price refresh -------------------------
+
+fn t43_clock(slot: u64, unix_timestamp: u64) -> ChainClock {
+    ChainClock {
+        slot,
+        unix_timestamp,
+    }
+}
+
+fn t43_scope_reserve(clock: ChainClock) -> DecodedReserve {
+    let mut reserve = default_reserve();
+    reserve.pyth_oracle = None;
+    reserve.scope_prices = Some("scope".to_string());
+    reserve.scope_price_chain = [13, u16::MAX, u16::MAX, u16::MAX];
+    reserve.scope_twap_chain = [456, u16::MAX, u16::MAX, u16::MAX];
+    reserve.max_twap_divergence_bps = 300;
+    reserve.max_age_price_seconds = 180;
+    reserve.max_age_twap_seconds = 240;
+    reserve.borrowed_amount_sf = 100 * SCALE_SF;
+    reserve.total_available_amount = 0;
+    reserve.last_update_slot = clock.slot.saturating_sub(1);
+    reserve.last_update_timestamp = (clock.unix_timestamp.saturating_sub(1)) as u32;
+    reserve.stale = true;
+    reserve.price_status = 0;
+    reserve.market_price_sf = 123;
+    reserve.market_price_last_updated_ts = 1;
+    reserve.cumulative_borrow_rate_sf = ScaledFactor::from_limbs(split_u128(SCALE_SF));
+    reserve
+}
+
+fn t43_scope_observation(
+    price_value: u128,
+    price_timestamp: u64,
+    twap_value: u128,
+    twap_timestamp: u64,
+) -> Vec<OracleObservation> {
+    vec![OracleObservation {
+        kind: OracleKind::Scope,
+        address: "scope".to_string(),
+        twap_address: None,
+        price: OracleQuote {
+            value: price_value,
+            exponent: 6,
+            timestamp: price_timestamp,
+            confidence: None,
+            available: true,
+        },
+        twap: Some(OracleQuote {
+            value: twap_value,
+            exponent: 6,
+            timestamp: twap_timestamp,
+            confidence: None,
+            available: true,
+        }),
+        full_verification: true,
+    }]
+}
+
+fn t43_valid_scope_observation(clock: ChainClock) -> Vec<OracleObservation> {
+    t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp,
+        1_000_000,
+        clock.unix_timestamp,
+    )
+}
+
+#[test]
+fn t43_strict_refresh_counterexamples_then_positive_evidence() {
+    let clock = t43_clock(100, 1_000_000);
+    let market = default_market();
+    let base = t43_scope_reserve(clock);
+    let valid = t43_valid_scope_observation(clock);
+
+    // ------------------------------ counterexamples ------------------------------
+
+    // Same-slot None + old full flags: the legacy helper would keep the old
+    // price/status flags, while the strict entry must reject the missing
+    // explicit price instead of falling back.
+    let mut same_slot = base.clone();
+    same_slot.last_update_slot = clock.slot;
+    same_slot.price_status = 63;
+    same_slot.stale = true;
+    let zero_observation = t43_scope_observation(0, clock.unix_timestamp, 0, clock.unix_timestamp);
+    assert_eq!(
+        resolve_explicit_price(&same_slot, &clock, &zero_observation).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &same_slot, &market, &clock, &zero_observation)
+            .unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let legacy =
+        refresh_reserve_with_oracles("reserve_a", &same_slot, &market, &clock, &zero_observation)
+            .unwrap();
+    assert_eq!(legacy.reserve.price_status, 63);
+    assert_eq!(legacy.reserve.market_price_sf, 123);
+    assert!(!legacy.reserve.stale);
+
+    for observations in [
+        t43_scope_observation(0, clock.unix_timestamp, 1_000_000, clock.unix_timestamp),
+        t43_scope_observation(1_000_000, clock.unix_timestamp, 0, clock.unix_timestamp),
+    ] {
+        assert_eq!(
+            refresh_reserve_strict("reserve_a", &base, &market, &clock, &observations).unwrap_err(),
+            RiskError::PriceNotValid
+        );
+    }
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &base, &market, &clock, &Vec::new()).unwrap_err(),
+        RiskError::InvalidOracleConfig
+    );
+
+    // Future price/TWAP timestamps and emergency mode are rejected.
+    let future_price = t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp + 1,
+        1_000_000,
+        clock.unix_timestamp,
+    );
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &base, &market, &clock, &future_price).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let future_twap = t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp,
+        1_000_000,
+        clock.unix_timestamp + 1,
+    );
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &base, &market, &clock, &future_twap).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let mut emergency = base.clone();
+    emergency.emergency_mode = true;
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &emergency, &market, &clock, &valid).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+
+    // Zero time increment must not skip price validation for either interest
+    // basis; with a missing/zero price both bases still reject.
+    for basis in [0u8, 1u8] {
+        let mut zero_elapsed = base.clone();
+        zero_elapsed.interest_rate_basis = basis;
+        if basis == 0 {
+            zero_elapsed.last_update_slot = clock.slot;
+        } else {
+            zero_elapsed.last_update_timestamp = clock.unix_timestamp as u32;
+        }
+        assert_eq!(
+            refresh_reserve_strict(
+                "reserve_a",
+                &zero_elapsed,
+                &market,
+                &clock,
+                &zero_observation,
+            )
+            .unwrap_err(),
+            RiskError::PriceNotValid
+        );
+    }
+
+    // Explicit ValidatedPrice input guards.
+    let bad_price = ValidatedPrice {
+        price_sf: 0,
+        timestamp: clock.unix_timestamp,
+        status: PriceStatusFlags::ALL_CHECKS,
+    };
+    assert_eq!(
+        refresh_reserve_with_explicit_price("reserve_a", &base, &market, &clock, &bad_price)
+            .unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let future_explicit = ValidatedPrice {
+        price_sf: SCALE_SF,
+        timestamp: clock.unix_timestamp + 1,
+        status: PriceStatusFlags::ALL_CHECKS,
+    };
+    assert_eq!(
+        refresh_reserve_with_explicit_price("reserve_a", &base, &market, &clock, &future_explicit)
+            .unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let incomplete = ValidatedPrice {
+        price_sf: SCALE_SF,
+        timestamp: clock.unix_timestamp,
+        status: PriceStatusFlags::from_bits_truncate(0x1f),
+    };
+    assert_eq!(
+        refresh_reserve_with_explicit_price("reserve_a", &base, &market, &clock, &incomplete)
+            .unwrap_err(),
+        RiskError::PriceNotValid
+    );
+
+    // Age boundaries both sides: age == max passes, max + 1 rejects.
+    let boundary = t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp - 180,
+        1_000_000,
+        clock.unix_timestamp - 240,
+    );
+    refresh_reserve_strict("reserve_a", &base, &market, &clock, &boundary).unwrap();
+    let old_price = t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp - 181,
+        1_000_000,
+        clock.unix_timestamp - 240,
+    );
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &base, &market, &clock, &old_price).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let old_twap = t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp - 180,
+        1_000_000,
+        clock.unix_timestamp - 241,
+    );
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &base, &market, &clock, &old_twap).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+
+    // TWAP divergence boundary: just outside 300 bps rejects; just inside passes.
+    for (twap_value, expected_ok) in [
+        (969_999u128, false),
+        (970_001, true),
+        (1_030_001, false),
+        (1_029_999, true),
+    ] {
+        let obs = t43_scope_observation(
+            1_000_000,
+            clock.unix_timestamp,
+            twap_value,
+            clock.unix_timestamp,
+        );
+        let result = refresh_reserve_strict("reserve_a", &base, &market, &clock, &obs);
+        if expected_ok {
+            result.unwrap_or_else(|error| panic!("twap {twap_value}: {error:?}"));
+        } else {
+            assert_eq!(result.unwrap_err(), RiskError::PriceNotValid);
+        }
+    }
+
+    // Exact TWAP divergence equality boundary with an exact power-of-two
+    // fraction: 625 bps = 1/16; equality fails (strict `<`), +/-1 passes.
+    let mut exact = base.clone();
+    exact.max_twap_divergence_bps = 625;
+    for (twap_value, expected_ok) in [
+        (937_500u128, false),
+        (937_501, true),
+        (1_062_500, false),
+        (1_062_499, true),
+    ] {
+        let obs = t43_scope_observation(
+            1_000_000,
+            clock.unix_timestamp,
+            twap_value,
+            clock.unix_timestamp,
+        );
+        let result = refresh_reserve_strict("reserve_a", &exact, &market, &clock, &obs);
+        if expected_ok {
+            result.unwrap_or_else(|error| panic!("exact twap {twap_value}: {error:?}"));
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                RiskError::PriceNotValid,
+                "exact twap {twap_value}"
+            );
+        }
+    }
+
+    // Price heuristic upper/lower boundaries.
+    let mut heuristic = base.clone();
+    heuristic.price_heuristic_lower = 900_000;
+    heuristic.price_heuristic_upper = 1_000_000;
+    heuristic.price_heuristic_exp = 6;
+    let at_upper = t43_scope_observation(
+        1_000_000,
+        clock.unix_timestamp,
+        1_000_000,
+        clock.unix_timestamp,
+    );
+    refresh_reserve_strict("reserve_a", &heuristic, &market, &clock, &at_upper).unwrap();
+    let above_upper = t43_scope_observation(
+        1_000_001,
+        clock.unix_timestamp,
+        1_000_001,
+        clock.unix_timestamp,
+    );
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &heuristic, &market, &clock, &above_upper).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let below_lower =
+        t43_scope_observation(899_999, clock.unix_timestamp, 899_999, clock.unix_timestamp);
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &heuristic, &market, &clock, &below_lower).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+
+    // Zero/regressed/scale-mismatched factors and factor overflow are rejected.
+    let one = ScaledFactor::from_limbs(split_u128(SCALE_SF));
+    let two = ScaledFactor::from_limbs(split_u128(2 * SCALE_SF));
+    let zero = ScaledFactor::from_limbs([0; 4]);
+    assert_eq!(
+        validate_refreshed_cumulative_factor(&one, &zero).unwrap_err(),
+        RiskError::ZeroFactor
+    );
+    assert_eq!(
+        validate_refreshed_cumulative_factor(&two, &one).unwrap_err(),
+        RiskError::FactorRegression
+    );
+    let wrong_scale = ScaledFactor::from_parts(WideUint::from_u128(SCALE_SF), 59);
+    assert_eq!(
+        validate_refreshed_cumulative_factor(&one, &wrong_scale).unwrap_err(),
+        RiskError::FactorScaleMismatch
+    );
+    let mut zero_factor_reserve = base.clone();
+    zero_factor_reserve.interest_rate_basis = 0;
+    zero_factor_reserve.last_update_slot = clock.slot - 2;
+    zero_factor_reserve.cumulative_borrow_rate_sf = zero.clone();
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &zero_factor_reserve, &market, &clock, &valid)
+            .unwrap_err(),
+        RiskError::ZeroFactor
+    );
+    let mut overflow = base.clone();
+    overflow.last_update_slot = clock.slot.saturating_sub(10);
+    overflow.last_update_timestamp = clock.unix_timestamp as u32 - 10;
+    overflow.cumulative_borrow_rate_sf =
+        ScaledFactor::from_limbs([u64::MAX, u64::MAX, u64::MAX, u64::MAX]);
+    assert_eq!(
+        refresh_reserve_strict("reserve_a", &overflow, &market, &clock, &valid).unwrap_err(),
+        RiskError::Overflow
+    );
+
+    // Obligation postcondition guards.
+    let mut obligation_for_guard = default_obligation();
+    obligation_for_guard.stale = true;
+    obligation_for_guard.price_status = 0;
+    obligation_for_guard.last_update_slot = clock.slot;
+    obligation_for_guard.last_update_timestamp = clock.unix_timestamp as u32;
+    assert_eq!(
+        validate_refreshed_obligation(&obligation_for_guard, &clock).unwrap_err(),
+        RiskError::ObligationStale
+    );
+    obligation_for_guard.stale = false;
+    obligation_for_guard.price_status = 0;
+    assert_eq!(
+        validate_refreshed_obligation(&obligation_for_guard, &clock).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    obligation_for_guard.price_status = 63;
+    obligation_for_guard.last_update_slot = clock.slot - 1;
+    assert_eq!(
+        validate_refreshed_obligation(&obligation_for_guard, &clock).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    obligation_for_guard.last_update_slot = clock.slot + 1;
+    assert_eq!(
+        validate_refreshed_obligation(&obligation_for_guard, &clock).unwrap_err(),
+        RiskError::SlotRegression
+    );
+    obligation_for_guard.last_update_slot = clock.slot;
+    obligation_for_guard.last_update_timestamp = 1;
+    assert_eq!(
+        validate_refreshed_obligation(&obligation_for_guard, &clock).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+
+    // ------------------------------ positive evidence ------------------------------
+
+    // Legacy slot basis vs True APR 4 seconds: explicit price refresh clears
+    // stale/flags, updates slot/timestamp/price facts, and accrues interest.
+    let valid_price = resolve_explicit_price(&base, &clock, &valid).unwrap();
+    assert_eq!(valid_price.price_sf, SCALE_SF);
+    assert_eq!(valid_price.timestamp, clock.unix_timestamp);
+    assert_eq!(
+        valid_price.status.bits(),
+        PriceStatusFlags::ALL_CHECKS.bits()
+    );
+    for (basis, last_slot, last_ts) in [
+        (0u8, clock.slot - 4, clock.unix_timestamp - 9),
+        (1, clock.slot - 1, clock.unix_timestamp - 4),
+    ] {
+        let mut reserve = base.clone();
+        reserve.interest_rate_basis = basis;
+        reserve.last_update_slot = last_slot;
+        reserve.last_update_timestamp = last_ts as u32;
+        let refreshed = refresh_reserve_strict("reserve_a", &reserve, &market, &clock, &valid)
+            .unwrap_or_else(|error| panic!("basis {basis}: {error:?}"));
+        assert!(!refreshed.reserve.stale);
+        assert_eq!(refreshed.reserve.last_update_slot, clock.slot);
+        assert_eq!(
+            refreshed.reserve.last_update_timestamp,
+            clock.unix_timestamp as u32
+        );
+        assert_eq!(refreshed.reserve.market_price_sf, valid_price.price_sf);
+        assert_eq!(
+            refreshed.reserve.market_price_last_updated_ts,
+            valid_price.timestamp
+        );
+        assert_eq!(
+            refreshed.reserve.price_status,
+            PriceStatusFlags::ALL_CHECKS.bits()
+        );
+        assert!(
+            refreshed.reserve.cumulative_borrow_rate_sf.value()
+                > reserve.cumulative_borrow_rate_sf.value()
+        );
+        assert!(refreshed.reserve.borrowed_amount_sf > reserve.borrowed_amount_sf);
+    }
+
+    // Zero time delta skips interest only; price facts/status still refresh.
+    for basis in [0u8, 1u8] {
+        let mut reserve = base.clone();
+        reserve.interest_rate_basis = basis;
+        if basis == 0 {
+            reserve.last_update_slot = clock.slot;
+        } else {
+            reserve.last_update_timestamp = clock.unix_timestamp as u32;
+        }
+        let before_factor = reserve.cumulative_borrow_rate_sf.value();
+        let refreshed = refresh_reserve_strict("reserve_a", &reserve, &market, &clock, &valid)
+            .unwrap_or_else(|error| panic!("zero basis {basis}: {error:?}"));
+        assert_eq!(
+            refreshed.reserve.cumulative_borrow_rate_sf.value(),
+            before_factor
+        );
+        assert_eq!(
+            refreshed.reserve.borrowed_amount_sf,
+            reserve.borrowed_amount_sf
+        );
+        assert!(!refreshed.reserve.stale);
+        assert_eq!(refreshed.reserve.market_price_sf, SCALE_SF);
+        assert_eq!(
+            refreshed.reserve.price_status,
+            PriceStatusFlags::ALL_CHECKS.bits()
+        );
+    }
+
+    // Preserve the fresh Pyth path through the strict entry.
+    let mut pyth_reserve = default_reserve();
+    pyth_reserve.stale = true;
+    pyth_reserve.price_status = 0;
+    pyth_reserve.last_update_slot = clock.slot - 1;
+    pyth_reserve.last_update_timestamp = clock.unix_timestamp as u32 - 1;
+    let pyth_quote = OracleQuote {
+        value: 1_000_000,
+        exponent: 6,
+        timestamp: clock.unix_timestamp,
+        confidence: Some(OracleConfidence {
+            value: 0,
+            exponent: 6,
+        }),
+        available: true,
+    };
+    let pyth_observation = vec![OracleObservation {
+        kind: OracleKind::Pyth,
+        address: "pyth".to_string(),
+        twap_address: None,
+        price: pyth_quote.clone(),
+        twap: Some(pyth_quote),
+        full_verification: true,
+    }];
+    let pyth_refreshed = refresh_reserve_strict(
+        "reserve_a",
+        &pyth_reserve,
+        &market,
+        &clock,
+        &pyth_observation,
+    )
+    .unwrap();
+    assert!(!pyth_refreshed.reserve.stale);
+    assert_eq!(pyth_refreshed.reserve.market_price_sf, SCALE_SF);
+    assert_eq!(
+        pyth_refreshed.reserve.price_status,
+        PriceStatusFlags::ALL_CHECKS.bits()
+    );
+
+    // Full obligation refresh postconditions and old-summary invariance:
+    // deliberately opposite B summaries must not change refreshed health.
+    let mut deposit_reserve = t43_scope_reserve(clock);
+    deposit_reserve.borrowed_amount_sf = 0;
+    deposit_reserve.total_available_amount = 1_000_000_000_000;
+    deposit_reserve.last_update_slot = clock.slot;
+    deposit_reserve.last_update_timestamp = clock.unix_timestamp as u32;
+    let mut borrow_reserve = t43_scope_reserve(clock);
+    borrow_reserve.interest_rate_basis = 0;
+    borrow_reserve.last_update_slot = clock.slot - 2;
+    borrow_reserve.last_update_timestamp = clock.unix_timestamp as u32 - 2;
+    let refreshed_deposit =
+        refresh_reserve_strict("reserve_deposit", &deposit_reserve, &market, &clock, &valid)
+            .unwrap();
+    let refreshed_borrow =
+        refresh_reserve_strict("reserve_borrow", &borrow_reserve, &market, &clock, &valid).unwrap();
+    let refreshed_reserves = vec![refreshed_deposit, refreshed_borrow];
+    let mut obligation = default_obligation();
+    obligation.stale = true;
+    obligation.price_status = 0;
+    obligation.last_update_slot = 100;
+    obligation.last_update_timestamp = 999_000;
+    obligation.deposits = vec![DecodedDeposit {
+        reserve: "reserve_deposit".to_string(),
+        deposited_certificate_atoms: 1_000_000_000_000,
+        market_value_sf: 0,
+        borrowed_amount_against_this_collateral_in_elevation_group: 0,
+    }];
+    obligation.borrows = vec![DecodedBorrow {
+        reserve: "reserve_borrow".to_string(),
+        cumulative_borrow_rate_sf: ScaledFactor::from_limbs(split_u128(SCALE_SF)),
+        last_borrowed_at_timestamp: 0,
+        borrowed_amount_sf: 100 * SCALE_SF,
+        market_value_sf: 0,
+        borrow_factor_adjusted_market_value_sf: 0,
+        borrowed_amount_outside_elevation_groups: 0,
+        fixed_term_borrow_rollover_config: DecodedFixedTermRollover {
+            auto_rollover_enabled: false,
+            open_term_allowed: false,
+            migration_to_fixed_enabled: false,
+            fixed_term_rollover_window_duration_days: 0,
+            max_borrow_rate_bps: 0,
+            min_debt_term_seconds: 0,
+        },
+        borrowed_amount_at_expiration: 0,
+    }];
+    let mut opposite = obligation.clone();
+    obligation.deposited_value_sf = 777;
+    obligation.borrowed_assets_market_value_sf = 888;
+    obligation.borrow_factor_adjusted_debt_value_sf = 999;
+    obligation.allowed_borrow_value_sf = 111;
+    obligation.unhealthy_borrow_value_sf = 222;
+    opposite.deposited_value_sf = 9_999_999_999;
+    opposite.borrowed_assets_market_value_sf = 8_888_888_888;
+    opposite.borrow_factor_adjusted_debt_value_sf = 7_777_777_777;
+    opposite.allowed_borrow_value_sf = 6_666_666_666;
+    opposite.unhealthy_borrow_value_sf = 5_555_555_555;
+    let refreshed_a = refresh_obligation(&obligation, &market, &clock, &refreshed_reserves)
+        .expect("obligation refresh");
+    let refreshed_b = refresh_obligation(&opposite, &market, &clock, &refreshed_reserves)
+        .expect("obligation refresh opposite");
+    assert_eq!(refreshed_a.health_after, refreshed_b.health_after);
+    assert_ne!(refreshed_a.health_before, refreshed_b.health_before);
+    assert_eq!(
+        refreshed_a.obligation.deposited_value_sf,
+        refreshed_b.obligation.deposited_value_sf
+    );
+    assert_eq!(
+        refreshed_a.obligation.borrowed_assets_market_value_sf,
+        refreshed_b.obligation.borrowed_assets_market_value_sf
+    );
+    assert_eq!(
+        refreshed_a.obligation.allowed_borrow_value_sf,
+        refreshed_b.obligation.allowed_borrow_value_sf
+    );
+    assert!(!refreshed_a.obligation.stale);
+    assert_eq!(refreshed_a.obligation.last_update_slot, clock.slot);
+    assert_eq!(
+        refreshed_a.obligation.last_update_timestamp,
+        clock.unix_timestamp as u32
+    );
+    assert_eq!(
+        refreshed_a.obligation.price_status,
+        PriceStatusFlags::ALL_CHECKS.bits()
+    );
+    validate_refreshed_obligation(&refreshed_a.obligation, &clock).unwrap();
+}
+
+// ------------------------- T43 strict refresh through repay -------------------------
+
+fn t43r_feed_text() -> String {
+    Pubkey::new_from_array([7u8; 32]).to_string()
+}
+
+fn t43r_write_pubkey(data: &mut [u8], offset: usize, text: &str) {
+    let key = Pubkey::from_str(text).unwrap();
+    data[offset..offset + 32].copy_from_slice(&key.to_bytes());
+}
+
+fn t43r_write_u64(data: &mut [u8], offset: usize, value: u64) {
+    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn t43r_configure_scope_reserve(data: &mut [u8], feed: &str) {
+    for offset in [5160usize, 5192, 5224] {
+        data[offset..offset + 32].fill(0);
+    }
+    t43r_write_pubkey(data, 5112, feed);
+    for (offset, index) in [(5144usize, 13u16), (5152, 456u16)] {
+        data[offset..offset + 2].copy_from_slice(&index.to_le_bytes());
+        for i in 1..4 {
+            data[offset + i * 2..offset + i * 2 + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+    }
+    t43r_write_u64(data, 5088, 300);
+    t43r_write_u64(data, 5096, 180);
+    t43r_write_u64(data, 5104, 240);
+    t43r_write_u64(data, 5064, 0);
+    t43r_write_u64(data, 5072, 0);
+    t43r_write_u64(data, 5080, 0);
+    data[5256] = 0;
+}
+
+fn t43r_repay_fixture() -> Json {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fixtures/klend/position/repay.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    JsonParser::new(&text).parse()
+}
+
+fn t43r_decode_hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let value = |byte: u8| match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => panic!("bad hex"),
+            };
+            (value(pair[0]) << 4) | value(pair[1])
+        })
+        .collect()
+}
+
+fn t43r_base_accounts(fixture: &Json) -> BTreeMap<String, ChainAccount> {
+    use kamino_agent_data::shapes::AccountId;
+    let slot = Slot(fixture.get("slot").as_u64());
+    let mut accounts = BTreeMap::new();
+    for entry in fixture.get("accounts").as_arr() {
+        let role = entry.get("role").as_str().to_string();
+        let address = AccountId::new(entry.get("address").as_str());
+        let owner = AccountId::new(entry.get("owner").as_str());
+        let account_slot = match entry.opt("slot") {
+            Some(value) => Slot(value.as_u64()),
+            None => slot,
+        };
+        let encoded = entry.get("data_base64").as_str();
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("fixture base64");
+        accounts.insert(
+            role,
+            ChainAccount {
+                address,
+                owner,
+                data,
+                slot: Some(account_slot),
+            },
+        );
+    }
+    accounts
+}
+
+fn t43r_apply_patches(accounts: &mut BTreeMap<String, ChainAccount>, vector: &Json) {
+    if let Some(patches) = vector.opt("patches") {
+        for patch in patches.as_arr() {
+            let role = patch.get("role").as_str();
+            let offset = usize::try_from(patch.get("offset").as_u64()).unwrap();
+            let bytes = t43r_decode_hex(patch.get("hex").as_str());
+            let account = accounts.get_mut(role).expect("patch role");
+            account.data[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        }
+    }
+}
+
+fn t43r_clock_for(fixture: &Json, offset_slots: u64) -> ChainClock {
+    ChainClock {
+        slot: fixture.get("slot").as_u64() + offset_slots,
+        unix_timestamp: fixture.get("unix_timestamp").as_u64() + offset_slots,
+    }
+}
+
+struct T43rScriptedAccounts {
+    accounts: BTreeMap<String, ChainAccount>,
+}
+
+impl T43rScriptedAccounts {
+    fn new(accounts: &BTreeMap<String, ChainAccount>) -> Self {
+        Self {
+            accounts: accounts
+                .values()
+                .map(|account| (account.address.as_str().to_string(), account.clone()))
+                .collect(),
+        }
+    }
+}
+
+impl KlendAccountSource for T43rScriptedAccounts {
+    fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
+        ScanPage::Failed {
+            reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+            context_slot: None,
+        }
+    }
+
+    fn get_account(&mut self, address: &kamino_agent_data::shapes::AccountId) -> AccountResponse {
+        match self.accounts.get(address.as_str()) {
+            Some(account) => AccountResponse::Found(account.clone()),
+            None => AccountResponse::NotFound { context_slot: None },
+        }
+    }
+}
+
+fn t43r_verify_for_target(
+    fixture: &Json,
+    accounts: &BTreeMap<String, ChainAccount>,
+    target_reserve: &str,
+    clock: ChainClock,
+) -> Result<collateral::snapshot::VerifiedPosition, kamino_agent_data::write::WriteErrorCode> {
+    use kamino_agent_data::shapes::{AccountId, Slot, WalletAddress};
+    let roles = fixture.get("roles");
+    let request = collateral::snapshot::PositionVerifyRequest {
+        program_id: AccountId::new(fixture.get("program_id").as_str()),
+        market: AccountId::new(roles.get("market").as_str()),
+        wallet: WalletAddress::parse(roles.get("wallet").as_str()).unwrap(),
+        obligation: AccountId::new(roles.get("obligation").as_str()),
+        target_reserve: AccountId::new(target_reserve),
+        observed_slot: Slot(fixture.get("slot").as_u64()),
+        min_context_slot: Some(Slot(fixture.get("slot").as_u64())),
+        clock,
+        target_requires_referrer_state: false,
+    };
+    let mut source = T43rScriptedAccounts::new(accounts);
+    collateral::snapshot::verify_position(&mut source, &request)
+}
+
+fn t43r_scope_repay_environment(
+    fixture: &Json,
+    vector: &Json,
+) -> (
+    BTreeMap<String, ChainAccount>,
+    collateral::snapshot::VerifiedPosition,
+    ChainClock,
+    BTreeMap<String, Vec<OracleObservation>>,
+) {
+    let feed = t43r_feed_text();
+    let mut accounts = t43r_base_accounts(fixture);
+    t43r_apply_patches(&mut accounts, vector);
+    let mut reserve_addresses = Vec::new();
+    for account in accounts.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            t43r_configure_scope_reserve(&mut account.data, &feed);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let clock = t43r_clock_for(fixture, 0);
+    let target = fixture
+        .get("roles")
+        .get("target_reserve")
+        .as_str()
+        .to_string();
+    let verified = t43r_verify_for_target(fixture, &accounts, &target, clock).unwrap();
+    let quote = OracleQuote {
+        value: 1_000_000,
+        exponent: 6,
+        timestamp: clock.unix_timestamp,
+        confidence: None,
+        available: true,
+    };
+    let observation = OracleObservation {
+        kind: OracleKind::Scope,
+        address: feed.clone(),
+        twap_address: None,
+        price: quote.clone(),
+        twap: Some(quote),
+        full_verification: true,
+    };
+    let mut observations = BTreeMap::new();
+    for address in reserve_addresses {
+        observations.insert(address, vec![observation.clone()]);
+    }
+    (accounts, verified, clock, observations)
+}
+
+fn t43r_mark_stale_and_opposite_summary(verified: &mut collateral::snapshot::VerifiedPosition) {
+    for entry in &mut verified.reserves {
+        entry.reserve.stale = true;
+        entry.reserve.price_status = 0;
+        entry.reserve.market_price_sf = 123;
+        entry.reserve.market_price_last_updated_ts = 1;
+    }
+    verified.obligation.stale = true;
+    verified.obligation.price_status = 0;
+    verified.obligation.last_update_slot = 1;
+    verified.obligation.last_update_timestamp = 1;
+    verified.obligation.deposited_value_sf = 1;
+    verified.obligation.borrowed_assets_market_value_sf = 2;
+    verified.obligation.borrow_factor_adjusted_debt_value_sf = 3;
+    verified.obligation.allowed_borrow_value_sf = 4;
+    verified.obligation.unhealthy_borrow_value_sf = 5;
+}
+
+fn t43r_assert_quote(plan: &position_repay::RepayPlan, expected: &Json) {
+    let quote = &plan.quote;
+    assert_eq!(quote.requested_cap, expected.get("requested_cap").as_u64());
+    assert_eq!(
+        quote.debt_before_sf,
+        expected.get("debt_before_sf").as_u128()
+    );
+    assert_eq!(
+        quote.settled_debt_sf,
+        expected.get("settled_debt_sf").as_u128()
+    );
+    assert_eq!(quote.base_repay, expected.get("base_repay").as_u64());
+    assert_eq!(quote.penalty, expected.get("penalty").as_u64());
+    assert_eq!(quote.actual_debit, expected.get("actual_debit").as_u64());
+    assert_eq!(
+        quote.remaining_debt_sf,
+        expected.get("remaining_debt_sf").as_u128()
+    );
+    assert_eq!(quote.closes_borrow, expected.get("closes_borrow").as_bool());
+}
+
+#[test]
+fn t43_repay_strict_refresh_missing_non_target_and_tamper_reject() {
+    let fixture = t43r_repay_fixture();
+    let vector = fixture
+        .get("accept")
+        .as_arr()
+        .iter()
+        .find(|case| case.get("id").as_str() == "repay_40")
+        .expect("repay_40 vector");
+    let (_, verified, clock, observations) = t43r_scope_repay_environment(&fixture, vector);
+    let target = fixture
+        .get("roles")
+        .get("target_reserve")
+        .as_str()
+        .to_string();
+    let non_target = verified
+        .reserves
+        .iter()
+        .find(|entry| entry.address != target)
+        .expect("non-target reserve")
+        .address
+        .clone();
+
+    let mut missing = observations.clone();
+    missing.remove(&non_target);
+    assert_eq!(
+        collateral::refresh::refresh_position(&verified, &missing).unwrap_err(),
+        RiskError::InvalidOracleConfig
+    );
+
+    let mut future_twap = observations.clone();
+    future_twap.get_mut(&non_target).unwrap()[0]
+        .twap
+        .as_mut()
+        .unwrap()
+        .timestamp = clock.unix_timestamp + 1;
+    assert_eq!(
+        collateral::refresh::refresh_position(&verified, &future_twap).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+    let mut zero_twap = observations.clone();
+    zero_twap.get_mut(&non_target).unwrap()[0]
+        .twap
+        .as_mut()
+        .unwrap()
+        .value = 0;
+    assert_eq!(
+        collateral::refresh::refresh_position(&verified, &zero_twap).unwrap_err(),
+        RiskError::PriceNotValid
+    );
+}
+
+#[test]
+fn t43_repay_health_before_uses_refreshed_health_after_and_old_summary_does_not_decide() {
+    let fixture = t43r_repay_fixture();
+    let vector = fixture
+        .get("accept")
+        .as_arr()
+        .iter()
+        .find(|case| case.get("id").as_str() == "repay_40")
+        .expect("repay_40 vector");
+    let (baseline_accounts, baseline_verified, clock, observations) =
+        t43r_scope_repay_environment(&fixture, vector);
+    let baseline_refresh =
+        collateral::refresh::refresh_position(&baseline_verified, &observations).unwrap();
+
+    let (mutated_accounts, mut mutated_verified, _, _) =
+        t43r_scope_repay_environment(&fixture, vector);
+    t43r_mark_stale_and_opposite_summary(&mut mutated_verified);
+    let mutated_refresh =
+        collateral::refresh::refresh_position(&mutated_verified, &observations).unwrap();
+
+    for entry in &mutated_refresh.reserves {
+        assert!(!entry.reserve.stale);
+        assert_eq!(entry.reserve.last_update_slot, clock.slot);
+        assert_eq!(
+            entry.reserve.last_update_timestamp,
+            clock.unix_timestamp as u32
+        );
+        assert_eq!(entry.reserve.price_status, 63);
+        assert_eq!(entry.reserve.market_price_sf, 1 << 60);
+        assert_eq!(
+            entry.reserve.market_price_last_updated_ts,
+            clock.unix_timestamp
+        );
+        assert!(!entry.reserve.cumulative_borrow_rate_sf.is_zero());
+    }
+    assert!(!mutated_refresh.obligation.stale);
+    assert_eq!(mutated_refresh.obligation.last_update_slot, clock.slot);
+    assert_eq!(
+        mutated_refresh.obligation.last_update_timestamp,
+        clock.unix_timestamp as u32
+    );
+    assert_eq!(mutated_refresh.obligation.price_status, 63);
+    assert_eq!(mutated_refresh.health_after, baseline_refresh.health_after);
+    assert_ne!(
+        mutated_refresh.health_before,
+        baseline_refresh.health_before
+    );
+
+    let mut baseline_source = T43rScriptedAccounts::new(&baseline_accounts);
+    let baseline_plan = position_repay::plan_repay_refreshed(
+        &mut baseline_source,
+        &baseline_verified,
+        &baseline_refresh,
+        40,
+    )
+    .unwrap();
+    let mut mutated_source = T43rScriptedAccounts::new(&mutated_accounts);
+    let mutated_plan = position_repay::plan_repay_refreshed(
+        &mut mutated_source,
+        &mutated_verified,
+        &mutated_refresh,
+        40,
+    )
+    .unwrap();
+
+    assert_eq!(mutated_plan.health_before, mutated_refresh.health_after);
+    assert_eq!(mutated_plan.health_before, baseline_refresh.health_after);
+    assert_ne!(mutated_plan.health_before, mutated_refresh.health_before);
+    assert_eq!(mutated_plan, baseline_plan);
+}
+
+#[test]
+fn t43_repay_strict_refresh_preserves_tail_rounding_vectors() {
+    let fixture = t43r_repay_fixture();
+    for (id, expected_remaining) in [
+        ("repay_decimal_100_25_cap_100", "288230376151711744"),
+        ("repay_decimal_100_25_cap_101", "0"),
+    ] {
+        let vector = fixture
+            .get("accept")
+            .as_arr()
+            .iter()
+            .find(|case| case.get("id").as_str() == id)
+            .unwrap_or_else(|| panic!("missing repay vector {id}"));
+        let (accounts, mut verified, _, observations) =
+            t43r_scope_repay_environment(&fixture, vector);
+        t43r_mark_stale_and_opposite_summary(&mut verified);
+        let refreshed = collateral::refresh::refresh_position(&verified, &observations).unwrap();
+        let mut source = T43rScriptedAccounts::new(&accounts);
+        let cap = vector.get("cap").as_u64();
+        let plan =
+            position_repay::plan_repay_refreshed(&mut source, &verified, &refreshed, cap).unwrap();
+        t43r_assert_quote(&plan, vector.get("expected"));
+        assert_eq!(
+            plan.quote.remaining_debt_sf.to_string(),
+            expected_remaining,
+            "{id}: repay tail rounding mismatch"
+        );
+        assert_eq!(
+            plan.quote.closes_borrow,
+            expected_remaining == "0",
+            "{id}: close flag mismatch"
+        );
+        assert_eq!(plan.health_before, refreshed.health_after);
+    }
 }
