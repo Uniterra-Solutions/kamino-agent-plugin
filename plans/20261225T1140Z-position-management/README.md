@@ -6,7 +6,7 @@ requirements_owner: 產品規劃司司長
 architecture_owner: 架構設計司司長
 implementation_owner: 軟件開發司司長
 created_at: 2026-12-25T11:40:00Z
-updated_at: 2026-12-26T12:26:23Z
+updated_at: 2026-12-26T13:44:10Z
 supersedes: null
 ---
 
@@ -21,4 +21,5 @@ supersedes: null
 - [工程任務 T29–T38](tasks.md)：T29 證據、T30 契約、T31 Q 批次、T32 Scope 新 plugin 解碼 task machine、T33 K 價格、T34 C/U 只模擬報告、T35 H 接線、T36 K 全倉刷新四操作、T37 離線重播、T38 主任驗收。
 - [工程任務 T29–T39](tasks.md)：Scope 新 plugin 解碼 task machine、真單批讀取、只模擬、真實 SPL Mint layout 修正；主任已於 acceptance §8 完成 T38 驗收（離線全綠、可發布 fail-closed、真主網成功模擬未證）。
 - [stale/Farm 增補（R17–R19、architecture §15、tasks T40–T48）](tasks.md)：董事長批准擴充既有倉 Scope 只模擬：刷新明示 stale obligation 及單段 Scope reserves、既有已委派抵押 Farm V2 同步、首版不做 Init/debt farm；主網門檻原提取 1000 或另存 100（小額）成功才解鎖知識庫。
+- [T48 主任驗收（acceptance §9）](acceptance.md)：R1–R19 全部通過；主網無簽模擬成功：原 withdraw-collateral 1000 collateral 及另存 deposit-collateral 100 liquidity；其餘原案 InsufficientAmount／NoDebt／NetValueRemainingTooSmall；真簽送未證；item 310 知識庫解鎖。
 - [修訂紀錄](amendments.md)：append-only。
