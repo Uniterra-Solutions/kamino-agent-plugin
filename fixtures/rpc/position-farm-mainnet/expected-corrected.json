@@ -3,7 +3,8 @@
   "corrections": [
     "farm-batch-summary.json obligation.borrowAmountSf is only the low 64 bits (7533136453079928267); full offset-1296 u128 is 1511607529512508577549771 (decimal string). Low64 must never be used as principal.",
     "farm-batch-summary.json has no F value; the raw GMA request minContextSlot is 486184375 and B=486184378, so F=486184375 and B>=F.",
-    "farm-batch-summary.json account order/key list is navigation only; final GMA raw request order and response 24 accounts are authoritative."
+    "farm-batch-summary.json account order/key list is navigation only; final GMA raw request order and response 24 accounts are authoritative.",
+    "T40 follow-up layout correction: kfarms 1.5.1 (c2141a4) — offset 7232 is num_reward_tokens, not delegated; is_farm_delegated is offset 7362 and both raw FarmStates have byte 1 (delegated=true); offset 7240 is num_users; total_staked_amount is u64 at 7248; total_active_stake_scaled is u128 at 7408; farm_vaults_authority is at 7288 with bump at 7320; delegate_authority is at 7328. Previous delegatedOffset=7232, cbBtc delegated=false and generic fieldU64At7240/totalStakedWithInterest labels were wrong navigation labels; raw bytes are unchanged."
   ],
   "derivedFrom": {
     "contextSlot": 486184378,
@@ -17,7 +18,7 @@
     "sourceSummaryUsedAsOracle": false,
     "summaryFile": "raw/farm-batch-summary.json",
     "summarySha256": "bdd458805a045f0da5a5e5b18fa6624d067bbf0a7c65ae788dea39d578e867b2",
-    "verificationMethod": "Decoded independently from raw final getMultipleAccounts account bytes using fixed offsets and checked integer arithmetic; no production KLend or Farms decoder is used as an oracle."
+    "verificationMethod": "Decoded independently from raw final getMultipleAccounts account bytes using fixed offsets and checked integer arithmetic; FarmState/UserState offsets follow kfarms 1.5.1 commit c2141a40216cfa6f4ca2d272fed351d0b0a0b981; no production KLend or Farms decoder is used as an oracle."
   },
   "farm": {
     "cbBtcFarmState": {
@@ -27,29 +28,40 @@
       "dataLen": 8336,
       "delegateAuthority": "9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo",
       "delegateAuthorityMatchesMarketAuthority": true,
-      "delegated": false,
-      "delegatedByte": 0,
+      "delegated": true,
+      "delegatedByte": 1,
       "discriminatorHex": "c666d84a3f42a3be",
       "executable": false,
-      "fieldU64At7240": "9707",
+      "isFarmDelegated": true,
+      "isFarmFrozen": false,
       "lamports": 58909471,
       "layout": {
-        "authorityPdaBumpOffset": 7320,
-        "authorityPdaOffset": 7288,
+        "accountBytes": 8336,
         "delegateAuthorityOffset": 7328,
-        "delegatedOffset": 7232,
+        "delegatedOffset": 7362,
         "discriminatorOffset": 0,
-        "totalStakedOffset": 7248,
-        "totalStakedWithInterestOffset": 7408
+        "farmVaultsAuthorityBumpOffset": 7320,
+        "farmVaultsAuthorityOffset": 7288,
+        "isFarmDelegatedOffset": 7362,
+        "isFarmFrozenOffset": 7361,
+        "numRewardTokensOffset": 7232,
+        "numUsersOffset": 7240,
+        "timeUnitOffset": 7360,
+        "totalActiveStakeScaledOffset": 7408,
+        "totalStakedAmountOffset": 7248
       },
+      "numRewardTokens": "0",
+      "numUsers": "9707",
       "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
       "role": "cbBtcCollateralFarmState",
       "sha256": "e75e2206c2674cf32a63ec8f78d7cd83ddfcffd553837593e0bfbdd9e4ed65c7",
-      "totalStaked": "63195860310",
-      "totalStakedWithInterest": "63195860310",
+      "timeUnit": 0,
+      "totalActiveStakeScaled": "63195860310",
+      "totalStakedAmount": "63195860310",
       "totalsConsistent": true
     },
     "initRequired": false,
+    "layoutSource": "kfarms 1.5.1 commit c2141a40216cfa6f4ca2d272fed351d0b0a0b981 (vendor/klend/Cargo.lock); offsets include the 8-byte Anchor discriminator at 0",
     "program": {
       "address": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
       "dataLen": 36,
@@ -69,22 +81,32 @@
       "delegatedByte": 1,
       "discriminatorHex": "c666d84a3f42a3be",
       "executable": false,
-      "fieldU64At7240": "154621",
+      "isFarmDelegated": true,
+      "isFarmFrozen": false,
       "lamports": 58909679,
       "layout": {
-        "authorityPdaBumpOffset": 7320,
-        "authorityPdaOffset": 7288,
+        "accountBytes": 8336,
         "delegateAuthorityOffset": 7328,
-        "delegatedOffset": 7232,
+        "delegatedOffset": 7362,
         "discriminatorOffset": 0,
-        "totalStakedOffset": 7248,
-        "totalStakedWithInterestOffset": 7408
+        "farmVaultsAuthorityBumpOffset": 7320,
+        "farmVaultsAuthorityOffset": 7288,
+        "isFarmDelegatedOffset": 7362,
+        "isFarmFrozenOffset": 7361,
+        "numRewardTokensOffset": 7232,
+        "numUsersOffset": 7240,
+        "timeUnitOffset": 7360,
+        "totalActiveStakeScaledOffset": 7408,
+        "totalStakedAmountOffset": 7248
       },
+      "numRewardTokens": "1",
+      "numUsers": "154621",
       "owner": "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr",
       "role": "usdcCollateralFarmState",
       "sha256": "675431f50124f082ccddda244a293acb091c1df6c49ec0af897a12bfa3b5eead",
-      "totalStaked": "42700903494541",
-      "totalStakedWithInterest": "42700903494541",
+      "timeUnit": 0,
+      "totalActiveStakeScaled": "42700903494541",
+      "totalStakedAmount": "42700903494541",
       "totalsConsistent": true
     },
     "usdcUserState": {
