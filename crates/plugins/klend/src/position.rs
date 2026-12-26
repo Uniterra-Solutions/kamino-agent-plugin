@@ -16,9 +16,9 @@ use kamino_agent_data::contracts::StopReason;
 use kamino_agent_data::oracle::OraclePlanEvidence;
 use kamino_agent_data::position::{
     MAX_POSITION_AMOUNT, PlannedPosition, PositionAction, PositionDepositQuote, PositionError,
-    PositionFeeBreakdown, PositionPlan, PositionPolicy, PositionQuote, PositionRepayQuote,
-    PositionRequest, PositionRisk, PositionRiskValues, PositionSnapshot, PositionTargetView,
-    RiskRatioReason,
+    PositionFeeBreakdown, PositionPlan, PositionPlanUsage, PositionPolicy, PositionQuote,
+    PositionRepayQuote, PositionRequest, PositionRisk, PositionRiskValues, PositionSnapshot,
+    PositionTargetView, RiskRatioReason,
 };
 use kamino_agent_data::shapes::{
     AccountId, ChainAccount, ExactDecimal, MintId, Scope, Slot, WalletAddress,
@@ -37,7 +37,8 @@ use crate::collateral::position_risk::{
 use crate::collateral::refresh::refresh_position;
 use crate::collateral::snapshot::{
     ObservedCreatePosition, ObservedSelection, ObservedSelectionRequest, ObservedVerifiedPosition,
-    PositionVerifyRequest, VerifiedPosition, verify_observed_selection, verify_position,
+    PositionVerifyRequest, VerifiedPosition, verify_observed_selection,
+    verify_observed_selection_with_side, verify_position,
 };
 use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use crate::{position_borrow, position_deposit, position_repay, position_withdraw};
@@ -138,17 +139,24 @@ fn plan_with_evidence(
     let wallet = wallet_of(request)?;
     let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
     let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
-    let mut selection = verify_observed_selection(&ObservedSelectionRequest {
-        snapshot,
-        wallet: &wallet,
-        market: request.market(),
-        requested_obligation: request.obligation(),
-        target_reserve: request.reserve(),
-        target_requires_referrer_state,
-        allow_create_new,
-    })?;
-    let (observations, usage) =
+    let mut selection = verify_observed_selection_with_side(
+        &ObservedSelectionRequest {
+            snapshot,
+            wallet: &wallet,
+            market: request.market(),
+            requested_obligation: request.obligation(),
+            target_reserve: request.reserve(),
+            target_requires_referrer_state,
+            allow_create_new,
+        },
+        crate::position_oracle::observed_action_side(request, snapshot),
+    )?;
+    let (observations, evidence_usage) =
         crate::position_oracle::resolve_oracle_evidence(snapshot, &selection, evidence)?;
+    let usage = crate::position_oracle::strictest_usage(
+        evidence_usage,
+        crate::position_oracle::extension_usage_requirement(&selection),
+    );
     replace_selection_observations(&mut selection, observations);
     let plan = match operation {
         RegisteredOperation::Deposit => {
@@ -260,6 +268,9 @@ fn execute_observed(
         snapshot,
         &OraclePlanEvidence::NoExternalDecode,
     )?;
+    if planned.usage() != PositionPlanUsage::ExecuteAllowed {
+        return Err(PositionError::UnsupportedConfiguration);
+    }
     Ok(planned.plan().clone())
 }
 

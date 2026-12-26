@@ -11,7 +11,9 @@ mod position_support;
 #[path = "../src/position_cli.rs"]
 mod position_cli;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use base64::Engine as _;
 use kamino_agent_component_task_contract::contracts::{
@@ -38,8 +40,15 @@ use kamino_agent_host::{
 use kamino_agent_plugin_klend::{
     KlendBatchSource, PositionPlannerTask as KlendPlannerTask, SimulationEvidence,
 };
-use kamino_agent_plugin_rpc::PositionReadEndpoint;
+use kamino_agent_plugin_rpc::{
+    PositionReadEndpoint, RpcHttpRequest as ReadHttpRequest, RpcHttpResponse as ReadHttpResponse,
+    RpcTransport as PositionReadTransport, RpcTransportError as ReadTransportError,
+};
 use kamino_agent_plugin_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
+use kamino_agent_plugin_tx_submit::{
+    RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
+    RpcTransportError as TxTransportError, SolanaRpcTransport,
+};
 use position_cli::{
     CliTerminal, KlendPlannerAdapter, ProductionHostDependencies, hosted_exit_code,
     run_production_with,
@@ -335,6 +344,914 @@ fn write_token_amount(lookup: &mut BTreeMap<String, Option<ChainAccount>>, amoun
     if let Some(account) = entry {
         account.data[64..72].copy_from_slice(&amount.to_le_bytes());
     }
+}
+
+// ---------------------------------------------------------------------------
+// T46 stale/Farm formal entry fixtures and dynamic scripted RPC
+// ---------------------------------------------------------------------------
+
+fn t40_json(relative: &str) -> Value {
+    let path = fixture_path(relative);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str(&text).expect("T40 JSON")
+}
+
+#[derive(Clone)]
+struct T40Material {
+    roles: BTreeMap<String, String>,
+    values: BTreeMap<String, Value>,
+    gpa_result: Value,
+    genesis: String,
+    scan_slot: u64,
+    batch_slot: u64,
+}
+
+impl T40Material {
+    fn load() -> Self {
+        let raw = t40_json("rpc/position-farm-mainnet/raw/farm-batch-capture.json");
+        let manifest = t40_json("rpc/position-farm-mainnet/manifest.json");
+        let exchanges = raw["exchanges"].as_array().expect("exchanges");
+        let genesis = exchanges
+            .iter()
+            .find(|exchange| exchange["method"].as_str() == Some("getGenesisHash"))
+            .and_then(|exchange| exchange["response"]["result"].as_str())
+            .expect("T40 genesis hash")
+            .to_string();
+        let gpa = exchanges
+            .iter()
+            .find(|exchange| exchange["method"].as_str() == Some("getProgramAccounts"))
+            .expect("T40 getProgramAccounts")
+            .clone();
+        let gpa_result = gpa["response"]["result"].clone();
+        let scan_slot = gpa_result["context"]["slot"]
+            .as_u64()
+            .expect("T40 scan slot");
+        let gma = exchanges
+            .iter()
+            .find(|exchange| exchange["method"].as_str() == Some("getMultipleAccounts"))
+            .expect("T40 getMultipleAccounts")
+            .clone();
+        let addresses: Vec<String> = gma["params"][0]
+            .as_array()
+            .expect("T40 gma addresses")
+            .iter()
+            .map(|value| value.as_str().expect("address").to_string())
+            .collect();
+        let result = &gma["response"]["result"];
+        let batch_slot = result["context"]["slot"].as_u64().expect("T40 batch slot");
+        let response_values = result["value"].as_array().expect("T40 gma values");
+        assert_eq!(addresses.len(), response_values.len());
+        let mut values = BTreeMap::new();
+        for (address, value) in addresses.iter().zip(response_values) {
+            values.insert(address.clone(), value.clone());
+        }
+        let mut roles = BTreeMap::new();
+        for (role, address) in manifest["roles"].as_object().expect("T40 roles") {
+            roles.insert(
+                role.clone(),
+                address.as_str().expect("role address").to_string(),
+            );
+        }
+        Self {
+            roles,
+            values,
+            gpa_result,
+            genesis,
+            scan_slot,
+            batch_slot,
+        }
+    }
+
+    fn role(&self, role: &str) -> String {
+        self.roles
+            .get(role)
+            .unwrap_or_else(|| panic!("missing T40 role {role}"))
+            .clone()
+    }
+
+    fn value_account(&self, address: &str, slot: u64) -> ChainAccount {
+        let value = self
+            .values
+            .get(address)
+            .unwrap_or_else(|| panic!("missing T40 account {address}"));
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(value["data"][0].as_str().expect("T40 data"))
+            .expect("T40 data base64");
+        ChainAccount {
+            address: AccountId::new(address.to_string()),
+            owner: AccountId::new(value["owner"].as_str().expect("T40 owner")),
+            data,
+            slot: Some(Slot(slot)),
+        }
+    }
+
+    fn snapshot(&self, address: &str) -> PositionAccountSnapshot {
+        let value = self
+            .values
+            .get(address)
+            .unwrap_or_else(|| panic!("missing T40 account {address}"));
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(value["data"][0].as_str().expect("T40 data"))
+            .expect("T40 data base64");
+        PositionAccountSnapshot::with_executable(
+            AccountId::new(address.to_string()),
+            AccountId::new(value["owner"].as_str().expect("T40 owner")),
+            value["lamports"].as_u64().expect("T40 lamports"),
+            value["executable"].as_bool().unwrap_or(false),
+            data,
+        )
+        .expect("T40 account snapshot")
+    }
+
+    fn program_accounts(&self) -> Vec<ChainAccount> {
+        let mut accounts = Vec::new();
+        for item in self.gpa_result["value"].as_array().expect("T40 gpa values") {
+            let address = item["pubkey"].as_str().expect("T40 gpa pubkey");
+            let account = &item["account"];
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(account["data"][0].as_str().expect("T40 gpa data"))
+                .expect("T40 gpa data base64");
+            accounts.push(ChainAccount {
+                address: AccountId::new(address.to_string()),
+                owner: AccountId::new(account["owner"].as_str().expect("T40 gpa owner")),
+                data,
+                slot: Some(Slot(self.scan_slot)),
+            });
+        }
+        accounts
+    }
+
+    fn lookup(&self) -> BTreeMap<String, Option<ChainAccount>> {
+        self.values
+            .keys()
+            .map(|address| {
+                (
+                    address.clone(),
+                    Some(self.value_account(address, self.batch_slot)),
+                )
+            })
+            .collect()
+    }
+
+    fn set_data(&mut self, address: &str, data: Vec<u8>) {
+        let value = self
+            .values
+            .get_mut(address)
+            .unwrap_or_else(|| panic!("missing T40 account {address}"));
+        value["data"][0] = json!(base64::engine::general_purpose::STANDARD.encode(data));
+    }
+
+    fn mutate_data(&mut self, address: &str, mutate: impl FnOnce(&mut Vec<u8>)) {
+        let value = &self.values[address];
+        let mut data = base64::engine::general_purpose::STANDARD
+            .decode(value["data"][0].as_str().expect("T40 data"))
+            .expect("T40 data base64");
+        mutate(&mut data);
+        self.set_data(address, data);
+    }
+
+    fn set_token_amount(&mut self, address: &str, amount: u64) {
+        self.mutate_data(address, |data| {
+            data[64..72].copy_from_slice(&amount.to_le_bytes())
+        });
+    }
+
+    fn set_farm_debt(&mut self, reserve: &str) {
+        self.mutate_data(reserve, |data| {
+            let collateral = data[64..96].to_vec();
+            data[96..128].copy_from_slice(&collateral);
+        });
+    }
+}
+
+struct T40BatchSource {
+    material: T40Material,
+}
+
+impl KlendBatchSource for T40BatchSource {
+    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
+        let mut entries = Vec::with_capacity(input.demand().addresses().len());
+        for address in input.demand().addresses() {
+            entries.push(
+                ObservedAccountEntry::present(self.material.snapshot(address.as_str())).unwrap(),
+            );
+        }
+        PositionTaskResult::from_result(
+            ObservedBatch::new(
+                input.demand().clone(),
+                input.scan().scan_slot(),
+                input.exploration_high_slot(),
+                Slot(self.material.batch_slot),
+                input.min_context_slot(),
+                entries,
+            )
+            .map_err(|_| PositionError::SnapshotIncomplete),
+        )
+    }
+}
+
+struct T40Bundle {
+    request: PositionRequest,
+    planned: PlannedPosition,
+    required: Vec<PositionAccountSnapshot>,
+}
+
+fn t40_action(slot: u64) -> PositionAction {
+    match slot {
+        0 => PositionAction::deposit(100).unwrap(),
+        1 => PositionAction::withdraw_collateral(1_000).unwrap(),
+        2 => PositionAction::repay(100).unwrap(),
+        3 => PositionAction::borrow(1_000_000).unwrap(),
+        _ => panic!("unknown T40 operation slot"),
+    }
+}
+
+fn t40_request(material: &T40Material, action: PositionAction) -> PositionRequest {
+    let target = match action {
+        PositionAction::Deposit(_) | PositionAction::Withdraw(_) | PositionAction::Borrow(_) => {
+            material.role("usdcReserve")
+        }
+        PositionAction::Repay(_) => material.role("debtReserve"),
+    };
+    PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(WalletAddress::parse(material.role("payerWallet").as_str()).unwrap()),
+        AccountId::new(material.role("market")),
+        Some(AccountId::new(material.role("obligation"))),
+        AccountId::new(target),
+        action,
+        PositionMode::Simulate,
+    )
+    .unwrap()
+}
+
+fn t40_material_for_action(action: PositionAction) -> T40Material {
+    let mut material = T40Material::load();
+    if matches!(action, PositionAction::Repay(_)) {
+        let wallet_ata = material.role("cbbtcWalletAta");
+        material.set_token_amount(&wallet_ata, 10_000_000);
+    }
+    material
+}
+
+fn t40_snapshot(
+    material: &T40Material,
+    action: PositionAction,
+) -> (PositionRequest, PositionSnapshot) {
+    let request = t40_request(material, action);
+    let input = PositionReadInput::new(request.clone(), None).unwrap();
+    let mut source = FixtureKlendSource::new(
+        material.lookup(),
+        material.program_accounts(),
+        material.scan_slot,
+    );
+    let mut batch = T40BatchSource {
+        material: material.clone(),
+    };
+    let snapshot = match KlendPlannerTask.read_position_snapshot(
+        &mut source,
+        &mut batch,
+        input,
+        AccountId::new(material.genesis.clone()),
+        Timestamp::from_millis(material.batch_slot as i64 * 1000),
+    ) {
+        PositionTaskResult::Completed(snapshot) => snapshot,
+        PositionTaskResult::Failed(failure) => panic!("T40 read failed: {failure:?}"),
+    };
+    (request, snapshot)
+}
+
+fn t40_bundle(material: &T40Material, action: PositionAction) -> T40Bundle {
+    let (request, snapshot) = t40_snapshot(material, action);
+    let work = match KlendPlannerTask.describe_position_oracles(&request, &snapshot) {
+        PositionTaskResult::Completed(work) => work,
+        PositionTaskResult::Failed(failure) => panic!("T40 describe failed: {failure:?}"),
+    };
+    let evidence = match work {
+        OracleWork::NoExternalDecode => OraclePlanEvidence::NoExternalDecode,
+        OracleWork::DecodeScopePrices(decode_input) => {
+            let answer = ScopeDecodePricesTask.run(&decode_input);
+            OraclePlanEvidence::DecodeScopePrices(answer)
+        }
+    };
+    let planning = PositionPlanningInput::new(request.clone(), snapshot.clone(), evidence).unwrap();
+    let planned = match KlendPlannerTask.plan_position_input(planning) {
+        PositionTaskResult::Completed(planned) => planned,
+        PositionTaskResult::Failed(failure) => {
+            panic!("T40 plan failed for {action:?}: {failure:?}")
+        }
+    };
+    let simulation = match KlendPlannerTask.build_simulation_evidence(
+        planned.plan(),
+        &snapshot,
+        snapshot.selection_review_slot(),
+        Slot(material.batch_slot),
+    ) {
+        PositionTaskResult::Completed(evidence) => evidence,
+        PositionTaskResult::Failed(failure) => panic!("T40 evidence failed: {failure:?}"),
+    };
+    let required = match simulation.required_post_accounts() {
+        PositionTaskResult::Completed(required) => required,
+        PositionTaskResult::Failed(failure) => panic!("T40 required failed: {failure:?}"),
+    };
+    T40Bundle {
+        request,
+        planned,
+        required,
+    }
+}
+
+fn t40_post_accounts(material: &T40Material, bundle: &T40Bundle, receipt_slot: u64) -> Vec<Value> {
+    let plan = bundle.planned.plan();
+    let mut post = fixture_post_accounts(plan, &bundle.required, receipt_slot);
+    let collateral_after = match plan.quote() {
+        kamino_agent_data::position::PositionQuote::Deposit(quote) => quote.after().collateral(),
+        kamino_agent_data::position::PositionQuote::Withdraw(quote) => quote.after().collateral(),
+        kamino_agent_data::position::PositionQuote::Repay(quote) => quote.after().collateral(),
+        kamino_agent_data::position::PositionQuote::Borrow(quote) => quote.after().collateral(),
+    };
+    let farm_address = material.role("usdcFarmState");
+    let user_address = material.role("usdcUserState");
+    let farm_index = bundle
+        .required
+        .iter()
+        .position(|account| account.address().as_str() == farm_address.as_str());
+    let user_index = bundle
+        .required
+        .iter()
+        .position(|account| account.address().as_str() == user_address.as_str());
+    if let (Some(farm_index), Some(user_index)) = (farm_index, user_index) {
+        let user_before = bundle.required[user_index].data();
+        let stake_before = u128::from_le_bytes(user_before[408..424].try_into().unwrap()) as u64;
+        let farm_before = bundle.required[farm_index].data();
+        let total_before = u64::from_le_bytes(farm_before[7248..7256].try_into().unwrap());
+        let delta = i128::from(collateral_after) - i128::from(stake_before);
+        let total_after = (i128::from(total_before) + delta) as u64;
+        let mut farm_data = farm_before.to_vec();
+        farm_data[7248..7256].copy_from_slice(&total_after.to_le_bytes());
+        farm_data[7408..7424].copy_from_slice(&u128::from(total_after).to_le_bytes());
+        post[farm_index]["data"][0] =
+            json!(base64::engine::general_purpose::STANDARD.encode(&farm_data));
+        let mut user_data = user_before.to_vec();
+        user_data[408..424].copy_from_slice(&u128::from(collateral_after).to_le_bytes());
+        post[user_index]["data"][0] =
+            json!(base64::engine::general_purpose::STANDARD.encode(&user_data));
+    }
+    post
+}
+
+#[derive(Clone)]
+enum T40Simulate {
+    Success(Vec<Value>),
+    Failed(Vec<Value>),
+    Timeout,
+    Disallowed,
+}
+
+#[derive(Clone)]
+struct T40RpcState {
+    material: T40Material,
+    simulate: T40Simulate,
+    methods: Vec<String>,
+    batch_addresses: Vec<String>,
+    simulate_accounts_requested: Vec<String>,
+    sent_transactions: Vec<Vec<u8>>,
+}
+
+#[derive(Clone)]
+struct T40Rpc {
+    endpoint: String,
+    state: Rc<RefCell<T40RpcState>>,
+}
+
+impl T40Rpc {
+    fn new(material: T40Material, simulate: T40Simulate) -> Self {
+        Self {
+            endpoint: ENDPOINT.to_string(),
+            state: Rc::new(RefCell::new(T40RpcState {
+                material,
+                simulate,
+                methods: Vec::new(),
+                batch_addresses: Vec::new(),
+                simulate_accounts_requested: Vec::new(),
+                sent_transactions: Vec::new(),
+            })),
+        }
+    }
+
+    fn methods(&self) -> Vec<String> {
+        self.state.borrow().methods.clone()
+    }
+
+    fn batch_addresses(&self) -> Vec<String> {
+        self.state.borrow().batch_addresses.clone()
+    }
+
+    fn simulate_accounts_requested(&self) -> Vec<String> {
+        self.state.borrow().simulate_accounts_requested.clone()
+    }
+
+    fn sent_transactions(&self) -> Vec<Vec<u8>> {
+        self.state.borrow().sent_transactions.clone()
+    }
+
+    fn dispatch(&self, url: &str, body: &str) -> Result<(u16, String), T40DispatchError> {
+        assert_eq!(url, self.endpoint, "T40 RPC escaped declared endpoint");
+        let parsed: Value = serde_json::from_str(body).expect("T40 request JSON");
+        let method = parsed["method"].as_str().expect("T40 method").to_string();
+        let params = parsed.get("params").cloned().unwrap_or(Value::Null);
+        let id = parsed.get("id").cloned().unwrap_or(json!(1));
+        let mut state = self.state.borrow_mut();
+        state.methods.push(method.clone());
+        let result = match method.as_str() {
+            "getGenesisHash" => json!(state.material.genesis),
+            "getSlot" => json!(state.material.scan_slot),
+            "getProgramAccounts" => state.material.gpa_result.clone(),
+            "getAccountInfo" => {
+                let address = params[0].as_str().expect("getAccountInfo address");
+                let value = state
+                    .material
+                    .values
+                    .get(address)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                json!({"context": {"slot": state.material.scan_slot}, "value": value})
+            }
+            "getMultipleAccounts" => {
+                let addresses: Vec<String> = params[0]
+                    .as_array()
+                    .expect("getMultipleAccounts addresses")
+                    .iter()
+                    .map(|value| value.as_str().expect("address").to_string())
+                    .collect();
+                let values: Vec<Value> = addresses
+                    .iter()
+                    .map(|address| {
+                        state
+                            .material
+                            .values
+                            .get(address)
+                            .cloned()
+                            .unwrap_or(Value::Null)
+                    })
+                    .collect();
+                let slot = state.material.batch_slot;
+                state.batch_addresses = addresses;
+                json!({"context": {"slot": slot}, "value": values})
+            }
+            "getLatestBlockhash" => {
+                let slot = state.material.batch_slot;
+                json!({
+                    "context": {"slot": slot},
+                    "value": {
+                        "blockhash": FIXED_BLOCKHASH,
+                        "lastValidBlockHeight": FIXED_LAST_VALID_BLOCK_HEIGHT,
+                    },
+                })
+            }
+            "getFeeForMessage" => {
+                let slot = state.material.batch_slot;
+                json!({"context": {"slot": slot}, "value": 5_000u64})
+            }
+            "getMinimumBalanceForRentExemption" => {
+                let slot = state.material.batch_slot;
+                json!({"context": {"slot": slot}, "value": 2_000_000u64})
+            }
+            "simulateTransaction" => {
+                let accounts_request = params
+                    .get(1)
+                    .and_then(|config| config.get("accounts"))
+                    .and_then(|accounts| accounts.get("addresses"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let requested: Vec<String> = accounts_request
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+                let slot = state.material.batch_slot;
+                let scenario = state.simulate.clone();
+                state.simulate_accounts_requested = requested;
+                match scenario {
+                    T40Simulate::Success(post) => json!({
+                        "context": {"slot": slot},
+                        "value": {
+                            "err": null,
+                            "logs": [],
+                            "unitsConsumed": 12345u64,
+                            "accounts": post,
+                        },
+                    }),
+                    T40Simulate::Failed(post) => json!({
+                        "context": {"slot": slot},
+                        "value": {
+                            "err": {"InstructionError": [0, "Custom"]},
+                            "logs": [],
+                            "unitsConsumed": 12345u64,
+                            "accounts": post,
+                        },
+                    }),
+                    T40Simulate::Timeout => {
+                        return Err(T40DispatchError::Timeout);
+                    }
+                    T40Simulate::Disallowed => panic!("unexpected simulateTransaction"),
+                }
+            }
+            "sendTransaction" => {
+                state.sent_transactions.push(Vec::new());
+                panic!("unexpected sendTransaction in T46 simulate/reject path");
+            }
+            "getSignatureStatuses" => panic!("unexpected getSignatureStatuses in T46 path"),
+            other => panic!("unexpected T40 RPC method {other}"),
+        };
+        Ok((
+            200,
+            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum T40DispatchError {
+    Timeout,
+}
+
+impl PositionReadTransport for T40Rpc {
+    fn post(&self, request: &ReadHttpRequest) -> Result<ReadHttpResponse, ReadTransportError> {
+        match self.dispatch(&request.url, &request.body) {
+            Ok((status, body)) => Ok(ReadHttpResponse { status, body }),
+            Err(T40DispatchError::Timeout) => Err(ReadTransportError::Timeout),
+        }
+    }
+}
+
+impl SolanaRpcTransport for T40Rpc {
+    fn post(&self, request: &TxHttpRequest) -> Result<TxHttpResponse, TxTransportError> {
+        match self.dispatch(&request.url, &request.body) {
+            Ok((status, body)) => Ok(TxHttpResponse { status, body }),
+            Err(T40DispatchError::Timeout) => Err(TxTransportError::Timeout),
+        }
+    }
+}
+
+fn run_t40_host(
+    root: &TempRoot,
+    rpc: &T40Rpc,
+    request: PositionRequest,
+    signer_socket: Option<&kamino_agent_data::write::SignerSocketPath>,
+) -> (PositionHostOutcome, ScriptedHostIo, FixedNonce) {
+    let endpoint = PositionReadEndpoint::parse(ENDPOINT).unwrap();
+    let clock = TestClock::standard();
+    let mut io = ScriptedHostIo::new();
+    let mut tasks = RealTaskRunner::production_d1_b(
+        root.store(),
+        endpoint.clone(),
+        Box::new(rpc.clone()),
+        signer_socket.cloned(),
+    );
+    let mut planner = KlendPlannerAdapter;
+    let mut nonce = FixedNonce { calls: 0 };
+    let outcome = {
+        let mut session = HostPositionSession::new(
+            &mut tasks,
+            &clock,
+            &mut io,
+            endpoint,
+            Box::new(rpc.clone()),
+            Box::new(rpc.clone()),
+            HostRetryPolicy::standard(),
+            Box::new(RecordingSleeper::new()),
+            root.store(),
+            &mut planner,
+            &mut nonce,
+        );
+        session.run(PositionHostRequest {
+            request_id: RequestId(FIXED_REQUEST_ID.to_string()),
+            request,
+            output_mode: OutputMode::Json,
+        })
+    };
+    (outcome, io, nonce)
+}
+
+fn assert_simulation_only_report_has_no_effects(
+    outcome: &PositionHostOutcome,
+    io: &ScriptedHostIo,
+    root: &TempRoot,
+    rpc: &T40Rpc,
+    signer: &FakeSignerServer,
+) {
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(io.outputs.len(), 1);
+    io.assert_no_prompts();
+    let report = outcome.report.as_ref().expect("T40 report");
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert!(report.error().is_none());
+    assert!(report.next_action().is_none());
+    assert!(
+        report
+            .warnings()
+            .iter()
+            .any(|warning| warning == "SimulationOnly")
+    );
+    assert!(
+        report
+            .warnings()
+            .iter()
+            .all(|warning| warning != "PreviewExpiresIn300Seconds")
+    );
+    assert!(root.snapshot_files().is_empty(), "no preview may be stored");
+    signer.assert_zero_contact();
+    assert!(signer.requests().is_empty());
+    assert!(rpc.sent_transactions().is_empty());
+    let methods = rpc.methods();
+    assert!(
+        !methods
+            .iter()
+            .any(|method| matches!(method.as_str(), "sendTransaction" | "getSignatureStatuses"))
+    );
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "simulateTransaction")
+            .count(),
+        1
+    );
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "getMultipleAccounts")
+            .count(),
+        1
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|method| matches!(method.as_str(), "getSlot" | "getBlockTime"))
+    );
+    assert!(
+        outcome
+            .task_order
+            .iter()
+            .filter(|kind| **kind == TaskKind::ReadPositionSnapshot)
+            .count()
+            == 1
+    );
+    assert!(
+        outcome
+            .task_order
+            .iter()
+            .filter(|kind| **kind == TaskKind::ReadPositionBatch)
+            .count()
+            == 1
+    );
+    assert!(
+        outcome
+            .task_order
+            .iter()
+            .filter(|kind| **kind == TaskKind::DecodeScopePrices)
+            .count()
+            == 1
+    );
+    assert!(
+        outcome
+            .task_order
+            .iter()
+            .filter(|kind| **kind == TaskKind::PlanPosition)
+            .count()
+            == 1
+    );
+    assert!(!outcome.task_order.contains(&TaskKind::PreviewStore));
+}
+
+fn assert_refusal_or_failure_has_no_effects(
+    outcome: &PositionHostOutcome,
+    io: &ScriptedHostIo,
+    root: &TempRoot,
+    rpc: &T40Rpc,
+    signer: &FakeSignerServer,
+) {
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(io.outputs.len(), 1);
+    io.assert_no_prompts();
+    let report = outcome.report.as_ref().expect("T40 refusal report");
+    assert_ne!(report.status(), PositionStatus::Simulated);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert!(report.simulation().is_none());
+    assert!(root.snapshot_files().is_empty(), "no preview may be stored");
+    signer.assert_zero_contact();
+    assert!(signer.requests().is_empty());
+    assert!(rpc.sent_transactions().is_empty());
+    let methods = rpc.methods();
+    assert!(
+        !methods
+            .iter()
+            .any(|method| matches!(method.as_str(), "sendTransaction" | "getSignatureStatuses"))
+    );
+    assert!(!outcome.task_order.contains(&TaskKind::PreviewStore));
+}
+
+#[test]
+fn t46_stale_farm_four_operations_formal_simulation_only_and_zero_effects() {
+    let root = TempRoot::new("t46-farm-four-ops");
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let socket = signer.socket_path();
+    let mut extra_checks: Vec<String> = Vec::new();
+    for slot in 0..4u64 {
+        let action = t40_action(slot);
+        let material = t40_material_for_action(action);
+        let bundle = t40_bundle(&material, action);
+        assert_eq!(
+            bundle.planned.usage(),
+            PositionPlanUsage::SimulationOnly,
+            "stale/Farm extension must be SimulationOnly for {action:?}"
+        );
+        let post = t40_post_accounts(&material, &bundle, material.batch_slot);
+        let rpc = T40Rpc::new(material.clone(), T40Simulate::Success(post));
+        let (outcome, io, _nonce) =
+            run_t40_host(&root, &rpc, bundle.request.clone(), Some(&socket));
+        assert_simulation_only_report_has_no_effects(&outcome, &io, &root, &rpc, &signer);
+        let requested = rpc.simulate_accounts_requested();
+        assert_eq!(requested.len(), bundle.required.len());
+        assert_eq!(
+            requested,
+            bundle
+                .required
+                .iter()
+                .map(|account| account.address().as_str().to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            rpc.batch_addresses()
+                .iter()
+                .any(|address| address == &material.role("farmsProgram"))
+        );
+        extra_checks.push(format!("{action:?} success"));
+    }
+    assert_eq!(extra_checks.len(), 4);
+}
+
+#[test]
+fn t46_stale_farm_four_operations_early_rejection_has_no_effects() {
+    let root = TempRoot::new("t46-farm-four-early");
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let socket = signer.socket_path();
+    for slot in 0..4u64 {
+        let action = t40_action(slot);
+        let mut material = t40_material_for_action(action);
+        let request = t40_request(&material, action);
+        let target = request.reserve().as_str().to_string();
+        material.set_farm_debt(&target);
+        let rpc = T40Rpc::new(material, T40Simulate::Disallowed);
+        let (outcome, io, _nonce) = run_t40_host(&root, &rpc, request, Some(&socket));
+        assert_refusal_or_failure_has_no_effects(&outcome, &io, &root, &rpc, &signer);
+        let report = outcome.report.as_ref().unwrap();
+        assert_eq!(report.status(), PositionStatus::Refused);
+        assert_eq!(
+            report.error(),
+            Some(PositionError::UnsupportedConfiguration)
+        );
+        let methods = rpc.methods();
+        assert!(!methods.iter().any(|method| matches!(
+            method.as_str(),
+            "simulateTransaction" | "getLatestBlockhash" | "getFeeForMessage"
+        )));
+    }
+}
+
+#[test]
+fn t46_stale_farm_four_operations_timeout_and_failed_simulation_have_no_effects() {
+    let root = TempRoot::new("t46-farm-four-fail");
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let socket = signer.socket_path();
+    for slot in 0..4u64 {
+        let action = t40_action(slot);
+        let material = t40_material_for_action(action);
+        let bundle = t40_bundle(&material, action);
+        for timeout in [true, false] {
+            let rpc = if timeout {
+                T40Rpc::new(material.clone(), T40Simulate::Timeout)
+            } else {
+                let post = t40_post_accounts(&material, &bundle, material.batch_slot);
+                T40Rpc::new(material.clone(), T40Simulate::Failed(post))
+            };
+            let (outcome, io, _nonce) =
+                run_t40_host(&root, &rpc, bundle.request.clone(), Some(&socket));
+            assert_refusal_or_failure_has_no_effects(&outcome, &io, &root, &rpc, &signer);
+            let report = outcome.report.as_ref().unwrap();
+            assert_eq!(report.status(), PositionStatus::SimulationFailed);
+            assert_eq!(
+                rpc.methods()
+                    .iter()
+                    .filter(|method| method.as_str() == "simulateTransaction")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn t46_old_valid_confirmation_replanned_with_stale_farm_is_execution_disabled() {
+    let root = TempRoot::new("t46-farm-old-confirm");
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let socket = signer.socket_path();
+    let material = T40Material::load();
+    let preview_request = t40_request(
+        &material,
+        PositionAction::withdraw_collateral(1_000).unwrap(),
+    );
+    let (lookup, program_accounts, _present) = observed_position_fixture(
+        COMMON_FIXTURE,
+        preview_request.reserve().as_str(),
+        Some(preview_request.wallet().unwrap().as_str()),
+        Some(0),
+    );
+    let preview_bundle = compute_bundle(
+        &lookup,
+        &program_accounts,
+        &preview_request,
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        preview_bundle.planned.usage(),
+        PositionPlanUsage::ExecuteAllowed
+    );
+    let preview_rpc = ScriptedRpc::empty(ENDPOINT);
+    preview_rpc.set_account_lookup(lookup, program_accounts);
+    push_simulate_script(
+        &preview_rpc,
+        preview_bundle.planned.plan(),
+        &preview_bundle.required,
+        FIXED_SLOT,
+        FIXED_SLOT,
+    );
+    let (preview_outcome, _io, _nonce) =
+        run_host(&root, &preview_rpc, preview_request.clone(), None);
+    assert_eq!(
+        preview_outcome.status,
+        HostStatus::Reported,
+        "{:?}",
+        preview_outcome.errors
+    );
+    let preview_report = preview_outcome.report.as_ref().expect("preview report");
+    assert_eq!(preview_report.status(), PositionStatus::Simulated);
+    let digest = preview_report
+        .confirmation_digest()
+        .expect("old valid confirmation digest");
+    let files_before = root.snapshot_files();
+    assert!(!files_before.is_empty());
+
+    let execute_request = PositionRequest::new(
+        preview_request.scope().clone(),
+        preview_request.wallet().cloned(),
+        preview_request.market().clone(),
+        preview_request.obligation().cloned(),
+        preview_request.reserve().clone(),
+        preview_request.action(),
+        PositionMode::Execute(digest),
+    )
+    .unwrap();
+    let rpc = T40Rpc::new(material, T40Simulate::Disallowed);
+    let (outcome, io, nonce) = run_t40_host(&root, &rpc, execute_request, Some(&socket));
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("execute report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::ExecutionDisabled));
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.simulation().is_none());
+    assert_eq!(nonce.calls, 0);
+    assert_eq!(root.snapshot_files().len(), files_before.len());
+    signer.assert_zero_contact();
+    assert!(signer.requests().is_empty());
+    assert!(rpc.sent_transactions().is_empty());
+    let methods = rpc.methods();
+    assert!(!methods.iter().any(|method| matches!(
+        method.as_str(),
+        "simulateTransaction" | "sendTransaction" | "getSignatureStatuses" | "getLatestBlockhash"
+    )));
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "getMultipleAccounts")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -1145,4 +2062,68 @@ fn production_cli_entry_scope_default_and_simulate_only_exit_zero_without_previe
         );
         rpc.assert_single_endpoint(ENDPOINT);
     }
+}
+
+#[test]
+fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
+    let material = T40Material::load();
+    let (request, snapshot) = t40_snapshot(&material, PositionAction::deposit(100).unwrap());
+    let work = match KlendPlannerTask.describe_position_oracles(&request, &snapshot) {
+        PositionTaskResult::Completed(work) => work,
+        PositionTaskResult::Failed(failure) => panic!("T46 describe failed: {failure:?}"),
+    };
+    let decode_input = match work {
+        OracleWork::DecodeScopePrices(input) => input,
+        OracleWork::NoExternalDecode => panic!("extension snapshot must decode Scope prices"),
+    };
+    let answer = ScopeDecodePricesTask.run(&decode_input);
+    let planning = PositionPlanningInput::new(
+        request.clone(),
+        snapshot.clone(),
+        OraclePlanEvidence::DecodeScopePrices(answer),
+    )
+    .unwrap();
+    let planned = match KlendPlannerTask.plan_position_input(planning) {
+        PositionTaskResult::Completed(planned) => planned,
+        PositionTaskResult::Failed(failure) => panic!("T46 checked plan failed: {failure:?}"),
+    };
+    assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
+
+    // NoExternalDecode may keep the old Pyth path executable, but it cannot
+    // bypass a stale/Farm extension capability or downgrade the ceiling.
+    let no_external = PositionPlanningInput::new(
+        request.clone(),
+        snapshot.clone(),
+        OraclePlanEvidence::NoExternalDecode,
+    )
+    .unwrap();
+    match KlendPlannerTask.plan_position_input(no_external) {
+        PositionTaskResult::Failed(failure) => {
+            assert_eq!(failure.error(), PositionError::UnsupportedConfiguration)
+        }
+        other => panic!("NoExternalDecode bypassed extension capability: {other:?}"),
+    }
+
+    // The old bare plan entry drops usage and must explicitly reject restricted
+    // input rather than return an executable plan without a ceiling.
+    match KlendPlannerTask.plan_position(&request, &snapshot) {
+        PositionTaskResult::Failed(failure) => {
+            assert_eq!(failure.error(), PositionError::UnsupportedConfiguration)
+        }
+        other => panic!("bare plan entry accepted restricted extension input: {other:?}"),
+    }
+
+    // Fresh non-Scope Pyth input still uses the original executable flow.
+    let (pyth_accounts, pyth_programs) = pyth_lookup(10_000_000_000);
+    let pyth_request = scope_request(PositionMode::Simulate, Some(OBLIGATION));
+    let pyth_bundle = compute_bundle(
+        &pyth_accounts,
+        &pyth_programs,
+        &pyth_request,
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        pyth_bundle.planned.usage(),
+        PositionPlanUsage::ExecuteAllowed
+    );
 }
