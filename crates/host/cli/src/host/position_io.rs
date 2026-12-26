@@ -6,13 +6,16 @@
 //! with the KLend plugin; this module never decodes KLend data, reads secrets,
 //! or opens a second endpoint.
 
-use kamino_agent_component_task_contract::contracts::TaskDescriptor;
+use kamino_agent_component_task_contract::contracts::{
+    ReadPositionBatchTask, TaskContract, TaskDescriptor, TaskKind,
+};
 use kamino_agent_data::contracts::ProcessResult;
 use kamino_agent_data::position::{
-    ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot, PositionError, PositionFailure,
+    ObservedBatch, PositionBatchInput, PositionError, PositionFailure, PositionReadInput,
     PositionRequest, PositionSnapshot, PositionTaskResult,
 };
 use kamino_agent_data::shapes::{Timestamp, WalletAddress};
+use kamino_agent_plugin_klend::KlendBatchSource;
 use kamino_agent_plugin_store::StoreReadTask;
 
 use super::position::PositionPlannerPort;
@@ -60,99 +63,59 @@ pub(super) fn with_wallet(
     .map_err(|_| PositionError::UnsupportedConfiguration)
 }
 
-/// Run one complete T23 observed position read through the single endpoint
-/// and return the typed snapshot answer from the real KLend reader.
+/// Run one complete observed position read through K's single-batch reader:
+/// exploration via the injected single-endpoint source, final values via Q's
+/// one confirmed getMultipleAccounts batch, then describe/decode/plan through
+/// the injected checked planner port. The Host only forwards typed answers and
+/// records the declared task descriptors; it never decodes accounts, fills
+/// batch values from exploration, reads block time, or redoes policy.
 pub(super) fn read_observed(
     transports: &HostPositionTransports,
     planner: &mut dyn PositionPlannerPort,
     descriptor: TaskDescriptor,
+    batch_descriptor: TaskDescriptor,
     request: &PositionRequest,
     observed_at: Timestamp,
+    on_batch: &mut dyn FnMut(TaskKind),
 ) -> PositionTaskResult<PositionSnapshot> {
     let genesis = match transports.reader().genesis_hash() {
         Ok(genesis) => genesis,
         Err(error) => return PositionTaskResult::Failed(PositionFailure::new(error)),
     };
-    let block_time = match transports.reader().block_time() {
-        Ok(block_time) => block_time,
-        Err(error) => return PositionTaskResult::Failed(PositionFailure::new(error)),
+    let input = match PositionReadInput::new(request.clone(), None) {
+        Ok(input) => input,
+        Err(_) => {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
+        }
     };
     let mut source = transports.account_source();
-    let result = planner.read_observed(
+    let mut batch = RecordingBatchSource {
+        inner: transports.batch_source(),
+        on_batch,
+    };
+    planner.read_position_snapshot(
         descriptor,
+        batch_descriptor,
         &mut source,
-        request.clone(),
+        &mut batch,
+        input,
         genesis,
-        Some(block_time),
         observed_at,
-        None,
-    );
-    match result {
-        PositionTaskResult::Completed(snapshot) => {
-            let wallet = match PositionRequest::wallet(request) {
-                Some(wallet) => wallet.clone(),
-                None => {
-                    return PositionTaskResult::Failed(PositionFailure::new(
-                        PositionError::UnsupportedConfiguration,
-                    ));
-                }
-            };
-            PositionTaskResult::from_result(with_lamports(snapshot, &source, wallet))
-        }
-        PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
-    }
+    )
 }
 
-fn with_lamports(
-    snapshot: PositionSnapshot,
-    source: &super::rpc::HostPositionAccountSource<'_>,
-    wallet: WalletAddress,
-) -> Result<PositionSnapshot, PositionError> {
-    let mut entries = Vec::with_capacity(snapshot.batch().entries().len());
-    for entry in snapshot.batch().entries() {
-        match entry.account() {
-            Some(account) => {
-                let lamports = source
-                    .lamports(account.address())
-                    .unwrap_or_else(|| account.lamports());
-                let rebuilt = PositionAccountSnapshot::new(
-                    account.address().clone(),
-                    account.owner().clone(),
-                    lamports,
-                    account.data().to_vec(),
-                )
-                .map_err(|_| PositionError::SnapshotIncomplete)?;
-                entries.push(
-                    ObservedAccountEntry::present(rebuilt)
-                        .map_err(|_| PositionError::SnapshotIncomplete)?,
-                );
-            }
-            None => entries.push(
-                ObservedAccountEntry::absent(entry.address().clone())
-                    .map_err(|_| PositionError::SnapshotIncomplete)?,
-            ),
-        }
+struct RecordingBatchSource<'a, 'b> {
+    inner: super::rpc::HostPositionBatchSource<'a>,
+    on_batch: &'b mut dyn FnMut(TaskKind),
+}
+
+impl KlendBatchSource for RecordingBatchSource<'_, '_> {
+    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
+        (self.on_batch)(ReadPositionBatchTask::descriptor().kind);
+        self.inner.read_batch(input)
     }
-    let batch = ObservedBatch::new(
-        snapshot.batch().demand().clone(),
-        snapshot.batch().scan_slot(),
-        snapshot.batch().exploration_high_slot(),
-        snapshot.batch().slot(),
-        snapshot.batch().min_context_slot(),
-        entries,
-    )
-    .map_err(|_| PositionError::SnapshotIncomplete)?;
-    PositionSnapshot::with_observed(
-        snapshot.scope().clone(),
-        snapshot.chain().clone(),
-        snapshot.scan().clone(),
-        batch,
-        wallet,
-        snapshot.market().clone(),
-        snapshot.obligation().cloned(),
-        snapshot.target_reserve().clone(),
-    )
-    .map_err(|_| PositionError::SnapshotIncomplete)
 }
 
 /// Confirms both transports share the same immutable endpoint.

@@ -13,15 +13,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use kamino_agent_component_task_contract::contracts::{
-    PositionPlannerTask as PlannerDescriptor, ReadPositionSnapshotTask as ReadDescriptor,
-    TaskContract,
+    DecodeScopePricesTask as DecodeDescriptor, DescribePositionOraclesTask as DescribeDescriptor,
+    PositionPlannerTask as PlannerDescriptor, ReadPositionBatchTask as BatchDescriptor,
+    ReadPositionSnapshotTask as ReadDescriptor, TaskContract,
 };
 use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::oracle::OraclePlanEvidence;
+use kamino_agent_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, OracleWork};
 use kamino_agent_data::position::{
-    PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanUsage,
-    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
-    PositionTaskResult,
+    PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanningInput,
+    PositionReadInput, PositionRequest, PositionSnapshot, PositionTaskResult,
 };
 use kamino_agent_data::shapes::{AccountId, RequestId, Slot, Timestamp};
 use kamino_agent_data::write::SignerSocketPath;
@@ -34,6 +34,7 @@ use kamino_agent_plugin_klend::{KlendAccountSource, PositionPlannerTask as Klend
 use kamino_agent_plugin_rpc::{
     PositionReadEndpoint, RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError,
 };
+use kamino_agent_plugin_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
 use kamino_agent_plugin_store::LocalStore;
 use kamino_agent_plugin_terminal::{
     ParsedPositionCommand, PositionParseOutcome, StdioTerminal, parse_position_argv,
@@ -361,76 +362,68 @@ pub(super) fn hosted_exit_code(outcome: &PositionHostOutcome) -> u8 {
 pub(super) struct KlendPlannerAdapter;
 
 impl PositionPlannerPort for KlendPlannerAdapter {
-    fn plan_position(
+    fn plan_position_input(
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan> {
-        let expected = PlannerDescriptor::descriptor();
-        if task != expected {
+        input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
+        if task != PlannerDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        // Transitional type-compatible adapter: the K plugin still exposes its
-        // legacy planner entry until T33/T35 wire the oracle description and
-        // decoding steps. The checked input requires explicit oracle evidence,
-        // and the resulting bare plan is wrapped conservatively as
-        // SimulationOnly so it can never become an implicitly authorized plan.
-        let planning = match PositionPlanningInput::new(
-            input.0,
-            input.1,
-            OraclePlanEvidence::NoExternalDecode,
-        ) {
-            Ok(planning) => planning,
-            Err(_) => {
-                return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                    code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
-                }));
-            }
-        };
-        match KlendPlannerTask.plan_position(planning.request(), planning.snapshot()) {
-            PositionTaskResult::Completed(plan) => {
-                let planned = PlannedPosition::new(plan, PositionPlanUsage::SimulationOnly);
-                PositionTaskResult::Completed(planned.plan().clone())
-            }
-            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
-        }
+        KlendPlannerTask.plan_position_input(input)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn read_observed(
+    fn read_position_snapshot(
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        batch_task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
         source: &mut dyn KlendAccountSource,
-        request: PositionRequest,
+        batch_source: &mut dyn kamino_agent_plugin_klend::KlendBatchSource,
+        input: PositionReadInput,
         genesis_hash: AccountId,
-        block_time: Option<Timestamp>,
         observed_at: Timestamp,
-        caller_floor: Option<Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
-        let expected = ReadDescriptor::descriptor();
-        if task != expected {
+        if task != ReadDescriptor::descriptor() || batch_task != BatchDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        let read_input = match PositionReadInput::new(request, caller_floor) {
-            Ok(input) => input,
-            Err(_) => {
-                return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                    code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
-                }));
-            }
-        };
-        KlendPlannerTask.read_observed(
+        KlendPlannerTask.read_position_snapshot(
             source,
-            read_input.request(),
+            batch_source,
+            input,
             genesis_hash,
-            block_time,
             observed_at,
-            read_input.caller_floor(),
         )
+    }
+
+    fn describe_oracles(
+        &mut self,
+        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<OracleWork> {
+        if task != DescribeDescriptor::descriptor() {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
+        }
+        KlendPlannerTask.describe_position_oracles(request, snapshot)
+    }
+
+    fn decode_scope_prices(
+        &mut self,
+        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        input: OracleDecodeInput,
+    ) -> PositionTaskResult<OracleDecodeAnswer> {
+        if task != DecodeDescriptor::descriptor() {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+            }));
+        }
+        PositionTaskResult::Completed(ScopeDecodePricesTask.run(&input))
     }
 
     fn simulation_post_accounts(
@@ -444,8 +437,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         Slot,
         Vec<kamino_agent_data::position::PositionAccountSnapshot>,
     )> {
-        let expected = kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor().kind;
-        if task.kind != expected {
+        if task != kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
             }));
@@ -467,7 +459,6 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn validate_simulation(
         &mut self,
         task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
@@ -477,8 +468,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         blockhash_context_slot: Slot,
         receipt: &kamino_agent_data::position::SimulationReceipt,
     ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
-        let expected = kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor().kind;
-        if task.kind != expected {
+        if task != kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
             }));

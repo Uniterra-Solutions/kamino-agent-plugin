@@ -9,8 +9,9 @@
 //! `HostTasks` execution port.
 
 use kamino_agent_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, CompilePositionPlanTask, PositionPlannerTask,
-    PreviewStoreTask, ProjectPositionOutputTask, QuotePositionFeeTask, QuotePositionRentTask,
+    CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
+    DescribePositionOraclesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
+    QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBatchTask,
     ReadPositionBlockHeightTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
@@ -18,17 +19,18 @@ use kamino_agent_component_write_transaction::{
     PositionPolicySession, PositionTask, PositionTaskRequirement, PositionTaskStep,
 };
 use kamino_agent_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
+use kamino_agent_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
 use kamino_agent_data::position::{
-    PositionAccountSnapshot, PositionError, PositionFailure, PositionPlan, PositionReport,
-    PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult, PreviewRecord,
-    SimulationReceipt,
+    PlannedPosition, PositionAccountSnapshot, PositionError, PositionFailure, PositionPlan,
+    PositionPlanUsage, PositionPlanningInput, PositionReport, PositionRequest, PositionSnapshot,
+    PositionStatus, PositionTaskResult, PreviewRecord, SimulationReceipt,
 };
 use kamino_agent_data::shapes::{AccountId, RequestId, Revision, SafeError, Slot, Timestamp};
 use kamino_agent_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey, UnsignedMessage,
     WriteErrorCode,
 };
-use kamino_agent_plugin_klend::KlendAccountSource;
+use kamino_agent_plugin_klend::{KlendAccountSource, KlendBatchSource};
 use kamino_agent_plugin_rpc::{PositionReadEndpoint, RpcTransport};
 use kamino_agent_plugin_solana_tx::PositionTransactionCompiler;
 use kamino_agent_plugin_store::{
@@ -51,11 +53,116 @@ const POSITION_SIGN_CONTEXT: &str = "kamino-position-v2";
 /// this session only passes the bound request, observed source, read snapshot,
 /// declared task descriptors, simulation evidence and receipts by value.
 pub trait PositionPlannerPort {
+    /// Legacy bare-plan port retained only for old injected test doubles.
+    /// Production implementations never expose a bare plan and override
+    /// [`PositionPlannerPort::plan_position_input`] with the checked usage
+    /// ceiling entry.
     fn plan_position(
         &mut self,
         task: TaskDescriptor,
         input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan>;
+    ) -> PositionTaskResult<PositionPlan> {
+        let _ = (task, input);
+        PositionTaskResult::Failed(PositionFailure::new(
+            PositionError::UnsupportedConfiguration,
+        ))
+    }
+
+    /// Checked planning entry: request, same snapshot and explicit oracle
+    /// evidence in, plan plus its per-round usage ceiling out. The default is
+    /// only a compatibility bridge for old injected test doubles; the formal
+    /// adapter overrides it and always calls K's checked planning entry.
+    fn plan_position_input(
+        &mut self,
+        task: TaskDescriptor,
+        input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
+        if task != PositionPlannerTask::descriptor() {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: WriteErrorCode::ContractViolation,
+            }));
+        }
+        let request = input.request().clone();
+        let snapshot = input.snapshot().clone();
+        let usage = match input.oracle() {
+            OraclePlanEvidence::NoExternalDecode => PositionPlanUsage::ExecuteAllowed,
+            OraclePlanEvidence::DecodeScopePrices(_) => PositionPlanUsage::SimulationOnly,
+        };
+        match self.plan_position(task, (request, snapshot)) {
+            PositionTaskResult::Completed(plan) => {
+                PositionTaskResult::Completed(PlannedPosition::new(plan, usage))
+            }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
+        }
+    }
+
+    /// Run K's single-batch observed reader with both declared descriptors.
+    /// The default delegates to the legacy injected double only.
+    #[allow(clippy::too_many_arguments)]
+    fn read_position_snapshot(
+        &mut self,
+        task: TaskDescriptor,
+        batch_task: TaskDescriptor,
+        source: &mut dyn KlendAccountSource,
+        batch_source: &mut dyn KlendBatchSource,
+        input: kamino_agent_data::position::PositionReadInput,
+        genesis_hash: AccountId,
+        observed_at: Timestamp,
+    ) -> PositionTaskResult<PositionSnapshot> {
+        let _ = batch_source;
+        if task != ReadPositionSnapshotTask::descriptor()
+            || batch_task != ReadPositionBatchTask::descriptor()
+        {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: WriteErrorCode::ContractViolation,
+            }));
+        }
+        self.read_observed(
+            task,
+            source,
+            input.request().clone(),
+            genesis_hash,
+            None,
+            observed_at,
+            input.caller_floor(),
+        )
+    }
+
+    /// Describe whether this bound request and B snapshot need an external
+    /// Oracle decode round. The default keeps legacy Pyth-only test doubles
+    /// working; the formal adapter always calls K's descriptor-checked entry.
+    fn describe_oracles(
+        &mut self,
+        task: TaskDescriptor,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<OracleWork> {
+        let _ = (request, snapshot);
+        if task != DescribePositionOraclesTask::descriptor() {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: WriteErrorCode::ContractViolation,
+            }));
+        }
+        PositionTaskResult::Completed(OracleWork::NoExternalDecode)
+    }
+
+    /// Decode one complete Scope input through the Scope plugin task. The
+    /// formal adapter overrides this with the descriptor-checked plugin call.
+    fn decode_scope_prices(
+        &mut self,
+        task: TaskDescriptor,
+        input: kamino_agent_data::oracle::OracleDecodeInput,
+    ) -> PositionTaskResult<OracleDecodeAnswer> {
+        let _ = input;
+        if task != DecodeScopePricesTask::descriptor() {
+            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
+                code: WriteErrorCode::ContractViolation,
+            }));
+        }
+        PositionTaskResult::Failed(PositionFailure::new(
+            PositionError::UnsupportedConfiguration,
+        ))
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn read_observed(
@@ -540,15 +647,18 @@ impl<'a> HostPositionSession<'a> {
         if !super::position_io::transports_match(&self.transports, &self.endpoint) {
             return task.read_failed(PositionFailure::new(PositionError::InvalidRpcUrl));
         }
-        let descriptor = ReadPositionSnapshotTask::descriptor();
-        run.record(descriptor.kind);
+        let read_descriptor = ReadPositionSnapshotTask::descriptor();
+        let batch_descriptor = ReadPositionBatchTask::descriptor();
+        run.record(read_descriptor.kind);
         run.enter("position-read");
         let observed = super::position_io::read_observed(
             &self.transports,
             self.planner,
-            descriptor,
+            read_descriptor,
+            batch_descriptor,
             request,
             run.now,
+            &mut |kind| run.record(kind),
         );
         run.leave();
         let snapshot = match observed {
@@ -556,20 +666,51 @@ impl<'a> HostPositionSession<'a> {
             PositionTaskResult::Failed(failure) => return task.read_failed(failure),
         };
         state.snapshot = Some(snapshot.clone());
+
+        let describe_descriptor = DescribePositionOraclesTask::descriptor();
+        run.record(describe_descriptor.kind);
+        run.enter("position-describe-oracles");
+        let work = self
+            .planner
+            .describe_oracles(describe_descriptor, request, &snapshot);
+        run.leave();
+        let evidence = match work {
+            PositionTaskResult::Completed(OracleWork::NoExternalDecode) => {
+                OraclePlanEvidence::NoExternalDecode
+            }
+            PositionTaskResult::Completed(OracleWork::DecodeScopePrices(input)) => {
+                let decode_descriptor = DecodeScopePricesTask::descriptor();
+                run.record(decode_descriptor.kind);
+                run.enter("position-decode-scope");
+                let answer = self.planner.decode_scope_prices(decode_descriptor, input);
+                run.leave();
+                match answer {
+                    PositionTaskResult::Completed(answer) => {
+                        OraclePlanEvidence::DecodeScopePrices(answer)
+                    }
+                    PositionTaskResult::Failed(failure) => return task.plan_failed(failure),
+                }
+            }
+            PositionTaskResult::Failed(failure) => return task.plan_failed(failure),
+        };
+
+        let planning = match PositionPlanningInput::new(request.clone(), snapshot, evidence) {
+            Ok(planning) => planning,
+            Err(_) => {
+                return task.plan_failed(PositionFailure::new(PositionError::Write {
+                    code: WriteErrorCode::ContractViolation,
+                }));
+            }
+        };
         let descriptor = PositionPlannerTask::descriptor();
         run.record(descriptor.kind);
         run.enter("position-plan");
-        let planned = self
-            .planner
-            .plan_position(descriptor, (request.clone(), snapshot));
+        let planned = self.planner.plan_position_input(descriptor, planning);
         run.leave();
-        match planned {
-            PositionTaskResult::Completed(plan) => {
-                state.plan = Some(plan.clone());
-                task.plan_ready(plan)
-            }
-            PositionTaskResult::Failed(failure) => task.plan_failed(failure),
+        if let PositionTaskResult::Completed(planned) = &planned {
+            state.plan = Some(planned.plan().clone());
         }
+        task.plan_planned_result(planned)
     }
 
     fn compile_position(
@@ -589,10 +730,14 @@ impl<'a> HostPositionSession<'a> {
                 return task.compile_failed(PositionFailure::new(error));
             }
         };
-        let floor = snapshot
+        let base_floor = snapshot
             .batch()
             .slot()
             .max(snapshot.evidence().min_context_slot());
+        let floor = match snapshot.selection_review_slot() {
+            Some(review) => base_floor.max(review),
+            None => base_floor,
+        };
         let rpc = PositionRpcTask::new(self.transports.tx_transport(), &config);
         let blockhash = match rpc.get_latest_blockhash_at(floor) {
             PositionTaskResult::Completed(blockhash) => blockhash,
@@ -633,12 +778,13 @@ impl<'a> HostPositionSession<'a> {
         let blockhash_context_slot = state
             .blockhash_context_slot
             .ok_or_else(|| contract_error())?;
+        let selection_review_slot = snapshot.selection_review_slot();
         let descriptor = SimulatePositionTransactionTask::descriptor();
         let (minimum_slot, post_accounts) = match self.planner.simulation_post_accounts(
             descriptor,
             &plan,
             &snapshot,
-            None,
+            selection_review_slot,
             blockhash_context_slot,
         ) {
             PositionTaskResult::Completed(request) => request,
@@ -704,7 +850,7 @@ impl<'a> HostPositionSession<'a> {
             digest,
             &post_accounts,
             snapshot.batch().slot(),
-            None,
+            selection_review_slot,
             blockhash_context_slot,
         );
         let validated = match simulated {
@@ -712,7 +858,7 @@ impl<'a> HostPositionSession<'a> {
                 descriptor,
                 &plan,
                 &snapshot,
-                None,
+                selection_review_slot,
                 blockhash_context_slot,
                 &receipt,
             ),
