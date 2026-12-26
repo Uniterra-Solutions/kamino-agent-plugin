@@ -116,6 +116,8 @@ struct RpcState {
     sent_transactions: Vec<Vec<u8>>,
     account_lookup: Option<BTreeMap<String, Option<ChainAccount>>>,
     program_accounts: Option<Vec<ChainAccount>>,
+    batch_lookup: Option<BTreeMap<String, Option<ChainAccount>>>,
+    batch_lamports: BTreeMap<String, u64>,
 }
 
 /// Shared scripted RPC endpoint. Clone handles share script, trace and state.
@@ -176,6 +178,8 @@ impl ScriptedRpc {
                 sent_transactions: Vec::new(),
                 account_lookup: None,
                 program_accounts: None,
+                batch_lookup: None,
+                batch_lamports: BTreeMap::new(),
             })),
             metadata: Rc::new(metadata),
         }
@@ -200,6 +204,8 @@ impl ScriptedRpc {
                 sent_transactions: Vec::new(),
                 account_lookup: None,
                 program_accounts: None,
+                batch_lookup: None,
+                batch_lamports: BTreeMap::new(),
             })),
             metadata: Rc::new(metadata),
         }
@@ -263,6 +269,17 @@ impl ScriptedRpc {
         let mut state = self.inner.borrow_mut();
         state.account_lookup = Some(accounts);
         state.program_accounts = Some(program_accounts);
+    }
+
+    /// Install a distinct response set for the final single batch so tests can
+    /// prove values come from B rather than the exploration source.
+    pub fn set_batch_lookup(&self, accounts: BTreeMap<String, Option<ChainAccount>>) {
+        self.inner.borrow_mut().batch_lookup = Some(accounts);
+    }
+
+    /// Override lamports returned only by the final batch response.
+    pub fn set_batch_lamports(&self, lamports: BTreeMap<String, u64>) {
+        self.inner.borrow_mut().batch_lamports = lamports;
     }
 
     pub fn trace(&self) -> Vec<RpcTraceEntry> {
@@ -389,6 +406,38 @@ impl ScriptedRpc {
                     })
                     .to_string();
                     ScriptResponse::Http { status: 200, body }
+                } else if method == "getMultipleAccounts" {
+                    let Some(default_lookup) = state.account_lookup.as_ref() else {
+                        panic!("unscripted RPC call {method:?} on {kind:?} transport");
+                    };
+                    let lookup = state.batch_lookup.as_ref().unwrap_or(default_lookup);
+                    let addresses = params
+                        .get(0)
+                        .and_then(Value::as_array)
+                        .unwrap_or_else(|| panic!("getMultipleAccounts lacks addresses"));
+                    let mut values = Vec::with_capacity(addresses.len());
+                    for address in addresses {
+                        let address = address
+                            .as_str()
+                            .unwrap_or_else(|| panic!("getMultipleAccounts address not string"));
+                        let Some(entry) = lookup.get(address) else {
+                            panic!("undeclared getMultipleAccounts address {address}");
+                        };
+                        let lamports = state.batch_lamports.get(address).copied();
+                        values.push(
+                            entry
+                                .as_ref()
+                                .map(|account| account_value_json_with_lamports(account, lamports))
+                                .unwrap_or(Value::Null),
+                        );
+                    }
+                    let body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {"context": {"slot": self.metadata.slot}, "value": values},
+                    })
+                    .to_string();
+                    ScriptResponse::Http { status: 200, body }
                 } else {
                     panic!("unexpected extra RPC call {method:?} on {kind:?} transport");
                 }
@@ -435,14 +484,19 @@ impl ScriptedRpc {
 }
 
 fn account_value_json(account: &ChainAccount) -> Value {
+    account_value_json_with_lamports(account, None)
+}
+
+fn account_value_json_with_lamports(account: &ChainAccount, lamports: Option<u64>) -> Value {
+    let executable = account.address.as_str() == super::token_program();
     json!({
-        "lamports": 1_000_000u64,
+        "lamports": lamports.unwrap_or(1_000_000u64),
         "owner": account.owner.as_str(),
         "data": [
             base64::engine::general_purpose::STANDARD.encode(&account.data),
             "base64",
         ],
-        "executable": false,
+        "executable": executable,
         "rentEpoch": 0u64,
     })
 }
@@ -821,6 +875,7 @@ pub fn observed_position_fixture(
     let ata_program = super::ATA_PROGRAM.to_string();
     let mut present: BTreeMap<String, ChainAccount> = BTreeMap::new();
     let mut obligations = Vec::new();
+    let mut seen_token_programs: BTreeSet<String> = BTreeSet::new();
     for entry in root["accounts"].as_array().expect("fixture accounts") {
         let address = entry["address"].as_str().expect("address").to_string();
         let owner = entry["owner"].as_str().expect("owner").to_string();
@@ -865,6 +920,16 @@ pub fn observed_position_fixture(
     }
     let market_authority = observed_derive_market_authority(&market);
     let mut target_meta: Option<(String, String, String, Option<String>)> = None;
+    // Include the same-batch Clock account required by strict observed reads.
+    let clock_address = "SysvarC1ock11111111111111111111111111111111";
+    let clock_owner = "Sysvar1111111111111111111111111111111111111";
+    let mut clock_data = vec![0u8; 40];
+    clock_data[..8].copy_from_slice(&slot.to_le_bytes());
+    clock_data[32..40].copy_from_slice(&timestamp.to_le_bytes());
+    present.insert(
+        clock_address.to_string(),
+        observed_chain_account(clock_address, clock_owner, clock_data, slot),
+    );
     for (reserve_address, data) in reserves {
         let mint = observed_pubkey_option(&data, OBSERVED_RES_MINT).expect("reserve mint");
         let supply_vault =
@@ -873,6 +938,17 @@ pub fn observed_position_fixture(
         let decimals = data[OBSERVED_RES_MINT_DECIMALS];
         let token_program = observed_pubkey_option(&data, OBSERVED_RES_TOKEN_PROGRAM)
             .unwrap_or_else(|| token_legacy.clone());
+        if seen_token_programs.insert(token_program.clone()) {
+            present.insert(
+                token_program.clone(),
+                observed_chain_account(
+                    &token_program,
+                    "BPFLoader2111111111111111111111111111111111",
+                    Vec::new(),
+                    slot,
+                ),
+            );
+        }
         let collateral_mint =
             observed_pubkey_option(&data, OBSERVED_RES_COLLATERAL_MINT).expect("collateral mint");
         let collateral_supply = observed_pubkey_option(&data, OBSERVED_RES_COLLATERAL_SUPPLY_VAULT)
@@ -1519,4 +1595,79 @@ pub fn scripted_post_accounts(
         kamino_agent_data::shapes::Slot(super::FIXED_SLOT),
         snapshot.accounts().to_vec(),
     )
+}
+
+/// Scope owner and feed-construction helpers for offline Host wiring tests.
+pub const SCOPE_OWNER: &str = "HFn8GnPADiny6XqUoWE8uRPPxb29ikn4yTuPa9MF2fWJ";
+pub const SCOPE_DISCRIMINATOR_HEX: &str = "598076dd0648b492";
+
+fn scope_pubkey_bytes(text: &str) -> [u8; 32] {
+    let bytes = bs58::decode(text).into_vec().expect("scope pubkey decode");
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    out
+}
+
+/// Build one complete Scope OraclePrices account with the two synthetic
+/// entries used by the offline Scope wiring fixtures (spot 13 and TWAP 456).
+pub fn scope_feed_account(
+    address: &str,
+    slot: u64,
+    unix_seconds: i64,
+    value: u64,
+    exponent: u64,
+) -> ChainAccount {
+    let mut data = vec![0u8; 28_712];
+    let discriminator: [u8; 8] = [0x59, 0x80, 0x76, 0xdd, 0x06, 0x48, 0xb4, 0x92];
+    data[..8].copy_from_slice(&discriminator);
+    for index in [13usize, 456usize] {
+        let offset = 40 + 56 * index;
+        data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        data[offset + 8..offset + 16].copy_from_slice(&exponent.to_le_bytes());
+        data[offset + 16..offset + 24].copy_from_slice(&slot.to_le_bytes());
+        data[offset + 24..offset + 32].copy_from_slice(&unix_seconds.to_le_bytes());
+    }
+    super::rpc::observed_chain_account(address, SCOPE_OWNER, data, slot)
+}
+
+/// Rewrite one fixture reserve into a valid single-segment Scope-only reserve.
+pub fn configure_scope_reserve_data(data: &mut [u8], feed: &str) {
+    for offset in [5160usize, 5192, 5224] {
+        data[offset..offset + 32].fill(0);
+    }
+    data[5112..5112 + 32].copy_from_slice(&scope_pubkey_bytes(feed));
+    for (offset, index) in [(5144usize, 13u16), (5152, 456u16)] {
+        data[offset..offset + 2].copy_from_slice(&index.to_le_bytes());
+        for i in 1..4 {
+            data[offset + i * 2..offset + i * 2 + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        }
+    }
+    data[5088..5096].copy_from_slice(&300u64.to_le_bytes());
+    data[5096..5104].copy_from_slice(&180u64.to_le_bytes());
+    data[5104..5112].copy_from_slice(&240u64.to_le_bytes());
+    data[5064..5072].copy_from_slice(&0u64.to_le_bytes());
+    data[5072..5080].copy_from_slice(&0u64.to_le_bytes());
+    data[5080..5088].copy_from_slice(&0u64.to_le_bytes());
+    data[5256] = 0;
+}
+
+/// Convert every reserve account in an observed lookup to Scope pricing and
+/// add the shared read-only Scope feed account.
+pub fn convert_lookup_to_scope(
+    lookup: &mut BTreeMap<String, Option<ChainAccount>>,
+    feed: &str,
+    slot: u64,
+    unix_seconds: i64,
+) {
+    for entry in lookup.values_mut() {
+        if let Some(account) = entry {
+            if account.owner.as_str() == super::KLEND_PROGRAM_ID && account.data.len() == 8_624 {
+                configure_scope_reserve_data(&mut account.data, feed);
+            }
+        }
+    }
+    lookup.insert(
+        feed.to_string(),
+        Some(scope_feed_account(feed, slot, unix_seconds, 1_000_000, 6)),
+    );
 }

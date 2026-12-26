@@ -17,13 +17,14 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use kamino_agent_component_task_contract::contracts::{
-    PositionPlannerTask, PreviewStoreTask, TaskContract, TaskKind,
+    PositionPlannerTask, PreviewStoreTask, TaskContract, TaskDescriptor, TaskKind,
 };
 use kamino_agent_component_write_transaction::PositionExecutionAuthority;
 use kamino_agent_data::contracts::{OutputMode, ProcessResult};
 use kamino_agent_data::position::{
-    PositionError, PositionFailure, PositionPlan, PositionRequest, PositionSnapshot,
-    PositionStatus, PositionTaskResult, PreviewState,
+    PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanUsage,
+    PositionPlanningInput, PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult,
+    PreviewState,
 };
 use kamino_agent_data::shapes::{AccountId, RequestId, Revision, Scope, Timestamp, WalletAddress};
 use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
@@ -155,8 +156,6 @@ fn after_account_json(plan: &PositionPlan) -> Vec<Value> {
 
 fn push_read_responses(rpc: &ScriptedRpc, _plan: &PositionPlan) {
     rpc.push_http_json("getGenesisHash", 200, json!(FIXED_GENESIS_HASH));
-    rpc.push_http_json("getSlot", 200, json!(FIXED_SLOT));
-    rpc.push_http_json("getBlockTime", 200, json!(1_700_000_000));
 }
 
 fn push_full_happy_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent: u64) {
@@ -231,22 +230,25 @@ impl ScriptedPlanner {
 }
 
 impl PositionPlannerPort for ScriptedPlanner {
-    fn plan_position(
+    fn plan_position_input(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan> {
+        task: TaskDescriptor,
+        input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
         assert_eq!(task, PositionPlannerTask::descriptor());
         {
             let mut log = self.log.borrow_mut();
             log.descriptors.push(task);
-            log.requests.push(input.0.clone());
-            log.snapshots.push(input.1.clone());
+            log.requests.push(input.request().clone());
+            log.snapshots.push(input.snapshot().clone());
         }
         if let Some(error) = self.failure {
             return PositionTaskResult::Failed(PositionFailure::new(error));
         }
-        PositionTaskResult::Completed(self.plan.clone())
+        PositionTaskResult::Completed(PlannedPosition::new(
+            self.plan.clone(),
+            PositionPlanUsage::ExecuteAllowed,
+        ))
     }
 
     fn read_observed(
@@ -568,14 +570,12 @@ fn planner_failure_stops_before_tx_transport_or_store() {
         outcome.task_order,
         vec![
             TaskKind::ReadPositionSnapshot,
+            TaskKind::DescribePositionOracles,
             TaskKind::PlanPosition,
             TaskKind::ProjectPositionOutput,
         ]
     );
-    assert_eq!(
-        rpc.methods(),
-        vec!["getGenesisHash", "getSlot", "getBlockTime"]
-    );
+    assert_eq!(rpc.methods(), vec!["getGenesisHash"]);
     rpc.assert_single_endpoint(ENDPOINT);
     assert!(rpc.sent_transaction_bytes().is_empty());
     assert!(root.snapshot_files().is_empty());
@@ -611,14 +611,12 @@ fn mismatched_plan_action_fails_through_the_decision_machine_with_zero_tx_calls(
         outcome.task_order,
         vec![
             TaskKind::ReadPositionSnapshot,
+            TaskKind::DescribePositionOracles,
             TaskKind::PlanPosition,
             TaskKind::ProjectPositionOutput,
         ]
     );
-    assert_eq!(
-        rpc.methods(),
-        vec!["getGenesisHash", "getSlot", "getBlockTime"]
-    );
+    assert_eq!(rpc.methods(), vec!["getGenesisHash"]);
     assert!(root.snapshot_files().is_empty());
 }
 
@@ -663,6 +661,7 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
         outcome.task_order,
         vec![
             TaskKind::ReadPositionSnapshot,
+            TaskKind::DescribePositionOracles,
             TaskKind::PlanPosition,
             TaskKind::CompilePositionPlan,
             TaskKind::QuotePositionFee,
@@ -671,13 +670,7 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
     );
     assert_eq!(
         rpc.methods(),
-        vec![
-            "getGenesisHash",
-            "getSlot",
-            "getBlockTime",
-            "getLatestBlockhash",
-            "getFeeForMessage",
-        ]
+        vec!["getGenesisHash", "getLatestBlockhash", "getFeeForMessage",]
     );
     rpc.assert_single_endpoint(ENDPOINT);
     assert!(root.snapshot_files().is_empty());
@@ -761,6 +754,7 @@ fn read_path_never_activates_position_tasks() {
     assert_eq!(io.outputs.len(), 1);
     let forbidden = [
         TaskKind::ReadPositionSnapshot,
+        TaskKind::DescribePositionOracles,
         TaskKind::PlanPosition,
         TaskKind::CompilePositionPlan,
         TaskKind::SimulatePositionTransaction,
@@ -880,6 +874,7 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
         vec![
             TaskKind::ReadBinding,
             TaskKind::ReadPositionSnapshot,
+            TaskKind::DescribePositionOracles,
             TaskKind::PlanPosition,
             TaskKind::CompilePositionPlan,
             TaskKind::QuotePositionFee,
@@ -894,8 +889,6 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     // no signer, send or status call occurred.
     rpc.assert_methods(&[
         "getGenesisHash",
-        "getSlot",
-        "getBlockTime",
         "getLatestBlockhash",
         "getFeeForMessage",
         "getMinimumBalanceForRentExemption",
@@ -905,12 +898,12 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     assert!(rpc.sent_transaction_bytes().is_empty());
     let trace = rpc.trace();
     assert!(
-        trace[..3]
+        trace[..1]
             .iter()
             .all(|entry| entry.transport == TransportKind::Read)
     );
     assert!(
-        trace[3..]
+        trace[1..]
             .iter()
             .all(|entry| entry.transport == TransportKind::Tx)
     );
@@ -918,21 +911,21 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     // Fee query carries the bare v0 message; simulation carries compact-u16
     // one-signature + 64 zero placeholder + the same complete message.
     let message = report.simulation().unwrap().message().bytes().to_vec();
-    let fee_encoded = trace[4].params[0].as_str().unwrap();
+    let fee_encoded = trace[2].params[0].as_str().unwrap();
     assert_eq!(
         base64::engine::general_purpose::STANDARD
             .decode(fee_encoded)
             .unwrap(),
         message
     );
-    let sim_encoded = trace[6].params[0].as_str().unwrap();
+    let sim_encoded = trace[4].params[0].as_str().unwrap();
     let envelope = base64::engine::general_purpose::STANDARD
         .decode(sim_encoded)
         .unwrap();
     assert_eq!(envelope[0], 1, "one placeholder signature");
     assert!(envelope[1..65].iter().all(|byte| *byte == 0));
     assert_eq!(&envelope[65..], message.as_slice());
-    let sim_config = &trace[6].params[1];
+    let sim_config = &trace[4].params[1];
     assert_eq!(sim_config["encoding"], "base64");
     assert_eq!(sim_config["sigVerify"], false);
     assert_eq!(sim_config["replaceRecentBlockhash"], false);
