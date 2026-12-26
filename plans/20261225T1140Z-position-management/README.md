@@ -6,7 +6,7 @@ requirements_owner: 產品規劃司司長
 architecture_owner: 架構設計司司長
 implementation_owner: 軟件開發司司長
 created_at: 2026-12-25T11:40:00Z
-updated_at: 2026-12-26T11:16:22Z
+updated_at: 2026-12-26T11:29:19Z
 supersedes: null
 ---
 
@@ -19,5 +19,5 @@ supersedes: null
 - [工程任務 T01–T20 與逐步 CLI 驗收 C0–C4](tasks.md)：契約先行 T01–T05，T06–T16 並行，T17 五個 commit 逐步開放 deposit/withdraw/repay/borrow 模擬，T18 確認簽送，T19 文件，T20 主任獨立驗收。
 - [Scope 定價與只模擬增補（architecture §9–§14）](architecture.md)：新增 Scope plugin 解碼 task machine、真正單批讀取、Scope 全倉只模擬限制；公開主網唯讀採集證據與校正向量；R1–R16 沿用，stale/Farm 舊檢查不刪。
 - [工程任務 T29–T38](tasks.md)：T29 證據、T30 契約、T31 Q 批次、T32 Scope 新 plugin 解碼 task machine、T33 K 價格、T34 C/U 只模擬報告、T35 H 接線、T36 K 全倉刷新四操作、T37 離線重播、T38 主任驗收。
-- [工程任務 T39](tasks.md)：T37 發現真實 SPL Mint layout 驗證缺陷，追加 T39 修正 validate_mint_account 及測試 fixture；T37 待 T39 合併後改用真實 mint layout。
+- [工程任務 T29–T39](tasks.md)：Scope 新 plugin 解碼 task machine、真單批讀取、只模擬、真實 SPL Mint layout 修正；主任已於 acceptance §8 完成 T38 驗收（離線全綠、可發布 fail-closed、真主網成功模擬未證）。
 - [修訂紀錄](amendments.md)：append-only。
