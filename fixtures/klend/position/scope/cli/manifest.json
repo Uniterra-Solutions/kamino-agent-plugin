@@ -34,7 +34,7 @@
     "t28OriginalRecordings": "fixtures/rpc/position-mainnet/ preserved unchanged",
     "t29Originals": "fixtures/rpc/position-scope-mainnet/{independent-exploration-capture.json,scope-types-and-feed-decode.json,expected-corrected.json,manifest.json,README.md,cli/*}"
   },
-  "note": "T37 synthetic complete offline replay manifest for the four formal Scope operations; all scripts are synthetic and not mainnet captures.",
+  "note": "T37 synthetic complete offline replay manifest for the four formal Scope operations; all scripts are synthetic and not mainnet captures; T29 real SPL Mint base-layout bytes are preserved unchanged for the four mint accounts.",
   "publicVector": {
     "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
     "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",

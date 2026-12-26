@@ -1010,6 +1010,7 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "getMultipleAccounts",
         "getSlot",
         "getBlockTime",
+        "真實 SPL Mint base layout",
     ] {
         assert!(
             docs.contains(required),
@@ -1029,6 +1030,8 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "P0 不提供真主網送出流程",
         "TTY 文字模式須輸入完整 digest 才繼續",
         "報告為 `tx-output/v1`",
+        "正規化為 KLend 快照需要的 mint layout",
+        "mint layout normalized",
     ] {
         assert!(!docs.contains(stale), "stale rule in Scope docs: {stale}");
     }

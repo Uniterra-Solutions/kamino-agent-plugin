@@ -164,7 +164,7 @@
         },
         "value": {
           "data": [
-            "xvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWHLXhmbWE6HuLGJGwAGAQEAAABicKqKWcWUBbRShshncubNEm6bil06OFNtN/e0FOi2Zw==",
+            "AQAAAJj+huiNm+Lqi8HMpIeLKYjCQPUrhCS/tA7Rot3LXhmbWE6HuLGJGwAGAQEAAABicKqKWcWUBbRShshncubNEm6bil06OFNtN/e0FOi2Zw==",
             "base64"
           ],
           "executable": false,
@@ -242,7 +242,7 @@
         },
         "value": {
           "data": [
-            "ln+zt1hetEM3ZWvQFgO7VXnVR3C51AserkwMw6gMbdwII1OKRdjRKNY2AAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            "AQAAAHoo6fT2sbRZ+3pnz11iUH7iaDbqdPSoWOWoQDUII1OKRdjRKNY2AAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
             "base64"
           ],
           "executable": false,
@@ -346,7 +346,7 @@
         },
         "value": {
           "data": [
-            "CR5z0XpVJtRI5Ymupa/nwizWHFtmqGpCerJiMJUU5Vx0233zDFVXTVQAAAAIAQEAAAC4w8iB6IaECTptFFc7SwwIK5GelttHc5YkHziM1W49cw==",
+            "AQAAAKoz6yzOpQMSoLLEk9JQue0dVo65NoiFL7Q6iHB0233zDFVXTVQAAAAIAQEAAAC4w8iB6IaECTptFFc7SwwIK5GelttHc5YkHziM1W49cw==",
             "base64"
           ],
           "executable": false,
@@ -424,7 +424,7 @@
         },
         "value": {
           "data": [
-            "lUcda9Jtj1bSPIrt5PG5To5YiL/pe2Gf/Xovp/fRhp8II1OKKYGNtw4AAAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            "AQAAAHoo6fT2sbRZ+3pnz11iUH7iaDbqdPSoWOWoQDUII1OKKYGNtw4AAAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
             "base64"
           ],
           "executable": false,
@@ -547,7 +547,7 @@
           },
           {
             "data": [
-              "xvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWHLXhmbWE6HuLGJGwAGAQEAAABicKqKWcWUBbRShshncubNEm6bil06OFNtN/e0FOi2Zw==",
+              "AQAAAJj+huiNm+Lqi8HMpIeLKYjCQPUrhCS/tA7Rot3LXhmbWE6HuLGJGwAGAQEAAABicKqKWcWUBbRShshncubNEm6bil06OFNtN/e0FOi2Zw==",
               "base64"
             ],
             "executable": false,
@@ -577,7 +577,7 @@
           },
           {
             "data": [
-              "ln+zt1hetEM3ZWvQFgO7VXnVR3C51AserkwMw6gMbdwII1OKRdjRKNY2AAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+              "AQAAAHoo6fT2sbRZ+3pnz11iUH7iaDbqdPSoWOWoQDUII1OKRdjRKNY2AAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
               "base64"
             ],
             "executable": false,
@@ -627,7 +627,7 @@
           },
           {
             "data": [
-              "CR5z0XpVJtRI5Ymupa/nwizWHFtmqGpCerJiMJUU5Vx0233zDFVXTVQAAAAIAQEAAAC4w8iB6IaECTptFFc7SwwIK5GelttHc5YkHziM1W49cw==",
+              "AQAAAKoz6yzOpQMSoLLEk9JQue0dVo65NoiFL7Q6iHB0233zDFVXTVQAAAAIAQEAAAC4w8iB6IaECTptFFc7SwwIK5GelttHc5YkHziM1W49cw==",
               "base64"
             ],
             "executable": false,
@@ -657,7 +657,7 @@
           },
           {
             "data": [
-              "lUcda9Jtj1bSPIrt5PG5To5YiL/pe2Gf/Xovp/fRhp8II1OKKYGNtw4AAAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+              "AQAAAHoo6fT2sbRZ+3pnz11iUH7iaDbqdPSoWOWoQDUII1OKKYGNtw4AAAAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
               "base64"
             ],
             "executable": false,
@@ -829,7 +829,7 @@
     "warning": "SimulationOnly"
   },
   "fixtureSet": "rpc/position-scope-mainnet/replay",
-  "note": "Synthetic complete offline RPC script derived from T29 captured public account bytes with explicit legal-state adjustments (farm fields cleared, mint layout normalized, wallet balance funded, stale flags refreshed, synthetic repay borrow or borrow market minimum net value). Not a mainnet capture; no real network/signer/send/status.",
+  "note": "Synthetic complete offline RPC script derived from T29 captured public account bytes with explicit legal-state adjustments (farm fields cleared, wallet balance funded, stale flags refreshed, synthetic repay borrow or borrow market minimum net value; T29 real SPL Mint base-layout bytes preserved untouched). Not a mainnet capture; no real network/signer/send/status.",
   "publicVector": {
     "market": "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
     "obligation": "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh",
