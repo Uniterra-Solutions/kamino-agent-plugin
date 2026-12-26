@@ -3281,3 +3281,68 @@ fn t34_execute_allowed_checked_plan_keeps_non_scope_execute_flow() {
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[test]
+fn t46_old_valid_confirmation_replanned_restricted_refuses_before_any_effect() {
+    let fx = fixture();
+    let mut task = execute_after_original(&fx);
+    let report = match task
+        .plan_planned(PlannedPosition::new(
+            fx.plan.clone(),
+            PositionPlanUsage::SimulationOnly,
+        ))
+        .unwrap()
+    {
+        PositionTaskStep::Terminal(report) => report,
+        other => panic!("restricted replan must refuse before any effect, got {other:?}"),
+    };
+    assert_eq!(task.plan_usage(), Some(PositionPlanUsage::SimulationOnly));
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(report.error(), Some(PositionError::ExecutionDisabled));
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert_eq!(
+        report.next_action(),
+        Some(PositionError::ExecutionDisabled.next_action())
+    );
+    assert_eq!(
+        task.execution_state(),
+        position_execution_flow::State::Refused
+    );
+    assert_eq!(
+        task.confirmation_state(),
+        position_confirmation_flow::State::Refused
+    );
+    assert!(
+        task.resimulation_result(
+            PositionTaskResult::Completed(receipt_for(&fx.plan)),
+            fx.valid_now
+        )
+        .is_err()
+    );
+    assert!(task.compiled().is_err());
+    assert!(
+        task.signer_identity(fx.valid_now, signer_key(&fx.plan))
+            .is_err()
+    );
+    assert!(task.claim(fx.valid_now, true).is_err());
+    assert!(
+        task.signature_verified(
+            SignatureBytes::from_bytes([0x55; 64]),
+            signer_key(&fx.plan),
+            true
+        )
+        .is_err()
+    );
+    assert!(task.frozen(fx.valid_now, 100, 100).is_err());
+    assert!(
+        task.broadcast_accepted(SignatureBytes::from_bytes([0x55; 64]), fx.valid_now)
+            .is_err()
+    );
+    assert!(task.status_confirmed(Slot(43), fx.valid_now).is_err());
+    assert!(task.preview_stored(fx.issued_at).is_err());
+    assert!(task.preview_unavailable(fx.issued_at).is_err());
+    no_effect_after_terminal(&mut task, &fx.plan, &fx);
+}
