@@ -282,3 +282,31 @@ R15 沿用 tx-output/v2。已解析請求一律由 C 接受。讀取或規劃等
 | 完整報告不誤稱成功 | 每個子任務只有一份終態，C 收斂，H 一次交付。真實舊 CLI 早拒、真批價格、合法合成及新實機結果各自保存。 | T34–T38 |
 
 原案採集證實單批及四個價格輸入可達，未證實新插件、全倉 CLI、主網成功或任何真送出。新舊測試須能獨立定位上述最小反例，不能以單次整體成功取代。主任完成 T38 時按 R1–R16 逐項寫明已證、未證及實機條件。
+
+## 15. 修訂：明示 stale 刷新與 KLend V2 Farm 同步（R17–R19）
+
+### 15.1 範圍與 stale 准入
+
+僅限既有倉的 Scope 只模擬路徑（四操作：deposit/withdraw/repay/borrow）；非 Scope 與新倉不擴權。v1 主任補採顯示倉（stale=1）、USDC reserve 與 cbBTC reserve 亦明示 stale=1（USDC 同槽 price_status=0、cbBTC 跨槽 price_status=63），因此首版准許目標與非目標的單段 Scope reserve 明示 stale=1 與 obligation stale=1 一併在同一交易刷新；每個新准入 stale reserve 本身必須是已支援的單段 Scope（不能因另一 reserve 有 Scope 而放行 stale Pyth）。其餘 stale 組合（非此受限分支、非 Scope、新倉、legacy、缺完整 B）維持原拒絕；reserve 未在准入分支內仍回 ReserveStale。
+
+准入必須同批（B）有完整角色、market/obligation/全部存借及目標 reserve、mints、vaults、ATA、referrer、Pyth/Scope 價、Clock、Farms program、所需 FarmState/UserState 與 executable 標記；同批有效 spot/TWAP、Clock（slot=B、有效 Unix 秒）。K 以明確新價逐個刷新 Reserve（禁止同槽無價回退、禁止用舊 reserve.market_price_sf／舊旗標補價）；每 reserve 核輸出價格 bits 及發布時間等於該輪事實、LastUpdate.slot=B、timestamp=Clock、stale=false、ALL_CHECKS、累積因子合法；零時間增量只跳過相應利息，不跳驗價。所有相關 reserve（目標＋非目標）逐一合格後才 RefreshObligation，Obligation 亦須在 B 清除 stale 且價格旗標完整；四操作消費同一份刷新後結果，K/position_repay.rs:632 的操作前風險改用刷新完成後、操作開始前的 health_after（非原緩存 health_before）。B 的舊彙總值刻意相反亦不得影響當輪決策。
+
+### 15.2 Farm 角色、賬戶與 V2 同步
+
+K 私有 (reserve, side collateral/debt) → FarmState/UserState 規則。V2 主操作側別：deposit、withdraw = Collateral(0)；repay、borrow = Debt(1)。僅該操作目標 reserve 的相應側配置參與同步；非目標 reserve 的其他側不在本次 CPI。目標配置非空時最終 meta 加 writable non-signer UserState、writable non-signer FarmState、readonly executable Farms program（deposit/withdraw 索引 14/15/16；repay/borrow 索引 9/10/12 或 12/13/14，按操作實際佔位表）。配置為空時保留兩 readonly KLend ID 佔位及 Farms program；借還末尾保留 deposit reserves。拒絕單邊填入、對調、額外戶、錯旗標、與敏感角色別名或未預期權限合併；不新增 V1 額外 Farm refresh、不拆單、不加額外 Clock meta、不自行建戶或領獎。
+
+B 新增需求由 K 從 action＋完整倉＋目標配置派生：目標 USDC reserve collateral farm 為 JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh；UserState PDA 為 Farms program `FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr` 下 [b"user", FarmState, obligation]，本例為 `4jbTo8HdSv6Wc2z6svcn7cj3eC2R8HA7uPoHQWaaXyEp`（bump 254，不能以 wallet 當 seed）；market authority PDA `9DrvZvyWh1HuAoZxvYWMvkf2XCzryCpGgHqrMjyDWpmo`（bump 248）。B 驗 FarmState/UserState 非 executable、owner=Farms、長度 8336/920、discriminator（FarmState c666d84a3f42a3be；UserState 48b155f94ca7ba7e）、Farm delegated、delegatee=obligation、owner=wallet、delegated、active u128 可表 u64；Farm 主/次 delegate 符合 market authority、總量欄一致、版本形狀等。FarmState/UserState 缺失、未讀、跨批不可推定 null；User 存在但未委派/錯 owner/錯 PDA 拒絕。主任補採已證 USDC UserState 存在、delegated、active stake=1,091,015,138、bump 254；首版不做 Init（缺戶一律拒絕，不自動建戶）。
+
+K/collateral/snapshot.rs:1122 的 executable 允許集合原本只容 Token Program，T42 需按需求精確加入固定 Farms program（program executable true；FarmState/UserState/feed/Clock 等資料帳戶仍須 false）。保留原始 executable 證據，不能只用會丟欄位的 ChainAccount。B 以上原件保留，不以 T29 補新帳戶拼接。
+
+### 15.3 指令、收據與不變量
+
+刷新順序沿用 ComputeBudget、合資格 ATA 建立等前置 → 非目標 reserve 按 deposits 後 borrows 去重刷新、目標最後一次（本例 cbBTC、USDC）→ 一次 RefreshObligation（唯讀 market、可寫 obligation，再按原倉活動存款/借款順序帶可寫 reserve，本例 USDC、cbBTC；referrer 保留既有順序）→ 唯一 V2 主操作；每 reserve RefreshReserve 六 meta 維持（reserve、market、Pyth、Switchboard spot、Switchboard TWAP、Scope），中間未用 oracle 按 KLend ID 佔位、末格同一唯讀 Scope feed。Refreshed Reserve 每 reserve 恰一次、RefreshObligation 恰一次、唯一 V2 主操作。
+
+收據（同一次 post 回讀）：FarmState/UserState 列 Existing 並核 owner、身分、authority、存活、非零 lamports、固定欄位、User 最終 stake 與實際 post obligation 相符及與報價交叉核；Farm 總量兩欄一致、按 B 舊 user 與 post user 有符號差額核總量增減；stake 不變允許 CPI 略過，不可要求 bytes 必相等；獎勵可合法更新，不整頁比相等；關倉先確認條件及關閉再驗 user 歸零；post 的更新槽依實際刷新角色核當次模擬槽，允許操作後 V2 再 mark_stale（不可要求最後 stale=0）；非目標僅刷新者應 fresh；保留 T24 全部收據、message、帳戶差額驗證。B 與執行銀行可能不同，B 加差額與 post 不符即使 err=null 亦拒絕，記收據不符。預設 K-only（B 驗 executable、post 以 owner/資料/lamports 核對）；若採更強 post executable 保證，T45 最小改 X/rpc.rs 與其測試，不可用 B 的 false 冒充 post。
+
+刷新與 Farm 在任何受限分支只准 SimulationOnly：K 從當輪來源上限與擴充能力取最嚴格值；NoExternalDecode 仍可 ExecuteAllowed 但不可繞過擴充能力；舊裸 plan 入口丟用途者明確拒絕受限輸入；C 舊有效確認重規劃為受限計劃回 ExecutionDisabled，早於重模擬/CheckSignerIdentity/ClaimPreview/Sign/Submit/Status。成功 simulated、exit0、submitted=false、signature/confirmationDigest/expiresAt/nextAction=null、warnings 含 SimulationOnly、無 StorePreview/確認提示/到期提示/無 preview 落盤；signer 連線/真簽/send/status 為 0。錯誤沿用固定碼（UnsupportedConfiguration/SnapshotIncomplete/PriceInvalid/ContractViolation 等），失敗不換端點/目標/不重試模擬/不提升用途。
+
+### 15.4 替代方案、限制與驗收
+
+否決只移除 stale/Farm 拒絕（會把錯誤延遲至程式執行或破壞安全檢查）；否決只帶兩戶不核 post；否決為過關拆單（一次無簽 refresh 不會改變下一筆鏈上狀態）。不支援非目標 stale Pyth、新倉、獨立 Farm stake/unstake/claim、目標有配置 debt farm（原倉兩個 debt farm 空；如批准 debt farm 才另增借還兩側質押尾差切片）、Init（UserState 已存在；缺戶一律拒絕）。主網成功仍未證，必須由主任以公開端點無簽模擬、隔離空環境、無 signer/金鑰、小額（原提取 1000 collateral 或另存 100 liquidity）實測；實機 stale 三旗標按當輪 B 記錄，不要求重現 111。詳見 T40–T48 與 acceptance §9（T48 後）。

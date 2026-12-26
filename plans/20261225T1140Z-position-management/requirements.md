@@ -77,3 +77,11 @@ P0 依序交付可單獨驗收的 CLI 增量：
 - **D4｜還款範圍**：本期定額還款（建議），或同時支援 `--all` 加最大扣款上限。若必須一次清償，需增列利息變動、扣款上限與清償結果驗收。建議 **A**。
 
 **2026-12-25 董事長批准**：全部按建議定案——D1 B（主網可明示 `--execute --confirm-digest` 真送出，預設只模擬）、D2 A（取消舊 TTY／單 digest 送出路徑，舊 digest 失效）、D3 A（允許在已有抵押的 obligation 首次借新 reserve）、D4 A（本期定額還款，不支援 repay `--all`）。
+
+## 8. 修訂：明示 stale 刷新與 KLend V2 Farm 同步（R17–R19，2026-12-26）
+
+董事長於 item 329 批准擴充 stale／Farm 範圍，令原錢包在主網無簽模擬成功後才建立知識庫；採建議方案：原提取 1000 首選、另准原目標存入 100、首版只支援既有倉 Scope 只模擬路徑、准許刷新明示 stale 的 obligation 及單段 Scope reserve、支援既有合法 delegated 抵押 Farm UserState 及 V2 自動同步、目標 debt farm 有配置先拒絕、首版不做 Init。原有 R1–R16 不變；R14 細化為「僅已證可刷新且必要 Farm 證據完整可模擬，其餘拒絕」。
+
+- **R17｜全倉刷新。** 對固定兩 reserve 倉窮舉 obligation、目標、非目標三個 stale 位元的 8 種組合。其餘有效且只有旗標不同時，刷新結果應相同。以主任補採（三個 stale 位元 111，USDC 同槽 price_status=0、cbBTC 跨槽 price_status=63）同時改用當輪新價，對照 T29 的 100。改舊價為其他非零值或舊旗標為空不應改結果。刪除任一新價、同槽 None 配舊滿旗標、篡改非目標 TWAP、未來 Clock 關係、非布林 stale、跳過任一刷新或漏出未刷新風險值必被檢出。新倉、非 Scope 與 legacy 對本次擴充輸入維持原拒絕。
+- **R18｜Farm 配對及回讀。** 以主任補採 24 筆核對，相應投影驗 USDC UserState 已存在及已質押，存提既無 Init 亦無 Farm 租金。核原提取 1000 與另存 100 的 stake、總量與 ATA 差額，拒絕錯誤側別、錯 PDA、程式標記互換、缺 User、錯差額及僅 err=null 的假成功。借還目標無 debt farm 的合法配置維持兩佔位。
+- **R19｜真主網里程碑。** 保留原四案；首選原 `withdraw-collateral --collateral-base-units 1000`，另准同一錢包／市場／倉／USDC 目標的 `deposit-collateral --liquidity-base-units 100` 作替代（兩者皆屬極小額；主任主網觀察先用小額）。最少一筆原倉存提實際讀取並回驗這對已配置 Farm 帳戶，經正式路徑無簽模擬成功（exit 0 simulated、submitted=false、零簽送、無 preview、無確認憑證），確認提存差額，才解鎖 item 310 知識庫。實機三個 stale 旗標按當時 B 如實記錄，不求市場重現 111；若實機自然已 fresh，記錄該事實，歷史 stale 路徑以離線證明。不得以借款、單純刷新、早拒、離線成功或唯讀採集替代；其餘原案按實機條件逐項判定，限流等不足以證明業務拒絕。

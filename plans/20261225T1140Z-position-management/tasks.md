@@ -332,3 +332,66 @@ Verify 中 P(name) 表示 cargo test --locked --offline -p name，單一 target 
 - Files: crates/plugins/klend/src/collateral/snapshot.rs、crates/plugins/klend/tests/position_support/mod.rs、crates/plugins/klend/tests/{position_batch,position_deposit,position_withdraw,position_repay,position_borrow,position_core}.rs、crates/host/cli/tests/position_support/rpc.rs（只改測試 support 的假 mint fixture 為真實 SPL Mint layout，不改 host 測試邏輯）
 - Done when: T37 發現 production 缺陷——既有 validate_mint_account 把 SPL Mint bytes[0..32] 當 mint address，但真實 SPL Mint base layout 為 82 bytes：0..4 COption mint_authority tag、4..36 mint_authority、36..44 supply、44 decimals、45 is_initialized、46..50 COption freeze_authority tag、50..82 freeze_authority；mint 身分由帳戶地址本身核對，不從 bytes 取 mint address。改為只接受 owner==token program、len==82（Token-2022／extension 維持拒絕）、COption tags 合法（0 或 1）、decimals 符合 reserve、is_initialized==1；其餘不變。所有測試 mint fixture 改為真實 SPL Mint layout；加正例（T29 真實 USDC/cbBTC mint bytes 可通過結構驗證）與反例（錯 owner、len、decimals、未初始化、非法 COption tag、舊假 layout 拒絕）。原 Pyth／Scope／四操作業務行為不變。
 - Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_deposit --test position_withdraw --test position_repay --test position_borrow --test position_core`，`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`，`cargo fmt --all -- --check`，`cargo check --locked --offline --workspace --all-targets`，`cargo test --locked --offline --workspace --all-targets` 全綠。T37 於本片合併後 rebase，四份合成 RPC 劇本改用真實 SPL Mint layout（不得再正規化成假 layout），文件同步刪除該項人為正規化說明。
+
+### T40 公開證據：stale/Farm 補採固化與獨立向量（R1、R14、R16、R17、R18）
+- Contract: no
+- Depends on: 主任已補採（/Users/tszkinlai/.orca/bots/bot/memory/2026-12-26-scope-capture/farm-batch-capture.json，24 筆；摘要 farm-batch-summary.json），按授權固化。
+- Files: fixtures/rpc/position-farm-mainnet/{README.md,manifest.json,raw/*,expected-corrected.json}、crates/host/cli/tests/position_farm_capture.rs。原 T29/T37/T38 fixtures 不改。
+- Done when: 同一批含 Clock、完整依賴、Farms program、USDC FarmState/UserState、cbBTC FarmState、payer、原 24 帳戶，逐筆保留 null／bytes、順序、owner、executable、slot、時間、SHA-256；獨立核 PDA/bump（USDC UserState 4jbT… bump 254、market authority 9Drv… bump 248）、Farm/User layout、授權、利息及四筆判定；校正 full u128 debt 1511607529512508577549771（低 64 位 7533136453079928267 不得作本金），驗 0/1663 跨越槽價差、USDC 同槽 status=0／cbBTC 跨槽 status=63、三個 stale 位元 111；換錯 seed、錯 layout、截 u128、hash 改動必被識別。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_farm_capture`
+
+### T41 私有共約：Farm/stale 需求、待刷新值與失敗表（R1、R8、R14、R17、R18）
+- Contract: no
+- Depends on: 董事長批准 T40–T48 範圍（已批准）
+- Files: crates/plugins/klend/src/position_farm.rs、crates/plugins/klend/src/lib.rs（私有註冊）、crates/plugins/klend/tests/position_farm.rs
+- Done when: 定義由 action、完整倉、目標配置、來源導出的需求、目標及非目標各自的 stale 待刷新值、強制本輪有效價、受檢配對、用途上限及失敗表；無新公開構造器、無公用 Farm DTO/旗標/指令種類/新 TaskKind/schema；四動作 × 目標兩側四種配置 × 非目標四種配置共 64 組純規則覆蓋；來源及舊 API 不被放寬。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_farm --test public_surface`
+
+### T42 B 與帳戶：stale/Farm 角色驗證與 executable 集合（R1、R9、R14、R17、R18）
+- Contract: no
+- Depends on: T41（真向量於 T40 補驗）
+- Files: crates/plugins/klend/src/collateral/snapshot.rs、crates/plugins/klend/src/layout.rs、crates/plugins/klend/src/position_farm/layout.rs、crates/plugins/klend/tests/position_batch.rs
+- Done when: 探索與 B 契約一致，側別不要求對側帳戶；核角色、精確 executable 集合（Token Program 與固定 Farms program executable；FarmState/UserState/feed/Clock 等資料戶不可執行；修正 snapshot.rs:1122）；核完整 PDA/bump、Farm/User owner、長度 8336/920、discriminator、delegate/authority、delegated、delegatee=obligation、owner=wallet、stake u128、同批資料；缺戶與未讀分開；stale 位元僅按 action/來源准入，其餘保持原拒絕。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_batch --test position_farm`
+
+### T43 利息與健康：以明確新價刷新、修正 repay 操作前風險（R2–R5、R14、R15、R17）
+- Contract: no
+- Depends on: T41
+- Files: crates/plugins/klend/src/position_risk.rs、crates/plugins/klend/src/collateral/refresh.rs、crates/plugins/klend/src/position_repay.rs（風險輸入）、crates/plugins/klend/tests/position_risk.rs
+- Done when: 目標及非目標 stale Scope reserve 各自先取得明確有效價、刷新以明確新價計息、驗後置條件才刷新 obligation；禁止同槽 None 配舊滿旗標；驗 LastUpdate.slot=B、timestamp=Clock、stale 清除、ALL_CHECKS、因子合法；零時間增量不跳驗價；K/position_repay.rs:632 操作前風險改用 refresh 後的 health_after（非 B 原緩存 health_before）；B 舊彙總刻意相反亦不改當輪決策；其餘價格/風險拒絕不變。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_risk --test position_repay`
+
+### T44 指令：V2 Farm meta 自動同步與四操作交易證據（R2–R6、R10、R14、R17、R18）
+- Contract: no
+- Depends on: T41
+- Files: crates/plugins/klend/src/position_deposit.rs、crates/plugins/klend/src/position_withdraw.rs、crates/plugins/klend/src/position_borrow.rs、crates/plugins/klend/src/position_farm/metas.rs、crates/plugins/klend/tests/{position_deposit,position_withdraw,position_repay,position_borrow}.rs、crates/plugins/solana-tx/tests/position_codec.rs
+- Done when: 同槽失效及非目標失效皆不可省 RefreshReserve；V2 主操作按側別加正確 UserState/FarmState/Farms program 兩格或佔位（deposit/withdraw Collateral 索引 14/15/16；repay/borrow Debt 索引 9/10/12 或 12/13/14，配置空時兩 readonly KLend ID 佔位＋Farms program），保留末尾 deposit reserves；無 V1 額外 Farm refresh、無單邊/對調/額外戶/錯旗標；借還目標 debt farm 空時不受 collateral 配置影響；核完整前綴與 V2、交易 1232/1233 bytes、獨立解碼地址/讀寫/簽名/實扣/順序。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_deposit --test position_withdraw --test position_repay --test position_borrow`；`cargo test --locked --offline -p kamino-agent-plugin-solana-tx --test position_codec`
+
+### T45 收據：FarmState/UserState post 回讀與持倉證據（R3、R7、R10、R14、R17、R18）
+- Contract: no
+- Depends on: T41
+- Files: crates/plugins/klend/src/position_core.rs、crates/plugins/klend/tests/position_core.rs（如採加強版 post executable 驗證才另加 crates/plugins/tx-submit/src/rpc.rs、crates/plugins/tx-submit/tests/position_rpc.rs）
+- Done when: B 與計劃導出完整清單，同一次 post 核 FarmState/UserState 列 Existing、owner/身分/authority/存活/非零 lamports/固定欄、User 最終 stake 與實際 post obligation 相符及與報價交叉核；Farm 總量兩欄一致、按 B 舊 user 與 post user 有符號差額核總量增減；stake 不變容許 CPI 略過；獎勵可更新不整頁比對；關倉先確認條件及關閉再驗 user 歸零；非目標 fresh 與 V2 再標 stale 分辨；原 T24 全部證據保留；偽成功、缺戶、總量錯一、其他人改 vault 拒絕。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_core`（若採加強版另 `cargo test --locked --offline -p kamino-agent-plugin-tx-submit --test position_rpc`）
+
+### T46 正式接通：受檢入口收窄與只模擬（R1–R15、R17、R18）
+- Contract: no
+- Depends on: T42、T43、T44、T45
+- Files: crates/plugins/klend/src/position.rs、crates/plugins/klend/src/position_oracle.rs、crates/plugins/klend/src/{lib,position_deposit,position_withdraw,position_repay,position_borrow}.rs（讀取/規劃入口必要接線）、crates/host/cli/tests/position_scope_wiring.rs、crates/components/write-transaction/tests/position_machine.rs
+- Done when: 雙 reserve stale 加舊倉／已質押組合只進受檢入口；由來源上限與擴充能力取最嚴格 usage，無法降級或提升用途；NoExternalDecode 不繞過擴充能力；舊裸 plan 入口拒絕受限輸入；舊有效確認讀出受限計劃回 ExecutionDisabled 早於任何效果；非 Scope 舊流程與 R11–R13 不變；四操作正式接線證明成功模擬、早拒、逾時/失敗後 signer/簽名/send/status/preview 寫入為 0；不可有半套功能上線（未完成前維持原拒絕）。
+- Verify: `cargo test --locked --offline -p kamino-agent-plugin-klend --test position_oracle`；`cargo test --locked --offline -p kamino-agent-component-write-transaction --test position_machine --test public_surface`；`cargo test --locked --offline -p kamino-agent-host --test position_scope_wiring --test position_modes --test position_execute --test boundaries`
+
+### T47 離線驗收準備：真補採、合成四操作、重播與手動 smoke（R1–R19）
+- Contract: no
+- Depends on: T40、T46
+- Files: fixtures/rpc/position-farm-mainnet/replay/*、fixtures/klend/position/scope/farm-cli/*、crates/host/cli/tests/{position_scope_cli,position_replay,position_docs,mainnet_smoke}.rs、README.md、docs/position-scope.md（或新增 docs/position-stale-farm.md）
+- Done when: 原有 T28/T29/T37/T38 歷史原件保留；補採真 bytes 與合成模擬回覆分區標記，真實與合成互不冒充；另驗四筆可行案例（原提取 1000、原目標另存 100 等；合成 legal 四操作），預設與 --simulate-only 各成功模擬恰 1 次、exit0、simulated、submitted=false、digest/expiresAt/signature/nextAction null、warnings SimulationOnly、無 preview、signer/send/status 0；早拒 0 次 simulate exit1、模擬失敗 1 次 exit1、語法錯誤 exit2；Scope/stale/Farm 受限計劃舊有效確認 --execute 正式入口 ExecutionDisabled 零效果；ignored mainnet_smoke 入口可明選 operation/amount、保存真結果與計數，必須明確檢查 simulated/exit0/無 signer/send/status，不以 cargo exit0 代替；文件列明 stale/Farm 支援範圍、無 Init、debt farm 拒絕、只模擬、主網成功未證。
+- Verify: `cargo test --locked --offline -p kamino-agent-host --test position_replay --test position_scope_cli --test position_docs --test legacy_write_lock`；另 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets` 全綠。
+
+### T48 主任獨立驗收及主網里程碑（R16–R19）
+- Contract: no
+- Depends on: T47、董事長定案（已批准）
+- Files: 主任專用 plans/20261225T1140Z-position-management/{acceptance,amendments,README}.md、plans/README.md、主任去敏證據附件（memory 不入 repo）。不改 production 或舊向量。
+- Done when: 隔離禁外網重跑 fmt/check/workspace all-targets/doc 全綠；逐條記三個 stale 位元、四筆 Scope 事實、Farm 差額、輸入、版本、最後 RPC、實際狀態及限制；主網由主任手動 KAMINO_RUN_MAINNET_SMOKE=1 只讀無簽模擬（公開 mainnet-beta、隔離空 HOME/XDG/TMPDIR、無 signer/金鑰、原四地址、先用極小額：原 withdraw-collateral 1000 collateral 與另存 deposit-collateral 100 liquidity；不 execute/send/status），需至少一筆同錢包/市場/倉/USDC 目標存提經配置抵押 Farm 無簽模擬成功（err=null Passed、完整回讀、report simulated exit0、零 signer/簽名/send/status/preview、無確認憑證、確認提存差額）才設 R19 達標並可 unlock item 310 知識庫；若實機當輪 stale 自然為 0 如實記錄、歷史 stale 用離線證明；其餘原四案按實機逐案判定；門檻未過維持知識庫暫緩，不得以借還/刷新/早拒/離線成功/唯讀採集代替。
+- Verify: 隔離下 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --all-targets`、`cargo test --locked --offline --workspace --doc`；主任主網手動觀察只選 ignored `mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing`（明設 operation/amount 與空環境，不設真金鑰）。輸出逐案保存於主任 memory 並於 acceptance §9 記明。
