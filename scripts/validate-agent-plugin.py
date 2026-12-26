@@ -18,7 +18,9 @@ Checks:
   name matching its directory, a description of 1..=1024 characters, an English
   body, and fewer than 500 lines.
 - the install skill's scripts exist, are executable, and contain the expected
-  locked release build command and skills-only agent runtime installer options.
+  locked release build command and skills-only agent runtime installer options,
+  including the orca shared agent skills target, and the plugin docs document
+  the Orca shared agent skills installation path.
 """
 
 from __future__ import annotations
@@ -680,11 +682,13 @@ def validate_install_script(problems: list[str]) -> None:
         "--link",
         "--overwrite",
         "--target-dir",
-        "pi|opencode|muse|dsh|workbuddy",
+        "pi|opencode|muse|dsh|workbuddy|orca",
         "opencode",
         "muse",
         "dsh",
         "workbuddy",
+        "orca",
+        "for item in pi opencode muse dsh workbuddy orca",
         "$HOME/.config/opencode/skills",
         "$HOME/.codebuddy/skills",
         ".agents/skills",
@@ -695,6 +699,31 @@ def validate_install_script(problems: list[str]) -> None:
             )
     if "cargo install" in skills_text:
         problems.append("install-skills.sh must not use cargo install")
+
+    for relative, needles in (
+        (
+            "README.md",
+            ("--agent orca", "orca skills installed", "orca-plugin.json"),
+        ),
+        (
+            "docs/agent-plugin.md",
+            ("--agent orca", "orca skills installed", "orca-plugin.json"),
+        ),
+        (
+            "skills/kamino-agent-install/SKILL.md",
+            ("--agent orca", "orca skills installed", "orca-plugin.json"),
+        ),
+    ):
+        doc = ROOT / relative
+        if not doc.is_file():
+            problems.append(f"missing Orca installation documentation: {relative}")
+            continue
+        doc_text = doc.read_text(encoding="utf-8")
+        for needle in needles:
+            if needle not in doc_text:
+                problems.append(
+                    f"{relative} missing expected Orca documentation: {needle!r}"
+                )
 
 
 def main() -> int:

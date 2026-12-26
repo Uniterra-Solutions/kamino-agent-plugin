@@ -1,6 +1,6 @@
 ---
 name: kamino-agent-install
-description: "Install the kamino-agent CLI and its optional signer binary from a git clone of the kamino-agent-plugin repository: check prerequisites, build locked release binaries, install into a user PATH directory without overwriting unconfirmed files, verify version and help output, and register the six Agent Skills with pi agent, opencode, muse, dsh, or workbuddy using native package or plugin commands or the skills-only installer. Use when the user wants to install, update, register, or health-check the kamino-agent CLI and its skills on their machine."
+description: "Install the kamino-agent CLI and its optional signer binary from a git clone of the kamino-agent-plugin repository: check prerequisites, build locked release binaries, install into a user PATH directory without overwriting unconfirmed files, verify version and help output, and register the six Agent Skills with pi agent, opencode, muse, dsh, workbuddy, or orca (Orca) using native package or plugin commands, Orca's shared agent skills directory, or the skills-only installer. Use when the user wants to install, update, register, or health-check the kamino-agent CLI and its skills on their machine."
 license: "MIT"
 compatibility: "macOS and Linux; requires git, a shell, and a stable Rust toolchain with Rust 2024 edition support (rustc >= 1.85)."
 metadata:
@@ -21,14 +21,14 @@ Use this skill to install the `kamino-agent` CLI (and the optional independent `
 - Building locked release binaries for `kamino-agent` (package `kamino-agent-host`) and `kamino-signer` (package `kamino-agent-host-signer`).
 - Installing both binaries into `~/.local/bin` (or a chosen prefix) without overwriting unconfirmed existing files.
 - Updating `PATH` guidance and verifying `--version` and `--help`.
-- Registering the six Agent Skills in pi agent, opencode, muse, dsh, or workbuddy, either through each runtime's native package or plugin command or through the skills-only installer script.
+- Registering the six Agent Skills in pi agent, opencode, muse, dsh, workbuddy, or orca, either through each runtime's native package or plugin command, through Orca's shared agent skills directory, or through the skills-only installer script.
 
 ## What this does not cover
 
 - Account binding, portfolio queries, collateral operations, debt operations, or signer key handling. Use `kamino-account-binding`, `kamino-portfolio`, `kamino-collateral`, `kamino-debt`, or `kamino-signer` after installation.
 - Generating or unlocking signing keys. The installer never reads keys, passphrases, or OS keychains.
 - Publishing to crates.io or running `cargo install`; this workspace has `publish = false` and is installed from release build binaries.
-- Publishing the plugin to an external marketplace; the repository root is already the Agent Plugins 1.0.0 plugin package and carries the native manifests for pi agent, Muse, and WorkBuddy Code / CodeBuddy Code.
+- Publishing the plugin to an external marketplace; the repository root is already the Agent Plugins 1.0.0 plugin package and carries the native manifests for pi agent, Muse, and WorkBuddy Code / CodeBuddy Code. Orca uses the official shared agent skills directory instead of a native skill plugin manifest because Orca's `orca-plugin.json` currently reserves `skills`.
 - Editing agent runtime settings files or installing runtime binaries; register skills with native runtime commands or with `install-skills.sh` after the runtime itself is installed.
 
 ## Prerequisites
@@ -161,13 +161,13 @@ bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi
 # Copy instead of symlinking
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent opencode --copy
 
-# Install for all five runtimes
+# Install for all six runtimes (muse and orca share ~/.agents/skills)
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent all --link
 ```
 
 Script behavior:
 
-- `--agent <pi|opencode|muse|dsh|workbuddy|all>` is required and repeatable; `--skill-agent` is an alias.
+- `--agent <pi|opencode|muse|dsh|workbuddy|orca|all>` is required and repeatable; `--skill-agent` is an alias.
 - `--link` (default) creates one symlink per skill directory; `--copy` copies each skill directory.
 - `--target-dir <dir>` overrides the destination for exactly one selected agent; `--repo <dir>` selects another checkout.
 - It never edits runtime settings, never uses `sudo`, and never touches keys or passphrases.
@@ -243,9 +243,21 @@ Skills-only CLI install: the CLI scans project `.codebuddy/skills` and `.agents/
 
 WorkBuddy desktop app: open the Skills manager, choose **Upload Skill** (or the app's local skill package import), and import a local skill package. Each skill in this repository is a directory `skills/<name>/` containing `SKILL.md` and any supporting files; archive or select one skill directory per import according to the import dialog, then review the app's security check before enabling it. The app's marketplace or import flow performs the actual installation; this repository's shared-directory or CLI plugin paths above remain available for project and user-wide use.
 
+### orca (Orca)
+
+Orca discovers shared agent skills from `~/.agents/skills/`. The supported installation path for this repository is the official shared agent-skills directory: `install-skills.sh` targets `~/.agents/skills`, and Orca lists the skills through its `agent-skills` provider (source label `Agent skills home`). Orca's native plugin format (`orca-plugin.json`) currently reserves `skills` (it must stay an empty array, along with `agentHarnesses`, `taskSources`, `connections`, and `sidebarCards`), and Orca's authoring guide states that skill plugins cannot be built yet; this repository therefore ships no `orca-plugin.json` and relies on shared agent skills instead.
+
+```sh
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent orca
+orca skills installed
+orca skills installed --json
+```
+
+The JSON output lists the six `kamino-*` skills with provider `agent-skills` and source label `Agent skills home`. `orca skills install` only installs the skills bundled with Orca itself; it does not install this repository's skills. Because `orca` and `muse` share the same `~/.agents/skills` target, `--agent all` installs the shared entries once and reports the already-installed entries for the second target.
+
 ## Failure handling
 
-- Agent runtime not detected or skills not listed after install: confirm the runtime version supports the skill or plugin mechanism described above, confirm the target directory printed by `install-skills.sh` is one the runtime scans, restart the runtime (or run its reload command such as `/reload-plugins` for WorkBuddy Code or a fresh session for pi/opencode/dsh), and re-check the runtime's skill list command where available (`muse skills list`, `/skills` in WorkBuddy Code).
+- Agent runtime not detected or skills not listed after install: confirm the runtime version supports the skill or plugin mechanism described above, confirm the target directory printed by `install-skills.sh` is one the runtime scans, restart the runtime (or run its reload command such as `/reload-plugins` for WorkBuddy Code or a fresh session for pi/opencode/dsh), and re-check the runtime's skill list command where available (`muse skills list`, `orca skills installed`, `/skills` in WorkBuddy Code).
 - `install-skills.sh` refuses with `existing different entries`: inspect the reported paths; rerun with `--overwrite` only after the user confirms replacing the existing entries, or pass `--copy`/`--link` or `--target-dir` to choose a different layout. Never use `sudo` or overwrite unrelated skills.
 - Muse plugin stays in `review_needed`: run `muse plugins approve kamino-agent-plugin` after installing it.
 

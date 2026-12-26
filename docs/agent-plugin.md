@@ -4,7 +4,7 @@ This repository is both the Rust workspace for `kamino-agent` / `kamino-signer` 
 
 ## Supported agent runtimes
 
-The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh (DeepSeek Harness), and workbuddy (Tencent WorkBuddy / WorkBuddy Code CLI, the same plugin and skill interface as CodeBuddy Code). Each runtime has a native package or plugin path and a direct skills-directory path; `skills/kamino-agent-install/scripts/install-skills.sh` implements the skills-only paths for all five.
+The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh (DeepSeek Harness), workbuddy (Tencent WorkBuddy / WorkBuddy Code CLI, the same plugin and skill interface as CodeBuddy Code), and orca (Orca). pi agent, opencode, muse, dsh, and workbuddy each have a native package or plugin path and a direct skills-directory path; Orca uses the official shared agent skills directory `~/.agents/skills` because Orca's native `orca-plugin.json` format reserves `skills` and does not yet build skill plugins. `skills/kamino-agent-install/scripts/install-skills.sh` implements the skills-only paths for all six.
 
 | Runtime | Repository support | Native installation | Skills-only installation |
 | --- | --- | --- | --- |
@@ -13,6 +13,7 @@ The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh 
 | muse (Meta Muse Code) | `.muse-plugin/plugin.json` (`schemaVersion: 1`, all six skills listed under `capabilities.skills`); `.claude-plugin/marketplace.json` indexes the plugin | `MUSE_EXPERIMENTAL_PLUGINS=1` (older builds), `muse plugins marketplace add kamino-agent-plugin https://github.com/Uniterra-Solutions/kamino-agent-plugin`, `muse plugins install kamino-agent-plugin@kamino-agent-plugin`, `muse plugins approve kamino-agent-plugin` | `install-skills.sh --agent muse` targets `~/.agents/skills`; Muse also reads `~/.claude/skills` and project `.agents/skills`/`.claude/skills` |
 | dsh (DeepSeek Harness) | Standard directory bundles `<name>/SKILL.md` for the official filesystem skills provider; no custom JS plugin needed | Use the official skills roots directly or configure `customSkillDirs` in `@deepseek-ai/dsh-skill-filesystem` | `install-skills.sh --agent dsh` targets `${DSH_HOME:-$HOME/.dsh}/skills` (skips `.system`); shared `~/.agents/skills` and project `.dsh/skills` or `.agents/skills` are also scanned |
 | workbuddy (WorkBuddy / WorkBuddy Code CLI) | `.codebuddy-plugin/plugin.json` and `.codebuddy-plugin/marketplace.json`; skills discovered from root `skills/<name>/SKILL.md` | `/plugin marketplace add Uniterra-Solutions/kamino-agent-plugin`, `/plugin install kamino-agent-plugin@kamino-agent-plugin`, `/reload-plugins`; desktop app: Skills manager > Upload Skill | `install-skills.sh --agent workbuddy` targets `~/.codebuddy/skills`; CLI also reads `~/.agents/skills` and project `.codebuddy/skills`/`.agents/skills` |
+| orca (Orca) | Official shared agent skills directory `~/.agents/skills` (Orca provider `agent-skills`, source label `Agent skills home`); Orca's native `orca-plugin.json` format reserves `skills` (must stay an empty array) and does not yet build skill plugins, so no `orca-plugin.json` is shipped | No native plugin manifest for this repository; `orca skills install` installs only Orca's own bundled skills | `install-skills.sh --agent orca` targets `~/.agents/skills` (shared with muse and other agents); verify with `orca skills installed` or `orca skills installed --json` |
 
 ## Layout
 
@@ -25,7 +26,7 @@ The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh 
 | `.codebuddy-plugin/marketplace.json` | WorkBuddy Code / CodeBuddy Code single-plugin marketplace index with `source: "./"`, owner, metadata, and license MIT. |
 | `skills/<name>/SKILL.md` | English Agent Skill, with flat YAML frontmatter using the standard fields `name`, `description`, and optional `license`, `compatibility`, `metadata`, `allowed-tools`. The `name` matches the directory. |
 | `skills/kamino-agent-install/scripts/install.sh` | Installer script referenced by `kamino-agent-install`: checks Rust 2024 support, runs `cargo build --locked --release --bin kamino-agent --bin kamino-signer`, and installs into `~/.local/bin` without overwriting unconfirmed files. |
-| `skills/kamino-agent-install/scripts/install-skills.sh` | Skills-only installer for pi, opencode, muse, dsh, and workbuddy: symlinks (`--link`, default) or copies (`--copy`) the six skills into the runtime's skills directory, prints targets, and refuses to overwrite different entries unless confirmed or `--overwrite` is passed. |
+| `skills/kamino-agent-install/scripts/install-skills.sh` | Skills-only installer for pi, opencode, muse, dsh, workbuddy, and orca: symlinks (`--link`, default) or copies (`--copy`) the six skills into the runtime's skills directory, prints targets, and refuses to overwrite different entries unless confirmed or `--overwrite` is passed. muse and orca both target `~/.agents/skills`, so selecting both is idempotent. |
 | `.claude-plugin/plugin.json` | Claude Code compatible manifest with matching name, version, description, author, license, homepage, repository, and keywords. |
 | `.claude-plugin/marketplace.json` | Single-plugin marketplace index with `source: "./"` pointing at the repository root; also read by Muse as a marketplace index. |
 | `.agents/plugins/marketplace.json` | Codex-compatible marketplace index with `source.path: "./"`, installation/authentication policy, and category. |
@@ -79,13 +80,14 @@ bash skills/kamino-agent-install/scripts/install-skills.sh --agent opencode
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent muse
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent dsh
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent workbuddy
+bash skills/kamino-agent-install/scripts/install-skills.sh --agent orca
 
-# Copy instead of symlink, or install for all five runtimes
+# Copy instead of symlink, or install for all six runtimes (muse and orca share ~/.agents/skills)
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi --copy
 bash skills/kamino-agent-install/scripts/install-skills.sh --agent all --link
 ```
 
-The script prints every destination path, never edits runtime settings, and refuses in a non-interactive shell to replace an existing different file, directory, or symlink unless `--overwrite` is passed or the user confirms on a TTY. `--target-dir <dir>` overrides the destination for exactly one selected agent.
+The script prints every destination path, never edits runtime settings, and refuses in a non-interactive shell to replace an existing different file, directory, or symlink unless `--overwrite` is passed or the user confirms on a TTY. `--target-dir <dir>` overrides the destination for exactly one selected agent. For Orca, install with `--agent orca` (which targets `~/.agents/skills`) and verify with `orca skills installed --json`, where the six skills appear under provider `agent-skills` / source label `Agent skills home`.
 
 ## Safety model
 
@@ -104,4 +106,4 @@ Run the plugin structure and frontmatter check from the repository root:
 python3 scripts/validate-agent-plugin.py
 ```
 
-It checks the root manifest, Claude/Codex marketplaces, the pi package manifest (`package.json` version/license/author/`pi-package` keyword/`pi.skills`), the Muse manifest (version/name and all six skill entries), the WorkBuddy Code / CodeBuddy Code plugin and marketplace manifests, verifies every `skills/<name>/SKILL.md` uses the standard frontmatter fields, enforces lowercase kebab-case names matching directories, limits descriptions to 1024 characters, checks that skills are English, and verifies both `install.sh` and `install-skills.sh` exist and are executable. Also run the repository checks documented in the root `README.md` (`cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo test --locked --workspace --all-targets`); the new JSON manifests and `package.json` do not change Cargo metadata or builds.
+It checks the root manifest, Claude/Codex marketplaces, the pi package manifest (`package.json` version/license/author/`pi-package` keyword/`pi.skills`), the Muse manifest (version/name and all six skill entries), the WorkBuddy Code / CodeBuddy Code plugin and marketplace manifests, verifies every `skills/<name>/SKILL.md` uses the standard frontmatter fields, enforces lowercase kebab-case names matching directories, limits descriptions to 1024 characters, checks that skills are English, and verifies both `install.sh` and `install-skills.sh` exist and are executable, that `install-skills.sh` supports the `orca` runtime, and that the plugin docs document the Orca shared agent skills installation. Also run the repository checks documented in the root `README.md` (`cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo test --locked --workspace --all-targets`); the new JSON manifests and `package.json` do not change Cargo metadata or builds.
