@@ -36,6 +36,7 @@ mod position_support;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::str::FromStr;
 
+use base64::Engine as _;
 use kamino_agent_data::contracts::StopReason;
 use kamino_agent_data::oracle::{
     OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleFacts,
@@ -58,7 +59,7 @@ use solana_pubkey::Pubkey;
 
 use collateral::snapshot::{
     ObservedSelection, ObservedSelectionRequest, ObservedSnapshotReadRequest,
-    read_observed_snapshot, verify_observed_selection,
+    read_observed_snapshot, verify_observed_selection, verify_observed_selection_with_side,
 };
 
 const PROGRAM_BYTES: [u8; 32] = [
@@ -1755,6 +1756,16 @@ fn require_failure(result: PositionTaskResult<PlannedPosition>, context: &str) -
     }
 }
 
+fn require_snapshot_failure(
+    result: PositionTaskResult<PositionSnapshot>,
+    context: &str,
+) -> PositionFailure {
+    match result {
+        PositionTaskResult::Failed(failure) => failure,
+        PositionTaskResult::Completed(_) => panic!("{context}: expected rejection"),
+    }
+}
+
 fn plan_scope_case(
     _common: &Json,
     request: &PositionRequest,
@@ -3129,4 +3140,1004 @@ fn t33_pyth_only_snapshot_keeps_no_external_decode_and_execute_allowed() {
         "unexpected scope facts on pyth snapshot",
     );
     assert_eq!(failure.code(), "PriceInvalid");
+}
+
+// ------------------------- T42 stale/Farm account validation -------------------------
+
+#[derive(Clone)]
+struct T40Material {
+    addresses: Vec<String>,
+    owners: BTreeMap<String, String>,
+    lamports: BTreeMap<String, u64>,
+    data: BTreeMap<String, Vec<u8>>,
+    executable: BTreeSet<String>,
+}
+
+impl T40Material {
+    fn load() -> Self {
+        let raw =
+            load_json("../../../fixtures/rpc/position-farm-mainnet/raw/farm-batch-capture.json");
+        let exchanges = raw.get("exchanges").as_arr();
+        let gma = exchanges
+            .iter()
+            .find(|exchange| exchange.get("method").as_str() == "getMultipleAccounts")
+            .expect("T40 final getMultipleAccounts exchange");
+        let params = gma.get("params").as_arr();
+        let addresses: Vec<String> = params[0]
+            .as_arr()
+            .iter()
+            .map(|value| value.as_str().to_string())
+            .collect();
+        let values = gma.get("response").get("result").get("value").as_arr();
+        assert_eq!(addresses.len(), values.len());
+        let mut owners = BTreeMap::new();
+        let mut lamports = BTreeMap::new();
+        let mut data = BTreeMap::new();
+        let mut executable = BTreeSet::new();
+        for (address, value) in addresses.iter().zip(values) {
+            let owner = value.get("owner").as_str().to_string();
+            let lamport = value.get("lamports").as_u64();
+            let encoded = value.get("data").as_arr()[0].as_str();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .expect("T40 account base64");
+            if value.get("executable").as_bool() {
+                executable.insert(address.clone());
+            }
+            owners.insert(address.clone(), owner);
+            lamports.insert(address.clone(), lamport);
+            data.insert(address.clone(), bytes);
+        }
+        Self {
+            addresses,
+            owners,
+            lamports,
+            data,
+            executable,
+        }
+    }
+
+    fn snapshot(&self, address: &str) -> PositionAccountSnapshot {
+        PositionAccountSnapshot::with_executable(
+            AccountId::new(address.to_string()),
+            AccountId::new(self.owners.get(address).expect("owner").clone()),
+            *self.lamports.get(address).expect("lamports"),
+            self.executable.contains(address),
+            self.data.get(address).expect("data").clone(),
+        )
+        .expect("T40 snapshot account")
+    }
+
+    fn snapshots(&self) -> BTreeMap<String, PositionAccountSnapshot> {
+        self.addresses
+            .iter()
+            .map(|address| (address.clone(), self.snapshot(address)))
+            .collect()
+    }
+
+    fn chain_accounts(&self, slot: Slot) -> BTreeMap<String, ChainAccount> {
+        self.addresses
+            .iter()
+            .map(|address| {
+                (
+                    address.clone(),
+                    ChainAccount {
+                        address: AccountId::new(address.clone()),
+                        owner: AccountId::new(self.owners.get(address).expect("owner").clone()),
+                        data: self.data.get(address).expect("data").clone(),
+                        slot: Some(slot),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn set_owner(&mut self, address: &str, owner: &str) {
+        self.owners.insert(address.to_string(), owner.to_string());
+    }
+
+    fn set_data(&mut self, address: &str, data: Vec<u8>) {
+        self.data.insert(address.to_string(), data);
+    }
+
+    fn token_account_data_mut(&mut self, address: &str) -> &mut Vec<u8> {
+        self.data.get_mut(address).expect("T40 account data")
+    }
+
+    fn remove_account(&mut self, address: &str) {
+        self.addresses.retain(|entry| entry != address);
+        self.owners.remove(address);
+        self.lamports.remove(address);
+        self.data.remove(address);
+        self.executable.remove(address);
+    }
+
+    fn swap_data(&mut self, first: &str, second: &str) {
+        let first_data = self.data.get(first).expect("first data").clone();
+        let second_data = self.data.get(second).expect("second data").clone();
+        self.data.insert(first.to_string(), second_data);
+        self.data.insert(second.to_string(), first_data);
+    }
+
+    fn set_executable(&mut self, address: &str, executable: bool) {
+        if executable {
+            self.executable.insert(address.to_string());
+        } else {
+            self.executable.remove(address);
+        }
+    }
+}
+
+fn t40_manifest() -> Json {
+    load_json("../../../fixtures/rpc/position-farm-mainnet/manifest.json")
+}
+
+fn t40_expected() -> Json {
+    load_json("../../../fixtures/rpc/position-farm-mainnet/expected-corrected.json")
+}
+
+fn t40_role(manifest: &Json, role: &str) -> String {
+    manifest.get("roles").get(role).as_str().to_string()
+}
+
+fn t40_slot(manifest: &Json, key: &str) -> Slot {
+    Slot(manifest.get("slots").get(key).as_u64())
+}
+
+fn t40_request(manifest: &Json, action: PositionAction) -> PositionRequest {
+    PositionRequest::new(
+        Scope::new("t42-farm", Network::MainnetBeta),
+        Some(WalletAddress::parse(t40_role(manifest, "payerWallet").as_str()).unwrap()),
+        AccountId::new(t40_role(manifest, "market")),
+        Some(AccountId::new(t40_role(manifest, "obligation"))),
+        AccountId::new(t40_role(manifest, "usdcReserve")),
+        action,
+        PositionMode::Simulate,
+    )
+    .unwrap()
+}
+
+fn t40_run_read(
+    manifest: &Json,
+    material: &T40Material,
+    action: PositionAction,
+    scan_slot: Slot,
+    exploration_slot: Slot,
+    batch_slot: Slot,
+) -> (
+    PositionTaskResult<PositionSnapshot>,
+    Vec<PositionBatchInput>,
+) {
+    t40_run_read_split(
+        manifest,
+        material,
+        material,
+        action,
+        scan_slot,
+        exploration_slot,
+        batch_slot,
+    )
+}
+
+fn t40_run_read_split(
+    manifest: &Json,
+    exploration_material: &T40Material,
+    batch_material: &T40Material,
+    action: PositionAction,
+    scan_slot: Slot,
+    exploration_slot: Slot,
+    batch_slot: Slot,
+) -> (
+    PositionTaskResult<PositionSnapshot>,
+    Vec<PositionBatchInput>,
+) {
+    let request = t40_request(manifest, action);
+    let input = PositionReadInput::new(request, None).unwrap();
+    let obligation = t40_role(manifest, "obligation");
+    let source_accounts = exploration_material.chain_accounts(exploration_slot);
+    let obligation_account = source_accounts
+        .get(&obligation)
+        .cloned()
+        .expect("T40 obligation");
+    let mut source = ScriptedObservedSource::new(
+        source_accounts,
+        [
+            scan_page(scan_slot, vec![obligation_account.clone()]),
+            scan_page(scan_slot, vec![obligation_account]),
+        ],
+        exploration_slot,
+    );
+    let snapshots = batch_material.snapshots();
+    let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
+        batch_from_snapshot_accounts(&snapshots, batch_slot, batch_input)
+    });
+    let outcome = collateral::snapshot::read_observed_snapshot_batch(
+        &mut source,
+        &mut batch_source,
+        &input,
+        genesis_id(),
+        Timestamp::from_millis((t40_slot(manifest, "B").0 as i64) * 1000),
+    );
+    let calls = batch_source.calls.clone();
+    (outcome, calls)
+}
+
+fn t40_verify_direct(
+    manifest: &Json,
+    snapshot: &PositionSnapshot,
+    action: PositionAction,
+    side: layout::farm_layout::FarmSide,
+) -> Result<ObservedSelection, PositionError> {
+    let request = t40_request(manifest, action);
+    verify_observed_selection_with_side(
+        &ObservedSelectionRequest {
+            snapshot,
+            wallet: request.wallet().expect("wallet"),
+            market: request.market(),
+            requested_obligation: request.obligation(),
+            target_reserve: request.reserve(),
+            target_requires_referrer_state: matches!(action, PositionAction::Borrow(_)),
+            allow_create_new: matches!(action, PositionAction::Deposit(_)),
+        },
+        Some(side),
+    )
+}
+
+fn write_u128_at(data: &mut [u8], offset: usize, value: u128) {
+    data[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
+}
+
+fn t40_assert_rejected(
+    manifest: &Json,
+    material: &T40Material,
+    action: PositionAction,
+    expected_code: &str,
+    label: &str,
+) -> Vec<PositionBatchInput> {
+    let (outcome, calls) = t40_run_read(
+        manifest,
+        material,
+        action,
+        t40_slot(manifest, "S"),
+        t40_slot(manifest, "F"),
+        t40_slot(manifest, "B"),
+    );
+    let failure = require_snapshot_failure(outcome, label);
+    assert_eq!(failure.code(), expected_code, "{label}");
+    calls
+}
+
+#[test]
+fn t42_stale_farm_account_contract_and_t40_vector() {
+    let manifest = t40_manifest();
+    let expected = t40_expected();
+    let roles = T40Material::load();
+    let payer = t40_role(&manifest, "payerWallet");
+    let market = t40_role(&manifest, "market");
+    let obligation = t40_role(&manifest, "obligation");
+    let target_reserve = t40_role(&manifest, "usdcReserve");
+    let non_target_reserve = t40_role(&manifest, "debtReserve");
+    let farms_program = t40_role(&manifest, "farmsProgram");
+    let target_farm = t40_role(&manifest, "usdcFarmState");
+    let non_target_farm = t40_role(&manifest, "cbbtcCollateralFarmState");
+    let user_state = t40_role(&manifest, "usdcUserState");
+    let clock = t40_role(&manifest, "clock");
+    let scope_feed = t40_role(&manifest, "scopeFeed");
+    let token_program = token_program_text();
+    let s = t40_slot(&manifest, "S");
+    let f = t40_slot(&manifest, "F");
+    let b = t40_slot(&manifest, "B");
+    let deposit = PositionAction::deposit(100).unwrap();
+    let repay = PositionAction::repay(100).unwrap();
+    let borrow = PositionAction::borrow(100).unwrap();
+    let side_collateral = layout::farm_layout::FarmSide::for_action(deposit);
+    let side_debt = layout::farm_layout::FarmSide::for_action(repay);
+
+    // ------------------------------ counterexamples ------------------------------
+
+    // Wrong side / target debt Farm configuration is rejected even with T40
+    // stale 111 on the Scope path.
+    let mut debt_target = roles.clone();
+    write_pubkey_text(
+        debt_target.token_account_data_mut(&target_reserve),
+        96,
+        &non_target_farm,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &debt_target,
+        deposit,
+        "UnsupportedConfiguration",
+        "target debt farm configured on deposit",
+    );
+    t40_assert_rejected(
+        &manifest,
+        &debt_target,
+        repay,
+        "UnsupportedConfiguration",
+        "target debt farm configured on repay",
+    );
+    t40_assert_rejected(
+        &manifest,
+        &debt_target,
+        borrow,
+        "UnsupportedConfiguration",
+        "target debt farm configured on borrow",
+    );
+
+    // Non-target configured FarmState is a validated role (no UserState/roles),
+    // so its bump/owner/length/totals/delegated state reject too.
+    let mut bad = roles.clone();
+    write_u64(
+        bad.token_account_data_mut(&non_target_farm),
+        layout::farm_layout::FARM_VAULTS_AUTHORITY_BUMP_OFFSET,
+        253,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "non-target farm authority bump",
+    );
+
+    // Target FarmState counterexamples: owner, executable, length,
+    // discriminator, authority PDA/bump, primary/secondary delegate, delegated,
+    // frozen, invalid flags/time unit/reward count, totals.
+    let mut bad = roles.clone();
+    bad.set_owner(&target_farm, &program_text());
+    t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", "farm owner");
+
+    let mut bad = roles.clone();
+    bad.set_executable(&target_farm, true);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm executable",
+    );
+
+    for (label, length) in [("farm short", 8_335usize), ("farm long", 8_337usize)] {
+        let mut bad = roles.clone();
+        bad.token_account_data_mut(&target_farm).resize(length, 0);
+        t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", label);
+    }
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&target_farm)[0] ^= 0xff;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm discriminator",
+    );
+
+    let mut bad = roles.clone();
+    write_u64(
+        bad.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_VAULTS_AUTHORITY_BUMP_OFFSET,
+        253,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm authority bump",
+    );
+
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_VAULTS_AUTHORITY_OFFSET,
+        &non_target_farm,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm authority pda",
+    );
+
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_DELEGATE_AUTHORITY_OFFSET,
+        &payer,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm primary delegate authority",
+    );
+
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_SECOND_DELEGATED_AUTHORITY_OFFSET,
+        &payer,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm secondary delegate authority",
+    );
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&target_farm)[layout::farm_layout::FARM_DELEGATED_OFFSET] = 0;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm not delegated",
+    );
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&target_farm)[layout::farm_layout::FARM_DELEGATED_OFFSET] = 2;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm delegated invalid flag",
+    );
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&target_farm)[layout::farm_layout::FARM_FROZEN_OFFSET] = 1;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm frozen",
+    );
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&target_farm)[layout::farm_layout::FARM_TIME_UNIT_OFFSET] = 2;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm time unit",
+    );
+
+    let mut bad = roles.clone();
+    write_u64(
+        bad.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_NUM_REWARD_TOKENS_OFFSET,
+        11,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm reward token count",
+    );
+
+    let mut bad = roles.clone();
+    let old_total = {
+        let data = bad.token_account_data_mut(&target_farm);
+        let offset = layout::farm_layout::FARM_TOTAL_STAKED_AMOUNT_OFFSET;
+        let value = u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
+        write_u64(data, offset, value + 1);
+        value
+    };
+    assert!(old_total > 0);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm totals mismatch",
+    );
+
+    let mut bad = roles.clone();
+    write_u128_at(
+        bad.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_TOTAL_ACTIVE_STAKE_SCALED_OFFSET,
+        u128::from(u64::MAX) + 1,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farm active total overflow",
+    );
+
+    // UserState counterexamples: owner, executable, length, discriminator,
+    // PDA bump/farm identity/owner/delegated/delegatee/active stake overflow.
+    let mut bad = roles.clone();
+    bad.set_owner(&user_state, &program_text());
+    t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", "user owner");
+
+    let mut bad = roles.clone();
+    bad.set_executable(&user_state, true);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user executable",
+    );
+
+    for (label, length) in [("user short", 919usize), ("user long", 921usize)] {
+        let mut bad = roles.clone();
+        bad.token_account_data_mut(&user_state).resize(length, 0);
+        t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", label);
+    }
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&user_state)[0] ^= 0xff;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user discriminator",
+    );
+
+    let mut bad = roles.clone();
+    write_u64(
+        bad.token_account_data_mut(&user_state),
+        layout::farm_layout::USER_BUMP_OFFSET,
+        253,
+    );
+    t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", "user bump");
+
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&user_state),
+        layout::farm_layout::USER_FARM_STATE_OFFSET,
+        &non_target_farm,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user farm_state",
+    );
+
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&user_state),
+        layout::farm_layout::USER_OWNER_OFFSET,
+        &market,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user owner pubkey",
+    );
+
+    let mut bad = roles.clone();
+    bad.token_account_data_mut(&user_state)[layout::farm_layout::USER_DELEGATED_OFFSET] = 0;
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user not delegated",
+    );
+
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&user_state),
+        layout::farm_layout::USER_DELEGATEE_OFFSET,
+        &payer,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user delegatee",
+    );
+
+    let mut bad = roles.clone();
+    write_u128_at(
+        bad.token_account_data_mut(&user_state),
+        layout::farm_layout::USER_ACTIVE_STAKE_SCALED_OFFSET,
+        u128::from(u64::MAX) + 1,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user active overflow",
+    );
+
+    // Same-address side swap: swap the two FarmState payloads at their
+    // existing addresses; stored authority bump/data no longer matches address.
+    let mut bad = roles.clone();
+    bad.swap_data(&target_farm, &non_target_farm);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "same address side swap",
+    );
+
+    // Duplicate alias: point non-target config at the target FarmState address.
+    let mut bad = roles.clone();
+    write_pubkey_text(
+        bad.token_account_data_mut(&non_target_reserve),
+        64,
+        &target_farm,
+    );
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "UnsupportedConfiguration",
+        "duplicate farm alias",
+    );
+
+    // Farms program and payer account validation.
+    let mut bad = roles.clone();
+    bad.set_owner(&farms_program, &program_text());
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farms program owner",
+    );
+    let mut bad = roles.clone();
+    bad.set_executable(&farms_program, false);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farms program not executable",
+    );
+    for (label, length) in [("program short", 35usize), ("program long", 37usize)] {
+        let mut bad = roles.clone();
+        bad.token_account_data_mut(&farms_program).resize(length, 0);
+        t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", label);
+    }
+    let mut bad = roles.clone();
+    bad.remove_account(&farms_program);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "farms program null",
+    );
+    let mut bad = roles.clone();
+    bad.remove_account(&payer);
+    t40_assert_rejected(&manifest, &bad, deposit, "SnapshotIncomplete", "payer null");
+    let mut bad = roles.clone();
+    bad.set_executable(&payer, true);
+    t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "payer executable",
+    );
+
+    // Explicit null FarmState/UserState is rejected, but exploration still
+    // demands the derived address; the batch null is the only absence marker.
+    let mut bad = roles.clone();
+    bad.remove_account(&target_farm);
+    let calls = t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "target farm null",
+    );
+    assert!(
+        calls
+            .first()
+            .unwrap()
+            .demand()
+            .addresses()
+            .iter()
+            .any(|address| address.as_str() == target_farm.as_str())
+    );
+    let mut bad = roles.clone();
+    bad.remove_account(&user_state);
+    let calls = t40_assert_rejected(
+        &manifest,
+        &bad,
+        deposit,
+        "SnapshotIncomplete",
+        "user state null",
+    );
+    assert!(
+        calls
+            .first()
+            .unwrap()
+            .demand()
+            .addresses()
+            .iter()
+            .any(|address| address.as_str() == user_state.as_str()),
+        "derived UserState PDA must be demanded even when B returns null"
+    );
+
+    // Batch read failure must not be treated as an explicit null FarmState;
+    // it fails as incomplete evidence before any verification success.
+    let request = t40_request(&manifest, deposit);
+    let input = PositionReadInput::new(request, None).unwrap();
+    let source_accounts = roles.chain_accounts(f);
+    let obligation_account = source_accounts.get(&obligation).cloned().unwrap();
+    let mut source =
+        ScriptedObservedSource::new(source_accounts, [scan_page(s, vec![obligation_account])], f);
+    let mut failed_batch = ScriptedBatchSource::new(move |_input, _| {
+        PositionTaskResult::Failed(PositionFailure::new(PositionError::SnapshotIncomplete))
+    });
+    let outcome = collateral::snapshot::read_observed_snapshot_batch(
+        &mut source,
+        &mut failed_batch,
+        &input,
+        genesis_id(),
+        Timestamp::from_millis((b.0 as i64) * 1000),
+    );
+    assert_eq!(
+        require_snapshot_failure(outcome, "batch read failure").code(),
+        "SnapshotIncomplete"
+    );
+    assert_eq!(failed_batch.calls.len(), 1);
+    assert!(
+        failed_batch.calls[0]
+            .demand()
+            .addresses()
+            .iter()
+            .any(|address| address.as_str() == user_state.as_str())
+    );
+
+    // B values, not exploration values, are authoritative (cross-batch):
+    // mutated exploration FarmState still succeeds when B is correct.
+    let mut mutated_exploration = roles.clone();
+    write_u64(
+        mutated_exploration.token_account_data_mut(&target_farm),
+        layout::farm_layout::FARM_VAULTS_AUTHORITY_BUMP_OFFSET,
+        1,
+    );
+    let (outcome, _) =
+        t40_run_read_split(&manifest, &mutated_exploration, &roles, deposit, s, f, b);
+    assert!(matches!(outcome, PositionTaskResult::Completed(_)));
+
+    let make_non_scope = |material: &mut T40Material| {
+        for reserve in [&target_reserve, &non_target_reserve] {
+            let data = material.token_account_data_mut(reserve);
+            data[5112..5144].fill(0);
+            data[5160..5224].fill(0);
+            write_pubkey_text(data, 5224, &market);
+        }
+    };
+    let mut non_scope = roles.clone();
+    make_non_scope(&mut non_scope);
+    t40_assert_rejected(
+        &manifest,
+        &non_scope,
+        deposit,
+        "ObligationStale",
+        "non-Scope stale obligation",
+    );
+    non_scope.token_account_data_mut(&obligation)[24] = 0;
+    t40_assert_rejected(
+        &manifest,
+        &non_scope,
+        deposit,
+        "ReserveStale",
+        "non-Scope stale reserve",
+    );
+    for reserve in [&target_reserve, &non_target_reserve] {
+        non_scope.token_account_data_mut(reserve)[24] = 0;
+    }
+    t40_assert_rejected(
+        &manifest,
+        &non_scope,
+        deposit,
+        "CollateralStakedInFarm",
+        "non-Scope farm config keeps old rejection",
+    );
+
+    let mut mixed_stale = roles.clone();
+    mixed_stale.token_account_data_mut(&obligation)[24] = 0;
+    mixed_stale.token_account_data_mut(&non_target_reserve)[24] = 0;
+    {
+        let data = mixed_stale.token_account_data_mut(&target_reserve);
+        data[5112..5144].fill(0);
+        data[5160..5224].fill(0);
+        write_pubkey_text(data, 5224, &market);
+        data[24] = 1;
+    }
+    t40_assert_rejected(
+        &manifest,
+        &mixed_stale,
+        deposit,
+        "ReserveStale",
+        "stale Pyth cannot ride Scope",
+    );
+
+    let mut missing_clock = roles.clone();
+    missing_clock.remove_account(&clock);
+    t40_assert_rejected(
+        &manifest,
+        &missing_clock,
+        deposit,
+        "SnapshotIncomplete",
+        "missing clock batch",
+    );
+
+    let window32 = Slot(b.0 - 32);
+    let (outcome, calls) = t40_run_read(&manifest, &roles, deposit, window32, window32, b);
+    assert!(
+        matches!(outcome, PositionTaskResult::Completed(_)),
+        "B-S=32 should succeed"
+    );
+    assert_eq!(calls.len(), 1);
+    let window33 = Slot(b.0 - 33);
+    let (outcome, calls) = t40_run_read(&manifest, &roles, deposit, window33, window33, b);
+    assert_eq!(
+        require_snapshot_failure(outcome, "B-S=33").code(),
+        "SnapshotIncomplete"
+    );
+    assert_eq!(calls.len(), 2);
+
+    // ------------------------------ positive evidence ------------------------------
+
+    for action in [
+        PositionAction::deposit(100).unwrap(),
+        PositionAction::withdraw_collateral(100).unwrap(),
+        PositionAction::repay(100).unwrap(),
+        PositionAction::borrow(100).unwrap(),
+    ] {
+        let side = layout::farm_layout::FarmSide::for_action(action);
+        let (outcome, calls) = t40_run_read(&manifest, &roles, action, s, f, b);
+        let snapshot = match outcome {
+            PositionTaskResult::Completed(snapshot) => snapshot,
+            PositionTaskResult::Failed(failure) => panic!(
+                "T40 vector should succeed for {action:?}: {} ({:?})",
+                failure.code(),
+                failure.error()
+            ),
+        };
+        assert_eq!(calls.len(), 1);
+        let demand = &snapshot.batch().demand().addresses();
+        let demanded: BTreeSet<&str> = demand.iter().map(AccountId::as_str).collect();
+        assert!(
+            demand.len() <= 100,
+            "extension demand stays within RPC batch cap"
+        );
+        assert!(demanded.contains(farms_program.as_str()));
+        assert!(demanded.contains(payer.as_str()));
+        assert!(demanded.contains(clock.as_str()));
+        assert!(demanded.contains(scope_feed.as_str()));
+        assert!(demanded.contains(token_program.as_str()));
+        match side {
+            layout::farm_layout::FarmSide::Collateral => {
+                assert_eq!(demand.len(), 23);
+                assert!(demanded.contains(target_farm.as_str()));
+                assert!(demanded.contains(user_state.as_str()));
+                assert!(demanded.contains(non_target_farm.as_str()));
+            }
+            layout::farm_layout::FarmSide::Debt => {
+                assert_eq!(demand.len(), 20);
+                assert!(!demanded.contains(target_farm.as_str()));
+                assert!(!demanded.contains(user_state.as_str()));
+                assert!(!demanded.contains(non_target_farm.as_str()));
+            }
+        }
+        let selection = t40_verify_direct(&manifest, &snapshot, action, side)
+            .expect("verified T40 farm snapshot");
+        match selection {
+            ObservedSelection::Existing(observed) => {
+                assert!(observed.farm.extension_active);
+                assert_eq!(
+                    observed.farm.farms_program.expect("farms program"),
+                    layout::farm_layout::farms_program_key()
+                );
+                assert_eq!(
+                    observed.farm.payer_wallet.expect("payer"),
+                    Pubkey::from_str(&payer).unwrap()
+                );
+                match side {
+                    layout::farm_layout::FarmSide::Collateral => {
+                        let farm_state = observed.farm.target_farm_state.expect("target farm");
+                        let expected_farm = expected.get("farm").get("usdcFarmState");
+                        assert_eq!(
+                            farm_state.address.to_string(),
+                            expected_farm.get("address").as_str()
+                        );
+                        assert_eq!(
+                            farm_state.farm_vaults_authority.to_string(),
+                            expected_farm.get("authorityPda").as_str()
+                        );
+                        assert_eq!(
+                            u64::from(farm_state.farm_vaults_authority_bump),
+                            expected_farm.get("authorityPdaBump").as_u64()
+                        );
+                        assert_eq!(
+                            farm_state.delegate_authority.to_string(),
+                            expected_farm.get("delegateAuthority").as_str()
+                        );
+                        assert_eq!(
+                            farm_state.total_staked_amount.to_string(),
+                            expected_farm.get("totalStakedAmount").as_str()
+                        );
+                        assert_eq!(
+                            farm_state.total_active_stake_scaled.to_string(),
+                            expected_farm.get("totalActiveStakeScaled").as_str()
+                        );
+                        assert_eq!(observed.farm.non_target_farm_states.len(), 1);
+                        let non_target_state = &observed.farm.non_target_farm_states[0];
+                        let expected_btc = expected.get("farm").get("cbBtcFarmState");
+                        assert_eq!(
+                            non_target_state.address.to_string(),
+                            expected_btc.get("address").as_str()
+                        );
+                        assert_eq!(
+                            non_target_state.total_staked_amount.to_string(),
+                            expected_btc.get("totalStakedAmount").as_str()
+                        );
+                        assert_eq!(
+                            non_target_state.farm_vaults_authority.to_string(),
+                            expected_btc.get("authorityPda").as_str()
+                        );
+                        let user = observed.farm.target_user_state.expect("target user");
+                        let expected_user = expected.get("farm").get("usdcUserState");
+                        assert_eq!(
+                            user.address.to_string(),
+                            expected_user.get("address").as_str()
+                        );
+                        assert_eq!(user.address.to_string(), user_state);
+                        assert_eq!(user.farm_state.to_string(), target_farm);
+                        assert_eq!(user.owner.to_string(), payer);
+                        assert_eq!(user.delegatee.to_string(), obligation);
+                        assert_eq!(u64::from(user.bump), expected_user.get("bump").as_u64());
+                        assert_eq!(
+                            user.active_stake_scaled.to_string(),
+                            expected_user.get("activeStake").as_str()
+                        );
+                    }
+                    layout::farm_layout::FarmSide::Debt => {
+                        assert!(observed.farm.target_farm_state.is_none());
+                        assert!(observed.farm.non_target_farm_states.is_empty());
+                        assert!(observed.farm.target_user_state.is_none());
+                    }
+                }
+            }
+            ObservedSelection::CreateNew(_) => {
+                panic!("existing T40 obligation must select existing")
+            }
+        }
+    }
+
+    let mut old_flags = roles.clone();
+    let old_price_target = old_flags.token_account_data_mut(&target_reserve);
+    old_price_target[24] = 1;
+    old_price_target[25] = 0;
+    write_u64(old_price_target, 248, 0);
+    let old_obligation = old_flags.token_account_data_mut(&obligation);
+    old_obligation[25] = 0;
+    let (outcome, _) = t40_run_read(&manifest, &old_flags, deposit, s, f, b);
+    assert!(
+        matches!(outcome, PositionTaskResult::Completed(_)),
+        "old price/flags must not block extension B validation"
+    );
+
+    assert_eq!(side_collateral, layout::farm_layout::FarmSide::Collateral);
+    assert_eq!(side_debt, layout::farm_layout::FarmSide::Debt);
 }
