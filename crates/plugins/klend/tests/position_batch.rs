@@ -22,6 +22,8 @@ mod position;
 mod position_borrow;
 #[path = "../src/position_deposit.rs"]
 mod position_deposit;
+#[path = "../src/position_oracle.rs"]
+mod position_oracle;
 #[path = "../src/position_repay.rs"]
 mod position_repay;
 #[path = "../src/position_withdraw.rs"]
@@ -35,18 +37,23 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::str::FromStr;
 
 use kamino_agent_data::contracts::StopReason;
+use kamino_agent_data::oracle::{
+    OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleFacts,
+    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, OracleWork,
+};
 use kamino_agent_data::position::{
-    AccountDemand, ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot, PositionAction,
-    PositionChainContext, PositionMode, PositionRequest, PositionSnapshot, PositionTaskResult,
-    ScanEvidence,
+    AccountDemand, ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot,
+    PositionAction, PositionBatchInput, PositionChainContext, PositionError, PositionFailure,
+    PositionMode, PositionPlanUsage, PositionPlanningInput, PositionReadInput, PositionRequest,
+    PositionSnapshot, PositionTaskResult, ScanEvidence,
 };
 use kamino_agent_data::shapes::{
     AccountId, ChainAccount, Network, Scope, Slot, Timestamp, WalletAddress,
 };
 use position_support::{
-    Json, common_fixture, fixture_accounts_by_role, write_pubkey_text, write_u64,
+    Json, common_fixture, fixture_accounts_by_role, load_json, write_pubkey_text, write_u64,
 };
-use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
 use solana_pubkey::Pubkey;
 
 use collateral::snapshot::{
@@ -376,6 +383,7 @@ struct SnapshotSpec {
     absent: Vec<String>,
     block_time: Option<Timestamp>,
     observed_at: Timestamp,
+    executable: BTreeSet<String>,
 }
 
 impl SnapshotSpec {
@@ -391,6 +399,7 @@ impl SnapshotSpec {
             absent: Vec::new(),
             block_time: Some(Timestamp::from_millis((timestamp * 1000) as i64)),
             observed_at: Timestamp::from_millis(((timestamp + 999_999) * 1000) as i64),
+            executable: BTreeSet::new(),
         }
     }
 }
@@ -404,10 +413,11 @@ fn build_snapshot(
     let mut present: Vec<PositionAccountSnapshot> = accounts
         .values()
         .map(|account| {
-            PositionAccountSnapshot::new(
+            PositionAccountSnapshot::with_executable(
                 account.address.clone(),
                 account.owner.clone(),
                 0,
+                spec.executable.contains(account.address.as_str()),
                 account.data.clone(),
             )
             .unwrap()
@@ -1187,4 +1197,1766 @@ fn t23_result_type_roundtrips_fixed_failure() {
     ));
     let failure = failed.failure().unwrap();
     assert_eq!(failure.code(), "SnapshotIncomplete");
+}
+
+// ------------------------- T33 Scope closure and oracle -------------------------
+
+fn scope_vectors() -> Json {
+    load_json("../../../fixtures/klend/position/scope/oracle/t33_scope_vectors.json")
+}
+
+fn vector_token_program(vectors: &Json) -> String {
+    let bytes: Vec<u8> = vectors
+        .get("tokenProgramBytes")
+        .as_arr()
+        .iter()
+        .map(|value| value.as_u64() as u8)
+        .collect();
+    let array: [u8; 32] = bytes.try_into().expect("32-byte token program id");
+    assert_eq!(array, TOKEN_PROGRAM_BYTES);
+    Pubkey::new_from_array(array).to_string()
+}
+
+fn decode_hex_bytes(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let byte = |value: u8| match value {
+                b'0'..=b'9' => value - b'0',
+                b'a'..=b'f' => value - b'a' + 10,
+                b'A'..=b'F' => value - b'A' + 10,
+                _ => panic!("bad hex"),
+            };
+            (byte(pair[0]) << 4) | byte(pair[1])
+        })
+        .collect()
+}
+
+fn write_u16_at(data: &mut [u8], offset: usize, value: u16) {
+    data[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_scope_chain(data: &mut [u8], offset: usize, index: u16) {
+    write_u16_at(data, offset, index);
+    for slot in 1..4 {
+        write_u16_at(data, offset + slot * 2, u16::MAX);
+    }
+}
+
+fn configure_scope_reserve(
+    account: &mut ChainAccount,
+    vectors: &Json,
+    feed: &str,
+    spot_index: u16,
+    twap_index: u16,
+    divergence_bps: u64,
+    age_price: u64,
+    age_twap: u64,
+) {
+    let data = &mut account.data;
+    for key in [
+        "switchboardPriceOffset",
+        "switchboardTwapOffset",
+        "pythOffset",
+    ] {
+        let offset = vectors.get(key).as_u64() as usize;
+        data[offset..offset + 32].fill(0);
+    }
+    write_pubkey_text(data, vectors.get("scopeFeedOffset").as_u64() as usize, feed);
+    write_scope_chain(
+        data,
+        vectors.get("scopePriceChainOffset").as_u64() as usize,
+        spot_index,
+    );
+    write_scope_chain(
+        data,
+        vectors.get("scopeTwapChainOffset").as_u64() as usize,
+        twap_index,
+    );
+    write_u64(
+        data,
+        vectors.get("maxTwapDivergenceBpsOffset").as_u64() as usize,
+        divergence_bps,
+    );
+    write_u64(
+        data,
+        vectors.get("maxAgePriceSecondsOffset").as_u64() as usize,
+        age_price,
+    );
+    write_u64(
+        data,
+        vectors.get("maxAgeTwapSecondsOffset").as_u64() as usize,
+        age_twap,
+    );
+    write_u64(
+        data,
+        vectors.get("heuristicLowerOffset").as_u64() as usize,
+        0,
+    );
+    write_u64(
+        data,
+        vectors.get("heuristicUpperOffset").as_u64() as usize,
+        0,
+    );
+    write_u64(data, vectors.get("heuristicExpOffset").as_u64() as usize, 0);
+    data[vectors.get("blockPriceUsageOffset").as_u64() as usize] = 0;
+}
+
+/// (index, value, exp, lastUpdatedSlot, unixTimestamp)
+type ScopeEntry = (u16, u64, u64, u64, u64);
+
+fn scope_feed_bytes(vectors: &Json, entries: &[ScopeEntry]) -> Vec<u8> {
+    let mut data = vec![0u8; vectors.get("feedAccountBytes").as_u64() as usize];
+    let discriminator = decode_hex_bytes(vectors.get("discriminatorHex").as_str());
+    data[..8].copy_from_slice(&discriminator);
+    let header = vectors.get("entryHeaderOffset").as_u64() as usize;
+    let stride = vectors.get("entryStride").as_u64() as usize;
+    for (index, value, exp, slot, timestamp) in entries {
+        let base = header + stride * usize::from(*index);
+        write_u64(&mut data, base, *value);
+        write_u64(&mut data, base + 8, *exp);
+        write_u64(&mut data, base + 16, *slot);
+        write_u64(&mut data, base + 24, *timestamp);
+        write_u16_at(&mut data, base + 54, 0);
+    }
+    data
+}
+
+fn scope_facts(feed: &str, batch_slot: Slot, entries: &[ScopeEntry]) -> OracleFacts {
+    let facts: Vec<OraclePriceFact> = entries
+        .iter()
+        .map(|(index, value, exp, slot, timestamp)| {
+            OraclePriceFact::new(
+                AccountId::new(feed.to_string()),
+                OraclePriceIndex::new(*index).unwrap(),
+                *value,
+                *exp,
+                Slot(*slot),
+                *timestamp,
+                batch_slot,
+                PositionPlanUsage::SimulationOnly,
+            )
+            .unwrap()
+        })
+        .collect();
+    OracleFacts::new(
+        Network::MainnetBeta,
+        batch_slot,
+        facts,
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap()
+}
+
+fn add_feed_account(
+    accounts: &mut BTreeMap<String, ChainAccount>,
+    vectors: &Json,
+    feed: &str,
+    data: Vec<u8>,
+    slot: Slot,
+) {
+    accounts.insert(
+        feed.to_string(),
+        chain_account(feed, vectors.get("scopeOwner").as_str(), data, slot),
+    );
+}
+
+fn add_strict_accounts(
+    accounts: &mut BTreeMap<String, ChainAccount>,
+    common: &Json,
+    vectors: &Json,
+    clock_slot: Slot,
+    clock_time: u64,
+) -> BTreeSet<String> {
+    let slot = fixture_slot(common);
+    let mut token_programs = BTreeSet::new();
+    for account in accounts.values() {
+        if let Ok(reserve) = layout::decode_reserve(&account.data) {
+            let token = reserve
+                .token_program
+                .clone()
+                .unwrap_or_else(|| vector_token_program(vectors));
+            token_programs.insert(token);
+        }
+    }
+    for token in &token_programs {
+        accounts.entry(token.clone()).or_insert_with(|| {
+            chain_account(
+                token,
+                vectors.get("tokenProgramOwner").as_str(),
+                vec![0u8; 36],
+                slot,
+            )
+        });
+    }
+    let mut clock_data = vec![0u8; vectors.get("clockDataBytes").as_u64() as usize];
+    clock_data[0..8].copy_from_slice(&clock_slot.0.to_le_bytes());
+    let unix_offset = vectors.get("clockUnixOffset").as_u64() as usize;
+    clock_data[unix_offset..unix_offset + 8].copy_from_slice(&(clock_time as i64).to_le_bytes());
+    let clock_address = vectors.get("clockAddress").as_str().to_string();
+    accounts.insert(
+        clock_address.clone(),
+        chain_account(
+            &clock_address,
+            vectors.get("clockOwner").as_str(),
+            clock_data,
+            slot,
+        ),
+    );
+    token_programs
+}
+
+fn snapshot_accounts_from_chain(
+    accounts: &BTreeMap<String, ChainAccount>,
+    executable: &BTreeSet<String>,
+) -> BTreeMap<String, PositionAccountSnapshot> {
+    accounts
+        .iter()
+        .map(|(address, account)| {
+            (
+                address.clone(),
+                PositionAccountSnapshot::with_executable(
+                    account.address.clone(),
+                    account.owner.clone(),
+                    42,
+                    executable.contains(address),
+                    account.data.clone(),
+                )
+                .unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn batch_from_snapshot_accounts(
+    accounts: &BTreeMap<String, PositionAccountSnapshot>,
+    batch_slot: Slot,
+    input: &PositionBatchInput,
+) -> PositionTaskResult<ObservedBatch> {
+    let mut entries = Vec::with_capacity(input.demand().addresses().len());
+    for address in input.demand().addresses() {
+        if let Some(account) = accounts.get(address.as_str()) {
+            entries.push(ObservedAccountEntry::present(account.clone()).unwrap());
+        } else {
+            entries.push(ObservedAccountEntry::absent(address.clone()).unwrap());
+        }
+    }
+    PositionTaskResult::from_result(
+        ObservedBatch::new(
+            input.demand().clone(),
+            input.scan().scan_slot(),
+            input.exploration_high_slot(),
+            batch_slot,
+            input.min_context_slot(),
+            entries,
+        )
+        .map_err(|_| PositionError::SnapshotIncomplete),
+    )
+}
+
+struct ScriptedBatchSource<F>
+where
+    F: FnMut(&PositionBatchInput, usize) -> PositionTaskResult<ObservedBatch>,
+{
+    calls: Vec<PositionBatchInput>,
+    handler: F,
+}
+
+impl<F> ScriptedBatchSource<F>
+where
+    F: FnMut(&PositionBatchInput, usize) -> PositionTaskResult<ObservedBatch>,
+{
+    fn new(handler: F) -> Self {
+        Self {
+            calls: Vec::new(),
+            handler,
+        }
+    }
+}
+
+impl<F> KlendBatchSource for ScriptedBatchSource<F>
+where
+    F: FnMut(&PositionBatchInput, usize) -> PositionTaskResult<ObservedBatch>,
+{
+    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
+        let index = self.calls.len();
+        self.calls.push(input.clone());
+        (self.handler)(&input, index)
+    }
+}
+
+fn scope_request(
+    common: &Json,
+    obligation: Option<&str>,
+    target: &str,
+    action: PositionAction,
+) -> PositionRequest {
+    request(common, obligation, target, action)
+}
+
+fn configure_existing_scope_target(
+    common: &Json,
+    accounts: &mut BTreeMap<String, ChainAccount>,
+    vectors: &Json,
+    entries: &[ScopeEntry],
+) -> (String, Slot) {
+    let target = role_addr(common, "target_reserve");
+    let feed = vectors.get("feedAddress").as_str().to_string();
+    let slot = fixture_slot(common);
+    configure_scope_reserve(
+        accounts.get_mut(&target).unwrap(),
+        vectors,
+        &feed,
+        13,
+        456,
+        300,
+        180,
+        240,
+    );
+    let data = scope_feed_bytes(vectors, entries);
+    add_feed_account(accounts, vectors, &feed, data, slot);
+    (feed, slot)
+}
+
+fn fixture_clock_unix(common: &Json) -> u64 {
+    fixture_timestamp(common)
+}
+
+fn scope_entries_for(common: &Json) -> Vec<ScopeEntry> {
+    let slot = fixture_slot(common).0;
+    let timestamp = fixture_clock_unix(common);
+    vec![
+        (
+            13,
+            99_986_626_000_000_000,
+            17,
+            slot.saturating_sub(20),
+            timestamp.saturating_sub(5),
+        ),
+        (
+            456,
+            99_979_454,
+            8,
+            slot.saturating_sub(21),
+            timestamp.saturating_sub(8),
+        ),
+    ]
+}
+
+fn build_scope_direct_snapshot(
+    accounts: &BTreeMap<String, ChainAccount>,
+    executable: &BTreeSet<String>,
+    spec: &SnapshotSpec,
+    target: &str,
+) -> PositionSnapshot {
+    let mut spec = SnapshotSpec {
+        scan_slot: spec.scan_slot,
+        floor_slot: spec.floor_slot,
+        batch_slot: spec.batch_slot,
+        scan_members: spec.scan_members.clone(),
+        snapshot_obligation: spec.snapshot_obligation.clone(),
+        absent: spec.absent.clone(),
+        block_time: spec.block_time,
+        observed_at: spec.observed_at,
+        executable: executable.clone(),
+    };
+    if spec.block_time == Some(Timestamp::from_millis(0)) {
+        spec.block_time = None;
+    }
+    let common = common_fixture();
+    build_snapshot(&common, accounts, &spec, target)
+}
+
+fn require_planned(result: PositionTaskResult<PlannedPosition>, context: &str) -> PlannedPosition {
+    match result {
+        PositionTaskResult::Completed(planned) => planned,
+        PositionTaskResult::Failed(failure) => panic!(
+            "{context}: expected planned position, got {} ({:?})",
+            failure.code(),
+            failure.error()
+        ),
+    }
+}
+
+fn require_failure(result: PositionTaskResult<PlannedPosition>, context: &str) -> PositionFailure {
+    match result {
+        PositionTaskResult::Failed(failure) => failure,
+        PositionTaskResult::Completed(_) => panic!("{context}: expected rejection"),
+    }
+}
+
+fn plan_scope_case(
+    _common: &Json,
+    request: &PositionRequest,
+    snapshot: &PositionSnapshot,
+    evidence: OraclePlanEvidence,
+) -> PositionTaskResult<PlannedPosition> {
+    let input = match PositionPlanningInput::new(request.clone(), snapshot.clone(), evidence) {
+        Ok(input) => input,
+        Err(_) => {
+            return PositionTaskResult::Failed(PositionFailure::new(
+                PositionError::SnapshotIncomplete,
+            ));
+        }
+    };
+    match position::plan_with_input(input) {
+        Ok(planned) => PositionTaskResult::Completed(planned),
+        Err(error) => PositionTaskResult::Failed(PositionFailure::new(error)),
+    }
+}
+
+#[test]
+fn t33_explicit_read_describe_and_plan_scope_round_is_simulation_only() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let entries = scope_entries_for(&common);
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    let (feed, slot) = configure_existing_scope_target(&common, &mut accounts, &vectors, &entries);
+    let executable = add_strict_accounts(
+        &mut accounts,
+        &common,
+        &vectors,
+        slot,
+        fixture_clock_unix(&common),
+    );
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let input = PositionReadInput::new(req.clone(), None).unwrap();
+    let s = Slot(slot.0 - 2);
+    let mut source = ScriptedObservedSource::new(
+        accounts.clone(),
+        [scan_page(s, vec![account_by_role(&common, "obligation")])],
+        slot,
+    );
+    let snapshots = snapshot_accounts_from_chain(&accounts, &executable);
+    let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
+        batch_from_snapshot_accounts(&snapshots, slot, batch_input)
+    });
+    let observed = collateral::snapshot::read_observed_snapshot_batch(
+        &mut source,
+        &mut batch_source,
+        &input,
+        genesis_id(),
+        Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+    );
+    let snapshot = match observed {
+        PositionTaskResult::Completed(snapshot) => snapshot,
+        PositionTaskResult::Failed(failure) => {
+            panic!(
+                "explicit read failed: {} ({:?})",
+                failure.code(),
+                failure.error()
+            )
+        }
+    };
+    assert_eq!(batch_source.calls.len(), 1);
+    assert_eq!(source.scan_calls, 1, "explicit selection does not rescan T");
+    assert_eq!(snapshot.selection_review_slot(), None);
+    assert_eq!(snapshot.chain().slot(), slot);
+    assert_eq!(snapshot.batch().slot(), slot);
+    assert_eq!(snapshot.batch().scan_slot(), s);
+    let expected_floor = Slot(
+        s.0.max(slot.0)
+            .max(input.caller_floor().map_or(0, Slot::get)),
+    );
+    assert_eq!(snapshot.batch().min_context_slot(), expected_floor);
+    let batch_input = &batch_source.calls[0];
+    assert_eq!(batch_input.scan().scan_slot(), s);
+    assert_eq!(batch_input.caller_floor(), None);
+    assert!(
+        batch_input
+            .demand()
+            .addresses()
+            .iter()
+            .any(|address| { address.as_str() == vectors.get("clockAddress").as_str() })
+    );
+    assert!(
+        batch_input
+            .demand()
+            .addresses()
+            .iter()
+            .any(|address| { address.as_str() == vector_token_program(&vectors).as_str() })
+    );
+    assert!(
+        batch_input
+            .demand()
+            .addresses()
+            .iter()
+            .any(|address| { address.as_str() == feed.as_str() })
+    );
+
+    let work = position_oracle::describe_oracles(&req, &snapshot).unwrap();
+    let decode_input = match work {
+        OracleWork::DecodeScopePrices(input) => input,
+        OracleWork::NoExternalDecode => panic!("scope reserve must request decode"),
+    };
+    assert_eq!(decode_input.network(), Network::MainnetBeta);
+    assert_eq!(decode_input.batch_slot(), slot);
+    assert_eq!(decode_input.feeds().len(), 1);
+    let feed_view = &decode_input.feeds()[0];
+    assert_eq!(feed_view.expected_address().as_str(), feed.as_str());
+    assert_eq!(feed_view.actual_address().as_str(), feed.as_str());
+    assert_eq!(
+        feed_view.owner().as_str(),
+        vectors.get("scopeOwner").as_str()
+    );
+    assert!(!feed_view.executable());
+    assert_eq!(
+        feed_view
+            .indices()
+            .iter()
+            .map(|index| index.get())
+            .collect::<Vec<_>>(),
+        vec![13, 456]
+    );
+
+    let facts = scope_facts(&feed, slot, &entries);
+    let planned = require_planned(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts.clone())),
+        ),
+        "scope deposit",
+    );
+    assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
+    assert_eq!(
+        planned.plan().action(),
+        PositionAction::deposit(1_000).unwrap()
+    );
+    assert!(!planned.plan().instructions().is_empty());
+
+    // The compatibility NoExternalDecode entry cannot bypass Scope limits.
+    let no_external = require_failure(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::NoExternalDecode,
+        ),
+        "scope without facts",
+    );
+    assert_eq!(no_external.code(), "UnsupportedConfiguration");
+    assert!(position::PositionPlannerTask.plan(&req, &snapshot).is_err());
+}
+
+#[test]
+fn t33_auto_selection_t_equals_or_greater_than_b_and_scope_plan() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let entries = scope_entries_for(&common);
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    let (feed, slot) = configure_existing_scope_target(&common, &mut accounts, &vectors, &entries);
+    let executable = add_strict_accounts(
+        &mut accounts,
+        &common,
+        &vectors,
+        slot,
+        fixture_clock_unix(&common),
+    );
+    let req = scope_request(
+        &common,
+        None,
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let input = PositionReadInput::new(req.clone(), None).unwrap();
+    for t in [slot, Slot(slot.0 + 4)] {
+        let s = Slot(slot.0 - 2);
+        let mut source = ScriptedObservedSource::new(
+            accounts.clone(),
+            [
+                scan_page(s, vec![account_by_role(&common, "obligation")]),
+                scan_page(t, vec![account_by_role(&common, "obligation")]),
+            ],
+            slot,
+        );
+        let snapshots = snapshot_accounts_from_chain(&accounts, &executable);
+        let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
+            batch_from_snapshot_accounts(&snapshots, slot, batch_input)
+        });
+        let snapshot = match collateral::snapshot::read_observed_snapshot_batch(
+            &mut source,
+            &mut batch_source,
+            &input,
+            genesis_id(),
+            Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+        ) {
+            PositionTaskResult::Completed(snapshot) => snapshot,
+            PositionTaskResult::Failed(failure) => {
+                panic!("auto read t={:?} failed: {:?}", t, failure.error())
+            }
+        };
+        assert_eq!(source.scan_calls, 2);
+        assert_eq!(batch_source.calls.len(), 1);
+        assert_eq!(snapshot.selection_review_slot(), Some(t));
+        assert_eq!(
+            snapshot.obligation().expect("selected obligation").as_str(),
+            obligation.as_str()
+        );
+        let facts = scope_facts(&feed, slot, &entries);
+        let planned = require_planned(
+            plan_scope_case(
+                &common,
+                &req,
+                &snapshot,
+                OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)),
+            ),
+            "auto scope plan",
+        );
+        assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
+    }
+}
+
+#[test]
+fn t33_create_new_scope_batch_rescan_plan_is_simulation_only() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let entries = scope_entries_for(&common);
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    accounts.remove(&role_addr(&common, "obligation"));
+    let (feed, slot) = configure_existing_scope_target(&common, &mut accounts, &vectors, &entries);
+    let executable = add_strict_accounts(
+        &mut accounts,
+        &common,
+        &vectors,
+        slot,
+        fixture_clock_unix(&common),
+    );
+    let req = scope_request(
+        &common,
+        None,
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let input = PositionReadInput::new(req.clone(), Some(Slot(slot.0 - 3))).unwrap();
+    let s = Slot(slot.0 - 2);
+    let t = Slot(slot.0 + 2);
+    let mut source = ScriptedObservedSource::new(
+        accounts.clone(),
+        [scan_page(s, Vec::new()), scan_page(t, Vec::new())],
+        slot,
+    );
+    let snapshots = snapshot_accounts_from_chain(&accounts, &executable);
+    let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
+        batch_from_snapshot_accounts(&snapshots, slot, batch_input)
+    });
+    let snapshot = match collateral::snapshot::read_observed_snapshot_batch(
+        &mut source,
+        &mut batch_source,
+        &input,
+        genesis_id(),
+        Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+    ) {
+        PositionTaskResult::Completed(snapshot) => snapshot,
+        PositionTaskResult::Failed(failure) => {
+            panic!(
+                "create read failed: {} ({:?})",
+                failure.code(),
+                failure.error()
+            )
+        }
+    };
+    assert_eq!(source.scan_calls, 2);
+    assert_eq!(batch_source.calls.len(), 1);
+    assert!(snapshot.obligation().is_none());
+    assert_eq!(snapshot.selection_review_slot(), Some(t));
+    assert_eq!(snapshot.batch().min_context_slot(), slot);
+
+    let work = position_oracle::describe_oracles(&req, &snapshot).unwrap();
+    let decode_input = match work {
+        OracleWork::DecodeScopePrices(input) => input,
+        OracleWork::NoExternalDecode => panic!("create Scope target must request decode"),
+    };
+    assert_eq!(decode_input.feeds().len(), 1);
+    assert_eq!(
+        decode_input.feeds()[0].expected_address().as_str(),
+        feed.as_str()
+    );
+    assert_eq!(
+        decode_input.feeds()[0]
+            .indices()
+            .iter()
+            .map(|index| index.get())
+            .collect::<Vec<_>>(),
+        vec![13, 456]
+    );
+
+    // With complete Scope facts the create-new round passes the oracle
+    // closure and stops only at the existing uninjected rent estimate.
+    let facts = scope_facts(&feed, slot, &entries);
+    let planned = require_failure(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)),
+        ),
+        "create-new Scope deposit",
+    );
+    assert_eq!(planned.code(), "RentEstimateUnavailable");
+    // Missing Scope facts are rejected before any plan can be authorized.
+    for answer in [
+        OracleDecodeAnswer::Failed(
+            OracleDecodeFailure::new(OracleDecodeFailureReason::Incomplete, None, None).unwrap(),
+        ),
+        OracleDecodeAnswer::Failed(
+            OracleDecodeFailure::new(OracleDecodeFailureReason::MissingPrice, None, None).unwrap(),
+        ),
+    ] {
+        let failure = require_failure(
+            plan_scope_case(
+                &common,
+                &req,
+                &snapshot,
+                OraclePlanEvidence::DecodeScopePrices(answer),
+            ),
+            "create-new missing Scope answer",
+        );
+        assert!(matches!(
+            failure.code(),
+            "SnapshotIncomplete" | "PriceInvalid"
+        ));
+    }
+}
+
+#[test]
+fn t33_retry_once_uses_fresh_round_values_and_window_boundaries() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let entries = scope_entries_for(&common);
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    let (feed, slot) = configure_existing_scope_target(&common, &mut accounts, &vectors, &entries);
+    let executable = add_strict_accounts(
+        &mut accounts,
+        &common,
+        &vectors,
+        slot,
+        fixture_clock_unix(&common),
+    );
+    let req = scope_request(
+        &common,
+        None,
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let input = PositionReadInput::new(req.clone(), None).unwrap();
+    let obligation_account = account_by_role(&common, "obligation");
+    let second_address = Pubkey::new_from_array([0x77; 32]).to_string();
+    let second_account = chain_account(
+        &second_address,
+        &program_text(),
+        obligation_account.data.clone(),
+        slot,
+    );
+    let mut accounts_with_second = accounts.clone();
+    accounts_with_second.insert(second_address.clone(), second_account.clone());
+
+    // Round 1 selection drifts (second obligation appears at T); round 2 is
+    // stable and returns fresh batch values at a later slot B = b + 5.
+    let fresh_slot = Slot(slot.0 + 5);
+    let s = Slot(slot.0 - 2);
+    let snapshots_old = snapshot_accounts_from_chain(&accounts, &executable);
+    // Build fresh map with distinguishable lamports using direct constructor.
+    let fresh_map: BTreeMap<String, PositionAccountSnapshot> = accounts
+        .iter()
+        .map(|(address, account)| {
+            (
+                address.clone(),
+                PositionAccountSnapshot::with_executable(
+                    account.address.clone(),
+                    account.owner.clone(),
+                    777,
+                    executable.contains(address),
+                    account.data.clone(),
+                )
+                .unwrap(),
+            )
+        })
+        .collect();
+    let mut fresh_snapshots = fresh_map;
+    // Clock must carry the fresh batch slot B = b + 5.
+    let clock_address = vectors.get("clockAddress").as_str().to_string();
+    let clock_account = accounts.get(&clock_address).unwrap();
+    let mut clock_data = clock_account.data.clone();
+    clock_data[0..8].copy_from_slice(&fresh_slot.0.to_le_bytes());
+    fresh_snapshots.insert(
+        clock_address.clone(),
+        PositionAccountSnapshot::with_executable(
+            AccountId::new(clock_address),
+            clock_account.owner.clone(),
+            777,
+            false,
+            clock_data,
+        )
+        .unwrap(),
+    );
+    let mut source = ScriptedObservedSource::new(
+        accounts_with_second.clone(),
+        [
+            scan_page(s, vec![obligation_account.clone()]),
+            scan_page(
+                slot,
+                vec![obligation_account.clone(), second_account.clone()],
+            ),
+            scan_page(s, vec![obligation_account.clone()]),
+            scan_page(fresh_slot, vec![obligation_account.clone()]),
+        ],
+        slot,
+    );
+    let fresh_for_handler = fresh_snapshots.clone();
+    let old_snapshots = snapshots_old.clone();
+    let mut batch_source = ScriptedBatchSource::new(move |batch_input, index| {
+        if index == 0 {
+            batch_from_snapshot_accounts(&old_snapshots, slot, batch_input)
+        } else {
+            batch_from_snapshot_accounts(&fresh_for_handler, fresh_slot, batch_input)
+        }
+    });
+    let snapshot = match collateral::snapshot::read_observed_snapshot_batch(
+        &mut source,
+        &mut batch_source,
+        &input,
+        genesis_id(),
+        Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+    ) {
+        PositionTaskResult::Completed(snapshot) => snapshot,
+        PositionTaskResult::Failed(failure) => {
+            panic!(
+                "retry round failed: {} ({:?})",
+                failure.code(),
+                failure.error()
+            )
+        }
+    };
+    assert_eq!(batch_source.calls.len(), 2);
+    assert_eq!(source.scan_calls, 4);
+    assert_eq!(snapshot.chain().slot(), fresh_slot);
+    assert_eq!(snapshot.batch().slot(), fresh_slot);
+    assert_eq!(snapshot.selection_review_slot(), Some(fresh_slot));
+    assert!(
+        snapshot
+            .accounts()
+            .iter()
+            .all(|account| account.lamports() == 777),
+        "final snapshot must use only the fresh round values"
+    );
+    let facts = scope_facts(&feed, fresh_slot, &entries);
+    let planned = require_planned(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)),
+        ),
+        "retry final plan",
+    );
+    assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
+
+    // Persistent selection drift stops after exactly one retry with no batch
+    // split and no adopted new selection.
+    let mut persistent = ScriptedObservedSource::new(
+        accounts_with_second,
+        [
+            scan_page(s, vec![obligation_account.clone()]),
+            scan_page(
+                slot,
+                vec![obligation_account.clone(), second_account.clone()],
+            ),
+            scan_page(s, vec![obligation_account.clone()]),
+            scan_page(slot, vec![obligation_account, second_account]),
+        ],
+        slot,
+    );
+    let persistent_snapshots = snapshot_accounts_from_chain(&accounts, &executable);
+    let mut persistent_batch = ScriptedBatchSource::new(move |batch_input, _| {
+        batch_from_snapshot_accounts(&persistent_snapshots, slot, batch_input)
+    });
+    let failed = collateral::snapshot::read_observed_snapshot_batch(
+        &mut persistent,
+        &mut persistent_batch,
+        &input,
+        genesis_id(),
+        Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+    );
+    assert!(matches!(failed, PositionTaskResult::Failed(_)));
+    assert_eq!(persistent_batch.calls.len(), 2);
+    assert_eq!(persistent.scan_calls, 4);
+
+    // Window boundaries: T - S == 32 succeeds; 33 retries once then fails.
+    for (delta, expect_ok) in [(32u64, true), (33u64, false)] {
+        let s_window = slot;
+        let t_window = Slot(slot.0 + delta);
+        let mut source_window = ScriptedObservedSource::new(
+            accounts.clone(),
+            [
+                scan_page(s_window, vec![account_by_role(&common, "obligation")]),
+                scan_page(t_window, vec![account_by_role(&common, "obligation")]),
+                scan_page(s_window, vec![account_by_role(&common, "obligation")]),
+                scan_page(t_window, vec![account_by_role(&common, "obligation")]),
+            ],
+            slot,
+        );
+        let snapshots = snapshot_accounts_from_chain(&accounts, &executable);
+        let mut batch_window = ScriptedBatchSource::new(move |batch_input, _| {
+            batch_from_snapshot_accounts(&snapshots, slot, batch_input)
+        });
+        let outcome = collateral::snapshot::read_observed_snapshot_batch(
+            &mut source_window,
+            &mut batch_window,
+            &input,
+            genesis_id(),
+            Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+        );
+        if expect_ok {
+            let snapshot = match outcome {
+                PositionTaskResult::Completed(snapshot) => snapshot,
+                PositionTaskResult::Failed(failure) => {
+                    panic!("T-S=32 should pass: {:?}", failure.error())
+                }
+            };
+            assert_eq!(snapshot.selection_review_slot(), Some(t_window));
+            assert_eq!(batch_window.calls.len(), 1);
+        } else {
+            assert!(matches!(outcome, PositionTaskResult::Failed(_)));
+            assert_eq!(batch_window.calls.len(), 2);
+            assert_eq!(source_window.scan_calls, 4);
+        }
+    }
+}
+
+#[test]
+fn t33_wrong_clock_and_executable_role_flags_are_rejected() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let entries = scope_entries_for(&common);
+    let mut base_accounts_map = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut base_accounts_map);
+    let (feed, slot) =
+        configure_existing_scope_target(&common, &mut base_accounts_map, &vectors, &entries);
+    let executable = add_strict_accounts(
+        &mut base_accounts_map,
+        &common,
+        &vectors,
+        slot,
+        fixture_clock_unix(&common),
+    );
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let facts = scope_facts(&feed, slot, &entries);
+    let spec = SnapshotSpec::full(&common);
+
+    let plan_case = |accounts: &BTreeMap<String, ChainAccount>,
+                     executable: &BTreeSet<String>|
+     -> PositionTaskResult<PlannedPosition> {
+        let snapshot = build_scope_direct_snapshot(accounts, executable, &spec, &target);
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts.clone())),
+        )
+    };
+
+    // Baseline passes.
+    require_planned(plan_case(&base_accounts_map, &executable), "clock baseline");
+
+    let clock_address = vectors.get("clockAddress").as_str().to_string();
+    let feed_address = feed.clone();
+    let token_address = vector_token_program(&vectors);
+
+    // Negative Clock cases: wrong slot, wrong owner, absent, short, zero/negative
+    // time and executable Clock; block_time must never substitute.
+    for (label, mutation) in [
+        ("slot", 0usize),
+        ("owner", 1),
+        ("absent", 2),
+        ("short", 3),
+        ("zero_time", 4),
+        ("negative_time", 5),
+        ("executable", 6),
+    ] {
+        let mut accounts = base_accounts_map.clone();
+        let mut executable = executable.clone();
+        match mutation {
+            0 => {
+                let data = &mut accounts.get_mut(&clock_address).unwrap().data;
+                data[0..8].copy_from_slice(&(slot.0 - 1).to_le_bytes());
+            }
+            1 => {
+                accounts.get_mut(&clock_address).unwrap().owner = AccountId::new(program_text());
+            }
+            2 => {
+                accounts.remove(&clock_address);
+            }
+            3 => {
+                accounts.get_mut(&clock_address).unwrap().data.truncate(39);
+            }
+            4 => {
+                let data = &mut accounts.get_mut(&clock_address).unwrap().data;
+                data[32..40].copy_from_slice(&0i64.to_le_bytes());
+            }
+            5 => {
+                let data = &mut accounts.get_mut(&clock_address).unwrap().data;
+                data[32..40].copy_from_slice(&(-1i64).to_le_bytes());
+            }
+            6 => {
+                executable.insert(clock_address.clone());
+            }
+            _ => unreachable!(),
+        }
+        let failure = require_failure(plan_case(&accounts, &executable), label);
+        assert_eq!(failure.code(), "SnapshotIncomplete", "{label}");
+    }
+
+    // Executable role flag checks: token program must be executable; feed must
+    // not be executable.
+    let mut token_not_executable = executable.clone();
+    token_not_executable.remove(&token_address);
+    let failure = require_failure(
+        plan_case(&base_accounts_map, &token_not_executable),
+        "token program not executable",
+    );
+    assert_eq!(failure.code(), "SnapshotIncomplete");
+    let mut feed_executable = executable.clone();
+    feed_executable.insert(feed_address);
+    let failure = require_failure(
+        plan_case(&base_accounts_map, &feed_executable),
+        "feed executable",
+    );
+    assert_eq!(failure.code(), "SnapshotIncomplete");
+}
+
+#[test]
+fn t33_scope_price_time_age_divergence_heuristic_and_usage_boundaries() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let slot = fixture_slot(&common);
+    let clock_time = fixture_clock_unix(&common);
+    let feed = vectors.get("feedAddress").as_str().to_string();
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let spec = SnapshotSpec::full(&common);
+
+    let build_and_plan = |entries: &[ScopeEntry],
+                          divergence: u64,
+                          heuristic: Option<(u64, u64, u64)>,
+                          block_usage: bool|
+     -> PositionTaskResult<PlannedPosition> {
+        let mut accounts = base_accounts(&common);
+        target_reserve_for(&common, &target, &mut accounts);
+        let feed_data = scope_feed_bytes(&vectors, entries);
+        configure_existing_scope_target(&common, &mut accounts, &vectors, entries);
+        if block_usage {
+            accounts.get_mut(&target).unwrap().data
+                [vectors.get("blockPriceUsageOffset").as_u64() as usize] = 1;
+        }
+        if let Some((lower, upper, exp)) = heuristic {
+            let target_data = &mut accounts.get_mut(&target).unwrap().data;
+            write_u64(
+                target_data,
+                vectors.get("heuristicLowerOffset").as_u64() as usize,
+                lower,
+            );
+            write_u64(
+                target_data,
+                vectors.get("heuristicUpperOffset").as_u64() as usize,
+                upper,
+            );
+            write_u64(
+                target_data,
+                vectors.get("heuristicExpOffset").as_u64() as usize,
+                exp,
+            );
+        }
+        let target_data = &mut accounts.get_mut(&target).unwrap().data;
+        write_u64(
+            target_data,
+            vectors.get("maxTwapDivergenceBpsOffset").as_u64() as usize,
+            divergence,
+        );
+        add_feed_account(&mut accounts, &vectors, &feed, feed_data, slot);
+        let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
+        let snapshot = build_scope_direct_snapshot(&accounts, &executable, &spec, &target);
+        let facts = scope_facts(&feed, slot, entries);
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)),
+        )
+    };
+
+    // Baseline valid Scope facts.
+    let valid = scope_entries_for(&common);
+    require_planned(build_and_plan(&valid, 300, None, false), "price baseline");
+
+    // Future spot and future TWAP timestamps are rejected.
+    let future_spot = vec![
+        (13, 99_986_626_000_000_000, 17, slot.0 - 20, clock_time + 1),
+        (456, 99_979_454, 8, slot.0 - 21, clock_time - 8),
+    ];
+    assert_eq!(
+        require_failure(
+            build_and_plan(&future_spot, 300, None, false),
+            "future spot"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+    let future_twap = vec![
+        (13, 99_986_626_000_000_000, 17, slot.0 - 20, clock_time - 5),
+        (456, 99_979_454, 8, slot.0 - 21, clock_time + 1),
+    ];
+    assert_eq!(
+        require_failure(
+            build_and_plan(&future_twap, 300, None, false),
+            "future twap"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+
+    // Age upper limits: spot 180/181, TWAP 240/241.
+    for (spot_age, twap_age, expect_ok) in
+        [(180u64, 240u64, true), (181, 240, false), (180, 241, false)]
+    {
+        let entries = vec![
+            (
+                13,
+                99_986_626_000_000_000,
+                17,
+                slot.0 - 20,
+                clock_time - spot_age,
+            ),
+            (456, 99_979_454, 8, slot.0 - 21, clock_time - twap_age),
+        ];
+        let outcome = build_and_plan(&entries, 300, None, false);
+        if expect_ok {
+            require_planned(outcome, "age boundary equal");
+        } else {
+            assert_eq!(
+                require_failure(outcome, "age boundary plus one").code(),
+                "PriceInvalid"
+            );
+        }
+    }
+
+    // TWAP divergence equality fails (strict <); just inside passes.
+    let equal_entries = vec![
+        (13, 1_000_000, 6, slot.0 - 1, clock_time - 1),
+        (456, 750_000, 6, slot.0 - 1, clock_time - 1),
+    ];
+    assert_eq!(
+        require_failure(
+            build_and_plan(&equal_entries, 2500, None, false),
+            "divergence equality"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+    let just_inside = vec![
+        (13, 1_000_000, 6, slot.0 - 1, clock_time - 1),
+        (456, 750_001, 6, slot.0 - 1, clock_time - 1),
+    ];
+    require_planned(
+        build_and_plan(&just_inside, 2500, None, false),
+        "divergence inside",
+    );
+
+    // Heuristic bounds include equality; one unit outside fails.
+    let unit = vec![
+        (13, 1_000_000, 6, slot.0 - 1, clock_time - 1),
+        (456, 1_000_000, 6, slot.0 - 1, clock_time - 1),
+    ];
+    require_planned(
+        build_and_plan(&unit, 300, Some((1_000_000, 1_000_000, 6)), false),
+        "heuristic equality",
+    );
+    assert_eq!(
+        require_failure(
+            build_and_plan(&unit, 300, Some((1_000_000, 999_999, 6)), false),
+            "heuristic outside"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+
+    // block_price_usage=true withholds PRICE_USAGE_ALLOWED and fails.
+    assert_eq!(
+        require_failure(build_and_plan(&valid, 300, None, true), "block price usage").code(),
+        "PriceInvalid"
+    );
+
+    // Exponent 37 and scaled-to-zero values fail with PriceInvalid.
+    let exp37 = vec![(13, 1_000_000, 37, slot.0 - 1, clock_time - 1)];
+    // Config expects both indices 13/456; use two facts with exponent 37.
+    let exp37_pair = vec![
+        (13, 1_000_000, 37, slot.0 - 1, clock_time - 1),
+        (456, 1_000_000, 37, slot.0 - 1, clock_time - 1),
+    ];
+    assert_eq!(
+        require_failure(build_and_plan(&exp37_pair, 300, None, false), "exp37").code(),
+        "PriceInvalid"
+    );
+    let _ = exp37;
+    let zero_scale = vec![
+        (13, 1, 36, slot.0 - 1, clock_time - 1),
+        (456, 1, 36, slot.0 - 1, clock_time - 1),
+    ];
+    assert_eq!(
+        require_failure(build_and_plan(&zero_scale, 300, None, false), "scale zero").code(),
+        "PriceInvalid"
+    );
+}
+
+#[test]
+fn t33_scope_config_rejects_all_zero_all_max_holes_multi_mix_and_switchboard() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let entries = scope_entries_for(&common);
+    let slot = fixture_slot(&common);
+    let clock_time = fixture_clock_unix(&common);
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let spec = SnapshotSpec::full(&common);
+
+    let check_error =
+        |label: &str, accounts: &BTreeMap<String, ChainAccount>, executable: &BTreeSet<String>| {
+            let snapshot = build_scope_direct_snapshot(accounts, executable, &spec, &target);
+            let result = position_oracle::describe_oracles(&req, &snapshot);
+            match result {
+                Err(error) => assert_eq!(error.code(), "UnsupportedConfiguration", "{label}"),
+                Ok(_) => panic!("{label}: expected UnsupportedConfiguration"),
+            }
+        };
+
+    // Baseline valid config describes a Scope decode.
+    let mut base = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut base);
+    configure_existing_scope_target(&common, &mut base, &vectors, &entries);
+    let executable = add_strict_accounts(&mut base, &common, &vectors, slot, clock_time);
+    let snapshot = build_scope_direct_snapshot(&base, &executable, &spec, &target);
+    assert!(matches!(
+        position_oracle::describe_oracles(&req, &snapshot),
+        Ok(OracleWork::DecodeScopePrices(_))
+    ));
+
+    let chain_offset = vectors.get("scopePriceChainOffset").as_u64() as usize;
+    let twap_offset = vectors.get("scopeTwapChainOffset").as_u64() as usize;
+    let feed_offset = vectors.get("scopeFeedOffset").as_u64() as usize;
+    let pyth_offset = vectors.get("pythOffset").as_u64() as usize;
+    let switchboard_offset = vectors.get("switchboardPriceOffset").as_u64() as usize;
+    let oracle_role = role_addr(&common, "oracle");
+
+    let cases: Vec<(&str, Box<dyn Fn(&mut ChainAccount)>)> = vec![
+        (
+            "spot_all_zero",
+            Box::new(move |account| {
+                for i in 0..4 {
+                    write_u16_at(&mut account.data, chain_offset + i * 2, 0);
+                }
+            }),
+        ),
+        (
+            "spot_all_max",
+            Box::new(move |account| {
+                for i in 0..4 {
+                    write_u16_at(&mut account.data, chain_offset + i * 2, u16::MAX);
+                }
+            }),
+        ),
+        (
+            "spot_hole",
+            Box::new(move |account| {
+                for i in 0..4 {
+                    write_u16_at(&mut account.data, chain_offset + i * 2, 0);
+                }
+                write_u16_at(&mut account.data, chain_offset, 13);
+                write_u16_at(&mut account.data, chain_offset + 2, u16::MAX);
+                write_u16_at(&mut account.data, chain_offset + 4, u16::MAX);
+                write_u16_at(&mut account.data, chain_offset + 6, 0);
+            }),
+        ),
+        (
+            "spot_multi_segment",
+            Box::new(move |account| {
+                write_scope_chain(&mut account.data, chain_offset, 13);
+                write_u16_at(&mut account.data, chain_offset + 2, 14);
+            }),
+        ),
+        (
+            "spot_index_out_of_table",
+            Box::new(move |account| {
+                write_scope_chain(&mut account.data, chain_offset, 512);
+            }),
+        ),
+        (
+            "twap_all_zero",
+            Box::new(move |account| {
+                for i in 0..4 {
+                    write_u16_at(&mut account.data, twap_offset + i * 2, 0);
+                }
+            }),
+        ),
+        (
+            "mixed_pyth",
+            Box::new(move |_account| {
+                let _ = pyth_offset;
+            }),
+        ),
+        (
+            "switchboard_present",
+            Box::new(move |_account| {
+                let _ = switchboard_offset;
+            }),
+        ),
+        (
+            "scope_feed_absent",
+            Box::new(move |account| {
+                account.data[feed_offset..feed_offset + 32].fill(0);
+            }),
+        ),
+    ];
+    for (label, mutate) in cases {
+        if label == "mixed_pyth" || label == "switchboard_present" {
+            continue;
+        }
+        let mut accounts = base.clone();
+        mutate(accounts.get_mut(&target).unwrap());
+        let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
+        check_error(label, &accounts, &executable);
+    }
+
+    // Mixed Pyth+Scope and Scope+Switchboard configurations are rejected.
+    for (label, offset) in [
+        ("mixed_pyth", pyth_offset),
+        ("switchboard_present", switchboard_offset),
+    ] {
+        let mut accounts = base.clone();
+        write_pubkey_text(
+            accounts.get_mut(&target).unwrap().data.as_mut_slice(),
+            offset,
+            &oracle_role,
+        );
+        let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
+        check_error(label, &accounts, &executable);
+    }
+}
+
+#[test]
+fn t33_fact_failures_mismatches_and_cross_batch_are_rejected() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let entries = scope_entries_for(&common);
+    let slot = fixture_slot(&common);
+    let clock_time = fixture_clock_unix(&common);
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    let (feed, _) = configure_existing_scope_target(&common, &mut accounts, &vectors, &entries);
+    let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let spec = SnapshotSpec::full(&common);
+    let snapshot = build_scope_direct_snapshot(&accounts, &executable, &spec, &target);
+
+    // Failed answer reason translation per architecture §11.3.
+    for (reason, expected_code) in [
+        (
+            OracleDecodeFailureReason::InvalidRequest,
+            "ContractViolation",
+        ),
+        (OracleDecodeFailureReason::Incomplete, "SnapshotIncomplete"),
+        (OracleDecodeFailureReason::WrongFeed, "PriceInvalid"),
+        (OracleDecodeFailureReason::MissingPrice, "PriceInvalid"),
+        (OracleDecodeFailureReason::InvalidData, "PriceInvalid"),
+        (
+            OracleDecodeFailureReason::UnsupportedFormat,
+            "UnsupportedConfiguration",
+        ),
+    ] {
+        let answer = OracleDecodeAnswer::Failed(
+            OracleDecodeFailure::new(reason, Some(AccountId::new(feed.clone())), None).unwrap(),
+        );
+        let failure = require_failure(
+            plan_scope_case(
+                &common,
+                &req,
+                &snapshot,
+                OraclePlanEvidence::DecodeScopePrices(answer),
+            ),
+            "failed oracle answer",
+        );
+        assert_eq!(failure.code(), expected_code, "{reason:?}");
+    }
+
+    // Forged/swapped/missing facts are rejected against B raw bytes.
+    let facts = scope_facts(&feed, slot, &entries);
+    let mut swapped_values: Vec<OraclePriceFact> = Vec::new();
+    for (index, fact) in facts.facts().iter().enumerate() {
+        let other = &facts.facts()[1 - index];
+        swapped_values.push(
+            OraclePriceFact::new(
+                fact.feed().clone(),
+                fact.index(),
+                other.value(),
+                other.exponent(),
+                other.last_updated_slot(),
+                other.unix_timestamp(),
+                slot,
+                PositionPlanUsage::SimulationOnly,
+            )
+            .unwrap(),
+        );
+    }
+    let swapped = OracleFacts::new(
+        Network::MainnetBeta,
+        slot,
+        swapped_values,
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    assert_eq!(
+        require_failure(
+            plan_scope_case(
+                &common,
+                &req,
+                &snapshot,
+                OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(swapped)),
+            ),
+            "swapped fact values"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+
+    let single = OracleFacts::new(
+        Network::MainnetBeta,
+        slot,
+        vec![facts.facts()[0].clone()],
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    assert_eq!(
+        require_failure(
+            plan_scope_case(
+                &common,
+                &req,
+                &snapshot,
+                OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(single)),
+            ),
+            "missing fact"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+
+    let mut forged_facts = facts.facts().to_vec();
+    let original = forged_facts[0].clone();
+    forged_facts[0] = OraclePriceFact::new(
+        original.feed().clone(),
+        original.index(),
+        original.value() + 1,
+        original.exponent(),
+        original.last_updated_slot(),
+        original.unix_timestamp(),
+        slot,
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    let forged = OracleFacts::new(
+        Network::MainnetBeta,
+        slot,
+        forged_facts,
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    assert_eq!(
+        require_failure(
+            plan_scope_case(
+                &common,
+                &req,
+                &snapshot,
+                OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(forged)),
+            ),
+            "forged fact value"
+        )
+        .code(),
+        "PriceInvalid"
+    );
+
+    // Facts from another batch cannot be substituted into this snapshot.
+    let wrong_batch_facts = scope_facts(&feed, Slot(slot.0 + 1), &entries);
+    let failure = require_failure(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(wrong_batch_facts)),
+        ),
+        "cross batch facts",
+    );
+    assert_eq!(failure.code(), "SnapshotIncomplete");
+}
+
+#[test]
+fn t33_shared_feed_non_target_failure_and_target_outside_obligation() {
+    let common = common_fixture();
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let deposit_reserves = common.get("roles").get("deposit_reserves").as_arr();
+    let other_reserve = deposit_reserves[0].as_str().to_string();
+    assert_ne!(other_reserve, target);
+    let slot = fixture_slot(&common);
+    let clock_time = fixture_clock_unix(&common);
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let spec = SnapshotSpec::full(&common);
+    let feed = vectors.get("feedAddress").as_str().to_string();
+    let entries = vec![
+        (13, 99_986_626_000_000_000, 17, slot.0 - 20, clock_time - 5),
+        (456, 99_979_454, 8, slot.0 - 21, clock_time - 8),
+        (175, 99_986_626_000_000_000, 17, slot.0 - 20, clock_time - 5),
+        (462, 99_979_454, 8, slot.0 - 21, clock_time - 8),
+    ];
+
+    // Two reserves share one feed: describe emits one feed view with all four
+    // unique indices; planning consumes the shared facts once and narrows to
+    // SimulationOnly.
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    configure_scope_reserve(
+        accounts.get_mut(&target).unwrap(),
+        &vectors,
+        &feed,
+        13,
+        456,
+        300,
+        180,
+        240,
+    );
+    configure_scope_reserve(
+        accounts.get_mut(&other_reserve).unwrap(),
+        &vectors,
+        &feed,
+        175,
+        462,
+        300,
+        180,
+        240,
+    );
+    add_feed_account(
+        &mut accounts,
+        &vectors,
+        &feed,
+        scope_feed_bytes(&vectors, &entries),
+        slot,
+    );
+    let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
+    let snapshot = build_scope_direct_snapshot(&accounts, &executable, &spec, &target);
+    let decode_input = match position_oracle::describe_oracles(&req, &snapshot).unwrap() {
+        OracleWork::DecodeScopePrices(input) => input,
+        OracleWork::NoExternalDecode => panic!("shared Scope feed must request decode"),
+    };
+    assert_eq!(decode_input.feeds().len(), 1);
+    assert_eq!(
+        decode_input.feeds()[0]
+            .indices()
+            .iter()
+            .map(|index| index.get())
+            .collect::<Vec<_>>(),
+        vec![13, 175, 456, 462]
+    );
+    let facts = scope_facts(&feed, slot, &entries);
+    let planned = require_planned(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts)),
+        ),
+        "shared feed plan",
+    );
+    assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
+
+    // Non-target reserve stale price still rejects the whole position.
+    let stale_feed = Pubkey::new_from_array([0x88; 32]).to_string();
+    let mut accounts = accounts.clone();
+    configure_scope_reserve(
+        accounts.get_mut(&other_reserve).unwrap(),
+        &vectors,
+        &stale_feed,
+        175,
+        462,
+        300,
+        120,
+        120,
+    );
+    accounts.remove(&feed);
+    let other_entries = vec![
+        (13, 99_986_626_000_000_000, 17, slot.0 - 20, clock_time - 5),
+        (456, 99_979_454, 8, slot.0 - 21, clock_time - 8),
+        (175, 99_986_626_000_000_000, 17, slot.0 - 20, clock_time - 5),
+        (462, 99_979_454, 8, slot.0 - 21, clock_time - 200),
+    ];
+    let target_feed_entries = &other_entries[..2];
+    let main_feed = vectors.get("feedAddress").as_str().to_string();
+    let stale_feed_entries = &other_entries[2..];
+    add_feed_account(
+        &mut accounts,
+        &vectors,
+        &main_feed,
+        scope_feed_bytes(&vectors, target_feed_entries),
+        slot,
+    );
+    add_feed_account(
+        &mut accounts,
+        &vectors,
+        &stale_feed,
+        scope_feed_bytes(&vectors, stale_feed_entries),
+        slot,
+    );
+    let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
+    let snapshot = build_scope_direct_snapshot(&accounts, &executable, &spec, &target);
+    let combined_entries = vec![
+        target_feed_entries[0],
+        target_feed_entries[1],
+        stale_feed_entries[0],
+        stale_feed_entries[1],
+    ];
+    // Build per-feed facts explicitly.
+    let mut all_facts = Vec::new();
+    for feed_address in [&main_feed, &stale_feed] {
+        let feed_entries: Vec<ScopeEntry> = if feed_address == &main_feed {
+            target_feed_entries.to_vec()
+        } else {
+            stale_feed_entries.to_vec()
+        };
+        let facts = scope_facts(feed_address, slot, &feed_entries);
+        all_facts.extend(facts.facts().to_vec());
+    }
+    let combined = OracleFacts::new(
+        Network::MainnetBeta,
+        slot,
+        all_facts,
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    let failure = require_failure(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(combined)),
+        ),
+        "non-target stale price",
+    );
+    assert_eq!(failure.code(), "PriceInvalid");
+    let _ = combined_entries;
+    let _ = stale_feed_entries[0];
+}
+
+#[test]
+fn t33_pyth_only_snapshot_keeps_no_external_decode_and_execute_allowed() {
+    let common = common_fixture();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let mut accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut accounts);
+    let spec = SnapshotSpec::full(&common);
+    let snapshot = build_snapshot(&common, &accounts, &spec, &target);
+    let req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    assert_eq!(
+        position_oracle::describe_oracles(&req, &snapshot).unwrap(),
+        OracleWork::NoExternalDecode
+    );
+    let planned = require_planned(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::NoExternalDecode,
+        ),
+        "pyth compatibility plan",
+    );
+    assert_eq!(planned.usage(), PositionPlanUsage::ExecuteAllowed);
+    // Supplying decoded Scope facts where no Scope role exists is rejected.
+    let fake_facts = OracleFacts::new(
+        Network::MainnetBeta,
+        snapshot.batch().slot(),
+        vec![
+            OraclePriceFact::new(
+                AccountId::new("3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH"),
+                OraclePriceIndex::new(13).unwrap(),
+                99_986_626_000_000_000,
+                17,
+                Slot(spec.batch_slot.0 - 1),
+                fixture_clock_unix(&common),
+                spec.batch_slot,
+                PositionPlanUsage::SimulationOnly,
+            )
+            .unwrap(),
+        ],
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    let failure = require_failure(
+        plan_scope_case(
+            &common,
+            &req,
+            &snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(fake_facts)),
+        ),
+        "unexpected scope facts on pyth snapshot",
+    );
+    assert_eq!(failure.code(), "PriceInvalid");
 }

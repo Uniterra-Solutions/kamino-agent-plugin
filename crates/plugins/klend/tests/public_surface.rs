@@ -217,8 +217,11 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "lib.rs",
             "pub fn minimum_slot(&self) -> Slot {",
         ),
+        ("lib.rs", "pub fn describe_position_oracles("),
         ("lib.rs", "pub fn plan_position("),
+        ("lib.rs", "pub fn plan_position_input("),
         ("lib.rs", "pub fn read_observed("),
+        ("lib.rs", "pub fn read_position_snapshot("),
         (
             "lib.rs",
             "pub fn required_post_accounts(&self) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {",
@@ -228,7 +231,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub use read::KlendTask;"),
         (
             "lib.rs",
-            "pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};",
+            "pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};",
         ),
         (
             "lib.rs",
@@ -252,6 +255,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("rpc.rs", "pub program_id: AccountId,"),
         ("rpc.rs", "pub struct AccountScanQuery {"),
         ("rpc.rs", "pub trait KlendAccountSource {"),
+        ("rpc.rs", "pub trait KlendBatchSource {"),
         ("task.rs", "pub enum KlendResultClass {"),
         ("task.rs", "pub evidence: ExternalEvidence,"),
         (
@@ -407,4 +411,37 @@ fn all_four_position_actions_are_registered_and_never_return_unsupported_operati
             ),
         }
     }
+}
+
+#[test]
+fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
+    use kamino_agent_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+    use kamino_agent_data::position::{
+        ObservedBatch, PlannedPosition, PositionBatchInput, PositionPlanUsage,
+        PositionPlanningInput, PositionReadInput, PositionSnapshot, PositionTaskResult,
+    };
+    use kamino_agent_data::shapes::{AccountId, Timestamp};
+    use kamino_agent_plugin_klend::{KlendAccountSource, KlendBatchSource, PositionPlannerTask};
+
+    let _: fn(
+        &PositionPlannerTask,
+        &mut dyn KlendAccountSource,
+        &mut dyn KlendBatchSource,
+        PositionReadInput,
+        AccountId,
+        Timestamp,
+    ) -> PositionTaskResult<PositionSnapshot> = PositionPlannerTask::read_position_snapshot;
+    let _: fn(
+        &PositionPlannerTask,
+        &kamino_agent_data::position::PositionRequest,
+        &PositionSnapshot,
+    ) -> PositionTaskResult<OracleWork> = PositionPlannerTask::describe_position_oracles;
+    let _: fn(&PositionPlannerTask, PositionPlanningInput) -> PositionTaskResult<PlannedPosition> =
+        PositionPlannerTask::plan_position_input;
+    // The port accepts the frozen batch input and returns the T30 batch result.
+    let _: Option<&dyn KlendBatchSource> = None;
+    let _: Option<&dyn Fn(PositionBatchInput) -> PositionTaskResult<ObservedBatch>> = None;
+    let _: Option<OracleDecodeAnswer> = None;
+    let _: Option<OraclePlanEvidence> = None;
+    let _: Option<PositionPlanUsage> = None;
 }
