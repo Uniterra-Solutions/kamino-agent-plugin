@@ -885,3 +885,149 @@ fn t36_scope_borrow_uses_refreshed_round_and_sixth_feed_meta() {
         target.as_str()
     );
 }
+
+#[test]
+fn t44_borrow_debt_empty_keeps_placeholders_and_ignores_collateral_farm() {
+    let fixture = fixture();
+    let actions = position_support::load_json(
+        "../../../fixtures/klend/position/scope/actions/t36_scope_actions.json",
+    );
+    let feed = actions.get("scopeFeed").as_str().to_string();
+    let mut roles = fixture_accounts_by_role(&fixture);
+    let mut reserve_addresses = Vec::new();
+    for account in roles.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let target = address_by_role(&fixture, "reserve_target");
+    let clock = clock(&fixture);
+    let mut env = verified_case(&fixture, roles, &target, true, None);
+    let farm_key = solana_pubkey::Pubkey::new_from_array([0xc7; 32]);
+    let farm_text = farm_key.to_string();
+    let target_index = env
+        .verified
+        .reserves
+        .iter()
+        .position(|entry| entry.address == target)
+        .unwrap();
+    env.verified.reserves[target_index].reserve.farm_collateral = Some(farm_text.clone());
+    for entry in &mut env.verified.reserves {
+        entry.reserve.stale = true;
+        entry.reserve.price_status = 0;
+    }
+    env.verified.obligation.stale = true;
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    let refresh = refresh_position(&env.verified, &observations).unwrap();
+    let case = fixture.get("accept").get("first_borrow_fee_vector");
+    let net = case.get("net_liquidity").as_u64();
+    let request = plan_request(
+        &fixture,
+        &target,
+        default_bounds(),
+        observations.clone(),
+        BorrowPlanContext {
+            wallet_sol_balance: Some(1_000_000_000),
+            ata_rent: None,
+        },
+    );
+    // Counterexample first: target debt farm config is rejected by the Debt planner.
+    let mut debt = env.verified.clone();
+    debt.reserves[target_index].reserve.farm_debt = Some(farm_text.clone());
+    let debt_refresh = refresh_position(&debt, &observations).unwrap();
+    assert_eq!(
+        plan_borrow_refreshed(
+            &mut env.source,
+            &debt,
+            &debt_refresh,
+            NetLiquidityN::new(net).unwrap(),
+            &request,
+        )
+        .unwrap_err(),
+        PositionError::UnsupportedConfiguration
+    );
+
+    let plan = plan_borrow_refreshed(
+        &mut env.source,
+        &env.verified,
+        &refresh,
+        NetLiquidityN::new(net).unwrap(),
+        &request,
+    )
+    .unwrap();
+    let instructions = plan.instructions();
+    let kinds: Vec<InstructionKind> = instructions.iter().map(|i| i.kind()).collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == InstructionKind::RefreshReserve)
+            .count(),
+        env.verified.reserves().len()
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == InstructionKind::BorrowV2)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::BorrowV2));
+    let refreshes: Vec<_> = instructions
+        .iter()
+        .filter(|i| i.kind() == InstructionKind::RefreshReserve)
+        .collect();
+    assert_eq!(
+        refreshes.last().unwrap().accounts()[0].address().as_str(),
+        target
+    );
+    assert!(refreshes.iter().all(|i| i.accounts().len() == 6));
+    let main = instructions.last().unwrap();
+    let metas = main.accounts();
+    let deposit_count = refresh.obligation.deposits.len();
+    assert_eq!(metas.len(), 15 + deposit_count);
+    assert_eq!(metas[12].address().as_str(), KLEND_PROGRAM_TEXT_FOR_TEST);
+    assert_eq!(metas[13].address().as_str(), KLEND_PROGRAM_TEXT_FOR_TEST);
+    assert_eq!(metas[14].address().as_str(), FARMS_PROGRAM_ID_FOR_TEST);
+    for index in [12, 13, 14] {
+        assert!(!metas[index].is_signer(), "meta {index} must not sign");
+        assert!(!metas[index].is_writable(), "meta {index} must be readonly");
+    }
+    for (offset, deposit) in refresh.obligation.deposits.iter().enumerate() {
+        let meta = &metas[15 + offset];
+        assert_eq!(meta.address().as_str(), deposit.reserve.as_str());
+        assert!(meta.is_writable() && !meta.is_signer());
+    }
+    assert!(
+        !metas
+            .iter()
+            .any(|meta| meta.address().as_str() == farm_text)
+    );
+    assert_eq!(
+        &main.data()[..8],
+        &BORROW_V2_DISCRIMINATOR,
+        "borrow discriminator"
+    );
+    assert_eq!(&main.data()[8..], &net.to_le_bytes());
+}
+
+const KLEND_PROGRAM_TEXT_FOR_TEST: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
+const FARMS_PROGRAM_ID_FOR_TEST: &str = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";

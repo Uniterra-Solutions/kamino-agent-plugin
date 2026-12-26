@@ -1432,3 +1432,405 @@ fn t36_scope_deposit_consumes_single_refreshed_round_and_scope_feed_meta() {
         target_reserve.as_str()
     );
 }
+
+#[test]
+fn t44_deposit_v2_farm_meta_configured_placeholder_and_aliases() {
+    let common = common_fixture();
+    let fixture = deposit_fixture();
+    let vectors =
+        load_json("../../../fixtures/klend/position/scope/actions/t36_scope_actions.json");
+    let feed = vectors.get("scopeFeed").as_str().to_string();
+    let target_reserve = common
+        .get("roles")
+        .get("target_reserve")
+        .as_str()
+        .to_string();
+    let mint = common
+        .get("roles")
+        .get("mints")
+        .get("reserve_target")
+        .as_str();
+    let wallet = common.get("roles").get("wallet").as_str().to_string();
+    let mut accounts = accounts_by_address(&common);
+    let source = add_source_ata(
+        &mut accounts,
+        &wallet,
+        mint,
+        10_000_000,
+        fixture_slot(&common),
+    );
+    let mut reserve_addresses = Vec::new();
+    for account in accounts.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let mut verified = verified_existing(&common, &accounts, &target_reserve);
+    let clock = fixture_clock(&common, 0);
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    let farm_key = Pubkey::new_from_array([0xa5; 32]);
+    let farm_text = farm_key.to_string();
+    let obligation_key = parse_pk(verified.obligation_address.as_str());
+    let expected_user = Pubkey::find_program_address(
+        &[b"user", farm_key.as_ref(), obligation_key.as_ref()],
+        &parse_pk(FARMS_PROGRAM),
+    )
+    .0
+    .to_string();
+    let target_index = verified
+        .reserves
+        .iter()
+        .position(|entry| entry.address == target_reserve)
+        .unwrap();
+    verified.reserves[target_index].reserve.farm_collateral = Some(farm_text.clone());
+    // Same-slot target invalidity still requires its RefreshReserve.
+    verified.reserves[target_index].reserve.last_update_slot = clock.slot;
+    for entry in &mut verified.reserves {
+        entry.reserve.stale = true;
+        entry.reserve.price_status = 0;
+    }
+    verified.obligation.stale = true;
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    let request = plan_request(&fixture, &common, 1_000_001, source);
+
+    // Counterexamples first: sensitive role aliases and target debt farm config.
+    let mut alias = verified.clone();
+    alias.reserves[target_index].reserve.farm_collateral = Some(wallet.clone());
+    let alias_refresh = refresh_position(&alias, &observations).unwrap();
+    assert_eq!(
+        plan_deposit_with_refresh(
+            &VerifiedDepositPosition::Existing(alias),
+            Some(&alias_refresh),
+            &request,
+        )
+        .unwrap_err(),
+        WriteErrorCode::ContractViolation
+    );
+    let mut debt = verified.clone();
+    debt.reserves[target_index].reserve.farm_debt = Some(farm_text.clone());
+    let debt_refresh = refresh_position(&debt, &observations).unwrap();
+    assert_eq!(
+        plan_deposit_with_refresh(
+            &VerifiedDepositPosition::Existing(debt),
+            Some(&debt_refresh),
+            &request,
+        )
+        .unwrap_err(),
+        WriteErrorCode::UnsupportedOperation
+    );
+
+    // Prefix keeps every reserve once regardless of same-slot/non-target
+    // stale bits, target last, one RefreshObligation and one V2 main.
+    let plan = plan_deposit_with_refresh(
+        &VerifiedDepositPosition::Existing(verified.clone()),
+        Some(&refresh),
+        &request,
+    )
+    .unwrap();
+    let kinds: Vec<InstructionKind> = plan.instructions.iter().map(|i| i.kind()).collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    let refreshes: Vec<&InstructionPlan> = plan
+        .instructions
+        .iter()
+        .filter(|i| i.kind() == InstructionKind::RefreshReserve)
+        .collect();
+    assert_eq!(refreshes.len(), verified.reserves.len());
+    assert_eq!(
+        refreshes.last().unwrap().accounts()[0].address().as_str(),
+        target_reserve
+    );
+    assert!(refreshes.iter().all(|i| i.accounts().len() == 6));
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == InstructionKind::DepositCollateralV2)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::DepositCollateralV2));
+    assert!(!kinds.iter().any(|k| matches!(
+        k,
+        InstructionKind::WithdrawCollateralV2
+            | InstructionKind::RepayV2
+            | InstructionKind::BorrowV2
+            | InstructionKind::InitObligation
+            | InstructionKind::InitUserMetadata
+    )));
+    let main = plan.instructions.last().unwrap();
+    let metas = main.accounts();
+    assert_eq!(metas.len(), 17);
+    assert_eq!(metas[14].address().as_str(), expected_user);
+    assert_eq!(metas[15].address().as_str(), farm_text);
+    assert_eq!(metas[16].address().as_str(), FARMS_PROGRAM);
+    assert!(!metas[14].is_signer() && metas[14].is_writable());
+    assert!(!metas[15].is_signer() && metas[15].is_writable());
+    assert!(!metas[16].is_signer() && !metas[16].is_writable());
+    let mut expected_data = DEPOSIT_V2_DISCRIMINATOR.to_vec();
+    expected_data.extend_from_slice(&plan.quote.actual_liquidity.to_le_bytes());
+    assert_eq!(main.data(), expected_data.as_slice());
+
+    // Non-target Farm configs never participate in this V2 main instruction.
+    let other_farm = Pubkey::new_from_array([0xe9; 32]).to_string();
+    let mut non_target = verified.clone();
+    for entry in &mut non_target.reserves {
+        if entry.address != target_reserve {
+            entry.reserve.farm_collateral = Some(other_farm.clone());
+        }
+    }
+    let non_target_refresh = refresh_position(&non_target, &observations).unwrap();
+    let non_target_plan = plan_deposit_with_refresh(
+        &VerifiedDepositPosition::Existing(non_target),
+        Some(&non_target_refresh),
+        &request,
+    )
+    .unwrap();
+    let non_target_metas = non_target_plan.instructions.last().unwrap().accounts();
+    assert_eq!(non_target_metas[14].address().as_str(), expected_user);
+    assert_eq!(non_target_metas[15].address().as_str(), farm_text);
+    assert_eq!(non_target_metas[16].address().as_str(), FARMS_PROGRAM);
+    assert!(
+        !non_target_metas
+            .iter()
+            .any(|meta| meta.address().as_str() == other_farm)
+    );
+
+    // Empty config keeps two readonly KLend placeholders + Farms program.
+    let mut placeholder = verified.clone();
+    placeholder.reserves[target_index].reserve.farm_collateral = None;
+    let placeholder_refresh = refresh_position(&placeholder, &observations).unwrap();
+    let placeholder_plan = plan_deposit_with_refresh(
+        &VerifiedDepositPosition::Existing(placeholder),
+        Some(&placeholder_refresh),
+        &request,
+    )
+    .unwrap();
+    let placeholder_metas = placeholder_plan.instructions.last().unwrap().accounts();
+    assert_eq!(placeholder_metas.len(), 17);
+    assert_eq!(placeholder_metas[14].address().as_str(), PROGRAM);
+    assert_eq!(placeholder_metas[15].address().as_str(), PROGRAM);
+    assert_eq!(placeholder_metas[16].address().as_str(), FARMS_PROGRAM);
+    assert!(!placeholder_metas[14].is_writable() && !placeholder_metas[14].is_signer());
+    assert!(!placeholder_metas[15].is_writable() && !placeholder_metas[15].is_signer());
+    assert!(!placeholder_metas[16].is_writable() && !placeholder_metas[16].is_signer());
+}
+
+#[path = "../src/position_farm/metas.rs"]
+mod farm_metas_t44;
+
+#[test]
+fn t44_farm_meta_validator_rejects_single_sided_swapped_extra_bad_flags_and_alias() {
+    use farm_metas_t44::{
+        FarmMetaError, FarmSide, derive_v2_farm_metas, validate_v2_farm_accounts,
+    };
+    use kamino_agent_data::position::PositionAction;
+    let klend = parse_pk(PROGRAM);
+    let obligation = Pubkey::new_from_array([0x11; 32]);
+    let farm_key = Pubkey::new_from_array([0x22; 32]);
+    let farms = parse_pk(FARMS_PROGRAM);
+    let user_key =
+        Pubkey::find_program_address(&[b"user", farm_key.as_ref(), obligation.as_ref()], &farms).0;
+    let action = PositionAction::deposit(100).unwrap();
+    let debt_action = PositionAction::repay(100).unwrap();
+    let sensitive = [Pubkey::new_from_array([0x33; 32])];
+    let _ = FarmSide::for_action(action);
+
+    // Derivation rejects target debt config and sensitive role alias.
+    assert_eq!(
+        derive_v2_farm_metas(
+            action,
+            Some(&farm_key.to_string()),
+            Some(&farm_key.to_string()),
+            &obligation,
+            &klend,
+            &sensitive,
+        )
+        .unwrap_err(),
+        FarmMetaError::TargetDebtFarmUnsupported
+    );
+    assert_eq!(
+        derive_v2_farm_metas(
+            action,
+            Some(&sensitive[0].to_string()),
+            None,
+            &obligation,
+            &klend,
+            &sensitive,
+        )
+        .unwrap_err(),
+        FarmMetaError::FoldedOrAliasedFarm
+    );
+
+    let configured = derive_v2_farm_metas(
+        action,
+        Some(&farm_key.to_string()),
+        None,
+        &obligation,
+        &klend,
+        &sensitive,
+    )
+    .unwrap();
+    assert!(configured.configured);
+    assert_eq!(configured.user_state, Some(user_key));
+    assert_eq!(configured.farm_state, Some(farm_key));
+    let good = vec![
+        AccountMetaPlan::new(
+            AccountId::new(configured.user_state.unwrap().to_string()),
+            false,
+            true,
+        )
+        .unwrap(),
+        AccountMetaPlan::new(
+            AccountId::new(configured.farm_state.unwrap().to_string()),
+            false,
+            true,
+        )
+        .unwrap(),
+        AccountMetaPlan::new(
+            AccountId::new(configured.farms_program.to_string()),
+            false,
+            false,
+        )
+        .unwrap(),
+    ];
+    validate_v2_farm_accounts(action, &good, &obligation, &klend, &sensitive).unwrap();
+
+    // Single-sided placeholder (one KLend placeholder + one real farm account)
+    // and single-sided configured (one placeholder) reject.
+    let single_placeholder = vec![
+        AccountMetaPlan::new(AccountId::new(klend.to_string()), false, false).unwrap(),
+        good[1].clone(),
+        good[2].clone(),
+    ];
+    assert_eq!(
+        validate_v2_farm_accounts(action, &single_placeholder, &obligation, &klend, &sensitive)
+            .unwrap_err(),
+        FarmMetaError::SingleSidedPlaceholder
+    );
+    let single_configured = vec![
+        good[0].clone(),
+        AccountMetaPlan::new(AccountId::new(klend.to_string()), false, false).unwrap(),
+        good[2].clone(),
+    ];
+    assert_eq!(
+        validate_v2_farm_accounts(action, &single_configured, &obligation, &klend, &sensitive)
+            .unwrap_err(),
+        FarmMetaError::SingleSidedPlaceholder
+    );
+    let placeholder_derived =
+        derive_v2_farm_metas(action, None, None, &obligation, &klend, &sensitive).unwrap();
+    assert!(!placeholder_derived.configured);
+    let placeholder_writable = vec![
+        AccountMetaPlan::new(AccountId::new(klend.to_string()), false, true).unwrap(),
+        AccountMetaPlan::new(AccountId::new(klend.to_string()), false, false).unwrap(),
+        good[2].clone(),
+    ];
+    assert_eq!(
+        validate_v2_farm_accounts(
+            action,
+            &placeholder_writable,
+            &obligation,
+            &klend,
+            &sensitive
+        )
+        .unwrap_err(),
+        FarmMetaError::InvalidFlags
+    );
+    let debt_with_collateral = derive_v2_farm_metas(
+        debt_action,
+        Some(&farm_key.to_string()),
+        None,
+        &obligation,
+        &klend,
+        &sensitive,
+    )
+    .unwrap();
+    assert!(!debt_with_collateral.configured);
+    assert_eq!(debt_with_collateral.user_state, None);
+    assert_eq!(debt_with_collateral.farm_state, None);
+    let wrong_flags_user_readonly = vec![
+        AccountMetaPlan::new(AccountId::new(user_key.to_string()), false, false).unwrap(),
+        good[1].clone(),
+        good[2].clone(),
+    ];
+    assert_eq!(
+        validate_v2_farm_accounts(
+            action,
+            &wrong_flags_user_readonly,
+            &obligation,
+            &klend,
+            &sensitive
+        )
+        .unwrap_err(),
+        FarmMetaError::InvalidFlags
+    );
+    let wrong_flags_farm_signer = vec![
+        good[0].clone(),
+        AccountMetaPlan::new(AccountId::new(farm_key.to_string()), true, true).unwrap(),
+        good[2].clone(),
+    ];
+    assert_eq!(
+        validate_v2_farm_accounts(
+            action,
+            &wrong_flags_farm_signer,
+            &obligation,
+            &klend,
+            &sensitive
+        )
+        .unwrap_err(),
+        FarmMetaError::InvalidFlags
+    );
+    let swapped = vec![good[1].clone(), good[0].clone(), good[2].clone()];
+    assert_eq!(
+        validate_v2_farm_accounts(action, &swapped, &obligation, &klend, &sensitive).unwrap_err(),
+        FarmMetaError::InvalidFarmPair
+    );
+    let duplicate = vec![good[0].clone(), good[0].clone(), good[2].clone()];
+    assert_eq!(
+        validate_v2_farm_accounts(action, &duplicate, &obligation, &klend, &sensitive).unwrap_err(),
+        FarmMetaError::FoldedOrAliasedFarm
+    );
+    let mut extra = good.to_vec();
+    extra.push(good[2].clone());
+    assert_eq!(
+        validate_v2_farm_accounts(action, &extra, &obligation, &klend, &sensitive).unwrap_err(),
+        FarmMetaError::ExtraAccount
+    );
+    let mut bad_program = good.to_vec();
+    bad_program[2] = AccountMetaPlan::new(AccountId::new(klend.to_string()), false, false).unwrap();
+    assert_eq!(
+        validate_v2_farm_accounts(action, &bad_program, &obligation, &klend, &sensitive)
+            .unwrap_err(),
+        FarmMetaError::InvalidFarmsProgram
+    );
+    let mut program_writable = good.to_vec();
+    program_writable[2] =
+        AccountMetaPlan::new(AccountId::new(farms.to_string()), false, true).unwrap();
+    assert_eq!(
+        validate_v2_farm_accounts(action, &program_writable, &obligation, &klend, &sensitive)
+            .unwrap_err(),
+        FarmMetaError::InvalidFarmsProgram
+    );
+    // Configured Farm accounts are not allowed on Debt side (placeholder only).
+    assert_eq!(
+        validate_v2_farm_accounts(debt_action, &good, &obligation, &klend, &sensitive).unwrap_err(),
+        FarmMetaError::TargetDebtFarmUnsupported
+    );
+}

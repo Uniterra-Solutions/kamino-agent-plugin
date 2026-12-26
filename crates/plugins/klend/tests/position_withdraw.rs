@@ -1247,3 +1247,159 @@ fn t36_scope_withdraw_uses_refreshed_round_and_sixth_feed_meta() {
     let legacy = plan_withdraw(&verified, &request).unwrap();
     assert_eq!(legacy.instructions(), plan.instructions());
 }
+
+#[test]
+fn t44_withdraw_v2_farm_meta_configured_placeholder_and_aliases() {
+    let common = common_fixture();
+    let fixture = withdraw_fixture();
+    let vectors = position_support::load_json(
+        "../../../fixtures/klend/position/scope/actions/t36_scope_actions.json",
+    );
+    let feed = vectors.get("scopeFeed").as_str().to_string();
+    let vector = &fixture.get("accept").as_arr()[0];
+    let target_role = fixture_target_role(&fixture);
+    let target_address = address_by_role(&common, target_role);
+    let wallet = common.get("roles").get("wallet").as_str().to_string();
+    let program_text = common.get("program_id").as_str().to_string();
+    let mut roles = fixture_accounts_by_role(&common);
+    let mut reserve_addresses = Vec::new();
+    for account in roles.values_mut() {
+        if layout::decode_reserve(&account.data).is_ok() {
+            configure_scope_reserve_data(&mut account.data, &feed, 13, 456);
+            account.data[25] = 0;
+            reserve_addresses.push(account.address.as_str().to_string());
+        }
+    }
+    let clock = fixture_clock(&common);
+    let request_verify = PositionVerifyRequest {
+        program_id: AccountId::new(common.get("program_id").as_str()),
+        market: AccountId::new(common.get("roles").get("market").as_str()),
+        wallet: WalletAddress::parse(wallet.as_str()).unwrap(),
+        obligation: AccountId::new(common.get("roles").get("obligation").as_str()),
+        target_reserve: AccountId::new(target_address.clone()),
+        observed_slot: slot_of(&common),
+        min_context_slot: Some(slot_of(&common)),
+        clock,
+        target_requires_referrer_state: false,
+    };
+    let mut source = source_from_roles(&roles);
+    let mut verified = verify_position(&mut source, &request_verify).unwrap();
+    let observations = scope_observations(
+        &reserve_addresses,
+        &feed,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+        1_000_000,
+        6,
+        clock.unix_timestamp,
+    );
+    let farm_key = Pubkey::new_from_array([0xb6; 32]);
+    let farm_text = farm_key.to_string();
+    let obligation_key = Pubkey::from_str(verified.obligation_address.as_str()).unwrap();
+    let expected_user = Pubkey::find_program_address(
+        &[b"user", farm_key.as_ref(), obligation_key.as_ref()],
+        &Pubkey::from_str(FARMS_PROGRAM).unwrap(),
+    )
+    .0
+    .to_string();
+    let target_index = verified
+        .reserves
+        .iter()
+        .position(|entry| entry.address == target_address)
+        .unwrap();
+    verified.reserves[target_index].reserve.farm_collateral = Some(farm_text.clone());
+    for entry in &mut verified.reserves {
+        entry.reserve.stale = true;
+        entry.reserve.price_status = 0;
+    }
+    verified.obligation.stale = true;
+    let refresh = refresh_position(&verified, &observations).unwrap();
+    let mut request = request_for(&common, &fixture, vector, clock, target_role);
+    request.observations = observations.clone();
+    // Counterexamples first: sensitive alias and target debt farm config.
+    let mut alias = verified.clone();
+    alias.reserves[target_index].reserve.farm_collateral = Some(wallet);
+    let alias_refresh = refresh_position(&alias, &observations).unwrap();
+    assert_eq!(
+        plan_withdraw_with_refresh(&alias, &alias_refresh, &request).unwrap_err(),
+        WriteErrorCode::ContractViolation
+    );
+    let mut debt = verified.clone();
+    debt.reserves[target_index].reserve.farm_debt = Some(farm_text.clone());
+    let debt_refresh = refresh_position(&debt, &observations).unwrap();
+    assert_eq!(
+        plan_withdraw_with_refresh(&debt, &debt_refresh, &request).unwrap_err(),
+        WriteErrorCode::UnsupportedOperation
+    );
+
+    let plan = plan_withdraw_with_refresh(&verified, &refresh, &request).unwrap();
+    let instructions = plan.instructions();
+    let kinds: Vec<InstructionKind> = instructions.iter().map(|i| i.kind()).collect();
+    assert_eq!(kinds[0], InstructionKind::ComputeBudget);
+    assert_eq!(
+        instructions
+            .iter()
+            .filter(|i| i.kind() == InstructionKind::RefreshReserve)
+            .count(),
+        verified.reserves.len()
+    );
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|k| **k == InstructionKind::RefreshObligation)
+            .count(),
+        1
+    );
+    assert_eq!(kinds.last(), Some(&InstructionKind::WithdrawCollateralV2));
+    assert!(!kinds.iter().any(|k| matches!(
+        k,
+        InstructionKind::DepositCollateralV2 | InstructionKind::RepayV2 | InstructionKind::BorrowV2
+    )));
+    let refreshes: Vec<_> = instructions
+        .iter()
+        .filter(|i| i.kind() == InstructionKind::RefreshReserve)
+        .collect();
+    assert_eq!(
+        refreshes.last().unwrap().accounts()[0].address().as_str(),
+        target_address
+    );
+    assert!(refreshes.iter().all(|i| i.accounts().len() == 6));
+    let main = instructions.last().unwrap();
+    let metas = main.accounts();
+    assert_eq!(metas.len(), 17);
+    assert_eq!(metas[14].address().as_str(), expected_user);
+    assert_eq!(metas[15].address().as_str(), farm_text);
+    assert_eq!(metas[16].address().as_str(), FARMS_PROGRAM);
+    assert!(!metas[14].is_signer() && metas[14].is_writable());
+    assert!(!metas[15].is_signer() && metas[15].is_writable());
+    assert!(!metas[16].is_signer() && !metas[16].is_writable());
+    let amount = match plan.action() {
+        PositionAction::Withdraw(WithdrawAmount::Collateral(value)) => value.get(),
+        other => panic!("unexpected action {other:?}"),
+    };
+    let mut expected_data = vec![235, 52, 119, 152, 149, 197, 20, 7];
+    expected_data.extend_from_slice(&amount.to_le_bytes());
+    assert_eq!(main.data(), expected_data.as_slice());
+
+    // Empty config keeps two readonly KLend placeholders + Farms program.
+    let mut placeholder = verified.clone();
+    placeholder.reserves[target_index].reserve.farm_collateral = None;
+    let placeholder_refresh = refresh_position(&placeholder, &observations).unwrap();
+    let placeholder_plan =
+        plan_withdraw_with_refresh(&placeholder, &placeholder_refresh, &request).unwrap();
+    let placeholder_metas = placeholder_plan.instructions().last().unwrap().accounts();
+    assert_eq!(placeholder_metas.len(), 17);
+    assert_eq!(
+        placeholder_metas[14].address().as_str(),
+        program_text.as_str()
+    );
+    assert_eq!(
+        placeholder_metas[15].address().as_str(),
+        program_text.as_str()
+    );
+    assert_eq!(placeholder_metas[16].address().as_str(), FARMS_PROGRAM);
+    assert!(!placeholder_metas[14].is_writable() && !placeholder_metas[14].is_signer());
+    assert!(!placeholder_metas[15].is_writable() && !placeholder_metas[15].is_signer());
+    assert!(!placeholder_metas[16].is_writable() && !placeholder_metas[16].is_signer());
+}
