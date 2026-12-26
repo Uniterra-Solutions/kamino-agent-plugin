@@ -22,9 +22,10 @@ use kamino_agent_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAdd
 use kamino_agent_data::write::*;
 use solana_pubkey::Pubkey;
 
-use super::collateral::position_risk::{ChainClock, PositionReserve};
+use super::collateral::position_risk::{ChainClock, PositionRefresh, PositionReserve};
 use super::collateral::refresh::{
-    build_refresh_prefix_parts, build_single_v2_instructions, validate_instruction_sequence,
+    build_refresh_prefix_parts, build_single_v2_instructions,
+    build_single_v2_instructions_refreshed, validate_instruction_sequence,
 };
 use super::collateral::snapshot::{
     PositionVerifyRequest, VerifiedPosition, VerifiedReferrerTokenState, verify_position,
@@ -1021,6 +1022,77 @@ pub(crate) fn plan_existing_deposit(
     })
 }
 
+/// Plan an existing-position deposit from the single refreshed round values.
+pub(crate) fn plan_existing_deposit_with_refresh(
+    verified: &VerifiedPosition,
+    refresh: &PositionRefresh,
+    request: &DepositPlanRequest,
+) -> Result<DepositPlan, WriteErrorCode> {
+    let program_id = verified.program_id;
+    let target_address = verified.target_reserve.as_str().to_string();
+    let target = refresh
+        .reserves
+        .iter()
+        .find(|entry| entry.address == target_address)
+        .ok_or(WriteErrorCode::ReserveNotFound)?;
+    let reserve = &target.reserve;
+    let liquidity_mint = parse_pubkey_text(&reserve.mint)?;
+    let token_program = validated_token_program(reserve)?;
+    let wallet = WalletAddress::parse(&refresh.obligation.owner).map_err(|_| code())?;
+    let wallet_key = wallet_pubkey(&wallet);
+    let market_key = parse_pubkey(&verified.market_address)?;
+    let obligation_key = parse_pubkey(&verified.obligation_address)?;
+    let target_key = parse_pubkey(&verified.target_reserve)?;
+    let terms = compute_deposit_terms(
+        request,
+        &program_id,
+        &verified.market,
+        &verified.market_address,
+        &wallet_key,
+        &verified.obligation_address,
+        Some(&refresh.obligation),
+        &target_address,
+        reserve,
+        &token_program,
+        &liquidity_mint,
+        verified.observed_slot,
+    )?;
+    let market_authority = derive_lending_market_authority(&program_id, &market_key)?;
+    let main = deposit_v2_instruction(
+        &program_id,
+        &wallet_key,
+        &obligation_key,
+        &market_key,
+        &market_authority,
+        &target_key,
+        reserve,
+        &token_program,
+        &terms.source_ata,
+        terms.actual_liquidity,
+    )?;
+    let instructions = build_single_v2_instructions_refreshed(verified, refresh, Vec::new(), main)?;
+    validate_instruction_sequence(&instructions)?;
+    ensure_plan_size(&instructions, &wallet_key)?;
+    let total_rent_lamports = validate_rent(&[], &request.rent)?;
+    let quote = quote_for(request, &terms, reserve)?;
+    Ok(DepositPlan {
+        program_id: account_of(&program_id),
+        market: verified.market_address.clone(),
+        obligation: verified.obligation_address.clone(),
+        reserve: verified.target_reserve.clone(),
+        liquidity_mint: MintId(reserve.mint.clone()),
+        resolution: ObligationResolution::use_existing(verified.obligation_address.clone())
+            .map_err(|_| code())?,
+        instructions,
+        compute_unit_limit: COMPUTE_UNIT_LIMIT,
+        rent: Vec::new(),
+        total_rent_lamports,
+        quote,
+        requires_ata_creation: false,
+        created_user_metadata: false,
+    })
+}
+
 /// Plan an atomic zero-obligation Vanilla creation plus deposit.
 pub(crate) fn plan_create_deposit(
     verified: &VerifiedCreateDeposit,
@@ -1133,6 +1205,23 @@ pub(crate) fn plan_deposit(
 ) -> Result<DepositPlan, WriteErrorCode> {
     match verified {
         VerifiedDepositPosition::Existing(position) => plan_existing_deposit(position, request),
+        VerifiedDepositPosition::CreateNew(target) => plan_create_deposit(target, request),
+    }
+}
+
+/// Plan a deposit from one verified deposit position using an already
+/// computed refreshed round for existing positions. Create-new targets carry
+/// their own refreshed target reserve from the same round.
+pub(crate) fn plan_deposit_with_refresh(
+    verified: &VerifiedDepositPosition,
+    refresh: Option<&PositionRefresh>,
+    request: &DepositPlanRequest,
+) -> Result<DepositPlan, WriteErrorCode> {
+    match verified {
+        VerifiedDepositPosition::Existing(position) => {
+            let refresh = refresh.ok_or_else(code)?;
+            plan_existing_deposit_with_refresh(position, refresh, request)
+        }
         VerifiedDepositPosition::CreateNew(target) => plan_create_deposit(target, request),
     }
 }

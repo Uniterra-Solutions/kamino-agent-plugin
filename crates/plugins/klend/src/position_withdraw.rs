@@ -37,7 +37,7 @@ use super::collateral::position_risk::{
     collateral_to_liquidity_fraction_sf, health_metrics, liquidity_fraction_to_market_value_sf,
     reserve_limits,
 };
-use super::collateral::refresh::{build_single_v2_instructions, refresh_position};
+use super::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use super::collateral::snapshot::VerifiedPosition;
 use super::fixed::{
     SCALE_SF, mul_div_ceil_u128, mul_div_u128, percent_to_sf, ratio_decimal,
@@ -462,6 +462,15 @@ pub(crate) fn plan_withdraw(
     verified: &VerifiedPosition,
     request: &WithdrawPlanRequest,
 ) -> Result<PositionPlan, WriteErrorCode> {
+    let refresh = refresh_position(verified, &request.observations).map_err(risk_code)?;
+    plan_withdraw_with_refresh(verified, &refresh, request)
+}
+
+pub(crate) fn plan_withdraw_with_refresh(
+    verified: &VerifiedPosition,
+    refresh: &PositionRefresh,
+    request: &WithdrawPlanRequest,
+) -> Result<PositionPlan, WriteErrorCode> {
     if verified.obligation.owner != request.wallet.as_str() {
         return Err(WriteErrorCode::ObligationOwnerMismatch);
     }
@@ -480,8 +489,8 @@ pub(crate) fn plan_withdraw(
     let obligation_key = parse_pubkey(&verified.obligation_address)?;
     let reserve_key = parse_pubkey(&verified.target_reserve)?;
 
-    // Vendor rejects an active withdraw reserve when the obligation still
-    // tracks obsolete reserves.
+    // Vendor rejects an active withdraw reserve when the stored obligation
+    // tracks obsolete reserves, before any price/health calculation.
     let stored_target = verified
         .reserve(verified.target_reserve.as_str())
         .ok_or(WriteErrorCode::ReserveNotFound)?;
@@ -491,15 +500,18 @@ pub(crate) fn plan_withdraw(
     {
         return Err(WriteErrorCode::ObligationInObsoleteReserve);
     }
-
-    // Full refresh (interest, prices, referrer padding) reuses T11 intact.
-    let refresh = refresh_position(verified, &request.observations).map_err(risk_code)?;
     let target_reserve = refresh
         .reserves
         .iter()
         .find(|entry| entry.address == verified.target_reserve.as_str())
         .ok_or(WriteErrorCode::ReserveNotFound)?;
     let reserve = &target_reserve.reserve;
+    if (refresh.obligation.num_obsolete_deposit_reserves > 0
+        || refresh.obligation.num_obsolete_borrow_reserves > 0)
+        && reserve.status == 0
+    {
+        return Err(WriteErrorCode::ObligationInObsoleteReserve);
+    }
     let token_program = validated_liquidity_token_program(reserve.token_program.as_deref())?;
     let liquidity_mint = parse_pubkey_text(&reserve.mint)?;
 
@@ -710,7 +722,8 @@ pub(crate) fn plan_withdraw(
         &destination,
         actual_collateral,
     )?;
-    let instructions = build_single_v2_instructions(verified, pre_refresh, main_instruction)?;
+    let instructions =
+        build_single_v2_instructions_refreshed(verified, refresh, pre_refresh, main_instruction)?;
 
     // Project before/after full-position risk.
     let before_metrics = refresh.health_after;
