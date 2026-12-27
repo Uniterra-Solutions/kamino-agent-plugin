@@ -68,6 +68,60 @@ kamino-signer status --control-socket "$HOME/.kamino-signer/control.sock"
 - When reading from `/dev/tty`, disable echo, write the `Passphrase: ` prompt, and restore the original termios after reading; on non-macOS/Linux or no TTY it fails closed (`UnlockFailed`).
 - The unlock client keeps the passphrase in a zeroizing buffer and immediately zeroizes after sending over the control socket; frame bodies are also held in `Zeroizing` buffers and cleared at both ends.
 
+## Automated unlock on macOS (optional Keychain helper)
+
+For narrowly scoped, owner-authorized unattended automation, the repository includes an optional macOS-only helper at `skills/kamino-signer/scripts/keychain-unlock.py`. It is an operator utility outside the `kamino-agent` CLI and `kamino-signer` binaries. The signer binary still has no Keychain provider integration, still requires an explicit `unlock`, and does not accept the passphrase through argv, environment, or a file. The helper only retrieves the passphrase from a fixed macOS Keychain generic password item and passes it to `kamino-signer unlock` over an anonymous pipe inherited as a numeric file descriptor.
+
+Fixed Keychain identifiers (the helper does not accept overrides): service `kamino-signer-unlock`, account `signer-key-passphrase`.
+
+One-time owner setup in the owner's interactive Terminal:
+
+```sh
+security add-generic-password \
+  -s kamino-signer-unlock \
+  -a signer-key-passphrase \
+  -w
+```
+
+- `-w` is last so `security` prompts for the passphrase instead of accepting it in argv or shell history. Never pass the value after `-w`, use `-p`, put it in an environment variable, temporary file, repository file, log, or chat message.
+- By default the application that creates the item (`/usr/bin/security`) is trusted; you may explicitly add `-T /usr/bin/security` to list the trusted application path. Never use `-A` (unrestricted application access). The owner can verify access once interactively without printing the value:
+
+  ```sh
+  security find-generic-password \
+    -s kamino-signer-unlock \
+    -a signer-key-passphrase \
+    -w >/dev/null
+  ```
+
+- macOS may show a GUI Keychain prompt on first access from an automation context, and the login keychain must be unlocked. Approve access once in the owner's interactive session if required; automation cannot answer a prompt and fails closed on timeout. A locked login keychain, SSH/headless session without the GUI keychain, or ACL denial also fails closed. Unlock the login keychain interactively when needed; do not script `security unlock-keychain` with a password in argv/environment, write the passphrase to a file, argv, or environment variable, or weaken the ACL with `-A`.
+- To rotate or remove the item, delete it and add it again without placing the passphrase in the command:
+
+  ```sh
+  security delete-generic-password -s kamino-signer-unlock -a signer-key-passphrase
+  security add-generic-password -s kamino-signer-unlock -a signer-key-passphrase -w
+  ```
+
+Automation call (only the helper and control socket path are needed; no passphrase is needed in the Orca prompt):
+
+```sh
+python3 "$HOME/.agents/skills/kamino-signer/scripts/keychain-unlock.py" \
+  --control-socket "$HOME/.kamino-signer/control.sock"
+```
+
+Optional flags: `--signer-bin <absolute-path>` when `kamino-signer` is not on a trusted `PATH`, and `--timeout-secs <1..=60>` (default `15`) bounding the whole helper run across both the Keychain read and signer unlock phases. The helper resolves `security` and (unless `--signer-bin` is given) `kamino-signer` from `PATH`; run with a trusted `PATH` and do not place untrusted directories ahead of `/usr/bin`.
+
+Helper behaviour and fail-closed rules:
+
+1. Validate the control socket path (absolute, ≤107 bytes, no whitespace/NUL, existing Unix socket) before invoking `security`. If it is missing or invalid, exit non-zero without reading Keychain or touching the signer.
+2. Run `security find-generic-password -s kamino-signer-unlock -a signer-key-passphrase -w` exactly once with stdin null, stderr discarded, and a bounded timeout. Keep stdout in memory, strip one trailing newline, and reject empty, over-1,024-byte, NUL-containing, or line-break-containing values.
+3. Create an anonymous pipe, spawn `kamino-signer unlock --control-socket <path> --passphrase-fd <pipe-read-fd>` with only the numeric read fd inherited, write the passphrase plus one newline, and close the write end. The passphrase never appears in argv, environment variables, temporary files, stdout, or stderr. Best-effort buffer wiping is applied; the helper sets `RLIMIT_CORE=0` on itself and its children when supported.
+4. Accept only exit code 0 with exact stdout `unlocked\n`; the helper prints `unlocked` itself and never relays raw `security` or signer output. On success it leaves the signer unlocked until normal lock, idle timeout, process end, or key-file change.
+5. On any failure print only a fixed `keychain-unlock: <token>` to stderr and exit non-zero. It never retries, never calls `lock`, and never clears signer lock state; a failed signer unlock still counts toward the signer's failure limit/cooldown. Tokens: `invalid_arguments` (exit 2); `unsupported_platform`, `helper_setup_failed`, `control_socket_unavailable`, `security_unavailable`, `keychain_timeout`, `keychain_read_failed`, `keychain_value_invalid`, `signer_binary_unavailable`, `unlock_timeout`, `unlock_failed` (exit 1).
+
+The helper is macOS-only and uses Python 3 standard library plus the system `security` CLI. Its automated tests use a generated temporary encrypted test key, a temporary test passphrase, and a fake `security` shim on `PATH`; they never read or modify a real `~/.kamino-signer` key, never invoke the real `security` command, and never unlock or sign with a real signer. Real Keychain prompt/ACL behavior depends on macOS version and keychain state and must be verified once by the owner; it is not claimed as automated test coverage. Residual risks: the passphrase is briefly in Python process memory (best-effort wipe is not a guarantee), the Keychain ACL and login keychain are same-UID controls, and a same-UID attacker can still inspect process memory, invoke `security`, or access the control socket. The helper does not change the signer's same-UID trust model and does not replace separate-OS-user isolation or a hardware wallet.
+
+Unlocking through the helper does not authorize a transaction: the CLI still requires a fresh simulation and the exact `--execute --confirm-digest <64 hex>` syntax within the 300000 ms preview TTL. Lock the signer with `kamino-signer lock` when the automation finishes, or rely on the configured idle timeout.
+
 ## Control socket permissions and protocol
 
 - Both sockets live in an owner-only 0700 directory with socket files 0600; **TCP is unsupported and nothing listens on the network**.
@@ -79,7 +133,7 @@ kamino-signer status --control-socket "$HOME/.kamino-signer/control.sock"
 
 ## Passphrase policy and failure limits
 
-- The passphrase is obtained only by `kamino-signer unlock` and passed to the Signer Host over the 0600 control socket; it never passes through the `kamino-agent` CLI, is never written to disk, and never enters args/env/logs/fixtures.
+- The passphrase is obtained only by `kamino-signer unlock` (from `/dev/tty` or an inherited numeric fd; the optional macOS helper feeds that fd from Keychain memory) and passed to the Signer Host over the 0600 control socket; it never passes through the `kamino-agent` CLI, is never written to disk, and never enters args/env/logs/fixtures.
 - After successful decryption the Signer Host immediately zeroizes that passphrase and caches the unlocked `EVP_PKEY`; OpenSSL failures map only to fixed `WrongPassphrase` / `KeyUnreadable`, without OpenSSL stderr.
 - Failed unlock attempts accumulate `failed_unlock_attempts`; after `--max-unlock-attempts` (default 5), set `cooldown_until = now + cooldown` (default 30 seconds). During cooldown, even a correct passphrase gets `TooManyUnlockAttempts` directly without decryption; after cooldown attempts are allowed again and the counter resets.
 - When already `Unlocked`, `Unlock` directly returns `Unlocked`, does not replace the cached key, does not reset the idle deadline, and provides no unlock bypass.

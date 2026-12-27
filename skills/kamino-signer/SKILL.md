@@ -1,12 +1,12 @@
 ---
 name: kamino-signer
-description: "Operate the independent kamino-signer host used for explicit kamino-agent execution: serve, unlock, lock, status, encrypted key and Unix socket permissions, idle timeout and lockout limits, and the --execute --confirm-digest confirmation gate. Use when starting, locking, unlocking, or checking the signer before a confirmed kamino-agent transaction."
+description: "Operate the independent kamino-signer host used for explicit kamino-agent execution: serve, unlock, lock, status, encrypted key and Unix socket permissions, idle timeout and lockout limits, the optional macOS Keychain unlock helper for unattended automation, and the --execute --confirm-digest confirmation gate. Use when starting, locking, unlocking, or checking the signer before a confirmed kamino-agent transaction."
 license: "MIT"
 compatibility: "macOS and Linux; requires the kamino-signer binary and OpenSSL 1.1.1+ with Ed25519 support; local Unix sockets only."
 metadata:
   author: "Uniterra Solutions"
   version: "0.1.0"
-  tags: "kamino-signer, signer, unlock, lock, ed25519, security"
+  tags: "kamino-signer, signer, unlock, lock, ed25519, security, macos-keychain"
   related-skills: "kamino-collateral, kamino-debt, kamino-agent-install"
 ---
 
@@ -19,6 +19,7 @@ Use this skill to operate the independent `kamino-signer` process and to guide t
 - `kamino-signer serve`, `unlock`, `lock`, and `status`.
 - Required key format/permissions and sign/control socket separation and permissions.
 - Default locked startup, idle timeout, explicit/idle/key-change locking, unlock failure counters and cooldown.
+- The optional macOS-only `scripts/keychain-unlock.py` helper for pre-authorized unattended unlock through a fixed Keychain generic password and an inherited pipe fd, including its fail-closed and timeout behavior.
 - The execute-only `--signer-socket` / `KAMINO_SIGNER_SOCKET` selector used by `kamino-agent` and the exact `--execute --confirm-digest <64 hex>` confirmation protocol.
 - Fixed error codes, privacy boundaries, and safe recovery for `unknown` or failed results.
 
@@ -26,7 +27,8 @@ Use this skill to operate the independent `kamino-signer` process and to guide t
 
 - Choosing a collateral or debt operation, amount, market, or reserve; use `kamino-collateral` or `kamino-debt` after simulation.
 - Read-only portfolio queries or local wallet binding; use `kamino-portfolio` or `kamino-account-binding`.
-- OS keychain, hardware wallets, or `hardware` provider signing. `hardware` is present only as a fixed protocol value and fails closed (`SignerProviderUnsupported` / `HardwareSignerUnavailable`); no keychain or hardware wallet integration exists.
+- Hardware wallets or `hardware` provider signing. `hardware` is present only as a fixed protocol value and fails closed (`SignerProviderUnsupported` / `HardwareSignerUnavailable`); no hardware wallet integration exists. The optional macOS helper uses the OS Keychain only as passphrase storage for `unlock`; it is not a signer provider, and neither `kamino-agent` nor the `kamino-signer` binary reads the OS Keychain.
+- Linux Secret Service, TPM, or other OS credential stores; the Keychain helper is macOS-only.
 - Storing passphrases, exporting keys, or scanning keys; never ask the user to paste a private key, seed phrase, or passphrase into chat, CLI arguments, environment variables, or repository files.
 - Building transaction plans, digest payloads, risk calculations, or settlement logic; `kamino-agent` owns those.
 
@@ -45,6 +47,7 @@ Use this skill to operate the independent `kamino-signer` process and to guide t
    - The sign socket accepts only `GetIdentity`/`SignMessage`; the control socket accepts only `Unlock`/`Lock`/`Status`. `kamino-agent` connects only to the sign socket and never to the control socket.
 5. For execution, the wallet in the `kamino-agent` operation must equal the signer's configured public key, and the signer must report `state=unlocked`, `provider=openssl`, protocol v1, and support for `mainnet-beta`.
 6. Never use the signer with devnet/testnet; the CLI supports `mainnet-beta` only.
+7. For the optional macOS Keychain helper: use macOS (`Darwin`), Python 3 (standard library only), the system `security` CLI, and a trusted `PATH` (or pass an absolute `--signer-bin`). The helper needs an unlocked login keychain and a pre-approved item ACL when it runs without an interactive GUI session.
 
 ## Commands
 
@@ -91,6 +94,47 @@ kamino-signer unlock --control-socket "$HOME/.kamino-signer/control.sock" --pass
 - Failed attempts accumulate; after `--max-unlock-attempts` (default 5), the host enters cooldown (`TooManyUnlockAttempts`, default 30 seconds) and refuses even a correct passphrase until it ends.
 - Any key file metadata change (dev, inode, size, mtime, ctime, mode, uid, nlink) locks the host (`KeyFileChanged`); re-unlock requires the key still matching `--public-key`.
 
+### Optional macOS Keychain unlock helper (unattended automation)
+
+The repository includes an optional helper, `skills/kamino-signer/scripts/keychain-unlock.py`, for narrowly scoped automation that the owner has separately authorized. It is outside the CLI and Signer Host binaries; the signer still owns decryption and the locked/unlocked state machine. The helper reads one fixed macOS Keychain generic password item and passes it to `kamino-signer unlock` over an anonymous pipe inherited as a numeric fd. It never accepts a passphrase argument, environment variable, or file and never writes the passphrase to disk.
+
+Fixed Keychain identifiers (not configurable by the helper):
+
+- service: `kamino-signer-unlock`
+- account: `signer-key-passphrase`
+
+One-time owner setup, in the owner's interactive Terminal (the passphrase is entered at the `security` prompt, not in the command line, so it is not in shell history):
+
+```sh
+security add-generic-password \
+  -s kamino-signer-unlock \
+  -a signer-key-passphrase \
+  -w
+```
+
+- Do not pass the passphrase after `-w` or with `-p`, do not use `-A` (unrestricted application access), and do not store the passphrase in a file, environment variable, repository file, log, or chat message. Use `-w` as the last option to prompt for the value.
+- To rotate or remove the item, use `security delete-generic-password -s kamino-signer-unlock -a signer-key-passphrase` and add it again; never put the passphrase in the command.
+- By default macOS trusts the application that created the item (`/usr/bin/security`). You may add explicit `-T /usr/bin/security` to state the only trusted application path; never use `-A`. A keychain ACL still cannot defend against a same-UID process that can run `/usr/bin/security` or inspect memory.
+- The first access may show a macOS GUI Keychain prompt, and the login keychain must be unlocked. Approve access once in the owner's interactive session if needed; automated runs cannot answer GUI prompts and will fail closed on timeout. In headless, SSH, or locked-keychain sessions, access fails closed; unlock the login keychain interactively and do not script `security unlock-keychain` with a password in argv/environment or put the passphrase elsewhere.
+
+Automation call (only the helper and socket path are needed; no passphrase in the Orca prompt):
+
+```sh
+python3 "$HOME/.agents/skills/kamino-signer/scripts/keychain-unlock.py" \
+  --control-socket "$HOME/.kamino-signer/control.sock"
+```
+
+Optional flags: `--signer-bin <absolute-path>` when `kamino-signer` is not resolved from a trusted `PATH`, and `--timeout-secs <1..=60>` (default `15`) bounding the whole helper run (both `security` and signer phases). The helper resolves `security` from `PATH` (normally `/usr/bin/security`); use a trusted `PATH`.
+
+Behavior and fail-closed rules:
+
+- `security find-generic-password -s kamino-signer-unlock -a signer-key-passphrase -w` runs once with stdin null, stderr discarded, and a bounded timeout. Its stdout stays in memory in the helper and is never printed.
+- The helper validates the value (non-empty, at most 1,024 bytes, no NUL or embedded line break), passes it once to `kamino-signer unlock --control-socket <path> --passphrase-fd <pipe-read-fd>` through an anonymous pipe, and accepts only the exact `unlocked` result. It prints `unlocked` on success; it never prints raw `security` or signer output.
+- It sets `RLIMIT_CORE=0` on itself and children when supported and wipes its own passphrase buffer on a best-effort basis. It creates no temporary files and never puts the passphrase in argv or environment variables.
+- Missing socket, missing item, locked keychain/ACL denial, timeout, invalid value, missing signer binary, or non-zero unlock all exit non-zero with a fixed `keychain-unlock: <token>` message and do not print the passphrase or raw subprocess output. There is no automatic retry, and the helper never calls `lock` or clears lock state; failed signer unlocks still follow the signer's own failure counter/cooldown rules.
+- Unlocking does not authorize a transaction: it does not bypass simulation, the 300-second confirmation digest TTL, or `--execute --confirm-digest <64 hex>`. Lock the signer (`kamino-signer lock`) when finished, or let the configured idle timeout lock it.
+- Residual limits: the helper briefly holds the passphrase in Python process memory (best-effort wipe is not a guarantee), the Keychain ACL and login keychain state are same-UID OS controls, and a same-UID attacker can still inspect memory, invoke `security`, or use the control socket. Real Keychain prompt/ACL behavior depends on the macOS version and keychain state and must be checked once by the owner; default tests use a fake `security` shim and never touch a real keychain item.
+
 ### Lock and status
 
 ```sh
@@ -114,7 +158,7 @@ The signer is used only after a `kamino-agent` simulation and the user's explici
 5. Socket selection in execute mode: `--signer-socket <path>` overrides `KAMINO_SIGNER_SOCKET`. In default/simulate mode both are ignored and no socket is opened. The path must be absolute, <= 107 bytes, with no whitespace/NUL; sign socket and control socket must never be the same path.
 6. Only `status: "confirmed"` (on-chain `confirmed` or `finalized` with `err=null`) is success; `processed` is never final. If `status: "unknown"` (`submitted: null`, local signature retained), do not re-sign and do not rerun execute; check `getSignatureStatuses` with that signature before deciding. `failed` retains the signature; `rejected`/`refused`/`needs_preview`/`simulation_failed` were not sent.
 
-Example explicit execute flow after the user confirms the simulated digest:
+Example explicit execute flow after the user confirms the simulated digest (for pre-authorized unattended automation, replace the interactive unlock step with the Keychain helper call above, then still obtain a fresh simulation digest and lock when finished):
 
 ```sh
 # 1. Start signer (separate terminal / service), initially locked
@@ -151,6 +195,7 @@ kamino-signer lock --control-socket "$HOME/.kamino-signer/control.sock"
 
 - Signer availability/identity: `SignerUnavailable` (not running/unreachable), `SignerLocked` (not unlocked, expired by idle timeout, or key changed), `SignerIdentityMismatch` (configured public key does not match unlocked key or wallet), `SignerDenied`, `SignerProviderUnsupported`, `HardwareSignerUnavailable`.
 - Unlock/key: `UnlockFailed`, `TooManyUnlockAttempts` (wait for cooldown), `WrongPassphrase`, `KeyUnreadable`, `KeyPermissionRejected`, `OpenSslUnavailable`, `OpenSslUnsupported`. Never display passphrase or key bytes; stderr returns fixed codes only.
+- Optional Keychain helper: `invalid_arguments` (exit 2); `unsupported_platform`, `helper_setup_failed`, `control_socket_unavailable`, `security_unavailable`, `keychain_timeout`, `keychain_read_failed`, `keychain_value_invalid`, `signer_binary_unavailable`, `unlock_timeout`, `unlock_failed` (exit 1). All are printed as `keychain-unlock: <token>` without raw subprocess output or secrets; fix the keychain/socket/environment and wait for the next scheduled run rather than retrying in a loop.
 - Protocol/config: `ContractViolation` (bad arguments/frame/peer/socket), `UnsupportedNetwork`.
 - Preview/confirmation: `PreviewUnavailable`, `PreviewConsumed`, `ConfirmationRequired`, `ConfirmationDigestMismatch`, `ConfirmationExpired`, `ExecutionDisabled`, `InvalidSignature`. Fix by running a fresh simulation and obtaining fresh explicit confirmation; do not forge or edit preview files or reuse an old digest.
 - Submit/status: `SubmitRejected`, `SubmitUnknown`, `NotConfirmed`, `BlockhashExpired`, `ExpiredBeforeBroadcast`, `FeeUnavailable`, `FeeExceeded`, `SimulationFailed`.

@@ -7,7 +7,7 @@ This guide covers local tooling, required checks, plugin validation, documentati
 - Stable Rust with Rust 2024 edition support (`rustc >= 1.85`) and Cargo.
 - `rustfmt` and Clippy (`rustup component add rustfmt clippy`).
 - `git`.
-- Python 3 for `scripts/validate-agent-plugin.py`.
+- Python 3 for `scripts/validate-agent-plugin.py` and the optional macOS Keychain unlock helper `skills/kamino-signer/scripts/keychain-unlock.py`.
 - For building `kamino-signer`: a C toolchain, `pkg-config`, and OpenSSL 1.1.1+ development files with Ed25519 support.
 - No real keys, seed phrases, passphrases, or OS keychain entries are needed for development or tests. Tests generate throwaway keys at runtime in private temporary directories.
 
@@ -28,7 +28,7 @@ cargo test --locked --workspace --doc
 Notes:
 
 - Always use `--locked`; do not bypass the lockfile.
-- The default test suite is fully offline: fake signer servers generate ephemeral test keys at runtime, RPC/HTTP transports are scripted, and fixtures contain public or synthetic data. Tests do not connect to the network and do not touch an OS keychain.
+- The default test suite is fully offline: fake signer servers generate ephemeral test keys at runtime, RPC/HTTP transports are scripted, and fixtures contain public or synthetic data. The macOS Keychain helper tests (`crates/host/signer/tests/keychain_unlock.rs`) use a temporary generated encrypted key, a throwaway test passphrase, and a fake `security` shim placed first on `PATH`; they never touch a real OS keychain item or real signer key.
 - Two tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and require explicit `KAMINO_RUN_MAINNET_SMOKE=1`. They are manual observation only and are not part of CI or a release gate. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
 - Boundary tests (`crates/host/cli/tests/boundaries.rs`, `write_boundaries.rs`, `signer_boundary_audit.rs`) enforce crate dependency direction, public surfaces, and the signing boundary; docs-consistency tests live in `crates/host/cli/tests/position_docs.rs` and `crates/plugins/terminal/tests/write_projection.rs`.
 
