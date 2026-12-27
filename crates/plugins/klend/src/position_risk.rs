@@ -844,14 +844,17 @@ pub(crate) fn price_to_fraction_sf(value: u128, exponent: u32) -> Result<u128, R
     quotient.to_u128().ok_or(RiskError::Overflow)
 }
 
-/// Validated single-segment Scope-only reserve price mapping. The spot and
-/// TWAP chains are both exactly `[index, 65535, 65535, 65535]` with a valid
-/// array index (0..=511), sharing the reserve's one Scope feed account.
+/// Validated single-segment Scope-only reserve price mapping. The spot chain
+/// is exactly `[index, 65535, 65535, 65535]` with a valid array index
+/// (0..=511), sharing the reserve's one Scope feed account. When the reserve
+/// enables TWAP (`max_twap_divergence_bps > 0`), the TWAP chain must also be a
+/// valid single segment; when TWAP is disabled at zero divergence, no TWAP
+/// chain or TWAP age is required, matching the vendor reserve token-info rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScopeReserveConfig {
     pub(crate) feed: String,
     pub(crate) spot_index: u16,
-    pub(crate) twap_index: u16,
+    pub(crate) twap_index: Option<u16>,
 }
 
 /// One reserve's Scope role mapping retained privately by K.
@@ -860,7 +863,7 @@ pub(crate) struct ScopeRole {
     pub(crate) reserve_address: String,
     pub(crate) feed: String,
     pub(crate) spot_index: u16,
-    pub(crate) twap_index: u16,
+    pub(crate) twap_index: Option<u16>,
 }
 
 fn parse_scope_chain(chain: [u16; 4]) -> Result<u16, RiskError> {
@@ -878,9 +881,12 @@ fn parse_scope_chain(chain: [u16; 4]) -> Result<u16, RiskError> {
 }
 
 /// Classify one reserve's oracle configuration. Pyth-only reserves keep the
-/// existing path (`Ok(None)`); Scope-only reserves must have one feed, two
-/// single-segment chains and an enabled TWAP window; mixed/switchboard/empty
-/// configurations are rejected.
+/// existing path (`Ok(None)`); Scope-only reserves must have one feed and a
+/// valid single-segment spot chain. TWAP is enabled only when
+/// `max_twap_divergence_bps > 0`; in that case a non-zero TWAP age and a
+/// valid single-segment TWAP chain are required. A zero divergence disables
+/// TWAP exactly as in the vendor token-info configuration. Mixed, Switchboard
+/// and empty configurations are rejected.
 pub(crate) fn reserve_scope_config(
     reserve: &DecodedReserve,
 ) -> Result<Option<ScopeReserveConfig>, RiskError> {
@@ -904,10 +910,14 @@ pub(crate) fn reserve_scope_config(
         .cloned()
         .ok_or(RiskError::InvalidOracleConfig)?;
     let spot_index = parse_scope_chain(reserve.scope_price_chain)?;
-    let twap_index = parse_scope_chain(reserve.scope_twap_chain)?;
-    if reserve.max_twap_divergence_bps == 0 || reserve.max_age_twap_seconds == 0 {
-        return Err(RiskError::InvalidTwapConfig);
-    }
+    let twap_index = if reserve.max_twap_divergence_bps > 0 {
+        if reserve.max_age_twap_seconds == 0 {
+            return Err(RiskError::InvalidTwapConfig);
+        }
+        Some(parse_scope_chain(reserve.scope_twap_chain)?)
+    } else {
+        None
+    };
     Ok(Some(ScopeReserveConfig {
         feed,
         spot_index,
