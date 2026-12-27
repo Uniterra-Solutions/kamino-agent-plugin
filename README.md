@@ -6,7 +6,7 @@ Agent Plugins 1.0.0 skills plus a Rust CLI (`kamino-agent` / `kamino-signer`) fo
 
 ## Features
 
-- **Agent plugin skills**: six Agent Skills for pi agent, opencode, muse, dsh, workbuddy, and orca, plus Claude Code and Codex marketplace manifests. Skills only guide agents to call the local CLI binaries; there is no MCP server, no hooks, and no key handling. See [docs/agent-plugin.md](docs/agent-plugin.md).
+- **Agent plugin skills**: six Agent Skills for pi agent, opencode, muse, dsh, workbuddy, and orca, plus Claude Code and Codex marketplace manifests. Skills guide agents to call the local CLI binaries; there is no MCP server and no hooks, and no key files are handled. The optional macOS-only `kamino-signer` Keychain helper only passes a Keychain-stored passphrase to `kamino-signer unlock` over an inherited fd. See [docs/agent-plugin.md](docs/agent-plugin.md) and [docs/signing/signer-host.md](docs/signing/signer-host.md).
 - **Read-only portfolio**: local public-wallet binding (`bind`, `view`/`show`, `unbind`/`clear`) and read-only queries (`query`/`positions`) over the Kamino Portfolio API, KLend accounts, and supplemental Metrics endpoints with `cli-output/v1` JSON. See [docs/cli.md](docs/cli.md).
 - **Simulate-first collateral and debt**: `deposit-collateral`, `withdraw-collateral`, `borrow`, and `repay`. The default mode is identical to `--simulate-only`; real submission requires the exact original command plus `--execute --confirm-digest <64 hex>`, a 64-hex confirmation digest, and a 300-second preview TTL. Output uses `tx-output/v2`. See [docs/cli.md](docs/cli.md).
 - **Independent signer**: `kamino-signer` owns secret key decryption and signing over a local Unix sign socket. `kamino-agent` never reads key files or passphrases and does not link OpenSSL. See [docs/signing/README.md](docs/signing/README.md).
@@ -42,7 +42,7 @@ The installer builds locked release binaries and installs `kamino-agent` and `ka
 
 - **Simulate first by default**: no mode flag and `--simulate-only` only simulate; they do not sign, do not send, do not open a signer socket, and never call `sendTransaction` or `getSignatureStatuses`.
 - **Explicit confirmation**: real execution requires the original parameters plus `--execute --confirm-digest <64 hex>` after the user explicitly confirms the digest. The preview TTL is fixed at 300000 ms (300 seconds); expiry and clock regression are rejected. There is no `--yes`, TTY, stdin, or environment authorization path and no mode that skips simulation.
-- **Signer isolation**: `kamino-agent` never reads key files or passphrases, does not link OpenSSL, and connects only to the local Unix sign socket in execute mode. `kamino-signer` is a separate process that owns key decryption, the unlocked cache, and the control socket.
+- **Signer isolation**: `kamino-agent` never reads key files or passphrases, does not link OpenSSL, and connects only to the local Unix sign socket in execute mode. `kamino-signer` is a separate process that owns key decryption, the unlocked cache, and the control socket. The optional macOS-only Keychain unlock helper reads a fixed Keychain item only to feed `kamino-signer unlock`; it does not bypass simulation, the confirmation digest gate, or the signer's same-UID limits.
 - **Mainnet only**: only real `mainnet-beta` is supported for live reads and writes; `devnet` and `testnet` are rejected before any HTTP or RPC request.
 - **Restricted plans**: all Scope and stale/Farm restricted plans are `SimulationOnly`; they produce no executable preview and `--execute` returns `ExecutionDisabled` with zero effect.
 - **Unknown outcomes**: `unknown` retains the local signature; query `getSignatureStatuses` for that same signature and never automatically re-sign.
@@ -81,7 +81,7 @@ crates/
                            tx-submit, signer-client, openssl-signer, store, terminal
   host/cli                 kamino-agent CLI Host (kamino-agent-host)
   host/signer              kamino-signer Signer Host (kamino-agent-host-signer)
-skills/                    six Agent Skills and installer scripts
+skills/                    six Agent Skills, installer scripts, and optional macOS Keychain unlock helper
 docs/                      public guides and technical references
 plans/                     historical design and planning records
 contracts/                 frozen JSON schemas and field catalogs

@@ -25,7 +25,7 @@ Start here for Kamino Agent Plugin documentation. All public guides are in Engli
 
 - [Signing boundary and Signer Host](signing/README.md): architecture boundary, document guide, and mainnet limits.
 - [Key generation and OpenSSL PKCS#8 format](signing/key-generation.md): generating an encrypted Ed25519 key and public key.
-- [Signer Host operation](signing/signer-host.md): `serve`, `unlock`, `lock`, `status`, protocol, socket permissions, and cache lifecycle.
+- [Signer Host operation](signing/signer-host.md): `serve`, `unlock`, `lock`, `status`, protocol, socket permissions, optional macOS Keychain unlock helper, and cache lifecycle.
 - [Security limits and verification](signing/limits.md): zeroization, mlock/core dumps, residual memory risks, and OS-level verification methods.
 
 ## Architecture
