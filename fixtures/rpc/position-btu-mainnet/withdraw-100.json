@@ -5,7 +5,7 @@
   "command": "withdraw-collateral",
   "synthetic": false,
   "capture": "public-mainnet-read-only-simulation",
-  "note": "Real public mainnet read-only capture and simulate-only response for market Btu8835 with the Scope reserve whose TWAP divergence is disabled (max_twap_divergence_bps = 0, spot index 13, TWAP chain present but unused). Captured without signing, sending, or status lookup; the same-market withdraw --all case refuses with InsufficientLiquidity because supply vault available liquidity is below the full position value.",
+  "note": "Real public mainnet read-only capture and simulate-only response for market Btu8835 with the Scope reserve whose TWAP divergence is disabled (max_twap_divergence_bps = 0, spot index 13, TWAP chain present but unused). Captured without signing, sending, or status lookup; the same-market withdraw --all case refuses with InsufficientLiquidity because supply vault available liquidity is below the full position value. Under the verified-market execution policy the same captured exchanges replay as an executable simulation that writes one preview record with a confirmation digest and expiry; the --all case remains InsufficientLiquidity.",
   "argv": [
     "withdraw-collateral",
     "--market",
@@ -40,14 +40,14 @@
     "exitCode": 0,
     "submitted": false,
     "signature": null,
-    "confirmationDigest": null,
-    "expiresAt": null,
-    "warning": "SimulationOnly",
+    "confirmationDigest": "present (64-hex)",
+    "expiresAt": "present (RFC3339 UTC)",
+    "warning": "PreviewExpiresIn300Seconds",
     "simulateTransactionCalls": 1,
     "sendTransactionCalls": 0,
     "signatureStatusCalls": 0,
     "signerContacts": 0,
-    "previewFiles": 0
+    "previewFiles": 1
   },
   "exchanges": [
     {

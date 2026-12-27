@@ -275,12 +275,20 @@ fn validate_decoded_facts(
 }
 
 /// Extension capability ceiling derived from the checked selection: any stale
-/// obligation/reserve or Farm configuration admitted by the restricted path
-/// can only ever be simulated in this round, regardless of oracle evidence.
-pub(crate) fn extension_usage_requirement(selection: &ObservedSelection) -> PositionPlanUsage {
+/// obligation/reserve or Farm configuration admitted by the restricted path is
+/// `SimulationOnly`, except the stale-only refresh of the single reviewed
+/// market/reserve allowlist with no Farm configuration.
+pub(crate) fn extension_usage_requirement(
+    snapshot: &PositionSnapshot,
+    selection: &ObservedSelection,
+) -> PositionPlanUsage {
     match selection {
         ObservedSelection::Existing(observed) if observed.farm.extension_active => {
-            PositionPlanUsage::SimulationOnly
+            if crate::position_scope_policy::verified_scope_execution_allowed(snapshot, selection) {
+                PositionPlanUsage::ExecuteAllowed
+            } else {
+                PositionPlanUsage::SimulationOnly
+            }
         }
         _ => PositionPlanUsage::ExecuteAllowed,
     }
@@ -310,7 +318,9 @@ pub(crate) fn resolve_oracle_evidence(
 ) -> Result<(BTreeMap<String, Vec<OracleObservation>>, PositionPlanUsage), PositionError> {
     let scope_roles = selection_scope_roles(selection);
     let has_scope = !scope_roles.is_empty();
-    let extension_usage = extension_usage_requirement(selection);
+    let verified_execution =
+        crate::position_scope_policy::verified_scope_execution_allowed(snapshot, selection);
+    let extension_usage = extension_usage_requirement(snapshot, selection);
     let extension_required = matches!(extension_usage, PositionPlanUsage::SimulationOnly);
     if extension_required && !has_scope {
         return Err(PositionError::UnsupportedConfiguration);
@@ -366,9 +376,14 @@ pub(crate) fn resolve_oracle_evidence(
                     }],
                 );
             }
+            let evidence_usage = if verified_execution {
+                PositionPlanUsage::ExecuteAllowed
+            } else {
+                PositionPlanUsage::SimulationOnly
+            };
             Ok((
                 observations,
-                strictest_usage(PositionPlanUsage::SimulationOnly, extension_usage),
+                strictest_usage(evidence_usage, extension_usage),
             ))
         }
     }

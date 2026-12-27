@@ -97,6 +97,7 @@ mod position_farm;
 mod position_oracle;
 #[path = "position_repay.rs"]
 mod position_repay;
+mod position_scope_policy;
 #[path = "position_withdraw.rs"]
 mod position_withdraw;
 mod read;
@@ -180,8 +181,8 @@ impl PositionPlannerTask {
     }
 
     /// Plan with explicit oracle evidence and return the plan plus its strict
-    /// per-round usage ceiling (`SimulationOnly` whenever any Scope role is
-    /// involved).
+    /// per-round usage ceiling. Scope pricing is `SimulationOnly` except for
+    /// the single reviewed KLend market/reserve execution allowlist.
     pub fn plan_position_input(
         &self,
         input: PositionPlanningInput,

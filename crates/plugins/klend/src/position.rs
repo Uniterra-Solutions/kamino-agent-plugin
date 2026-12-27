@@ -155,7 +155,7 @@ fn plan_with_evidence(
         crate::position_oracle::resolve_oracle_evidence(snapshot, &selection, evidence)?;
     let usage = crate::position_oracle::strictest_usage(
         evidence_usage,
-        crate::position_oracle::extension_usage_requirement(&selection),
+        crate::position_oracle::extension_usage_requirement(snapshot, &selection),
     );
     replace_selection_observations(&mut selection, observations);
     let plan = match operation {

@@ -1360,12 +1360,12 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
     assert_eq!(fixture["expected"]["status"], "simulated");
     assert_eq!(fixture["expected"]["exitCode"], 0);
     assert_eq!(fixture["expected"]["submitted"], false);
-    assert_eq!(fixture["expected"]["warning"], "SimulationOnly");
+    assert_eq!(fixture["expected"]["warning"], "PreviewExpiresIn300Seconds");
     assert_eq!(fixture["expected"]["simulateTransactionCalls"], 1);
     assert_eq!(fixture["expected"]["sendTransactionCalls"], 0);
     assert_eq!(fixture["expected"]["signatureStatusCalls"], 0);
     assert_eq!(fixture["expected"]["signerContacts"], 0);
-    assert_eq!(fixture["expected"]["previewFiles"], 0);
+    assert_eq!(fixture["expected"]["previewFiles"], 1);
     let fixture_argv = case_argv_strings(&fixture);
     assert_eq!(fixture_argv[0], "withdraw-collateral");
     assert_eq!(
@@ -1407,15 +1407,25 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
         assert_eq!(report.status(), PositionStatus::Simulated);
         assert_eq!(report.submitted(), Some(false));
         assert!(report.signature().is_none());
-        assert!(report.confirmation_digest().is_none());
-        assert!(report.expires_at().is_none());
-        assert!(report.next_action().is_none());
+        let digest = report
+            .confirmation_digest()
+            .expect("verified-market executable simulation digest");
+        assert_eq!(digest.to_hex().len(), 64);
+        assert!(digest.to_hex().bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(report.expires_at().is_some());
+        assert!(report.next_action().is_some());
         assert!(report.error().is_none());
         assert!(
             report
                 .warnings()
                 .iter()
-                .any(|warning| warning == "SimulationOnly")
+                .all(|warning| warning != "SimulationOnly")
+        );
+        assert!(
+            report
+                .warnings()
+                .iter()
+                .any(|warning| warning == "PreviewExpiresIn300Seconds")
         );
         assert!(report.quote().is_some());
         assert!(report.risk().is_some());
@@ -1426,7 +1436,14 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
         let fees = report.fees().expect("fees present");
         assert!(fees.network_fee_lamports().unwrap_or(0) <= 5_000);
         assert!(fees.rent_lamports() <= 10_000_000);
-        assert!(root.snapshot_files().is_empty());
+        let preview_files = root.snapshot_files();
+        assert!(
+            preview_files.iter().any(|file| {
+                file.relative_path.contains("position-previews/v2")
+                    && file.relative_path.ends_with(".json")
+            }),
+            "verified-market executable simulation stores one preview record"
+        );
         let stats = signer.stats();
         assert_eq!(stats.connections, 0);
         assert_eq!(stats.identity_calls, 0);
@@ -1526,16 +1543,20 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
         assert_eq!(document["status"], "simulated");
         assert_eq!(document["submitted"], false);
         assert!(document["signature"].is_null());
-        assert!(document["confirmationDigest"].is_null());
-        assert!(document["expiresAt"].is_null());
-        assert!(document["nextAction"].is_null());
+        let digest_text = document["confirmationDigest"]
+            .as_str()
+            .expect("verified-market confirmation digest");
+        assert_eq!(digest_text.len(), 64);
+        assert!(digest_text.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(document["expiresAt"].is_string());
+        assert!(document["nextAction"].is_string());
         assert_eq!(document["command"], "withdraw-collateral");
         assert_eq!(document["wallet"], PUBLIC_WALLET);
         assert_eq!(document["market"], BTU_MARKET);
         assert_eq!(document["obligation"], BTU_OBLIGATION);
         assert_eq!(document["reserve"], BTU_RESERVE);
         assert_eq!(document["quote"]["expectedLiquidity"], "102");
-        assert_eq!(document["warnings"], json!(["SimulationOnly"]));
+        assert_eq!(document["warnings"], json!(["PreviewExpiresIn300Seconds"]));
     }
 
     // The same captured market state rejects --all for the proven liquidity
@@ -1601,4 +1622,107 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
     assert_eq!(document["submitted"], false);
     assert!(document["signature"].is_null());
     assert!(document["confirmationDigest"].is_null());
+}
+
+#[test]
+fn btu_verified_market_execute_replans_resimulates_and_stops_at_signer_identity() {
+    let fixture = scope::load_json(BTU_FIXTURE);
+    let fixture_argv = case_argv_strings(&fixture);
+    let root = TempRoot::new("btu-cli-execute-allow-boundary");
+
+    // First produce the verified-market executable preview with no signer.
+    let preview_replay = ReplayHandle::new(BTU_REPLAY_ENDPOINT, parse_exchanges(&fixture));
+    let (preview_outcome, preview_io) = run_replay(&root, &preview_replay, &fixture_argv, None);
+    assert_eq!(
+        preview_outcome.status,
+        HostStatus::Reported,
+        "{:?}",
+        preview_outcome.errors
+    );
+    assert_eq!(hosted_exit_code(&preview_outcome), 0);
+    assert_eq!(preview_io.outputs.len(), 1);
+    let preview_report = preview_outcome.report.as_ref().expect("BTU preview report");
+    assert_eq!(preview_report.status(), PositionStatus::Simulated);
+    let digest = preview_report
+        .confirmation_digest()
+        .expect("verified-market preview digest");
+    let files_before = root.snapshot_files();
+    assert!(
+        files_before
+            .iter()
+            .any(|file| file.relative_path.contains("position-previews/v2"))
+    );
+
+    // Execute replans and re-simulates the same verified market/reserve, then
+    // reaches the independent signer identity gate (never ExecutionDisabled).
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let execute_replay = ReplayHandle::new(BTU_REPLAY_ENDPOINT, parse_exchanges(&fixture));
+    let mut execute_argv = fixture_argv.clone();
+    execute_argv.push("--execute".to_string());
+    execute_argv.push("--confirm-digest".to_string());
+    execute_argv.push(digest.to_hex());
+    execute_argv.push("--signer-socket".to_string());
+    execute_argv.push(signer.socket_path().as_str().to_string());
+    let (outcome, io) = run_replay(
+        &root,
+        &execute_replay,
+        &execute_argv,
+        Some(signer.socket_path().as_str()),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("BTU execute report");
+    assert_eq!(report.status(), PositionStatus::Rejected);
+    assert_eq!(
+        report.error(),
+        Some(kamino_agent_data::position::PositionError::Write {
+            code: kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+        })
+    );
+    assert_ne!(
+        report.error(),
+        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert_eq!(
+        execute_replay.tx_calls(),
+        vec![
+            "getLatestBlockhash".to_string(),
+            "getFeeForMessage".to_string(),
+            "simulateTransaction".to_string(),
+        ],
+        "execute must replan, compile, and resimulate before the signer gate"
+    );
+    assert_eq!(execute_replay.remaining(), 0);
+    let methods = execute_replay.methods();
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "simulateTransaction")
+            .count(),
+        1,
+        "only the execute replan simulation runs on this replay handle"
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|method| matches!(method.as_str(), "sendTransaction" | "getSignatureStatuses"))
+    );
+    let stats = signer.stats();
+    assert_eq!(stats.connections, 1);
+    assert_eq!(stats.identity_calls, 1);
+    assert_eq!(stats.sign_calls, 0);
+    assert_eq!(
+        root.snapshot_files().len(),
+        files_before.len(),
+        "signer identity mismatch must not mutate the original preview"
+    );
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["status"], "rejected");
+    assert_eq!(document["error"], "SignerIdentityMismatch");
+    assert_eq!(document["submitted"], false);
+    assert!(document["signature"].is_null());
 }
