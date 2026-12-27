@@ -217,7 +217,7 @@ Real submission requires the user to explicitly confirm the exact digest, then r
 
 There is no `--yes`, TTY, stdin, or environment authorization, no single-flag form, and no mode that skips simulation. Execution re-plans and re-simulates, checks signer identity over the sign socket, claims the local preview once, signs once, verifies locally, freezes the signed bytes, and sends once (at most two explicit resends of the same frozen bytes). See [docs/cli.md](cli.md) and [docs/security.md](security.md) for the complete flow.
 
-`Scope`-priced and stale/Farm restricted plans are always `SimulationOnly`: their simulated report has `confirmationDigest=null` and `expiresAt=null`, writes no executable preview, and `--execute` returns `ExecutionDisabled` before signing.
+`Scope`-priced and stale/Farm restricted plans are `SimulationOnly`, except the single verified existing-position market/reserve Scope allowlist whose stale-only refresh without Farm sync may produce an executable digest/expiresAt under the normal explicit confirmation gate. All other Scope plans have `confirmationDigest=null` and `expiresAt=null`, write no executable preview, and `--execute` returns `ExecutionDisabled` before signing.
 
 ## Signer setup next steps
 

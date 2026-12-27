@@ -40,7 +40,7 @@ Start here for Kamino Agent Plugin documentation. All public guides are in Engli
 
 ## Technical reference
 
-- [Scope oracle pricing and simulation-only mode](position-scope.md): supported Scope shapes, same-batch Clock freshness, `SimulationOnly`, no-usable-confirmation output, and synthetic replay boundary.
+- [Scope oracle pricing and verified-market execution](position-scope.md): supported Scope shapes, same-batch Clock freshness, `SimulationOnly`, the single verified existing-position allowlist, no-usable-confirmation output, and synthetic replay boundary.
 - [Stale refresh and Farm V2 sync](position-stale-farm.md): explicit stale refresh safety conditions, automatic delegated collateral Farm V2 sync, and offline acceptance boundary.
 - [Position output migration](position-output-migration.md): output contract changes and legacy script migration steps.
 

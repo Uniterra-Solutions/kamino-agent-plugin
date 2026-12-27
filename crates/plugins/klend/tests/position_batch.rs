@@ -26,6 +26,8 @@ mod position_deposit;
 mod position_oracle;
 #[path = "../src/position_repay.rs"]
 mod position_repay;
+#[path = "../src/position_scope_policy.rs"]
+mod position_scope_policy;
 #[path = "../src/position_withdraw.rs"]
 mod position_withdraw;
 #[path = "../src/rpc.rs"]
@@ -4140,4 +4142,350 @@ fn t42_stale_farm_account_contract_and_t40_vector() {
 
     assert_eq!(side_collateral, layout::farm_layout::FarmSide::Collateral);
     assert_eq!(side_debt, layout::farm_layout::FarmSide::Debt);
+}
+
+// ------------------- Verified-market Scope execution allowlist -------------------
+
+fn btu_fixture_accounts() -> (
+    BTreeMap<String, ChainAccount>,
+    BTreeSet<String>,
+    u64,
+    u64,
+    u64,
+) {
+    let root = load_json("../../../fixtures/rpc/position-btu-mainnet/withdraw-100.json");
+    let gma = root
+        .get("exchanges")
+        .as_arr()
+        .iter()
+        .find(|exchange| exchange.get("method").as_str() == "getMultipleAccounts")
+        .expect("BTU getMultipleAccounts");
+    let addresses = gma.get("params").as_arr()[0].as_arr();
+    let values = gma.get("result").get("value").as_arr();
+    let batch_slot = gma.get("result").get("context").get("slot").as_u64();
+    let slots = root.get("slots");
+    let scan_slot = slots.get("scanSlot").as_u64();
+    let floor_slot = slots.get("F").as_u64();
+    let mut accounts = BTreeMap::new();
+    let mut executable = BTreeSet::new();
+    for (address, value) in addresses.iter().zip(values) {
+        let address = address.as_str().to_string();
+        let owner = value.get("owner").as_str().to_string();
+        let encoded = value.get("data").as_arr()[0].as_str();
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("BTU data base64");
+        if value.get("executable").as_bool() {
+            executable.insert(address.clone());
+        }
+        accounts.insert(
+            address.clone(),
+            chain_account(&address, &owner, data, Slot(batch_slot)),
+        );
+    }
+    (accounts, executable, scan_slot, floor_slot, batch_slot)
+}
+
+fn build_btu_snapshot(
+    accounts: &BTreeMap<String, ChainAccount>,
+    executable: &BTreeSet<String>,
+    scan_slot: u64,
+    floor_slot: u64,
+    batch_slot: u64,
+) -> PositionSnapshot {
+    const MARKET: &str = "Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk";
+    const OBLIGATION: &str = "2CepNy1SYr4eVAryUB8ReMoWTRMH6jCQX2EhpbhEBZpw";
+    const RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+    const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+    let mut present: Vec<PositionAccountSnapshot> = accounts
+        .values()
+        .map(|account| {
+            PositionAccountSnapshot::with_executable(
+                account.address.clone(),
+                account.owner.clone(),
+                1_000_000,
+                executable.contains(account.address.as_str()),
+                account.data.clone(),
+            )
+            .unwrap()
+        })
+        .collect();
+    present.sort_by(|a, b| a.address().as_str().cmp(b.address().as_str()));
+    let mut entries = Vec::new();
+    let mut addresses = Vec::new();
+    for account in &present {
+        addresses.push(account.address().clone());
+        entries.push(ObservedAccountEntry::present(account.clone()).unwrap());
+    }
+    let scan = ScanEvidence::new(
+        AccountId::new(program_text()),
+        Slot(scan_slot),
+        vec![Slot(scan_slot)],
+        vec![AccountId::new(OBLIGATION)],
+        Vec::new(),
+        true,
+        true,
+    )
+    .unwrap();
+    let demand = AccountDemand::new(Some(Slot(floor_slot)), addresses).unwrap();
+    let batch = ObservedBatch::new(
+        demand,
+        Slot(scan_slot),
+        None,
+        Slot(batch_slot),
+        Slot(floor_slot),
+        entries,
+    )
+    .unwrap();
+    let chain = PositionChainContext::new(
+        Network::MainnetBeta,
+        genesis_id(),
+        Slot(batch_slot),
+        None,
+        Some(Timestamp::from_millis((batch_slot as i64) * 1000)),
+        Timestamp::from_millis((batch_slot as i64) * 1000),
+    )
+    .unwrap();
+    PositionSnapshot::with_observed(
+        Scope::new("btu-verified", Network::MainnetBeta),
+        chain,
+        scan,
+        batch,
+        WalletAddress::parse(WALLET).unwrap(),
+        AccountId::new(MARKET),
+        Some(AccountId::new(OBLIGATION)),
+        AccountId::new(RESERVE),
+    )
+    .unwrap()
+}
+
+fn btu_spot_facts(accounts: &BTreeMap<String, ChainAccount>, batch_slot: Slot) -> OracleFacts {
+    const FEED: &str = "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH";
+    let feed_account = accounts.get(FEED).expect("BTU Scope feed");
+    let offset = 40 + 56 * 13usize;
+    let read = |field: usize| -> u64 {
+        u64::from_le_bytes(
+            feed_account.data[offset + field..offset + field + 8]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    let fact = OraclePriceFact::new(
+        AccountId::new(FEED),
+        OraclePriceIndex::new(13).unwrap(),
+        read(0),
+        read(8),
+        Slot(read(16)),
+        read(24),
+        batch_slot,
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    OracleFacts::new(
+        Network::MainnetBeta,
+        batch_slot,
+        vec![fact],
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap()
+}
+
+#[test]
+fn verified_btu_market_scope_plan_is_execute_allowed_but_unverified_market_stays_simulation_only() {
+    const MARKET: &str = "Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk";
+    const OBLIGATION: &str = "2CepNy1SYr4eVAryUB8ReMoWTRMH6jCQX2EhpbhEBZpw";
+    const RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+    const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+
+    let common = common_fixture();
+    let (accounts, executable, scan_slot, floor_slot, batch_slot) = btu_fixture_accounts();
+    let snapshot = build_btu_snapshot(&accounts, &executable, scan_slot, floor_slot, batch_slot);
+    let request = PositionRequest::new(
+        snapshot.scope().clone(),
+        Some(WalletAddress::parse(WALLET).unwrap()),
+        AccountId::new(MARKET),
+        Some(AccountId::new(OBLIGATION)),
+        AccountId::new(RESERVE),
+        PositionAction::withdraw_collateral(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    let facts = btu_spot_facts(&accounts, Slot(batch_slot));
+    let evidence =
+        OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(facts.clone()));
+    let planned = require_planned(
+        plan_scope_case(&common, &request, &snapshot, evidence),
+        "verified BTU Scope withdraw",
+    );
+    assert_eq!(planned.usage(), PositionPlanUsage::ExecuteAllowed);
+    assert!(
+        planned
+            .plan()
+            .instructions()
+            .iter()
+            .any(|instruction| instruction.kind()
+                == kamino_agent_data::write::InstructionKind::RefreshObligation),
+        "stale obligation refresh is part of the executable plan"
+    );
+
+    // The same reviewed market/reserve remains executable once the obligation
+    // is no longer stale (the ordinary non-stale path).
+    let mut fresh_accounts = accounts.clone();
+    fresh_accounts
+        .get_mut(OBLIGATION)
+        .expect("BTU obligation account")
+        .data[24] = 0;
+    fresh_accounts.remove("FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr");
+    let mut fresh_executable = executable.clone();
+    fresh_executable.remove("FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr");
+    let fresh_snapshot = build_btu_snapshot(
+        &fresh_accounts,
+        &fresh_executable,
+        scan_slot,
+        floor_slot,
+        batch_slot,
+    );
+    let fresh_facts = btu_spot_facts(&fresh_accounts, Slot(batch_slot));
+    let fresh_planned = require_planned(
+        plan_scope_case(
+            &common,
+            &request,
+            &fresh_snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(fresh_facts)),
+        ),
+        "fresh verified BTU Scope withdraw",
+    );
+    assert_eq!(fresh_planned.usage(), PositionPlanUsage::ExecuteAllowed);
+
+    // Selection-level policy boundaries: the reviewed pair is accepted, while
+    // Farm configuration, TWAP re-enablement, feed substitution, and Scope
+    // shape changes are never unlocked.
+    let selection = verify_observed_selection_with_side(
+        &ObservedSelectionRequest {
+            snapshot: &snapshot,
+            wallet: request.wallet().unwrap(),
+            market: request.market(),
+            requested_obligation: request.obligation(),
+            target_reserve: request.reserve(),
+            target_requires_referrer_state: false,
+            allow_create_new: false,
+        },
+        Some(layout::farm_layout::FarmSide::Collateral),
+    )
+    .unwrap();
+    assert!(position_scope_policy::verified_scope_execution_allowed(
+        &snapshot, &selection
+    ));
+    let ObservedSelection::Existing(observed) = selection.clone() else {
+        panic!("expected existing selection");
+    };
+    let mut farm_configured = observed.clone();
+    farm_configured.position.reserves[0].reserve.farm_collateral =
+        Some("JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh".to_string());
+    assert!(!position_scope_policy::verified_scope_execution_allowed(
+        &snapshot,
+        &ObservedSelection::Existing(farm_configured)
+    ));
+    let mut twap_enabled = observed.clone();
+    twap_enabled.position.reserves[0]
+        .reserve
+        .max_twap_divergence_bps = 300;
+    assert!(!position_scope_policy::verified_scope_execution_allowed(
+        &snapshot,
+        &ObservedSelection::Existing(twap_enabled)
+    ));
+    let mut other_feed = observed.clone();
+    other_feed.scope_roles[0].feed = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".to_string();
+    assert!(!position_scope_policy::verified_scope_execution_allowed(
+        &snapshot,
+        &ObservedSelection::Existing(other_feed)
+    ));
+
+    // Corrupting the same-batch Scope feed account traits also refuses the
+    // executable policy even with the exact reviewed addresses.
+    let feed_address = AccountId::new("3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH");
+    let mut bad_feed_accounts = accounts.clone();
+    bad_feed_accounts
+        .get_mut(feed_address.as_str())
+        .unwrap()
+        .data[..8]
+        .fill(0);
+    let bad_feed_snapshot = build_btu_snapshot(
+        &bad_feed_accounts,
+        &executable,
+        scan_slot,
+        floor_slot,
+        batch_slot,
+    );
+    assert!(!position_scope_policy::verified_scope_execution_allowed(
+        &bad_feed_snapshot,
+        &ObservedSelection::Existing(observed.clone())
+    ));
+
+    // Same feed owner/length/discriminator and TWAP-disabled single-segment
+    // spot shape on an unverified market/reserve stays SimulationOnly.
+    let vectors = scope_vectors();
+    let target = role_addr(&common, "target_reserve");
+    let obligation = role_addr(&common, "obligation");
+    let slot = fixture_slot(&common);
+    let feed = vectors.get("feedAddress").as_str().to_string();
+    let entries = vec![(
+        13u16,
+        99_986_626_000_000_000u64,
+        17u64,
+        slot.0.saturating_sub(20),
+        fixture_clock_unix(&common).saturating_sub(5),
+    )];
+    let mut unverified_accounts = base_accounts(&common);
+    target_reserve_for(&common, &target, &mut unverified_accounts);
+    configure_scope_reserve(
+        unverified_accounts.get_mut(&target).unwrap(),
+        &vectors,
+        &feed,
+        13,
+        456,
+        0,
+        180,
+        240,
+    );
+    add_feed_account(
+        &mut unverified_accounts,
+        &vectors,
+        &feed,
+        scope_feed_bytes(&vectors, &entries),
+        slot,
+    );
+    let executable_set = add_strict_accounts(
+        &mut unverified_accounts,
+        &common,
+        &vectors,
+        slot,
+        fixture_clock_unix(&common),
+    );
+    let unverified_req = scope_request(
+        &common,
+        Some(&obligation),
+        &target,
+        PositionAction::deposit(1_000).unwrap(),
+    );
+    let unverified_snapshot = build_scope_direct_snapshot(
+        &unverified_accounts,
+        &executable_set,
+        &SnapshotSpec::full(&common),
+        &target,
+    );
+    let unverified_facts = scope_facts(&feed, slot, &entries);
+    let unverified_planned = require_planned(
+        plan_scope_case(
+            &common,
+            &unverified_req,
+            &unverified_snapshot,
+            OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Decoded(unverified_facts)),
+        ),
+        "unverified TWAP-disabled Scope deposit",
+    );
+    assert_eq!(
+        unverified_planned.usage(),
+        PositionPlanUsage::SimulationOnly
+    );
 }

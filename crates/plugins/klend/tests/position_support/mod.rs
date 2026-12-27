@@ -223,7 +223,8 @@ impl<'a> JsonParser<'a> {
                 if self.peek() == Some(b'-') {
                     self.pos += 1;
                 }
-                while matches!(self.peek(), Some(b) if b.is_ascii_digit()) {
+                while matches!(self.peek(), Some(b) if b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+                {
                     self.pos += 1;
                 }
                 Json::Number(
