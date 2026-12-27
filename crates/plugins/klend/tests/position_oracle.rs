@@ -224,7 +224,7 @@ fn t33_t29_real_scope_feed_attaches_to_independent_price_checks() {
     let config = reserve_scope_config(&reserve).unwrap().unwrap();
     assert_eq!(config.feed, feed);
     assert_eq!(config.spot_index, 13);
-    assert_eq!(config.twap_index, 456);
+    assert_eq!(config.twap_index, Some(456));
     let observation = OracleObservation {
         kind: OracleKind::Scope,
         address: feed.clone(),
@@ -295,7 +295,7 @@ fn t33_scope_config_and_quote_boundaries_are_rejected_or_preserved() {
     let reserve = layout::decode_reserve(&account.data).unwrap();
     let config = reserve_scope_config(&reserve).unwrap().unwrap();
     assert_eq!(config.spot_index, 13);
-    assert_eq!(config.twap_index, 456);
+    assert_eq!(config.twap_index, Some(456));
 
     // Exponent exact u64: 36 works, 37 rejected, tiny value scaled to zero.
     let exp36_value = 1_000_000_000_000_000_000u64;
@@ -329,7 +329,6 @@ fn t33_scope_config_and_quote_boundaries_are_rejected_or_preserved() {
     let feed_offset = vectors.get("scopeFeedOffset").as_u64() as usize;
     let pyth_offset = vectors.get("pythOffset").as_u64() as usize;
     let sb_offset = vectors.get("switchboardPriceOffset").as_u64() as usize;
-    let divergence_offset = vectors.get("maxTwapDivergenceBpsOffset").as_u64() as usize;
     let age_twap_offset = vectors.get("maxAgeTwapSecondsOffset").as_u64() as usize;
 
     let bad_cases: Vec<(&str, Box<dyn FnOnce(&mut [u8])>)> = vec![
@@ -407,10 +406,6 @@ fn t33_scope_config_and_quote_boundaries_are_rejected_or_preserved() {
             }),
         ),
         (
-            "divergence_disabled",
-            Box::new(move |data| write_u64_at(data, divergence_offset, 0)),
-        ),
-        (
             "twap_age_disabled",
             Box::new(move |data| write_u64_at(data, age_twap_offset, 0)),
         ),
@@ -421,6 +416,137 @@ fn t33_scope_config_and_quote_boundaries_are_rejected_or_preserved() {
             "{label} must reject"
         );
     }
+}
+
+#[test]
+fn t33_scope_twap_disabled_is_a_valid_spot_only_configuration() {
+    let vectors = t33_vectors();
+    let feed = vectors.get("feedAddress").as_str();
+    let divergence_offset = vectors.get("maxTwapDivergenceBpsOffset").as_u64() as usize;
+    let age_twap_offset = vectors.get("maxAgeTwapSecondsOffset").as_u64() as usize;
+    let twap_offset = vectors.get("scopeTwapChainOffset").as_u64() as usize;
+
+    // Zero divergence disables TWAP in the vendor token-info configuration;
+    // the spot chain and max spot age remain mandatory.
+    let (_, account) = scope_reserve_from_common(&vectors, feed);
+    let mut data = account.data.clone();
+    write_u64_at(&mut data, divergence_offset, 0);
+    let reserve = layout::decode_reserve(&data).unwrap();
+    let config = reserve_scope_config(&reserve).unwrap().unwrap();
+    assert_eq!(config.feed, feed);
+    assert_eq!(config.spot_index, 13);
+    assert_eq!(config.twap_index, None);
+
+    // With TWAP disabled the vendor ignores the TWAP chain and TWAP age.
+    let mut ignored_twap = data.clone();
+    write_u64_at(&mut ignored_twap, age_twap_offset, 0);
+    for i in 0..8 {
+        write_u16_at(&mut ignored_twap, twap_offset + i, 0);
+    }
+    let reserve = layout::decode_reserve(&ignored_twap).unwrap();
+    let config = reserve_scope_config(&reserve).unwrap().unwrap();
+    assert_eq!(config.twap_index, None);
+
+    // Spot chain validity is still enforced when TWAP is disabled.
+    let mut bad_spot = data.clone();
+    write_u16_at(
+        &mut bad_spot,
+        vectors.get("scopePriceChainOffset").as_u64() as usize,
+        512,
+    );
+    let reserve = layout::decode_reserve(&bad_spot).unwrap();
+    assert!(reserve_scope_config(&reserve).is_err());
+
+    // The disabled-TWAP reserve resolves a spot-only Scope observation with
+    // all required price checks while still enforcing the spot age cap.
+    let expected =
+        load_json("../../../fixtures/rpc/position-scope-mainnet/expected-corrected.json");
+    let prices = expected.get("scopeFeed").get("prices").as_arr();
+    let spot = prices
+        .iter()
+        .find(|price| price.get("position").as_u64() == 13)
+        .unwrap();
+    let spot_quote = scope_quote(
+        spot.get("value").as_str().parse::<u64>().unwrap(),
+        spot.get("exp").as_u64(),
+        spot.get("unixTimestamp").as_u64(),
+    )
+    .unwrap();
+    let observation = OracleObservation {
+        kind: OracleKind::Scope,
+        address: feed.to_string(),
+        twap_address: None,
+        price: spot_quote,
+        twap: None,
+        full_verification: true,
+    };
+    let clock_spec = expected.get("slots").get("clock");
+    let clock = ChainClock {
+        slot: expected.get("slots").get("B").as_u64(),
+        unix_timestamp: clock_spec.get("unixTimestamp").as_u64(),
+    };
+    let reserve = layout::decode_reserve(&data).unwrap();
+    let validated = resolve_reserve_price(&reserve, &clock, &[observation.clone()])
+        .unwrap()
+        .expect("valid spot-only Scope price");
+    assert_eq!(validated.status.bits(), PriceStatusFlags::ALL_CHECKS.bits());
+
+    // A stale spot beyond max_age_price_seconds loses the age check and is
+    // rejected by the refreshed-position ALL_CHECKS boundary.
+    let stale_clock = ChainClock {
+        slot: clock.slot,
+        unix_timestamp: clock.unix_timestamp + reserve.max_age_price_seconds + 1,
+    };
+    let stale = resolve_reserve_price(&reserve, &stale_clock, &[observation])
+        .unwrap()
+        .expect("price loaded with incomplete checks");
+    assert!(!stale.status.contains(PriceStatusFlags::ALL_CHECKS));
+}
+
+#[test]
+fn btu_public_capture_uses_twap_disabled_single_segment_scope_config() {
+    let capture = load_json("../../../fixtures/rpc/position-btu-mainnet/accounts.json");
+    assert_eq!(capture.get("synthetic").as_bool(), false);
+    assert_eq!(
+        capture.get("reserve").get("address").as_str(),
+        "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR"
+    );
+    let reserve_data = base64::engine::general_purpose::STANDARD
+        .decode(capture.get("reserve").get("dataBase64").as_str())
+        .unwrap();
+    let reserve = layout::decode_reserve(&reserve_data).unwrap();
+    assert_eq!(reserve.max_twap_divergence_bps, 0);
+    assert_eq!(reserve.max_age_price_seconds, 180);
+    assert_eq!(reserve.max_age_twap_seconds, 185);
+    assert_eq!(
+        reserve.scope_price_chain,
+        [13, u16::MAX, u16::MAX, u16::MAX]
+    );
+    assert_eq!(reserve.scope_twap_chain, [11, u16::MAX, u16::MAX, u16::MAX]);
+    let config = reserve_scope_config(&reserve).unwrap().unwrap();
+    assert_eq!(config.feed, "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH");
+    assert_eq!(config.spot_index, 13);
+    assert_eq!(config.twap_index, None);
+
+    // The captured Scope feed has a live spot entry at the configured index.
+    let feed_data = base64::engine::general_purpose::STANDARD
+        .decode(capture.get("scopeFeed").get("dataBase64").as_str())
+        .unwrap();
+    assert_eq!(feed_data.len(), 28_712);
+    assert_eq!(
+        &feed_data[..8],
+        &[0x59, 0x80, 0x76, 0xdd, 0x06, 0x48, 0xb4, 0x92]
+    );
+    let offset = 40 + 56 * usize::from(config.spot_index);
+    let read = |field: usize| {
+        u64::from_le_bytes(
+            feed_data[offset + field..offset + field + 8]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    assert_ne!(read(0), 0, "captured spot value");
+    assert_ne!(read(24), 0, "captured spot timestamp");
 }
 
 #[test]

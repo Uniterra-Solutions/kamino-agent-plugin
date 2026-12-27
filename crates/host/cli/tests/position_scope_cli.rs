@@ -1344,3 +1344,261 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
     assert_eq!(document["error"], "ExecutionDisabled");
     assert_eq!(document["submitted"], false);
 }
+
+const BTU_FIXTURE: &str = "rpc/position-btu-mainnet/withdraw-100.json";
+const BTU_REPLAY_ENDPOINT: &str = "https://rpc.position-btu-mainnet.invalid/replay";
+const BTU_MARKET: &str = "Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk";
+const BTU_OBLIGATION: &str = "2CepNy1SYr4eVAryUB8ReMoWTRMH6jCQX2EhpbhEBZpw";
+const BTU_RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+const BTU_SCOPE_FEED: &str = "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH";
+
+#[test]
+fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refusal() {
+    let fixture = scope::load_json(BTU_FIXTURE);
+    assert_eq!(fixture["synthetic"], Value::Bool(false));
+    assert_eq!(fixture["capture"], "public-mainnet-read-only-simulation");
+    assert_eq!(fixture["expected"]["status"], "simulated");
+    assert_eq!(fixture["expected"]["exitCode"], 0);
+    assert_eq!(fixture["expected"]["submitted"], false);
+    assert_eq!(fixture["expected"]["warning"], "SimulationOnly");
+    assert_eq!(fixture["expected"]["simulateTransactionCalls"], 1);
+    assert_eq!(fixture["expected"]["sendTransactionCalls"], 0);
+    assert_eq!(fixture["expected"]["signatureStatusCalls"], 0);
+    assert_eq!(fixture["expected"]["signerContacts"], 0);
+    assert_eq!(fixture["expected"]["previewFiles"], 0);
+    let fixture_argv = case_argv_strings(&fixture);
+    assert_eq!(fixture_argv[0], "withdraw-collateral");
+    assert_eq!(
+        fixture["argv"][fixture_argv
+            .iter()
+            .position(|arg| arg == "--rpc-url")
+            .unwrap()
+            + 1],
+        BTU_REPLAY_ENDPOINT
+    );
+    for (flag, expected) in [
+        ("--market", BTU_MARKET),
+        ("--reserve", BTU_RESERVE),
+        ("--obligation", BTU_OBLIGATION),
+        ("--wallet", PUBLIC_WALLET),
+        ("--collateral-base-units", "100"),
+    ] {
+        let index = fixture_argv.iter().position(|arg| arg == flag).unwrap();
+        assert_eq!(fixture_argv[index + 1], expected, "{flag}");
+    }
+
+    for simulate_only in [false, true] {
+        let root = TempRoot::new(&format!("btu-cli-withdraw-{simulate_only}"));
+        let key = RuntimeKey::generate();
+        let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+        let replay = ReplayHandle::new(BTU_REPLAY_ENDPOINT, parse_exchanges(&fixture));
+        let mut argv = fixture_argv.clone();
+        if simulate_only {
+            argv.push("--simulate-only".to_string());
+        }
+        argv.push("--signer-socket".to_string());
+        argv.push(signer.socket_path().as_str().to_string());
+        let (outcome, io) = run_replay(&root, &replay, &argv, Some(signer.socket_path().as_str()));
+        assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+        assert_eq!(hosted_exit_code(&outcome), 0);
+        assert_eq!(io.outputs.len(), 1);
+        io.assert_no_prompts();
+        let report = outcome.report.as_ref().expect("Btu simulated report");
+        assert_eq!(report.status(), PositionStatus::Simulated);
+        assert_eq!(report.submitted(), Some(false));
+        assert!(report.signature().is_none());
+        assert!(report.confirmation_digest().is_none());
+        assert!(report.expires_at().is_none());
+        assert!(report.next_action().is_none());
+        assert!(report.error().is_none());
+        assert!(
+            report
+                .warnings()
+                .iter()
+                .any(|warning| warning == "SimulationOnly")
+        );
+        assert!(report.quote().is_some());
+        assert!(report.risk().is_some());
+        assert!(report.simulation().is_some());
+        assert_eq!(report.accounts().len(), 15);
+        assert!(report.rent().is_empty());
+        assert_eq!(report.total_rent_lamports(), 0);
+        let fees = report.fees().expect("fees present");
+        assert!(fees.network_fee_lamports().unwrap_or(0) <= 5_000);
+        assert!(fees.rent_lamports() <= 10_000_000);
+        assert!(root.snapshot_files().is_empty());
+        let stats = signer.stats();
+        assert_eq!(stats.connections, 0);
+        assert_eq!(stats.identity_calls, 0);
+        assert_eq!(stats.sign_calls, 0);
+        assert!(signer.requests().is_empty());
+        assert_eq!(replay.remaining(), 0, "all captured exchanges used");
+        assert_eq!(
+            replay.tx_calls(),
+            vec![
+                "getLatestBlockhash".to_string(),
+                "getFeeForMessage".to_string(),
+                "simulateTransaction".to_string(),
+            ]
+        );
+        let methods = replay.methods();
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| method.as_str() == "simulateTransaction")
+                .count(),
+            1
+        );
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| method.as_str() == "getMultipleAccounts")
+                .count(),
+            1
+        );
+        assert!(!methods.iter().any(|method| matches!(
+            method.as_str(),
+            "sendTransaction" | "getSignatureStatuses" | "getSlot" | "getBlockTime"
+        )));
+        let trace = replay.trace();
+        let batch = trace
+            .iter()
+            .find(|entry| entry.method == "getMultipleAccounts")
+            .unwrap();
+        assert_eq!(batch.transport, "read");
+        assert_eq!(batch.params[1]["commitment"], "confirmed");
+        assert_eq!(batch.params[1]["encoding"], "base64");
+        let slot_b = fixture["slots"]["B"].as_u64().unwrap();
+        let blockhash_slot = fixture["slots"]["blockhashContextSlot"].as_u64().unwrap();
+        assert_eq!(batch.params[1]["minContextSlot"], slot_b);
+        let batch_addresses = batch.params[0].as_array().unwrap();
+        assert_eq!(
+            batch_addresses
+                .iter()
+                .filter(|address| address.as_str() == Some(BTU_SCOPE_FEED))
+                .count(),
+            1
+        );
+        assert!(
+            batch_addresses
+                .iter()
+                .any(|address| address.as_str() == Some(T40_FARMS_PROGRAM)),
+            "stale obligation extension must demand the Farms program"
+        );
+        for absent_farm in [
+            T40_USDC_FARM_STATE,
+            T40_USDC_USER_STATE,
+            T40_CBBTC_FARM_STATE,
+        ] {
+            assert!(
+                !batch_addresses
+                    .iter()
+                    .any(|address| address.as_str() == Some(absent_farm)),
+                "empty Farm configuration must not demand {absent_farm}"
+            );
+        }
+        let fee = trace
+            .iter()
+            .find(|entry| entry.method == "getFeeForMessage")
+            .unwrap();
+        assert_eq!(fee.params[1]["minContextSlot"], blockhash_slot);
+        let simulate = trace
+            .iter()
+            .find(|entry| entry.method == "simulateTransaction")
+            .unwrap();
+        assert_eq!(simulate.transport, "tx");
+        assert_eq!(simulate.params[1]["sigVerify"], false);
+        assert_eq!(simulate.params[1]["replaceRecentBlockhash"], false);
+        assert_eq!(simulate.params[1]["minContextSlot"], blockhash_slot);
+        let payload = base64::engine::general_purpose::STANDARD
+            .decode(simulate.params[0].as_str().unwrap())
+            .unwrap();
+        let inspected = inspect_transaction(&payload, &[]).expect("valid v0 envelope");
+        assert_eq!(inspected.message.version, WireVersion::V0);
+        assert_eq!(inspected.signatures.len(), 1);
+        assert_eq!(inspected.signatures[0], [0u8; 64]);
+        for entry in &trace {
+            assert_eq!(entry.url, BTU_REPLAY_ENDPOINT);
+        }
+        let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+        assert_eq!(document["schemaVersion"], "tx-output/v2");
+        assert_eq!(document["mode"], "simulate");
+        assert_eq!(document["status"], "simulated");
+        assert_eq!(document["submitted"], false);
+        assert!(document["signature"].is_null());
+        assert!(document["confirmationDigest"].is_null());
+        assert!(document["expiresAt"].is_null());
+        assert!(document["nextAction"].is_null());
+        assert_eq!(document["command"], "withdraw-collateral");
+        assert_eq!(document["wallet"], PUBLIC_WALLET);
+        assert_eq!(document["market"], BTU_MARKET);
+        assert_eq!(document["obligation"], BTU_OBLIGATION);
+        assert_eq!(document["reserve"], BTU_RESERVE);
+        assert_eq!(document["quote"]["expectedLiquidity"], "102");
+        assert_eq!(document["warnings"], json!(["SimulationOnly"]));
+    }
+
+    // The same captured market state rejects --all for the proven liquidity
+    // shortfall (available liquidity below full position), never as an
+    // unsupported oracle configuration.
+    let mut all_argv = fixture_argv.clone();
+    let amount_index = all_argv
+        .iter()
+        .position(|arg| arg == "--collateral-base-units")
+        .unwrap();
+    all_argv[amount_index] = "--all".to_string();
+    all_argv.remove(amount_index + 1);
+    let root = TempRoot::new("btu-cli-withdraw-all-liquidity");
+    let key = RuntimeKey::generate();
+    let signer = FakeSignerServer::start(root.path(), key, SignerMode::Normal);
+    let replay = ReplayHandle::new(BTU_REPLAY_ENDPOINT, parse_exchanges(&fixture));
+    let mut run_argv = all_argv.clone();
+    run_argv.push("--signer-socket".to_string());
+    run_argv.push(signer.socket_path().as_str().to_string());
+    let (outcome, io) = run_replay(
+        &root,
+        &replay,
+        &run_argv,
+        Some(signer.socket_path().as_str()),
+    );
+    assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
+    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(io.outputs.len(), 1);
+    let report = outcome.report.as_ref().expect("Btu --all refusal report");
+    assert_eq!(report.status(), PositionStatus::Refused);
+    assert_eq!(
+        report.error(),
+        Some(kamino_agent_data::position::PositionError::Write {
+            code: kamino_agent_data::write::WriteErrorCode::InsufficientLiquidity,
+        })
+    );
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert!(report.simulation().is_none());
+    assert!(report.accounts().is_empty());
+    assert!(root.snapshot_files().is_empty());
+    let methods = replay.methods();
+    assert!(!methods.iter().any(|method| matches!(
+        method.as_str(),
+        "getLatestBlockhash"
+            | "getFeeForMessage"
+            | "simulateTransaction"
+            | "sendTransaction"
+            | "getSignatureStatuses"
+    )));
+    assert_eq!(replay.remaining(), 3, "tx tail remains unconsumed");
+    assert!(replay.tx_calls().is_empty());
+    let stats = signer.stats();
+    assert_eq!(stats.connections, 0);
+    assert_eq!(stats.identity_calls, 0);
+    assert_eq!(stats.sign_calls, 0);
+    assert!(signer.requests().is_empty());
+    let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
+    assert_eq!(document["status"], "refused");
+    assert_eq!(document["error"], "InsufficientLiquidity");
+    assert_eq!(document["submitted"], false);
+    assert!(document["signature"].is_null());
+    assert!(document["confirmationDigest"].is_null());
+}

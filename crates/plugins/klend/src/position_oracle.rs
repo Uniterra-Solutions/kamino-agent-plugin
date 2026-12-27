@@ -142,7 +142,9 @@ pub(crate) fn describe_oracles(
     for role in &scope_roles {
         let indices = feeds.entry(role.feed.clone()).or_default();
         indices.insert(role.spot_index);
-        indices.insert(role.twap_index);
+        if let Some(twap_index) = role.twap_index {
+            indices.insert(twap_index);
+        }
     }
     let mut views = Vec::with_capacity(feeds.len());
     for (feed, indices) in feeds {
@@ -247,7 +249,9 @@ fn validate_decoded_facts(
             return Err(PositionError::UnsupportedConfiguration);
         }
         expected.insert((role.feed.clone(), role.spot_index));
-        expected.insert((role.feed.clone(), role.twap_index));
+        if let Some(twap_index) = role.twap_index {
+            expected.insert((role.feed.clone(), twap_index));
+        }
     }
     if facts.facts().len() != expected.len() {
         return Err(price_invalid());
@@ -338,10 +342,15 @@ pub(crate) fn resolve_oracle_evidence(
                     .get(&(role.feed.clone(), role.spot_index))
                     .cloned()
                     .ok_or_else(price_invalid)?;
-                let twap = quotes
-                    .get(&(role.feed.clone(), role.twap_index))
-                    .cloned()
-                    .ok_or_else(price_invalid)?;
+                let twap = match role.twap_index {
+                    Some(twap_index) => Some(
+                        quotes
+                            .get(&(role.feed.clone(), twap_index))
+                            .cloned()
+                            .ok_or_else(price_invalid)?,
+                    ),
+                    None => None,
+                };
                 if observations.contains_key(&role.reserve_address) {
                     return Err(price_invalid());
                 }
@@ -352,7 +361,7 @@ pub(crate) fn resolve_oracle_evidence(
                         address: role.feed.clone(),
                         twap_address: None,
                         price: spot,
-                        twap: Some(twap),
+                        twap,
                         full_verification: true,
                     }],
                 );
