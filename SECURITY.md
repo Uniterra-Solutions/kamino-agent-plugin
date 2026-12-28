@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.2.x` | Yes (current beta release line; `0.2.0-beta.1`) |
+| `0.2.x` | Yes (current stable release line; `0.2.0`) |
 | Older / untagged builds | No |
 
 This project is experimental and unaudited. There is no bug bounty or paid security program, and no guarantee that reported issues will be fixed within a specific timeframe.
