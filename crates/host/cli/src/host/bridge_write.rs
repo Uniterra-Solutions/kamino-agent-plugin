@@ -790,20 +790,76 @@ fn compile_burn_plan(
     })
 }
 
+#[derive(Clone)]
+struct ReceiveProof {
+    message_id: MessageId,
+    raw_message: Vec<u8>,
+    attestation: Vec<u8>,
+    observed_block: u64,
+}
+
+fn receive_invalid_attestation(message: &'static str) -> BridgeError {
+    bridge_error(
+        BridgeErrorCode::InvalidAttestation,
+        BridgeStage::Receive,
+        false,
+        message,
+    )
+}
+
+fn verify_receive_message_template(
+    record: &BridgeTransferRecord,
+    source_template: &[u8],
+    message_id: MessageId,
+    raw_message: &[u8],
+) -> Result<(), BridgeError> {
+    let computed = MessageId::from_bytes(uniclaviger_evm::keccak256(raw_message))
+        .map_err(|_| receive_invalid_attestation("attested message identity is invalid"))?;
+    if computed != message_id {
+        return Err(receive_invalid_attestation(
+            "attested message identity does not match the attested message bytes",
+        ));
+    }
+    if !solana_event_message_matches_template(raw_message, source_template) {
+        return Err(receive_invalid_attestation(
+            "attested message does not match the source event template",
+        ));
+    }
+    let expected = BurnMessageExpectation {
+        route: record.route(),
+        asset: native_usdc_asset(record.route().source()),
+        amount: record.amount(),
+        recipient: record.recipient().clone(),
+        expected_message_id: Some(message_id),
+        expected_payer: Some(record.payer().clone()),
+    };
+    let decoded = CctpMessageTask::new().decode_and_bind(raw_message, &expected);
+    if decoded.message.is_none() {
+        return Err(receive_invalid_attestation(
+            "attested message does not bind the recorded transfer facts",
+        ));
+    }
+    Ok(())
+}
+
 fn receive_proof_payload(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
     now: Timestamp,
-) -> Result<(Vec<u8>, Vec<u8>, u64), SimulationFailure> {
-    let source_tx = record.burn_tx().cloned().ok_or_else(|| {
-        bridge_error(
-            BridgeErrorCode::DestinationProofMissing,
-            BridgeStage::Receive,
-            false,
-            "receive requires a confirmed source burn transaction",
-        )
-    })?;
-    let message_id = record.message_id().ok_or_else(|| {
+) -> Result<ReceiveProof, SimulationFailure> {
+    let source_tx = record
+        .burn_tx()
+        .cloned()
+        .or_else(|| record.burn().tx().cloned())
+        .ok_or_else(|| {
+            bridge_error(
+                BridgeErrorCode::DestinationProofMissing,
+                BridgeStage::Receive,
+                false,
+                "receive requires a confirmed source burn transaction",
+            )
+        })?;
+    let recorded_message_id = record.message_id().ok_or_else(|| {
         bridge_error(
             BridgeErrorCode::DestinationProofMissing,
             BridgeStage::Receive,
@@ -811,7 +867,7 @@ fn receive_proof_payload(
             "receive requires the exact recorded message identity",
         )
     })?;
-    let raw_message = match (record.route().source(), source_tx.kind()) {
+    let (source_template, observed_block) = match (record.route().source(), source_tx.kind()) {
         (
             BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne,
             BridgeTransactionKind::EvmHash(hash),
@@ -826,9 +882,10 @@ fn receive_proof_payload(
                     "source burn reverted; consume a confirmed burn before receive",
                 )));
             }
-            extract_burn_message(profile, &receipt)
+            let template = extract_burn_message(profile, &receipt)
                 .map(|event| event.message().to_vec())
-                .map_err(|error| evm_error(error, BridgeStage::Receive))?
+                .map_err(|error| evm_error(error, BridgeStage::Receive))?;
+            (template, receipt.block_number())
         }
         (BridgeChain::SolanaMainnetBeta, BridgeTransactionKind::SolanaSignature(_)) => {
             let event_key = fact_value(record, "eventAccount")
@@ -853,7 +910,7 @@ fn receive_proof_payload(
                     "source event account data is unavailable",
                 )
             })?;
-            SolanaCctpTask::new()
+            let template = SolanaCctpTask::new()
                 .extract_message_sent_event(&owner, &data)
                 .map_err(|error| {
                     bridge_error(
@@ -863,7 +920,11 @@ fn receive_proof_payload(
                         "decode the source MessageSent event",
                     )
                 })?
-                .message
+                .message;
+            let config = solana_tx_config(deps)?;
+            let task = TxSubmitTask::new(deps.solana_transport, &config);
+            let block = task.get_block_height().result.unwrap_or(1);
+            (template, block)
         }
         _ => {
             return Err(SimulationFailure::from(unsupported_stage(
@@ -871,40 +932,19 @@ fn receive_proof_payload(
             )));
         }
     };
-    let computed_id =
-        MessageId::from_bytes(uniclaviger_evm::keccak256(&raw_message)).map_err(|_| {
-            bridge_error(
-                BridgeErrorCode::InvalidAttestation,
-                BridgeStage::Receive,
-                false,
-                "source message identity is invalid",
-            )
-        })?;
-    if computed_id != message_id && record.route().source() != BridgeChain::SolanaMainnetBeta {
-        return Err(SimulationFailure::from(bridge_error(
-            BridgeErrorCode::MessageMismatch,
-            BridgeStage::Receive,
-            false,
+    let template_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&source_template))
+        .map_err(|_| receive_invalid_attestation("source message identity is invalid"))?;
+    if record.route().source() != BridgeChain::SolanaMainnetBeta
+        && template_id != recorded_message_id
+    {
+        return Err(SimulationFailure::from(receive_invalid_attestation(
             "source message identity does not match the recorded message",
         )));
     }
-    let observed_block = match (record.route().source(), source_tx.kind()) {
-        (
-            BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne,
-            BridgeTransactionKind::EvmHash(hash),
-        ) => {
-            let (task, _) = evm_task(deps, record.route().source())?;
-            evm_outcome(task.transaction_receipt(&hash))
-                .map(|receipt| receipt.block_number())
-                .unwrap_or(1)
-        }
-        (BridgeChain::SolanaMainnetBeta, _) => {
-            let config = solana_tx_config(deps)?;
-            let task = TxSubmitTask::new(deps.solana_transport, &config);
-            task.get_block_height().result.unwrap_or(1)
-        }
-        _ => 1,
-    };
+    let attested_fact =
+        fact_value(record, "attestedMessageId").and_then(|text| MessageId::parse_hex(text).ok());
+    let allow_template_fallback = attested_fact.is_none();
+    let mut canonical_message_id = attested_fact.unwrap_or(recorded_message_id);
     let tx_text = match source_tx.kind() {
         BridgeTransactionKind::EvmHash(hash) => hash.as_str().to_string(),
         BridgeTransactionKind::SolanaSignature(signature) => signature.to_base58(),
@@ -913,17 +953,16 @@ fn receive_proof_payload(
     let request = IrisAttestationRequest {
         source_domain: record.route().source_domain(),
         transaction_hash: tx_text,
-        expected_message_id: Some(message_id),
+        expected_message_id: Some(canonical_message_id),
     };
     let mut outcome = None;
-    let mut canonical_message_id = effective_message_id(record).unwrap_or(message_id);
     loop {
         let observed_now = deps.clock.now().max(now);
         let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
         let mut queried = task.query_attestation(&request, observed_now, Some(observed_block));
-        if queried.result_class == IrisAttestationResultClass::Refused
+        if allow_template_fallback
+            && queried.result_class == IrisAttestationResultClass::Refused
             && queried.error_code == Some(CctpErrorCode::MessageMismatch)
-            && record.route().source() == BridgeChain::SolanaMainnetBeta
         {
             let fallback = IrisAttestationRequest {
                 source_domain: request.source_domain,
@@ -938,7 +977,8 @@ fn receive_proof_payload(
                 | IrisAttestationResultClass::FastExpired => {
                     match (candidate.message_id, candidate.raw_message.as_deref()) {
                         (Some(id), Some(raw)) => {
-                            verify_solana_attested_template(deps, record, id, raw).is_ok()
+                            verify_receive_message_template(record, &source_template, id, raw)
+                                .is_ok()
                         }
                         _ => false,
                     }
@@ -946,7 +986,13 @@ fn receive_proof_payload(
                 _ => false,
             };
             if accepted {
-                if let Some(id) = candidate.message_id {
+                if matches!(
+                    candidate.result_class,
+                    IrisAttestationResultClass::Ready
+                        | IrisAttestationResultClass::Expired
+                        | IrisAttestationResultClass::FastExpired
+                ) && let Some(id) = candidate.message_id
+                {
                     canonical_message_id = id;
                 }
                 queried = candidate;
@@ -983,10 +1029,7 @@ fn receive_proof_payload(
             .as_ref()
             .and_then(|att| att.attestation().map(|bytes| bytes.to_vec()))
             .ok_or_else(|| {
-                fail(bridge_error(
-                    BridgeErrorCode::InvalidAttestation,
-                    BridgeStage::Receive,
-                    false,
+                fail(receive_invalid_attestation(
                     "Iris returned no proof bytes for the message",
                 ))
             })?,
@@ -1023,46 +1066,24 @@ fn receive_proof_payload(
             )));
         }
         IrisAttestationResultClass::Refused => {
-            return Err(fail(bridge_error(
-                BridgeErrorCode::InvalidAttestation,
-                BridgeStage::Receive,
-                false,
+            return Err(fail(receive_invalid_attestation(
                 "fix the Iris attestation request before retrying",
             )));
         }
     };
-    let mut raw_message = raw_message;
-    if let Some(from_iris) = outcome.raw_message.as_ref() {
-        if from_iris != &raw_message {
-            if record.route().source() == BridgeChain::SolanaMainnetBeta {
-                verify_solana_attested_template(deps, record, canonical_message_id, from_iris)
-                    .map_err(SimulationFailure::from)?;
-                raw_message = from_iris.clone();
-            } else {
-                return Err(SimulationFailure::from(bridge_error(
-                    BridgeErrorCode::MessageMismatch,
-                    BridgeStage::Receive,
-                    false,
-                    "Iris message bytes differ from the source event message",
-                )));
-            }
-        }
-    }
+    let raw_message = outcome.raw_message.ok_or_else(|| {
+        fail(receive_invalid_attestation(
+            "Iris returned no attested message bytes for the receive proof",
+        ))
+    })?;
+    verify_receive_message_template(record, &source_template, canonical_message_id, &raw_message)
+        .map_err(fail)?;
     let message_id = canonical_message_id;
     let proof = CctpMessageTask::new().verify_proof(&raw_message, message_id, &attestation);
     if !proof.accepted {
-        let code = proof
-            .error_code
-            .map(|error| cctp_error(error, BridgeStage::Receive))
-            .unwrap_or_else(|| {
-                bridge_error(
-                    BridgeErrorCode::InvalidAttestation,
-                    BridgeStage::Receive,
-                    false,
-                    "attestation proof does not bind the exact message identity",
-                )
-            });
-        return Err(SimulationFailure::from(code));
+        return Err(SimulationFailure::from(receive_invalid_attestation(
+            "attestation proof does not bind the exact message identity",
+        )));
     }
     let expected = BurnMessageExpectation {
         route: record.route(),
@@ -1074,20 +1095,19 @@ fn receive_proof_payload(
     };
     let decoded = CctpMessageTask::new().decode_and_bind(&raw_message, &expected);
     if decoded.message.is_none() {
-        let error = decoded
-            .error_code
-            .map(|error| cctp_error(error, BridgeStage::Receive))
-            .unwrap_or_else(|| {
-                bridge_error(
-                    BridgeErrorCode::MessageMismatch,
-                    BridgeStage::Receive,
-                    false,
-                    "source burn message does not bind the recorded transfer facts",
-                )
-            });
-        return Err(SimulationFailure::from(error));
+        return Err(SimulationFailure::from(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Receive,
+            false,
+            "source burn message does not bind the recorded transfer facts",
+        )));
     }
-    Ok((raw_message, attestation, observed_block))
+    Ok(ReceiveProof {
+        message_id,
+        raw_message,
+        attestation,
+        observed_block,
+    })
 }
 
 fn solana_compiled_receive(
@@ -1096,6 +1116,7 @@ fn solana_compiled_receive(
     step_account: &ChainAccountAddress,
     raw_message: &[u8],
     attestation: &[u8],
+    message_id: MessageId,
     digest: BridgeDigest,
     now: Timestamp,
 ) -> Result<SimulatedPlan, BridgeError> {
@@ -1136,8 +1157,8 @@ fn solana_compiled_receive(
         recipient: solana_recipient,
         recipient_token_account,
         usdc_mint_account,
+        fee_recipient: planner.fee_recipient(),
         payer: payer.clone(),
-        fee_recipient: payer.clone(),
         current_slot: Slot(blockhash.context_slot.get().max(1)),
         fee_quote: placeholder_quote,
     };
@@ -1165,7 +1186,6 @@ fn solana_compiled_receive(
     let plan = planner.plan_receive(&request)?;
     let compiled = planner.compile(&CctpPlan::Receive(plan), &blockhash.blockhash)?;
     let simulated = tx_task.simulate_transaction(compiled.unsigned_message());
-    let message_id = record.message_id();
     let receipt = match simulated {
         uniclaviger_tx_submit::TxSubmitOutcome {
             result: Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
@@ -1183,7 +1203,7 @@ fn solana_compiled_receive(
                 BridgeWriteStep::Receive,
                 digest,
                 Some(compiled.message_digest()),
-                message_id,
+                Some(message_id),
                 slot,
                 SimulationResult::succeeded(),
                 vec![diff],
@@ -1229,6 +1249,7 @@ fn build_and_simulate_step(
     message_id: Option<MessageId>,
     now: Timestamp,
     event_allocation: Option<&SignerEventAccountAllocation>,
+    prepared_receive: Option<&ReceiveProof>,
 ) -> Result<SimulatedPlan, SimulationFailure> {
     match step {
         BridgeWriteStep::Approve => {
@@ -1310,15 +1331,23 @@ fn build_and_simulate_step(
             }
         }
         BridgeWriteStep::Receive => {
-            let message_id = message_id.ok_or_else(|| {
+            let expected_message_id = message_id.ok_or_else(|| {
                 bridge_error(
                     BridgeErrorCode::MessageMismatch,
                     BridgeStage::Receive,
                     false,
-                    "receive preview requires the recorded message identity",
+                    "receive preview requires the effective recorded message identity",
                 )
             })?;
-            let (raw_message, attestation, _block) = receive_proof_payload(deps, record, now)?;
+            let proof: ReceiveProof = match prepared_receive {
+                Some(proof) => proof.clone(),
+                None => receive_proof_payload(deps, record, now)?,
+            };
+            if proof.message_id != expected_message_id {
+                return Err(SimulationFailure::from(receive_invalid_attestation(
+                    "attested message identity does not match the confirmed receive step",
+                )));
+            }
             match record.route().destination() {
                 BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
                     let chain = record.route().destination();
@@ -1330,8 +1359,9 @@ fn build_and_simulate_step(
                             return Err(unsupported_stage(BridgeStage::Receive).into());
                         }
                     };
-                    let call = build_receive_message_call(profile, &raw_message, &attestation)
-                        .map_err(|error| evm_error(error, BridgeStage::Receive))?;
+                    let call =
+                        build_receive_message_call(profile, &proof.raw_message, &proof.attestation)
+                            .map_err(|error| evm_error(error, BridgeStage::Receive))?;
                     evm_plan_and_receipt(
                         deps,
                         chain,
@@ -1340,7 +1370,7 @@ fn build_and_simulate_step(
                         &call,
                         step,
                         digest,
-                        Some(message_id),
+                        Some(proof.message_id),
                         step_account,
                         now,
                     )
@@ -1349,8 +1379,9 @@ fn build_and_simulate_step(
                     deps,
                     record,
                     step_account,
-                    &raw_message,
-                    &attestation,
+                    &proof.raw_message,
+                    &proof.attestation,
+                    proof.message_id,
                     digest,
                     now,
                 )
@@ -1386,6 +1417,20 @@ fn reverted_receipt(
     .map_err(|_| unsupported_stage(BridgeStage::Simulate))
 }
 
+fn simulation_failure_step(
+    task: &mut BridgeTransferTask,
+    failure: SimulationFailure,
+    now: Timestamp,
+) -> Result<BridgeTaskStep, BridgeError> {
+    let step = task.simulation_failed(failure.error, now)?;
+    Ok(match (step, failure.diagnostics) {
+        (BridgeTaskStep::Terminal(report), Some(diagnostics)) => {
+            BridgeTaskStep::Terminal(report.with_diagnostics(Some(diagnostics)))
+        }
+        (step, _) => step,
+    })
+}
+
 fn simulate_task(
     deps: &BridgeDependencies<'_>,
     task: &mut BridgeTransferTask,
@@ -1409,28 +1454,57 @@ fn simulate_task(
     };
     let _ = saved_plan;
     let nonce = preview_nonce(now);
-    let preview = task.build_preview(message_id, &nonce, now)?;
+    let mut resolved_message_id = message_id;
+    let prepared_receive = if step == BridgeWriteStep::Receive {
+        match receive_proof_payload(deps, record, now) {
+            Ok(proof) => {
+                if message_id.is_some_and(|expected| expected != proof.message_id) {
+                    let failure = SimulationFailure::from(receive_invalid_attestation(
+                        "attested message identity does not match the confirmed receive step",
+                    ));
+                    let next = simulation_failure_step(task, failure, now)?;
+                    if let BridgeTaskStep::Terminal(report) = next {
+                        persist_simulation_state_change(deps, task, record, revision)?;
+                        return Ok(report);
+                    }
+                    return Err(unsupported_stage(BridgeStage::Simulate));
+                }
+                let proof_hex = proof.message_id.to_hex();
+                if record.message_id() != Some(proof.message_id)
+                    && fact_value(record, "attestedMessageId") != Some(proof_hex.as_str())
+                {
+                    task.attach_last_known_fact("attestedMessageId", &proof_hex, now)?;
+                }
+                resolved_message_id = Some(proof.message_id);
+                Some(proof)
+            }
+            Err(failure) => {
+                let next = simulation_failure_step(task, failure, now)?;
+                if let BridgeTaskStep::Terminal(report) = next {
+                    persist_simulation_state_change(deps, task, record, revision)?;
+                    return Ok(report);
+                }
+                return Err(unsupported_stage(BridgeStage::Simulate));
+            }
+        }
+    } else {
+        None
+    };
+    let preview = task.build_preview(resolved_message_id, &nonce, now)?;
     let simulated = build_and_simulate_step(
         deps,
         record,
         step,
         step_account,
         preview.digest(),
-        message_id,
+        resolved_message_id,
         now,
         None,
+        prepared_receive.as_ref(),
     );
     let mut next = match simulated {
         Ok(simulated) => task.simulation_ready(preview, simulated.receipt, now)?,
-        Err(failure) => {
-            let step = task.simulation_failed(failure.error, now)?;
-            match (step, failure.diagnostics) {
-                (BridgeTaskStep::Terminal(report), Some(diagnostics)) => {
-                    BridgeTaskStep::Terminal(report.with_diagnostics(Some(diagnostics)))
-                }
-                (step, _) => step,
-            }
-        }
+        Err(failure) => simulation_failure_step(task, failure, now)?,
     };
     if let BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview {
         record: preview_record,
@@ -2477,7 +2551,7 @@ fn fail_preview_load(
             record.mode(),
             record.fee_bound(),
         )),
-        BridgeWriteStep::Receive => record.message_id(),
+        BridgeWriteStep::Receive => effective_message_id(record),
     };
     let expires = Timestamp::from_millis(now.as_millis().saturating_add(BRIDGE_PREVIEW_TTL_MILLIS));
     let placeholder = BridgePreviewRecord::new(
@@ -2529,7 +2603,7 @@ fn execute_step(
                 existing.mode(),
                 existing.fee_bound(),
             )),
-            BridgeWriteStep::Receive => existing.message_id(),
+            BridgeWriteStep::Receive => effective_message_id(existing),
         };
         let mut task = BridgeTransferTask::new(
             existing.clone(),
@@ -2680,7 +2754,7 @@ fn execute_task(
                                 task.record().mode(),
                                 task.record().fee_bound(),
                             )),
-                            BridgeWriteStep::Receive => task.record().message_id(),
+                            BridgeWriteStep::Receive => effective_message_id(task.record()),
                         });
                         let needs_event_account = rstep == BridgeWriteStep::Burn
                             && task.record().route().source() == BridgeChain::SolanaMainnetBeta;
@@ -2759,9 +2833,25 @@ fn execute_task(
                             expected_message_id,
                             current_now,
                             event_allocation.as_ref(),
+                            None,
                         );
                         match simulated {
                             Ok(simulated) => {
+                                if rstep == BridgeWriteStep::Receive
+                                    && let Some(id) = simulated.receipt.message_id()
+                                {
+                                    let proof_hex = id.to_hex();
+                                    if task.record().message_id() != Some(id)
+                                        && fact_value(task.record(), "attestedMessageId")
+                                            != Some(proof_hex.as_str())
+                                    {
+                                        task.attach_last_known_fact(
+                                            "attestedMessageId",
+                                            &proof_hex,
+                                            current_now,
+                                        )?;
+                                    }
+                                }
                                 next = task.resimulation_ready(simulated.receipt, current_now)?;
                                 if matches!(
                                     next,
@@ -3450,13 +3540,14 @@ fn run_receive(
             "receive requires a confirmed source burn message identity",
         )
     })?;
+    let effective_message = effective_message_id(&record).unwrap_or(recorded_message);
     if let Some(selected) = message_id {
-        if selected != recorded_message && Some(selected) != effective_message_id(&record) {
+        if selected != recorded_message && selected != effective_message {
             return Err(bridge_error(
                 BridgeErrorCode::MessageMismatch,
                 BridgeStage::Receive,
                 false,
-                "message-id must match the recorded transfer message",
+                "message-id must match the effective recorded transfer message",
             ));
         }
     }
@@ -3484,7 +3575,7 @@ fn run_receive(
                 &mut revision,
                 BridgeWriteStep::Receive,
                 &payer,
-                Some(recorded_message),
+                Some(effective_message),
                 now,
             )?;
             Ok(report)

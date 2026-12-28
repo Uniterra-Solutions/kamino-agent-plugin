@@ -21,6 +21,11 @@ pub(crate) const MESSAGE_TRANSMITTER_V2_PROGRAM: &str =
 pub(crate) const SPL_TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 pub(crate) const ASSOCIATED_TOKEN_PROGRAM: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 pub(crate) const SYSTEM_PROGRAM: &str = "11111111111111111111111111111111";
+/// Current mainnet-beta TokenMessenger configured fee-recipient wallet. The
+/// deployed TokenMessenger account stores this wallet; the on-chain receive
+/// handler requires the fee-recipient token account to be owned by it even for
+/// zero-fee Standard transfers.
+const TOKEN_MESSENGER_FEE_RECIPIENT: &str = "4BPnUzFDibVcWQ5zzixGodRUHwqDxHYpUPdPYus3Bn56";
 
 /// Ethereum mainnet native USDC, left-padded to a 32-byte CCTP burn token.
 const ETHEREUM_USDC: &str = "a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
@@ -188,6 +193,10 @@ pub(crate) fn message_transmitter_authority_pda(receiver: &Pubkey) -> Pubkey {
 pub(crate) fn event_authority_pda(program: &Pubkey) -> Pubkey {
     let (pda, _) = Pubkey::find_program_address(&[b"__event_authority"], program);
     pda
+}
+
+pub(crate) fn token_messenger_fee_recipient() -> Pubkey {
+    fixed_pubkey(TOKEN_MESSENGER_FEE_RECIPIENT)
 }
 
 pub(crate) fn token_messenger_pda() -> Pubkey {

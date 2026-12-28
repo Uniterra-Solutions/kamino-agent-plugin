@@ -11,6 +11,9 @@ Checks offline with the Python standard library only:
 - durable-burn/approve record fixtures are de-identified, carry the observed
   per-step transaction hashes, and preserve the legacy top-level burnTx:null
   burn_unknown shape used for reconciliation;
+- the reconciled receive-failed record fixture preserves the immutable
+  event-template top-level messageId plus the canonical attestedMessageId
+  last-known fact without secrets;
 - clearly labelled synthetic vectors never claim capture files and preserve
   bounded reverted receipt / not-found / Iris ready / HTTP error shapes.
 """
@@ -261,6 +264,31 @@ def main() -> int:
     require(approve_record.get("approve", {}).get("state") == "submit_unknown", "approve step state mismatch")
     require(approve_record.get("approve", {}).get("tx", {}).get("kind", {}).get("value") == approve_tx, "approve step tx mismatch")
     require(approve_record.get("burn", {}).get("state") == "not_started", "approve record burn must be not_started")
+
+    receive_record_doc = json.loads((FIXTURE / "records/receive-failed-attested.json").read_text())
+    receive_record = receive_record_doc.get("record", {})
+    require(receive_record.get("status") == "receive_failed", "receive record status mismatch")
+    require(receive_record.get("nextStep") == "receive", "receive record nextStep mismatch")
+    require(receive_record.get("burnTx", {}).get("kind", {}).get("value") == burn_tx, "receive record burnTx mismatch")
+    require(
+        receive_record.get("messageId")
+        == "da7968b5107c1afc6389f904fe036fe4815dfcc6f0287db96c196742358e054c",
+        "receive record top-level event-template messageId mismatch",
+    )
+    attested = [
+        fact
+        for fact in receive_record.get("lastKnown", [])
+        if fact.get("key") == "attestedMessageId"
+    ]
+    require(
+        len(attested) == 1
+        and attested[0].get("value")
+        == "ae3f85fc9b30e5c8fb03d320af0c6e2b2191d6728a0de3961fb870a8bb0afbc7",
+        "receive record canonical attestedMessageId fact mismatch",
+    )
+    require(receive_record.get("burn", {}).get("state") == "confirmed", "receive record burn must be confirmed")
+    require(receive_record.get("receive", {}).get("state") == "failed", "receive record receive must be failed")
+    require(receive_record.get("verified") is not None, "receive record verified facts missing")
 
     if errors:
         for error in errors:

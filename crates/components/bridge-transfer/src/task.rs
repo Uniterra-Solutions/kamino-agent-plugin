@@ -437,6 +437,15 @@ struct ReportParts {
     observed_at: Timestamp,
 }
 
+fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
+    record
+        .last_known()
+        .iter()
+        .find(|fact| fact.key() == "attestedMessageId")
+        .and_then(|fact| MessageId::parse_hex(fact.value()).ok())
+        .or_else(|| record.message_id())
+}
+
 fn step_chain(route: BridgeRoute, step: BridgeWriteStep) -> BridgeChain {
     match step {
         BridgeWriteStep::Approve | BridgeWriteStep::Burn => route.source(),
@@ -666,7 +675,7 @@ impl BridgeTransferTask {
                         "receive requires a confirmed source burn",
                     ));
                 }
-                if record.message_id().is_none() || record.verified().is_none() {
+                if effective_message_id(&record).is_none() || record.verified().is_none() {
                     return Err(bridge_error(
                         BridgeErrorCode::MessageMismatch,
                         BridgeStage::Receive,
@@ -738,6 +747,10 @@ impl BridgeTransferTask {
 
     pub fn next_step(&self) -> BridgeNextStep {
         self.record.next_step()
+    }
+
+    fn effective_message_id(&self) -> Option<MessageId> {
+        effective_message_id(&self.record)
     }
 
     pub fn simulation_state(&self) -> bridge_step_simulation_flow::State {
@@ -874,12 +887,12 @@ impl BridgeTransferTask {
                 }
             }
             BridgeWriteStep::Receive => {
-                let recorded = self.record.message_id().ok_or_else(|| {
+                let recorded = self.effective_message_id().ok_or_else(|| {
                     bridge_error(
                         BridgeErrorCode::MessageMismatch,
                         BridgeStage::Receive,
                         false,
-                        "receive requires the recorded message identity",
+                        "receive requires the effective recorded message identity",
                     )
                 })?;
                 if message_id != Some(recorded) {
@@ -887,7 +900,7 @@ impl BridgeTransferTask {
                         BridgeErrorCode::MessageMismatch,
                         BridgeStage::Receive,
                         false,
-                        "receive message identity must match the recorded message",
+                        "receive message identity must match the effective recorded message",
                     ));
                 }
             }
@@ -1306,7 +1319,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: self.record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step,
@@ -1485,7 +1498,7 @@ impl BridgeTransferTask {
             submitted: SubmittedState::False,
             source_tx: None,
             destination_tx: None,
-            message_id: self.record.message_id(),
+            message_id: self.effective_message_id(),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -1594,7 +1607,7 @@ impl BridgeTransferTask {
                 .preview
                 .as_ref()
                 .and_then(|preview| preview.binding().message_id())
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -1618,7 +1631,7 @@ impl BridgeTransferTask {
             submitted: SubmittedState::False,
             source_tx: None,
             destination_tx: None,
-            message_id: self.record.message_id(),
+            message_id: self.effective_message_id(),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -1652,7 +1665,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: self.record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -1693,7 +1706,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: self.record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -1715,7 +1728,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: self.record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -1763,7 +1776,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -1787,7 +1800,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -1814,7 +1827,7 @@ impl BridgeTransferTask {
                 submitted: SubmittedState::False,
                 source_tx: None,
                 destination_tx: None,
-                message_id: record.message_id(),
+                message_id: self.effective_message_id(),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -1827,7 +1840,7 @@ impl BridgeTransferTask {
             BridgeWriteStep::Approve => None,
             BridgeWriteStep::Burn => record.message_id(),
             BridgeWriteStep::Receive => {
-                let Some(recorded) = self.record.message_id() else {
+                let Some(recorded) = self.effective_message_id() else {
                     return Err(self.record_contract_error());
                 };
                 if record.message_id() != Some(recorded) {
@@ -1838,7 +1851,7 @@ impl BridgeTransferTask {
                         submitted: SubmittedState::False,
                         source_tx: None,
                         destination_tx: None,
-                        message_id: record.message_id(),
+                        message_id: Some(recorded),
                         confirmation_digest: None,
                         expires_at: None,
                         next_step: self.record.next_step(),
@@ -1846,7 +1859,7 @@ impl BridgeTransferTask {
                             BridgeErrorCode::MessageMismatch,
                             BridgeStage::Confirm,
                             false,
-                            "preview message identity differs from the recorded message; re-simulate",
+                            "preview message identity differs from the effective recorded message; re-simulate",
                         )),
                         warnings: Vec::new(),
                         observed_at: now,
@@ -1978,7 +1991,7 @@ impl BridgeTransferTask {
             destination_tx: None,
             message_id: self
                 .expected_message_id
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step: self.record.next_step(),
@@ -2018,7 +2031,7 @@ impl BridgeTransferTask {
                 destination_tx: None,
                 message_id: self
                     .expected_message_id
-                    .or_else(|| self.record.message_id()),
+                    .or_else(|| self.effective_message_id()),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -2051,7 +2064,7 @@ impl BridgeTransferTask {
                 destination_tx: None,
                 message_id: self
                     .expected_message_id
-                    .or_else(|| self.record.message_id()),
+                    .or_else(|| self.effective_message_id()),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step,
@@ -2135,7 +2148,7 @@ impl BridgeTransferTask {
             destination_tx: None,
             message_id: self
                 .expected_message_id
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step: BridgeNextStep::FixInput,
@@ -2178,7 +2191,7 @@ impl BridgeTransferTask {
                 destination_tx: None,
                 message_id: self
                     .expected_message_id
-                    .or_else(|| self.record.message_id()),
+                    .or_else(|| self.effective_message_id()),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -2202,7 +2215,7 @@ impl BridgeTransferTask {
                 destination_tx: None,
                 message_id: self
                     .expected_message_id
-                    .or_else(|| self.record.message_id()),
+                    .or_else(|| self.effective_message_id()),
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
@@ -2259,7 +2272,7 @@ impl BridgeTransferTask {
             destination_tx: None,
             message_id: self
                 .expected_message_id
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step: BridgeNextStep::FixInput,
@@ -2321,7 +2334,7 @@ impl BridgeTransferTask {
             destination_tx: None,
             message_id: self
                 .expected_message_id
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -2391,7 +2404,7 @@ impl BridgeTransferTask {
             destination_tx: None,
             message_id: self
                 .expected_message_id
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -2463,7 +2476,7 @@ impl BridgeTransferTask {
             destination_tx: None,
             message_id: self
                 .expected_message_id
-                .or_else(|| self.record.message_id()),
+                .or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -2530,7 +2543,7 @@ impl BridgeTransferTask {
             submitted: SubmittedState::Unknown,
             source_tx,
             destination_tx,
-            message_id: self.expected_message_id.or_else(|| self.record.message_id()),
+            message_id: self.expected_message_id.or_else(|| self.effective_message_id()),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -2646,7 +2659,7 @@ impl BridgeTransferTask {
             submitted: SubmittedState::True,
             source_tx,
             destination_tx,
-            message_id: self.record.message_id(),
+            message_id: self.effective_message_id(),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -2705,7 +2718,7 @@ impl BridgeTransferTask {
             submitted: SubmittedState::True,
             source_tx,
             destination_tx,
-            message_id: self.record.message_id(),
+            message_id: self.effective_message_id(),
             confirmation_digest: None,
             expires_at: None,
             next_step,
@@ -2794,7 +2807,7 @@ impl BridgeTransferTask {
             submitted: SubmittedState::Unknown,
             source_tx,
             destination_tx,
-            message_id: self.record.message_id(),
+            message_id: self.effective_message_id(),
             confirmation_digest: None,
             expires_at: None,
             next_step,

@@ -1706,7 +1706,22 @@ fn resolve_lookup(
             let ids: Vec<MessageId> = candidates.iter().map(|(id, _)| *id).collect();
             let selection =
                 uniclaviger_component_bridge_transfer::BridgeCandidateSelection::new(ids);
-            let selected = selection.select(message_id)?;
+            let selected = match selection.select(message_id) {
+                Ok(selected) => selected,
+                Err(error) => {
+                    if let Some(requested) = message_id
+                        && error.code() == BridgeErrorCode::NoMatchingTransfer
+                        && let ProcessResult::Completed(Some((revision, persisted))) =
+                            BridgeRecordTask::new(&deps.store)
+                                .find_by_source_transaction(transaction, now)
+                        && effective_message_id(&persisted) == Some(requested)
+                    {
+                        let ids = candidates_ids(&persisted);
+                        return Ok((Some(revision), persisted, ids));
+                    }
+                    return Err(error);
+                }
+            };
             let raw = candidates
                 .into_iter()
                 .find(|(id, _)| *id == selected)
