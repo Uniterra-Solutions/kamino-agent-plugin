@@ -7,6 +7,8 @@
 //! branch here is classified as wiring (choosing the declared event or passing
 //! values) or a lifecycle/contract guard documented beside the code.
 
+pub mod bridge;
+mod endpoint;
 mod http;
 mod lifecycle;
 pub mod machine;

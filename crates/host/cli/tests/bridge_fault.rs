@@ -1,0 +1,651 @@
+mod bridge_support;
+
+#[path = "../src/bridge_cli.rs"]
+mod bridge_cli;
+
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
+use bridge_support::rpc::evm_receipt_value;
+use bridge_support::*;
+use serde_json::Value;
+use uniclaviger_data::bridge::*;
+use uniclaviger_data::shapes::{RequestId, Revision, Timestamp, WalletAddress};
+use uniclaviger_host::HostRetryPolicy;
+use uniclaviger_host::host::bridge::BridgeRunConfig;
+use uniclaviger_store::{BridgeRecordTask, LocalStore};
+
+fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match h.run(&refs) {
+        bridge_cli::BridgeCliTerminal::Hosted(outcome) => {
+            (outcome.exit_code, outcome.rendered.content)
+        }
+        bridge_cli::BridgeCliTerminal::Exit {
+            code,
+            stdout,
+            stderr,
+        } => (code, if stdout.is_empty() { stderr } else { stdout }),
+    }
+}
+
+fn seed_solana_accounts(h: &BridgeHarness, wallet: &WalletAddress) {
+    let mint = WalletAddress::parse(USDC_MINT).unwrap();
+    h.solana.set_account(&mint, Some(mint_account_value()));
+    h.solana.set_account(
+        &derive_ata(wallet),
+        Some(ata_account_value(wallet, 1_000_000_000)),
+    );
+}
+
+fn burn_argv(h: &BridgeHarness, recipient: &WalletAddress) -> Vec<String> {
+    let payer = h.signer.evm_address();
+    vec![
+        "burn".into(),
+        "--source".into(),
+        "ethereum-mainnet".into(),
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        payer.as_str().into(),
+        "--recipient".into(),
+        recipient.as_str().into(),
+        "--amount".into(),
+        "100".into(),
+        "--fee-bound".into(),
+        "0.5".into(),
+        "--json".into(),
+    ]
+}
+
+fn execute_with_digest(mut argv: Vec<String>, digest: &str) -> Vec<String> {
+    argv.push("--execute".into());
+    argv.push("--confirm-digest".into());
+    argv.push(digest.to_string());
+    argv
+}
+
+fn raw_burn_for(
+    h: &BridgeHarness,
+    recipient: &WalletAddress,
+    mode: BridgeMode,
+    expiration: u64,
+) -> Vec<u8> {
+    let threshold = if mode == BridgeMode::Fast { 1000 } else { 2000 };
+    build_burn_message(
+        BridgeChain::EthereumMainnet,
+        BridgeChain::SolanaMainnetBeta,
+        100_000_000,
+        derive_ata(recipient).bytes(),
+        evm_word(h.signer.evm_address().as_str()),
+        [0x99u8; 32],
+        threshold,
+        threshold,
+        0,
+        500_000,
+        expiration,
+    )
+}
+
+fn confirmed_burn(
+    h: &mut BridgeHarness,
+    recipient: &WalletAddress,
+    raw: &[u8],
+) -> (String, String) {
+    h.evm
+        .set_auto_receipt_success(vec![evm_message_sent_log(raw)]);
+    let argv = burn_argv(h, recipient);
+    let (code, output) = run_argv(h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let transfer_id = sim["transferId"].as_str().unwrap().to_string();
+    let exec = execute_with_digest(argv, &digest);
+    let (code, output) = run_argv(h, &exec);
+    assert_eq!(code, 0, "{output}");
+    let done: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(done["stepResult"], "confirmed");
+    let source_tx = done["sourceTx"]["kind"]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (transfer_id, source_tx)
+}
+
+#[test]
+fn post_burn_interruption_restart_queries_original_and_never_reburns() {
+    let mut h = BridgeHarness::new("fault-post-burn");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Standard, 400_000_000);
+    let (transfer_id, source_hash) = confirmed_burn(&mut h, &recipient, &raw);
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 1);
+    let signs_after_burn = h.signer.stats().sign_calls;
+    let identity_calls_after_burn = h.signer.stats().identity_calls;
+
+    // Interruption after burn: new session has no preview and signer locked.
+    std::fs::remove_dir_all(h.root.path().join("store/bridge-previews")).ok();
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    h.evm.clear_trace();
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw)],
+        )),
+    );
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_pending_body(&raw)));
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["sourceTx"]["kind"]["value"], source_hash);
+    assert_eq!(value["stepResult"], "pending");
+    assert_eq!(value["transferStatus"], "attestation_pending");
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
+    assert_eq!(h.signer.stats().sign_calls, signs_after_burn);
+    assert_eq!(h.signer.stats().identity_calls, identity_calls_after_burn);
+}
+
+#[test]
+fn burn_broadcast_unknown_never_automatically_reburns_after_restart() {
+    let mut h = BridgeHarness::new("fault-burn-unknown");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Standard, 400_000_000);
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let transfer_id = sim["transferId"].as_str().unwrap().to_string();
+    h.evm
+        .push_on(ETH_URL, "eth_sendRawTransaction", rpc::ScriptReply::Timeout);
+    let exec = execute_with_digest(argv.clone(), &digest);
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "unknown");
+    assert_eq!(value["submitted"], "unknown");
+    assert_eq!(value["transferStatus"], "burn_unknown");
+    assert_eq!(value["nextStep"], "check_status");
+    assert!(value["sourceTx"].is_object());
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 1);
+    let signs = h.signer.stats().sign_calls;
+
+    // Restart: attempting to simulate/execute the same burn again never reburns.
+    h.evm.clear_trace();
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["submitted"], "false");
+    assert_eq!(h.evm.count_method("eth_estimateGas"), 0);
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
+    assert_eq!(h.signer.stats().sign_calls, signs);
+    // Status query keeps unknown until source is verified.
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Timeout,
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "unknown");
+    assert_eq!(value["transferStatus"], "burn_unknown");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn iris_wait_is_bounded_and_stale_wait_does_not_affect_burn_receive_eligibility() {
+    let mut h = BridgeHarness::new("fault-iris-wait");
+    h.config.iris_max_wait_ms = 3_000;
+    h.config.iris_poll_interval = Duration::from_millis(1_000);
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Standard, 400_000_000);
+    let (transfer_id, source_hash) = confirmed_burn(&mut h, &recipient, &raw);
+    let proof = vec![0xABu8; 65];
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_pending_body(&raw)));
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw)],
+        )),
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["transferStatus"], "attestation_ready");
+    assert_eq!(value["nextStep"], "receive");
+    assert_eq!(h.iris.count_messages(), 2);
+    assert_eq!(h.sleeper.count(), 1);
+    assert_eq!(h.sleeper.sleeps()[0], Duration::from_millis(1_000));
+
+    // Bounded wait expiry returns pending with progress preserved.
+    h.clock.set(1_700_000_020_000);
+    let mut h2 = BridgeHarness::new("fault-iris-wait-expire");
+    h2.config.iris_max_wait_ms = 500;
+    h2.config.iris_poll_interval = Duration::from_millis(1_000);
+    let recipient2 = h2.signer.solana_wallet();
+    seed_solana_accounts(&h2, &recipient2);
+    let raw2 = raw_burn_for(&h2, &recipient2, BridgeMode::Standard, 400_000_000);
+    let (transfer_id2, source_hash2) = confirmed_burn(&mut h2, &recipient2, &raw2);
+    h2.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash2,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw2)],
+        )),
+    );
+    for _ in 0..2 {
+        h2.iris
+            .push_message(iris::IrisReply::ok(iris_pending_body(&raw2)));
+    }
+    let (code, output) = run_argv(
+        &mut h2,
+        &["status", "--transfer-id", transfer_id2.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["transferStatus"], "attestation_pending");
+    assert_eq!(value["nextStep"], "wait_for_attestation");
+    assert_eq!(h2.iris.count_messages(), 2);
+    assert_eq!(h2.sleeper.count(), 1);
+
+    // The burn remains eligible for a later receive simulation after Iris wait.
+    h2.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw2, &proof)));
+    h2.solana.clear_trace();
+    let receive_argv = vec![
+        "receive".into(),
+        "--transfer-id".into(),
+        transfer_id2,
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        recipient2.as_str().into(),
+        "--json".into(),
+    ];
+    let (code, output) = run_argv(&mut h2, &receive_argv);
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulated");
+    assert!(value["confirmationDigest"].is_string());
+}
+
+#[test]
+fn fast_proof_expiry_blocks_receive_simulation_and_reattest_only_queries_iris() {
+    let mut h = BridgeHarness::new("fault-fast-expiry");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    // Fast message with expiration block 100 already passed by receipt block 256.
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Fast, 100);
+    let (transfer_id, source_hash) = confirmed_burn(&mut h, &recipient, &raw);
+    let proof = vec![0xABu8; 65];
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw)],
+        )),
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["transferStatus"], "attestation_expired");
+    assert_eq!(value["nextStep"], "request_reattestation");
+    assert_eq!(value["attestation"]["status"], "fast_expired");
+
+    // Reattest only queries Iris; no chain operation is authorized.
+    let signs_before = h.signer.stats().sign_calls;
+    h.evm.clear_trace();
+    h.solana.clear_trace();
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    let (code, output) = run_argv(
+        &mut h,
+        &["reattest", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["command"], "reattest");
+    assert_eq!(value["transferStatus"], "attestation_expired");
+    assert_eq!(value["nextStep"], "request_reattestation");
+    assert_eq!(h.evm.count_method("eth_estimateGas"), 0);
+    assert_eq!(h.solana.count_method("simulateTransaction"), 0);
+    assert_eq!(h.signer.stats().sign_calls, signs_before);
+
+    // Expired proof cannot be used for a receive preview.
+    h.solana.clear_trace();
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw)],
+        )),
+    );
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    let receive_argv = vec![
+        "receive".into(),
+        "--transfer-id".into(),
+        transfer_id.clone(),
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        recipient.as_str().into(),
+        "--json".into(),
+    ];
+    let (code, output) = run_argv(&mut h, &receive_argv);
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulation_failed");
+    assert!(value["confirmationDigest"].is_null());
+    assert_eq!(h.signer.stats().sign_calls, signs_before);
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+    assert_eq!(h.solana.count_method("simulateTransaction"), 0);
+}
+
+#[test]
+fn destination_missing_gas_fails_receive_simulation_with_zero_digest() {
+    let mut h = BridgeHarness::new("fault-missing-gas");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Standard, 400_000_000);
+    let (transfer_id, _) = confirmed_burn(&mut h, &recipient, &raw);
+    let proof = vec![0xABu8; 65];
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    // Destination payer has no lamports for network fee.
+    h.solana.push(
+        "getBalance",
+        rpc::ScriptReply::Result(serde_json::json!({
+            "context": {"slot": 300_000_001u64},
+            "value": 0u64
+        })),
+    );
+    h.solana.clear_trace();
+    let signs_before = h.signer.stats().sign_calls;
+    let receive_argv = vec![
+        "receive".into(),
+        "--transfer-id".into(),
+        transfer_id,
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        recipient.as_str().into(),
+        "--json".into(),
+    ];
+    let (code, output) = run_argv(&mut h, &receive_argv);
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulation_failed");
+    assert!(value["confirmationDigest"].is_null());
+    assert_eq!(value["error"]["code"], "insufficient_chain_fee");
+    assert_eq!(h.signer.stats().sign_calls, signs_before);
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+    assert_eq!(h.solana.count_method("simulateTransaction"), 0);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn post_receive_submit_disconnect_retains_local_tx_and_restart_completes_without_resend() {
+    let mut h = BridgeHarness::new("fault-receive-disconnect");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Standard, 400_000_000);
+    let (transfer_id, source_hash) = confirmed_burn(&mut h, &recipient, &raw);
+    let proof = vec![0xABu8; 65];
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    let receive_argv = vec![
+        "receive".into(),
+        "--transfer-id".into(),
+        transfer_id.clone(),
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        recipient.as_str().into(),
+        "--json".into(),
+    ];
+    let (code, output) = run_argv(&mut h, &receive_argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+
+    h.iris
+        .push_message(iris::IrisReply::ok(iris_ready_body(&raw, &proof)));
+    h.solana.push("sendTransaction", rpc::ScriptReply::Timeout);
+    let exec = execute_with_digest(receive_argv, &digest);
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "unknown");
+    assert_eq!(value["submitted"], "unknown");
+    assert_eq!(value["transferStatus"], "receive_unknown");
+    assert_eq!(value["nextStep"], "check_status");
+    let local_tx = value["destinationTx"]["kind"]["value"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(h.solana.count_method("sendTransaction"), 1);
+    let signs_after = h.signer.stats().sign_calls;
+
+    // Restart status sees destination still pending, preserves unknown, no resend.
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw)],
+        )),
+    );
+    h.solana.push(
+        "getSignatureStatuses",
+        rpc::ScriptReply::Result(rpc::signature_statuses_value(vec![
+            rpc::signature_status_processed(),
+        ])),
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "pending");
+    assert_eq!(value["destinationTx"]["kind"]["value"], local_tx);
+    assert_eq!(h.signer.stats().sign_calls, signs_after);
+    assert_eq!(h.solana.count_method("sendTransaction"), 1);
+
+    // Later status observes confirmation of the retained local transaction.
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(evm_receipt_value(
+            &source_hash,
+            "0x1",
+            256,
+            vec![evm_message_sent_log(&raw)],
+        )),
+    );
+    h.solana.push(
+        "getSignatureStatuses",
+        rpc::ScriptReply::Result(rpc::signature_statuses_value(vec![
+            rpc::signature_status_confirmed(),
+        ])),
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "completed");
+    assert_eq!(value["transferStatus"], "completed");
+    assert_eq!(value["destinationTx"]["kind"]["value"], local_tx);
+    assert_eq!(h.signer.stats().sign_calls, signs_after);
+    assert_eq!(h.solana.count_method("sendTransaction"), 1);
+}
+
+#[test]
+fn same_preview_concurrency_produces_at_most_one_claim_and_one_signature() {
+    let mut h = BridgeHarness::new("fault-concurrent");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = raw_burn_for(&h, &recipient, BridgeMode::Standard, 400_000_000);
+    h.evm
+        .set_auto_receipt_success(vec![evm_message_sent_log(&raw)]);
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let exec = execute_with_digest(argv, &digest);
+    let argv_refs: Vec<String> = exec.clone();
+    let recipient_wallet = h.signer.solana_wallet();
+    let store_path = h.root.path().join("store");
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let argv = argv_refs.clone();
+        let barrier = Arc::clone(&barrier);
+        let store_path = store_path.clone();
+        let raw = raw.clone();
+        let recipient_wallet = recipient_wallet.clone();
+        handles.push(std::thread::spawn(move || {
+            let clock = clock::TestClock::new(1_700_000_000_000);
+            let sleeper = clock::RecordingSleeper::new(clock.clone(), true);
+            let solana = rpc::ScriptedSolana::new(SOL_URL);
+            let mint = WalletAddress::parse(USDC_MINT).unwrap();
+            solana.set_account(&mint, Some(mint_account_value()));
+            solana.set_account(
+                &derive_ata(&recipient_wallet),
+                Some(ata_account_value(&recipient_wallet, 1_000_000_000)),
+            );
+            let evm = rpc::ScriptedEvm::new(ETH_URL, ARB_URL);
+            evm.set_auto_receipt_success(vec![evm_message_sent_log(&raw)]);
+            let iris = iris::ScriptedIris::new();
+            let mut signer = signer::FakeSigner::new();
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            barrier.wait();
+            let terminal = bridge_cli::run_with_env(
+                &argv,
+                Some(ETH_URL),
+                Some(ARB_URL),
+                Some(IRIS_URL),
+                bridge_cli::HostDependencies {
+                    clock: &clock,
+                    sleeper: &sleeper,
+                    store: LocalStore::new(store_path),
+                    solana_transport: &solana,
+                    solana_read_transport: &solana,
+                    ethereum_transport: &evm,
+                    arbitrum_transport: &evm,
+                    iris_transport: &iris,
+                    signer: &mut signer,
+                    solana_rpc_url: Some(SOL_URL.to_string()),
+                    config: BridgeRunConfig::immediate(),
+                },
+            );
+            let (outcome, content) = match terminal {
+                bridge_cli::BridgeCliTerminal::Hosted(outcome) => {
+                    (outcome.exit_code, outcome.rendered.content)
+                }
+                bridge_cli::BridgeCliTerminal::Exit {
+                    code,
+                    stdout,
+                    stderr,
+                } => (code, format!("{stdout}{stderr}")),
+            };
+            (
+                outcome,
+                signer.stats().evm_sign_calls,
+                evm.count_method("eth_sendRawTransaction"),
+                evm.count_method("eth_estimateGas"),
+                content,
+            )
+        }));
+    }
+    let mut outcomes = Vec::new();
+    for handle in handles {
+        outcomes.push(handle.join().expect("thread join"));
+    }
+    let total_signs: usize = outcomes.iter().map(|entry| entry.1).sum();
+    let total_sends: usize = outcomes.iter().map(|entry| entry.2).sum();
+    assert_eq!(
+        total_signs, 1,
+        "same preview must be signed at most once: {outcomes:?}"
+    );
+    assert_eq!(
+        total_sends, 1,
+        "same preview must be broadcast at most once: {outcomes:?}"
+    );
+    assert!(
+        outcomes.iter().any(|entry| entry.0 == 0),
+        "one caller should confirm: {outcomes:?}"
+    );
+    assert!(
+        outcomes.iter().any(|entry| entry.0 == 1),
+        "one caller should fail closed: {outcomes:?}"
+    );
+}

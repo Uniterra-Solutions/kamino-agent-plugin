@@ -9,10 +9,14 @@ name = "uniclaviger"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
+uniclaviger-component-bridge-transfer.workspace = true
 uniclaviger-component-positions-query.workspace = true
 uniclaviger-component-task-contract.workspace = true
 uniclaviger-component-wallet-binding.workspace = true
 uniclaviger-component-write-transaction.workspace = true
+uniclaviger-cctp.workspace = true
+uniclaviger-evm.workspace = true
 uniclaviger-data.workspace = true
 uniclaviger-kernel.workspace = true
 uniclaviger-klend.workspace = true
@@ -20,12 +24,16 @@ uniclaviger-metrics.workspace = true
 uniclaviger-portfolio.workspace = true
 uniclaviger-rpc.workspace = true
 uniclaviger-scope.workspace = true
+uniclaviger-solana-cctp.workspace = true
 uniclaviger-signer-client.workspace = true
 uniclaviger-solana-tx.workspace = true
 uniclaviger-store.workspace = true
 uniclaviger-terminal.workspace = true
 uniclaviger-tx-submit.workspace = true
+solana-pubkey.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+sha3.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
@@ -34,7 +42,6 @@ bs58.workspace = true
 ed25519-dalek.workspace = true
 uniclaviger-component-position-reconcile.workspace = true
 serde_json.workspace = true
-solana-pubkey.workspace = true
 
 [lints.cargo]
 unused_dependencies = "allow"
