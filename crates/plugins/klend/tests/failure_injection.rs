@@ -6,7 +6,7 @@ use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_klend::{
-    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
+    AccountResponse, AccountScanQuery, KlendAccountSource, PositionPlannerTask, ScanPage,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -60,7 +60,7 @@ fn run_klend(page: ScanPage) -> ExternalEvidence {
     let mut source = ScriptedSource {
         pages: VecDeque::from([page]),
     };
-    KlendTask::new(&mut source).run(&klend_request())
+    PositionPlannerTask.read_query_evidence(&mut source, &klend_request())
 }
 
 #[test]

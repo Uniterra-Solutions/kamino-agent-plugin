@@ -5,9 +5,9 @@
 //! facts, reserve conversions and unresolved gaps as [`ExternalEvidence`], and
 //! to discover obligations and plan canonical deposit/withdraw transactions.
 //!
-//! Only the KLend read handle, collateral planning task handle and
-//! declared input/answer types are public; fixed-point, layout, decoding,
-//! planning and RPC internals stay private:
+//! Only the collateral planning task handle and declared input/answer types
+//! are public; fixed-point, layout, decoding, query projection, planning and
+//! RPC internals stay private:
 //!
 //! ```compile_fail
 //! use kamino_agent_plugin_klend::fixed::liquidity_sf;
@@ -46,22 +46,6 @@
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::collect_klend_evidence;
-//! ```
-//!
-//! ```compile_fail
-//! use kamino_agent_plugin_klend::run_klend_task;
-//! ```
-//!
-//! ```compile_fail
-//! use kamino_agent_plugin_klend::read::run_klend_task;
-//! ```
-//!
-//! ```compile_fail
-//! use kamino_agent_plugin_klend::read::KlendTask;
-//! ```
-//!
-//! ```compile_fail
 //! use kamino_agent_plugin_klend::rpc::KlendAccountSource;
 //! ```
 //!
@@ -89,16 +73,15 @@ mod position_scope_policy;
 #[path = "position_withdraw.rs"]
 mod position_withdraw;
 mod query_read;
-mod read;
 mod rpc;
 
 #[cfg(test)]
 mod tests;
 
 pub use position::PositionPlannerTask;
-pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
 
+use kamino_agent_data::contracts::{ExternalEvidence, KlendReadRequest};
 use kamino_agent_data::oracle::OracleWork;
 use kamino_agent_data::position::{
     PlannedPosition, PositionAccountSnapshot, PositionAction, PositionError, PositionFailure,
@@ -129,6 +112,16 @@ impl SimulationEvidence {
 }
 
 impl PositionPlannerTask {
+    /// Run one wallet-level KLend read through the injected account source and
+    /// return the frozen v1 `ExternalEvidence` (owner-only scan, explicit gaps).
+    pub fn read_query_evidence(
+        &self,
+        source: &mut dyn rpc::KlendAccountSource,
+        request: &KlendReadRequest,
+    ) -> ExternalEvidence {
+        crate::query_read::read_query_evidence(request, source)
+    }
+
     /// Read one complete position snapshot through the injected exploration
     /// source and the injected single final-batch port (B values only, same
     /// batch Clock, real S/F/B/T evidence).

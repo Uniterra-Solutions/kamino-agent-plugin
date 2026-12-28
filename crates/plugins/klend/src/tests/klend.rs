@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::PositionPlannerTask;
 use crate::fixed::{
     FixedPointError, SCALE_SF, ScaledFactor, WideUint, accrue_borrow_sf,
     accrue_borrow_to_token_amount, certificate_to_token_amount, collateral_to_liquidity_atoms,
@@ -9,7 +10,6 @@ use crate::layout::{
     OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
     decode_obligation, decode_reserve,
 };
-use crate::read::collect_klend_evidence;
 use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason,
@@ -917,7 +917,7 @@ fn run_pages(raw_pages: &[Vec<ChainAccount>], reserves: &[ChainAccount]) -> Exte
     }
     let request = read_request(WALLET_A, PROGRAM_ID);
     let mut source = ScriptedSource::new(pages, reserves.to_vec());
-    collect_klend_evidence(&request, &mut source)
+    PositionPlannerTask.read_query_evidence(&mut source, &request)
 }
 
 fn observation_signatures(evidence: &ExternalEvidence) -> Vec<String> {
@@ -1169,7 +1169,7 @@ fn scenario_with_raw_account(
         source = source.with_response(&address, response);
     }
     let request = read_request(owner, PROGRAM_ID);
-    collect_klend_evidence(&request, &mut source)
+    PositionPlannerTask.read_query_evidence(&mut source, &request)
 }
 
 fn base_addresses() -> (String, String, String, String, String) {
@@ -1224,7 +1224,8 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         }],
         vec![base_reserve.raw()],
     );
-    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    let evidence =
+        PositionPlannerTask.read_query_evidence(&mut source, &read_request(&wallet, PROGRAM_ID));
     assert_eq!(
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::SourceFailed)
@@ -1252,7 +1253,8 @@ fn invalid_layout_and_owner_or_converter_gaps_are_explicit() {
         }],
         vec![],
     );
-    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    let evidence =
+        PositionPlannerTask.read_query_evidence(&mut source, &read_request(&wallet, PROGRAM_ID));
     assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2002,7 +2004,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         }],
         vec![],
     );
-    let evidence = collect_klend_evidence(&request, &mut source);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2021,7 +2023,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         }],
         vec![],
     );
-    let evidence = collect_klend_evidence(&request, &mut source);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
     assert!(!evidence.unexamined.is_empty());
     assert!(has_issue(
@@ -2037,7 +2039,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         }],
         vec![],
     );
-    let evidence = collect_klend_evidence(&request, &mut source);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::TimedOut);
     assert!(has_issue(
         &evidence,
@@ -2052,7 +2054,7 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         }],
         vec![],
     );
-    let evidence = collect_klend_evidence(&request, &mut source);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Rejected);
     assert!(has_issue(
         &evidence,
@@ -2072,7 +2074,8 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         }],
         vec![reserve_spec.raw()],
     );
-    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    let evidence =
+        PositionPlannerTask.read_query_evidence(&mut source, &read_request(&wallet, PROGRAM_ID));
     assert_eq!(
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::PaginationInterrupted)
@@ -2102,7 +2105,8 @@ fn scan_completion_and_failures_distinguish_proven_empty_from_errors() {
         ],
         vec![reserve_spec.raw()],
     );
-    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    let evidence =
+        PositionPlannerTask.read_query_evidence(&mut source, &read_request(&wallet, PROGRAM_ID));
     assert_eq!(
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::DuplicateCursor)
@@ -2163,7 +2167,7 @@ fn klend_scan_query_builds_owner_memcmp_filter_and_carries_cursor() {
             context_slot: Some(Slot(2001)),
         },
     ]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert_eq!(
         evidence.slot_range,
@@ -2192,7 +2196,7 @@ fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
         next_cursor: None,
         context_slot: Some(Slot(4242)),
     }]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2212,7 +2216,7 @@ fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
         next_cursor: None,
         context_slot: Some(Slot(4243)),
     }]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2231,7 +2235,7 @@ fn missing_context_slot_is_a_gap_and_never_a_proven_empty_result() {
         next_cursor: None,
         context_slot: None,
     }]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
     assert!(has_issue(&evidence, IssueCode::SourceFailed));
     assert!(!evidence.unexamined.is_empty());
@@ -2252,7 +2256,8 @@ fn missing_context_slot_is_a_gap_and_never_a_proven_empty_result() {
         }],
         vec![reserve_spec.raw()],
     );
-    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    let evidence =
+        PositionPlannerTask.read_query_evidence(&mut source, &read_request(&wallet, PROGRAM_ID));
     assert_eq!(
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::SourceFailed)
@@ -2294,7 +2299,7 @@ fn truncation_timeout_and_limit_reached_are_partial_or_failed_never_empty() {
     ];
     for (page, expected_outcome, expected_issue) in cases {
         let mut source = QueryRecordingSource::new(vec![page]);
-        let evidence = collect_klend_evidence(&request, &mut source);
+        let evidence = PositionPlannerTask.read_query_evidence(&mut source, &request);
         assert_eq!(evidence.outcome, expected_outcome);
         assert_ne!(evidence.outcome, EvidenceOutcome::Complete);
         assert!(has_issue(&evidence, expected_issue));
@@ -2321,7 +2326,8 @@ fn conflicting_duplicate_account_content_remains_an_explicit_gap() {
         }],
         vec![reserve_spec.raw()],
     );
-    let evidence = collect_klend_evidence(&read_request(&wallet, PROGRAM_ID), &mut source);
+    let evidence =
+        PositionPlannerTask.read_query_evidence(&mut source, &read_request(&wallet, PROGRAM_ID));
     assert_eq!(
         evidence.outcome,
         EvidenceOutcome::Partial(StopReason::SourceFailed)

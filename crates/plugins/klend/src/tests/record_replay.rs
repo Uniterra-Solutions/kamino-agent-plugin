@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::PositionPlannerTask;
 use crate::layout::{
     OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
 };
-use crate::read::KlendTask;
 use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
@@ -180,7 +180,7 @@ fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
         program_id: AccountId::new(PROGRAM_ID.to_string()),
     };
     let mut first_source = RecordedKlend::new();
-    let first = KlendTask::new(&mut first_source).run(&request);
+    let first = PositionPlannerTask.read_query_evidence(&mut first_source, &request);
     assert_eq!(first.outcome, EvidenceOutcome::Complete);
     let quantity = first
         .observations
@@ -193,6 +193,6 @@ fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
     );
 
     let mut second_source = RecordedKlend::new();
-    let replay = KlendTask::new(&mut second_source).run(&request);
+    let replay = PositionPlannerTask.read_query_evidence(&mut second_source, &request);
     assert_eq!(replay, first);
 }
