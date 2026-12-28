@@ -67,7 +67,7 @@ uniclaviger approve \
   --execute --confirm-digest <64-hex-digest>
 ```
 
-A lone `--execute`, a lone `--confirm-digest`, `--yes`, TTY/stdin/environment authorization, duplicate options, or mixing `--simulate-only` with execute is rejected at parse time (exit 2). The digest has a fixed 300-second TTL (`expiresAt = issuedAt + 300000 ms`); expired, consumed, mismatched, or cross-step digests are rejected.
+A lone `--execute`, a lone `--confirm-digest`, `--yes`, TTY/stdin/environment authorization, duplicate options, or mixing `--simulate-only` with execute is rejected at parse time (exit 2). Execute mode accepts the execute-only `--signer-socket <path>` selector (shared with position execution; flag beats `UNICLAVIGER_SIGNER_SOCKET`); simulate/read-only mode ignores the environment socket and never opens the signer. The digest has a fixed 300-second TTL (`expiresAt = issuedAt + 300000 ms`); expired, consumed, mismatched, or cross-step digests are rejected.
 
 ## Stop points
 

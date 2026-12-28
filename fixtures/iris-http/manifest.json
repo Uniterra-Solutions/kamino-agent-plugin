@@ -1,0 +1,87 @@
+{
+  "capturedAt": "2026-12-28T18:04:25Z",
+  "captures": [
+    {
+      "contentType": "text/plain; charset=UTF-8",
+      "endpointPath": "/v2/messages/5",
+      "expected": {
+        "classification": "unavailable",
+        "containsText": "error code: 1010",
+        "diagnosticHttpStatus": 403,
+        "failureCategory": "iris_http_error",
+        "reasonCode": "source_unavailable"
+      },
+      "httpStatus": 403,
+      "id": "iris.cloudflare-block-403-1010",
+      "method": "GET",
+      "path": "raw/cloudflare-403-1010.txt",
+      "query": {
+        "transactionHash": "35Uy5UnGB8dV26x5WqMeD66PK3kcE9N2tXGdAkK4jifFiLztiLczc4Qzx7Gf9Y2cPGsgY8jMFfoDc239842e7NNm"
+      },
+      "requestHeaders": {
+        "kind": "omitted",
+        "note": "real capture using a plain HTTP client without explicit User-Agent/Accept headers; Cloudflare returned error code: 1010"
+      },
+      "sha256": "2938e9f1284180959e33ab1718d0793a72ff6e4cdb8108c34dcd14e69446de5c"
+    },
+    {
+      "contentType": "application/json; charset=utf-8",
+      "endpointPath": "/v2/messages/5",
+      "expected": {
+        "classification": "ready",
+        "eventTemplateMessageId": "1026d38e703aff90454d0a74bb803a21fefe139eae97a6a950d3b05248207e05",
+        "irisStatus": "complete",
+        "messageId": "13e52cb24603a6849166b6bc24b611a0069cd5b22ae9b1d71a77b6077a8aec6d"
+      },
+      "httpStatus": 200,
+      "id": "iris.attestation.ready-real",
+      "method": "GET",
+      "path": "raw/attestation-ready.json",
+      "query": {
+        "transactionHash": "35Uy5UnGB8dV26x5WqMeD66PK3kcE9N2tXGdAkK4jifFiLztiLczc4Qzx7Gf9Y2cPGsgY8jMFfoDc239842e7NNm"
+      },
+      "requestHeaders": {
+        "Accept": "application/json",
+        "User-Agent": "uniclaviger/0.2.0-beta.1"
+      },
+      "sha256": "ee1dbd88019cb799b634edd61e5fc98e2b91258fc67a6141ed18a2beb1153d6f"
+    },
+    {
+      "contentType": "application/json; charset=utf-8",
+      "endpointPath": "/v2/messages/5",
+      "expected": {
+        "classification": "pending",
+        "irisStatus": "pending_confirmations",
+        "pendingHasNoMessageBytes": true
+      },
+      "httpStatus": 200,
+      "id": "iris.attestation.pending-real",
+      "method": "GET",
+      "path": "raw/attestation-pending.json",
+      "query": {
+        "transactionHash": "4RKmGZtRqGArshuYi3tSfK5bBVb1yYGd2X2yoNidYnek68vgFmGcK24Usk3b7N7GbHKMBd48TMzEtAG3GYyHvuYe"
+      },
+      "requestHeaders": {
+        "Accept": "application/json",
+        "User-Agent": "uniclaviger/0.2.0-beta.1"
+      },
+      "sha256": "d911613aefe139deefd171d8ef5d7abc3d1f6c2efffebb3162524d7fb53c5bc0"
+    }
+  ],
+  "generatedBy": "item 435 read-only Iris HTTP capture",
+  "readOnlyStatusEvidence": {
+    "capturedAt": "2026-12-28T18:18:12Z",
+    "command": "uniclaviger status --transfer-id bridge-1f78a9ef13feda94673f23e1c0c9fa04497f0403 --message-id 1026d38e703aff90454d0a74bb803a21fefe139eae97a6a950d3b05248207e05 --json",
+    "path": "evidence/mainnet-status-ready.json",
+    "result": "exit 0, transferStatus=attestation_ready, attestation.status=ready, messageId=13e52cb24603a6849166b6bc24b611a0069cd5b22ae9b1d71a77b6077a8aec6d, error=null",
+    "sha256": "a013bcc8b2f15ad914642158f09f6f9be22798014b3403a0ebcd024eb100e661",
+    "writeActions": "none; read-only Solana RPC getSignatureStatuses/getAccountInfo/getBlockHeight and read-only Iris GET; no signer, signature, sendTransaction, receive, or EVM write"
+  },
+  "schemaVersion": "iris-http-capture/v1",
+  "secretPolicy": {
+    "containsAuthorizationHeaders": false,
+    "containsCredentials": false,
+    "containsSecrets": false
+  },
+  "sourceBase": "https://iris-api.circle.com"
+}

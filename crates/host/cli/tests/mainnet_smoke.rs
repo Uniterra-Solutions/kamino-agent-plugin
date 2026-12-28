@@ -848,16 +848,38 @@ impl BridgeSmokeTransportInner {
         }
     }
 
-    fn get_text(&self, url: &str) -> Result<(u16, String), &'static str> {
+    fn get(
+        &self,
+        request: &IrisHttpRequest,
+    ) -> Result<(u16, String, Option<String>), &'static str> {
+        assert_eq!(
+            request.header("User-Agent"),
+            Some(uniclaviger_cctp::IRIS_USER_AGENT)
+        );
+        assert_eq!(request.header("Accept"), Some("application/json"));
         self.methods.borrow_mut().push("iris_get".to_string());
         let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
-        match agent.get(url).call() {
-            Ok(response) => Ok((
-                response.status(),
-                response.into_string().unwrap_or_default(),
-            )),
+        let mut pending = agent.get(&request.url);
+        for (name, value) in &request.headers {
+            pending = pending.set(name, value);
+        }
+        match pending.call() {
+            Ok(response) => {
+                let status = response.status();
+                let content_type = response.header("Content-Type").map(str::to_string);
+                Ok((
+                    status,
+                    response.into_string().unwrap_or_default(),
+                    content_type,
+                ))
+            }
             Err(ureq::Error::Status(status, response)) => {
-                Ok((status, response.into_string().unwrap_or_default()))
+                let content_type = response.header("Content-Type").map(str::to_string);
+                Ok((
+                    status,
+                    response.into_string().unwrap_or_default(),
+                    content_type,
+                ))
             }
             Err(ureq::Error::Transport(transport)) => {
                 let message = transport.to_string().to_ascii_lowercase();
@@ -906,8 +928,14 @@ impl SolanaRpcTransport for BridgeSmokeTransport {
 
 impl IrisHttpTransport for BridgeSmokeTransport {
     fn get(&self, request: &IrisHttpRequest) -> Result<IrisHttpResponse, IrisTransportError> {
-        match self.0.get_text(&request.url) {
-            Ok((status, body)) => Ok(IrisHttpResponse::new(status, body)),
+        match self.0.get(request) {
+            Ok((status, body, content_type)) => {
+                let mut response = IrisHttpResponse::new(status, body);
+                if let Some(content_type) = content_type {
+                    response = response.with_content_type(content_type);
+                }
+                Ok(response)
+            }
             Err("timeout") => Err(IrisTransportError::Timeout),
             Err(_) => Err(IrisTransportError::ConnectionFailed),
         }
@@ -1055,4 +1083,78 @@ fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in read-only Iris attestation smoke.
+//
+// This test never reads keys, never contacts a signer, never signs, never
+// executes and never broadcasts. It sends one read-only Iris GET with the
+// production transport header contract (User-Agent: uniclaviger/<version> and
+// Accept: application/json), and records whether a known public Solana source
+// transaction resolves to ready/pending instead of a Cloudflare/HTTP error.
+// Observation-only and not CI; release checklist requires running it manually
+// and recording the observed classification.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1"]
+fn mainnet_iris_attestation_read_only_smoke_uses_required_headers() {
+    if std::env::var("UNICLAVIGER_RUN_MAINNET_SMOKE")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
+        println!(
+            "skipping Iris attestation smoke: set UNICLAVIGER_RUN_MAINNET_SMOKE=1 to opt in (requires network)"
+        );
+        return;
+    }
+    let signature = env_text("UNICLAVIGER_SMOKE_STATUS_TX_SIGNATURE").unwrap_or_else(|| {
+        "35Uy5UnGB8dV26x5WqMeD66PK3kcE9N2tXGdAkK4jifFiLztiLczc4Qzx7Gf9Y2cPGsgY8jMFfoDc239842e7NNm"
+            .to_string()
+    });
+    let iris_url = env_text("UNICLAVIGER_IRIS_URL")
+        .unwrap_or_else(|| "https://iris-api.circle.com".to_string());
+    let timeout = Duration::from_secs(15);
+    let methods = Rc::new(RefCell::new(Vec::<String>::new()));
+    let shared = Rc::new(BridgeSmokeTransportInner::new(timeout, Rc::clone(&methods)));
+    let transport = BridgeSmokeTransport(Rc::clone(&shared));
+    let config = uniclaviger_cctp::IrisConfig::new(iris_url).expect("valid Iris URL");
+    let task = uniclaviger_cctp::IrisAttestationTask::new(&transport, config);
+    let observed_at = Timestamp::from_millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_millis() as i64,
+    );
+    let request = uniclaviger_cctp::IrisAttestationRequest {
+        source_domain: uniclaviger_data::bridge::CctpDomain::new(5).unwrap(),
+        transaction_hash: signature.clone(),
+        expected_message_id: None,
+    };
+    let outcome = task.query_attestation(&request, observed_at, Some(1));
+    let called = methods.borrow().clone();
+    assert_eq!(called, vec!["iris_get".to_string()]);
+    assert!(
+        matches!(
+            outcome.result_class,
+            uniclaviger_cctp::IrisAttestationResultClass::Ready
+                | uniclaviger_cctp::IrisAttestationResultClass::Pending
+                | uniclaviger_cctp::IrisAttestationResultClass::RateLimited
+        ),
+        "read-only Iris smoke must not classify as unavailable/refused: {:?} {:?} {:?}",
+        outcome.result_class,
+        outcome.error_code,
+        outcome.reason
+    );
+    if let Some(diagnostic) = outcome.diagnostic.as_ref() {
+        panic!("read-only Iris smoke returned structured failure diagnostic: {diagnostic:?}");
+    }
+    println!(
+        "mainnet Iris attestation smoke observation: classification={:?} http-error=none diagnostic=none messageId={:?} nextAction={:?} (read-only, no signature, no send)",
+        outcome.result_class,
+        outcome.message_id.map(|id| id.to_hex()),
+        outcome.next_action
+    );
 }

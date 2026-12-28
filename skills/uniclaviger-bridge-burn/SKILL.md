@@ -64,7 +64,7 @@ uniclaviger burn \
   --execute --confirm-digest <64-hex-digest>
 ```
 
-A single `--execute` or `--confirm-digest`, `--yes`, TTY/stdin/environment authorization, duplicate options, or mixing with `--simulate-only` is rejected (exit 2). The digest TTL is fixed at 300000 ms (300 seconds); expiry at or after `expiresAt`, clock regression, reuse, and cross-step reuse are rejected. Changing chain, account, recipient, amount, mode, or fee bound invalidates the old confirmation.
+A single `--execute` or `--confirm-digest`, `--yes`, TTY/stdin/environment authorization, duplicate options, or mixing with `--simulate-only` is rejected (exit 2). Execute mode accepts the execute-only `--signer-socket <path>` selector (shared with position execution; flag beats `UNICLAVIGER_SIGNER_SOCKET`); simulate/read-only mode ignores the environment socket and never opens the signer. The digest TTL is fixed at 300000 ms (300 seconds); expiry at or after `expiresAt`, clock regression, reuse, and cross-step reuse are rejected. Changing chain, account, recipient, amount, mode, or fee bound invalidates the old confirmation.
 
 ## Stop points
 

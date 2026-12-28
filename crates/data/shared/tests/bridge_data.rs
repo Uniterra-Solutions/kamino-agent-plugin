@@ -1816,6 +1816,51 @@ fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_chan
     assert_eq!(value["diagnostics"]["rpcErrorCode"], -32602);
     let decoded: BridgeReport = serde_json::from_value(value).unwrap();
     assert_eq!(decoded.diagnostics().unwrap().units_consumed(), Some(41763));
+
+    // Iris failure categories are additive; old diagnostics JSON without
+    // httpStatus still deserializes, and new diagnostics roundtrip httpStatus.
+    let old_diagnostics: serde_json::Value = serde_json::json!({
+        "category": "rpc_request_error",
+        "rpcErrorCode": -32602,
+        "message": "old diagnostic"
+    });
+    let decoded_old: BridgeSimulationDiagnostics = serde_json::from_value(old_diagnostics).unwrap();
+    assert_eq!(decoded_old.http_status(), None);
+    assert!(
+        serde_json::to_value(&decoded_old)
+            .unwrap()
+            .get("httpStatus")
+            .is_none()
+    );
+    let iris_diagnostics = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::IrisHttpError,
+        None,
+        Some("Iris HTTP 403 error code: 1010".to_string()),
+        Vec::new(),
+        None,
+    )
+    .unwrap()
+    .with_http_status(403);
+    assert_eq!(iris_diagnostics.category().as_str(), "iris_http_error");
+    assert_eq!(iris_diagnostics.http_status(), Some(403));
+    assert_eq!(
+        BridgeSimulationDiagnosticCategory::IrisNonJsonResponse.as_str(),
+        "iris_non_json_response"
+    );
+    assert_eq!(
+        BridgeSimulationDiagnosticCategory::IrisShapeMismatch.as_str(),
+        "iris_shape_mismatch"
+    );
+    assert_eq!(
+        BridgeSimulationDiagnosticCategory::IrisTransportError.as_str(),
+        "iris_transport_error"
+    );
+    let iris_json = serde_json::to_value(&iris_diagnostics).unwrap();
+    assert_eq!(iris_json["httpStatus"], 403);
+    assert_eq!(
+        serde_json::from_value::<BridgeSimulationDiagnostics>(iris_json).unwrap(),
+        iris_diagnostics
+    );
 }
 
 #[test]

@@ -627,3 +627,130 @@ fn status_by_source_transaction_hash_works_without_local_record() {
     assert_eq!(value["transferStatus"], "attestation_pending");
     h.signer.assert_zero_contact();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn status_maps_iris_403_cloudflare_html_and_shape_errors_to_diagnostics_not_unsupported_http() {
+    let mut h = BridgeHarness::new("status-iris-http-errors");
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    let now = h.clock.now();
+    let raw403 = std::fs::read_to_string(
+        bridge_support::workspace_root().join("fixtures/iris-http/raw/cloudflare-403-1010.txt"),
+    )
+    .expect("real 403 capture");
+    let cases = [
+        (
+            "status-iris-403",
+            iris::IrisReply::status(403, raw403),
+            "iris_http_error",
+            403,
+            "source_unavailable",
+            true,
+        ),
+        (
+            "status-iris-html",
+            iris::IrisReply::ok("<html><body>maintenance</body></html>"),
+            "iris_non_json_response",
+            200,
+            "unsupported_format",
+            false,
+        ),
+        (
+            "status-iris-shape",
+            iris::IrisReply::ok(r#"{"unexpected":true}"#),
+            "iris_shape_mismatch",
+            200,
+            "insufficient_data",
+            false,
+        ),
+    ];
+    for (transfer_id, reply, category, http_status, reason_code, reason_has_1010) in cases {
+        let mut spec = base_spec(transfer_id);
+        let (raw, message_id) = burn_raw_for(&spec, 4, BridgeMode::Standard, 400_000_000);
+        spec.message_id = Some(message_id);
+        spec.verified = Some(
+            VerifiedTransferFacts::new(
+                spec.route.source_domain(),
+                spec.route.destination_domain(),
+                NativeUsdcAsset::evm(
+                    BridgeChain::EthereumMainnet,
+                    EvmAddress::parse("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48").unwrap(),
+                )
+                .unwrap(),
+                spec.amount,
+                spec.recipient.clone(),
+            )
+            .unwrap(),
+        );
+        seed_recipient_ata(&h, &spec);
+        let id = insert_record(&h, spec, now);
+        push_evm_receipt(&h, &evm_hash(0x21), &raw);
+        h.iris.push_message(reply);
+        let (code, output) = run_argv(
+            &mut h,
+            &["status", "--transfer-id", id.as_str(), "--json"]
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(code, 1, "{transfer_id}: {output}");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            value["transferStatus"], "manual_intervention",
+            "{transfer_id}"
+        );
+        assert_eq!(value["nextStep"], "manual_intervention", "{transfer_id}");
+        assert_eq!(
+            value["error"]["code"], "manual_intervention",
+            "{transfer_id}"
+        );
+        assert_eq!(value["error"]["retryable"], true, "{transfer_id}");
+        assert_eq!(
+            value["attestation"]["status"], "unavailable",
+            "{transfer_id}"
+        );
+        assert_eq!(
+            value["attestation"]["reason"]["code"], reason_code,
+            "{transfer_id}: {output}"
+        );
+        let reason_message = value["attestation"]["reason"]["message"].as_str().unwrap();
+        if reason_has_1010 {
+            assert!(
+                reason_message.contains("403"),
+                "{transfer_id}: {reason_message}"
+            );
+            assert!(
+                reason_message.contains("1010"),
+                "{transfer_id}: {reason_message}"
+            );
+            assert!(
+                !output.contains("unsupported_format"),
+                "{transfer_id}: HTTP error must not be swallowed into unsupported_format"
+            );
+        }
+        assert_eq!(
+            value["diagnostics"]["category"], category,
+            "{transfer_id}: {output}"
+        );
+        assert_eq!(
+            value["diagnostics"]["httpStatus"], http_status,
+            "{transfer_id}: {output}"
+        );
+        assert!(
+            value["diagnostics"]["message"].as_str().is_some(),
+            "{transfer_id}: diagnostics message required"
+        );
+        if reason_has_1010 {
+            assert!(
+                value["diagnostics"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("1010"),
+                "{transfer_id}: {output}"
+            );
+        }
+        h.iris.clear_trace();
+    }
+    h.signer.assert_zero_contact();
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+}

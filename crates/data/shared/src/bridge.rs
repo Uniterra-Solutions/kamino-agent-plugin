@@ -4028,7 +4028,8 @@ pub const BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS: usize = 256;
 pub const BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS: usize = 1_024;
 
 data! {
-    /// Coarse fail-closed category for structured simulation diagnostics.
+    /// Coarse fail-closed category for structured simulation or Iris
+    /// diagnostics. Older categories keep their exact wire strings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum BridgeSimulationDiagnosticCategory {
@@ -4036,6 +4037,10 @@ data! {
         Precondition,
         ProgramRejected,
         RpcUnavailable,
+        IrisTransportError,
+        IrisHttpError,
+        IrisNonJsonResponse,
+        IrisShapeMismatch,
         Other,
     }
 }
@@ -4047,6 +4052,10 @@ impl BridgeSimulationDiagnosticCategory {
             Self::Precondition => "precondition",
             Self::ProgramRejected => "program_rejected",
             Self::RpcUnavailable => "rpc_unavailable",
+            Self::IrisTransportError => "iris_transport_error",
+            Self::IrisHttpError => "iris_http_error",
+            Self::IrisNonJsonResponse => "iris_non_json_response",
+            Self::IrisShapeMismatch => "iris_shape_mismatch",
             Self::Other => "other",
         }
     }
@@ -4062,6 +4071,8 @@ data! {
         category: BridgeSimulationDiagnosticCategory,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rpc_error_code: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4108,10 +4119,18 @@ impl BridgeSimulationDiagnostics {
         Ok(Self {
             category,
             rpc_error_code,
+            http_status: None,
             message,
             logs,
             units_consumed,
         })
+    }
+
+    /// Attach the HTTP status observed for an Iris failure (for example 403)
+    /// without changing any fixed error field or older diagnostic fields.
+    pub fn with_http_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
     }
 
     pub fn category(&self) -> BridgeSimulationDiagnosticCategory {
@@ -4120,6 +4139,10 @@ impl BridgeSimulationDiagnostics {
 
     pub fn rpc_error_code(&self) -> Option<i64> {
         self.rpc_error_code
+    }
+
+    pub fn http_status(&self) -> Option<u16> {
+        self.http_status
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -4142,6 +4165,8 @@ struct RawBridgeSimulationDiagnostics {
     #[serde(default)]
     rpc_error_code: Option<i64>,
     #[serde(default)]
+    http_status: Option<u16>,
+    #[serde(default)]
     message: Option<String>,
     #[serde(default)]
     logs: Vec<String>,
@@ -4153,13 +4178,17 @@ impl TryFrom<RawBridgeSimulationDiagnostics> for BridgeSimulationDiagnostics {
     type Error = SafeError;
 
     fn try_from(raw: RawBridgeSimulationDiagnostics) -> Result<Self, Self::Error> {
-        Self::new(
+        let diagnostics = Self::new(
             raw.category,
             raw.rpc_error_code,
             raw.message,
             raw.logs,
             raw.units_consumed,
-        )
+        )?;
+        Ok(match raw.http_status {
+            Some(status) => diagnostics.with_http_status(status),
+            None => diagnostics,
+        })
     }
 }
 

@@ -218,9 +218,9 @@ pub(crate) fn decode_and_bind(
     }
     let expiration_block =
         word_to_u64(&parsed.body.expiration_block).ok_or(CctpErrorCode::InvalidInput)?;
-    if expiration_block == 0 {
-        return Err(CctpErrorCode::InvalidInput);
-    }
+    // 0 means no expiration block is enforced (real CCTP V2 messages may carry
+    // a zero expirationBlock, including Solana burn messages built by this
+    // CLI); a non-zero value must not be in the past.
     let payer = match source_chain {
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let address = evm_word_to_address(&parsed.body.message_sender)
@@ -347,9 +347,8 @@ pub(crate) fn summarize(raw: &[u8]) -> Result<MessageSummary, CctpErrorCode> {
     let parsed = parse_raw(raw)?;
     let expiration_block =
         word_to_u64(&parsed.body.expiration_block).ok_or(CctpErrorCode::InvalidInput)?;
-    if expiration_block == 0 {
-        return Err(CctpErrorCode::InvalidInput);
-    }
+    // Zero expiration means no expiration check, matching the destination
+    // receive validation and real Circle attestation responses.
     let requested_mode = constants::mode_for_threshold(parsed.header.min_finality_threshold)
         .ok_or(CctpErrorCode::InvalidInput)?;
     Ok(MessageSummary {

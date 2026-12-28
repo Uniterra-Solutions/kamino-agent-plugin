@@ -544,6 +544,9 @@ fn render_bridge_text(report: &BridgeReport) -> String {
         if let Some(code) = diagnostics.rpc_error_code() {
             line.push_str(&format!(" rpcErrorCode={code}"));
         }
+        if let Some(status) = diagnostics.http_status() {
+            line.push_str(&format!(" httpStatus={status}"));
+        }
         if let Some(message) = diagnostics.message() {
             line.push_str(&format!(" message={message}"));
         }

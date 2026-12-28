@@ -636,15 +636,35 @@ pub struct ProofOutcome {
     pub error_code: Option<CctpErrorCode>,
 }
 
-/// One outbound Iris HTTP GET request.
+pub const IRIS_USER_AGENT: &str = concat!("uniclaviger/", env!("CARGO_PKG_VERSION"));
+pub const IRIS_ACCEPT_HEADER: &str = "application/json";
+
+/// One outbound Iris HTTP GET request. Every request built by this crate
+/// carries the explicit User-Agent and JSON Accept headers required by the
+/// public Iris endpoint and Cloudflare; the production transport applies the
+/// request headers instead of relying on client defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrisHttpRequest {
     pub url: String,
+    pub headers: Vec<(String, String)>,
 }
 
 impl IrisHttpRequest {
     pub fn get(url: impl Into<String>) -> Self {
-        Self { url: url.into() }
+        Self {
+            url: url.into(),
+            headers: vec![
+                ("User-Agent".to_string(), IRIS_USER_AGENT.to_string()),
+                ("Accept".to_string(), IRIS_ACCEPT_HEADER.to_string()),
+            ],
+        }
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
     }
 }
 
@@ -654,6 +674,7 @@ pub struct IrisHttpResponse {
     pub status: u16,
     pub body: String,
     pub retry_after_seconds: Option<u64>,
+    pub content_type: Option<String>,
 }
 
 impl IrisHttpResponse {
@@ -662,6 +683,7 @@ impl IrisHttpResponse {
             status,
             body: body.into(),
             retry_after_seconds: None,
+            content_type: None,
         }
     }
 
@@ -669,6 +691,42 @@ impl IrisHttpResponse {
         self.retry_after_seconds = Some(seconds);
         self
     }
+
+    pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = Some(content_type.into());
+        self
+    }
+}
+
+/// Structured failure class for one Iris transport/HTTP/response failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IrisFailureCategory {
+    TransportTimeout,
+    TransportUnavailable,
+    HttpError,
+    NonJsonResponse,
+    ShapeMismatch,
+}
+
+impl IrisFailureCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TransportTimeout => "iris_transport_timeout",
+            Self::TransportUnavailable => "iris_transport_unavailable",
+            Self::HttpError => "iris_http_error",
+            Self::NonJsonResponse => "iris_non_json_response",
+            Self::ShapeMismatch => "iris_shape_mismatch",
+        }
+    }
+}
+
+/// Fail-closed diagnostic attached to an Iris outcome. The message is bounded
+/// and contains no URL, credentials, or raw arbitrary response body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrisDiagnostic {
+    pub category: IrisFailureCategory,
+    pub http_status: Option<u16>,
+    pub message: Option<String>,
 }
 
 /// Transport-level Iris failure classes without third-party client types.
@@ -742,6 +800,7 @@ pub struct IrisFeeOutcome {
     pub error_code: Option<CctpErrorCode>,
     pub reason: Option<UnknownReason>,
     pub retry_after_seconds: Option<u64>,
+    pub diagnostic: Option<IrisDiagnostic>,
 }
 
 /// Iris Fast allowance query outcome.
@@ -751,6 +810,7 @@ pub struct IrisAllowanceOutcome {
     pub error_code: Option<CctpErrorCode>,
     pub reason: Option<UnknownReason>,
     pub retry_after_seconds: Option<u64>,
+    pub diagnostic: Option<IrisDiagnostic>,
 }
 
 /// Iris attestation classification result classes.
@@ -806,6 +866,7 @@ pub(crate) struct IrisAttestationOutcomeFields {
     pub(crate) preserve_progress: bool,
     pub(crate) next_action: Option<String>,
     pub(crate) request_invalid: bool,
+    pub(crate) diagnostic: Option<IrisDiagnostic>,
 }
 
 /// Iris attestation query outcome preserving last-known progress.
@@ -823,6 +884,7 @@ pub struct IrisAttestationOutcome {
     pub no_reburn: bool,
     pub preserve_progress: bool,
     pub next_action: Option<String>,
+    pub diagnostic: Option<IrisDiagnostic>,
 }
 
 /// Protocol constants, route/domain allowlist and burn-amount precheck task.
@@ -1034,6 +1096,7 @@ impl<'a> IrisAttestationTask<'a> {
             no_reburn: fields.no_reburn,
             preserve_progress: fields.preserve_progress,
             next_action: fields.next_action,
+            diagnostic: fields.diagnostic,
         }
     }
 }
