@@ -1,0 +1,1313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uniclaviger.local/contracts/bridge/bridge-output-v1.schema.json",
+  "title": "Uniclaviger cross-chain bridge bridge-output/v1",
+  "description": "Independent single text/JSON output contract for bridge commands. All documented keys are required. USDC amounts, fee bounds and debits are exact decimal strings; timestamps are Unix milliseconds and native fee/rent base units are integers. Nullable fields are null and each covered null field has exactly one missingReasons entry. submitted is the three-way string false/true/unknown. stepResult is the current step result and transferStatus is the whole-transfer status, kept separate; both sourceTx and destinationTx transaction identities and nextStep are always projected. This is never tx-output/v2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "command",
+    "stepResult",
+    "submitted",
+    "transferStatus",
+    "transferId",
+    "route",
+    "mode",
+    "amount",
+    "quote",
+    "sourceTx",
+    "destinationTx",
+    "messageId",
+    "attestation",
+    "confirmationDigest",
+    "expiresAt",
+    "nextStep",
+    "error",
+    "warnings",
+    "missingReasons",
+    "observedAt"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "bridge-output/v1"
+    },
+    "command": {
+      "enum": [
+        "routes",
+        "quote",
+        "prepare",
+        "approve",
+        "burn",
+        "status",
+        "resume",
+        "reattest",
+        "receive"
+      ]
+    },
+    "stepResult": {
+      "enum": [
+        "simulated",
+        "confirmed",
+        "refused",
+        "simulation_failed",
+        "needs_preview",
+        "failed",
+        "rejected",
+        "pending",
+        "unknown",
+        "completed"
+      ]
+    },
+    "submitted": {
+      "enum": [
+        "false",
+        "true",
+        "unknown"
+      ]
+    },
+    "transferStatus": {
+      "enum": [
+        "precheck",
+        "quoted",
+        "approve_needed",
+        "approve_skipped",
+        "approve_simulated",
+        "approve_confirmed",
+        "burn_simulated",
+        "burn_confirmed",
+        "burn_failed",
+        "burn_unknown",
+        "attestation_pending",
+        "attestation_expired",
+        "attestation_ready",
+        "receive_simulated",
+        "receive_confirmed",
+        "receive_failed",
+        "receive_unknown",
+        "submit_unknown",
+        "completed",
+        "manual_intervention",
+        "failed",
+        "rejected"
+      ]
+    },
+    "transferId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "route": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/route"
+        }
+      ]
+    },
+    "mode": {
+      "enum": [
+        "standard",
+        "fast",
+        null
+      ]
+    },
+    "amount": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/usdcAmount"
+        }
+      ]
+    },
+    "quote": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/quote"
+        }
+      ]
+    },
+    "sourceTx": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/transactionIdentity"
+        }
+      ]
+    },
+    "destinationTx": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/transactionIdentity"
+        }
+      ]
+    },
+    "messageId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "attestation": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/attestation"
+        }
+      ]
+    },
+    "confirmationDigest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiresAt": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "nextStep": {
+      "enum": [
+        "fix_input",
+        "precheck",
+        "quote",
+        "approve",
+        "burn",
+        "wait_for_attestation",
+        "request_reattestation",
+        "receive",
+        "resume",
+        "check_status",
+        "manual_intervention",
+        "complete",
+        null
+      ]
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/bridgeError"
+        }
+      ]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "missingReasons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/fieldReason"
+      }
+    },
+    "observedAt": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "$defs": {
+    "chain": {
+      "enum": [
+        "ethereum-mainnet",
+        "arbitrum-one",
+        "solana-mainnet-beta"
+      ]
+    },
+    "route": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "destination"
+          ],
+          "properties": {
+            "source": {
+              "const": "ethereum-mainnet"
+            },
+            "destination": {
+              "const": "solana-mainnet-beta"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "destination"
+          ],
+          "properties": {
+            "source": {
+              "const": "solana-mainnet-beta"
+            },
+            "destination": {
+              "const": "ethereum-mainnet"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "destination"
+          ],
+          "properties": {
+            "source": {
+              "const": "arbitrum-one"
+            },
+            "destination": {
+              "const": "solana-mainnet-beta"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "destination"
+          ],
+          "properties": {
+            "source": {
+              "const": "solana-mainnet-beta"
+            },
+            "destination": {
+              "const": "arbitrum-one"
+            }
+          }
+        }
+      ]
+    },
+    "usdcAmount": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.[0-9]{6}$",
+      "minLength": 8
+    },
+    "usdcFee": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.[0-9]{6}$",
+      "minLength": 8
+    },
+    "unknownReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "source_unavailable",
+            "rate_limited",
+            "timed_out",
+            "not_queried",
+            "pending_attestation",
+            "missing_evidence",
+            "not_applicable",
+            "unsupported_format",
+            "insufficient_data"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "factFee": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "known"
+            },
+            "value": {
+              "$ref": "#/$defs/usdcFee"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            },
+            "value": {
+              "$ref": "#/$defs/unknownReason"
+            }
+          }
+        }
+      ]
+    },
+    "nativeFee": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chain",
+        "currency",
+        "baseUnits"
+      ],
+      "properties": {
+        "chain": {
+          "$ref": "#/$defs/chain"
+        },
+        "currency": {
+          "enum": [
+            "eth",
+            "sol"
+          ]
+        },
+        "baseUnits": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "factNativeFee": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "known"
+            },
+            "value": {
+              "$ref": "#/$defs/nativeFee"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            },
+            "value": {
+              "$ref": "#/$defs/unknownReason"
+            }
+          }
+        }
+      ]
+    },
+    "solanaRentEstimate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accountBytes",
+        "lamports"
+      ],
+      "properties": {
+        "accountBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lamports": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "factRent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "known"
+            },
+            "value": {
+              "$ref": "#/$defs/solanaRentEstimate"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            },
+            "value": {
+              "$ref": "#/$defs/unknownReason"
+            }
+          }
+        }
+      ]
+    },
+    "quote": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "route",
+        "amount",
+        "mode",
+        "protocolFee",
+        "feeBound",
+        "maxDebit",
+        "minReceived",
+        "sourceNativeFee",
+        "destinationNativeFee",
+        "approveCost",
+        "solanaRent",
+        "quotedAt"
+      ],
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/route"
+        },
+        "amount": {
+          "$ref": "#/$defs/usdcAmount"
+        },
+        "mode": {
+          "enum": [
+            "standard",
+            "fast"
+          ]
+        },
+        "protocolFee": {
+          "$ref": "#/$defs/factFee"
+        },
+        "feeBound": {
+          "$ref": "#/$defs/usdcFee"
+        },
+        "maxDebit": {
+          "$ref": "#/$defs/usdcAmount"
+        },
+        "minReceived": {
+          "$ref": "#/$defs/usdcAmount"
+        },
+        "sourceNativeFee": {
+          "$ref": "#/$defs/factNativeFee"
+        },
+        "destinationNativeFee": {
+          "$ref": "#/$defs/factNativeFee"
+        },
+        "approveCost": {
+          "$ref": "#/$defs/factNativeFee"
+        },
+        "solanaRent": {
+          "$ref": "#/$defs/factRent"
+        },
+        "quotedAt": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "transactionKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "evm_hash"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 66
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "solana_signature"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 64
+            }
+          }
+        }
+      ]
+    },
+    "transactionIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chain",
+        "kind"
+      ],
+      "properties": {
+        "chain": {
+          "$ref": "#/$defs/chain"
+        },
+        "kind": {
+          "$ref": "#/$defs/transactionKind"
+        }
+      }
+    },
+    "attestation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messageId",
+        "status",
+        "attestation",
+        "observedAt",
+        "reason"
+      ],
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 64
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "ready",
+            "expired",
+            "fast_expired",
+            "rate_limited",
+            "unavailable"
+          ]
+        },
+        "attestation": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          ]
+        },
+        "observedAt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/unknownReason"
+            }
+          ]
+        }
+      }
+    },
+    "bridgeError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "stage",
+        "retryable",
+        "nextAction"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_input",
+            "unsupported_route",
+            "unsupported_network",
+            "invalid_address",
+            "zero_address",
+            "wrong_chain",
+            "invalid_amount",
+            "amount_out_of_bounds",
+            "invalid_fee_bound",
+            "net_amount_not_positive",
+            "wrong_mint",
+            "wrong_owner",
+            "missing_ata",
+            "insufficient_balance",
+            "insufficient_chain_fee",
+            "insufficient_rent",
+            "paused",
+            "frozen",
+            "denylisted",
+            "source_unavailable",
+            "rate_limited",
+            "quote_unavailable",
+            "fee_unknown",
+            "fee_exceeded",
+            "approval_required",
+            "approval_insufficient",
+            "simulation_failed",
+            "preview_unavailable",
+            "preview_consumed",
+            "confirmation_required",
+            "confirmation_digest_mismatch",
+            "confirmation_expired",
+            "execution_disabled",
+            "signer_unavailable",
+            "signer_locked",
+            "signer_identity_mismatch",
+            "signer_denied",
+            "invalid_signature",
+            "submit_rejected",
+            "submit_unknown",
+            "attestation_pending",
+            "attestation_expired",
+            "attestation_rate_limited",
+            "invalid_attestation",
+            "message_mismatch",
+            "message_expired",
+            "message_already_consumed",
+            "destination_gas_insufficient",
+            "destination_proof_missing",
+            "manual_intervention",
+            "store_corrupt",
+            "store_unavailable",
+            "no_matching_transfer",
+            "multiple_candidates",
+            "protocol_version_unsupported"
+          ]
+        },
+        "stage": {
+          "enum": [
+            "parse",
+            "resolve",
+            "precheck",
+            "quote",
+            "approve",
+            "burn",
+            "simulate",
+            "preview",
+            "execute",
+            "sign",
+            "submit",
+            "attest",
+            "status",
+            "resume",
+            "receive",
+            "confirm",
+            "store",
+            "project"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "nextAction": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "fieldReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "reason"
+      ],
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "transferId": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "transferId"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "transferId"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "route": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "route"
+        ]
+      },
+      "then": {
+        "properties": {
+          "sourceTx": {
+            "type": "null"
+          },
+          "destinationTx": {
+            "type": "null"
+          },
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "route"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "mode"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "amount": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "amount"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "amount"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "quote": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "quote"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "quote"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "sourceTx": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "sourceTx"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "sourceTx"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "destinationTx": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "destinationTx"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "destinationTx"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "messageId": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "messageId"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "messageId"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "attestation": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "attestation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "attestation"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "confirmationDigest": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "confirmationDigest"
+        ]
+      },
+      "then": {
+        "properties": {
+          "expiresAt": {
+            "type": "null"
+          },
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "confirmationDigest"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "expiresAt": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "expiresAt"
+        ]
+      },
+      "then": {
+        "properties": {
+          "confirmationDigest": {
+            "type": "null"
+          },
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "expiresAt"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "nextStep": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "nextStep"
+        ]
+      },
+      "then": {
+        "properties": {
+          "missingReasons": {
+            "contains": {
+              "type": "object",
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "const": "nextStep"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "submitted": {
+            "const": "true"
+          }
+        },
+        "required": [
+          "submitted"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "not": {
+              "properties": {
+                "sourceTx": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "sourceTx"
+              ]
+            }
+          },
+          {
+            "not": {
+              "properties": {
+                "destinationTx": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "destinationTx"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "transferStatus": {
+            "const": "completed"
+          }
+        },
+        "required": [
+          "transferStatus"
+        ]
+      },
+      "then": {
+        "properties": {
+          "destinationTx": {
+            "type": "object"
+          },
+          "nextStep": {
+            "const": "complete"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "attestation": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "ready"
+              }
+            }
+          }
+        },
+        "required": [
+          "attestation"
+        ]
+      },
+      "then": {
+        "properties": {
+          "attestation": {
+            "properties": {
+              "attestation": {
+                "type": "array",
+                "minItems": 1
+              },
+              "reason": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "amount": "100.000000",
+  "attestation": {
+    "attestation": [
+      1,
+      2,
+      3
+    ],
+    "messageId": "0303030303030303030303030303030303030303030303030303030303030303",
+    "observedAt": 1700000020000,
+    "reason": null,
+    "status": "ready"
+  },
+  "command": "receive",
+  "confirmationDigest": null,
+  "destinationTx": {
+    "chain": "solana-mainnet-beta",
+    "kind": {
+      "kind": "solana_signature",
+      "value": "99eUso3aSbE9tqGSTXzo3TLfKb9RkMTURrHKQ1K7Zh3BbeqPevr5E1iCbpTjqHuTFLtfxTTD5ekfVuZFzQyEQf8"
+    }
+  },
+  "error": null,
+  "expiresAt": null,
+  "messageId": "0303030303030303030303030303030303030303030303030303030303030303",
+  "missingReasons": [
+    {
+      "field": "confirmationDigest",
+      "reason": "not present for this result"
+    },
+    {
+      "field": "expiresAt",
+      "reason": "not present for this result"
+    }
+  ],
+  "mode": "standard",
+  "nextStep": "complete",
+  "observedAt": 1700000000010,
+  "quote": {
+    "amount": "100.000000",
+    "approveCost": {
+      "kind": "known",
+      "value": {
+        "baseUnits": "2000",
+        "chain": "ethereum-mainnet",
+        "currency": "eth"
+      }
+    },
+    "destinationNativeFee": {
+      "kind": "known",
+      "value": {
+        "baseUnits": "5000",
+        "chain": "solana-mainnet-beta",
+        "currency": "sol"
+      }
+    },
+    "feeBound": "0.000000",
+    "maxDebit": "100.000000",
+    "minReceived": "100.000000",
+    "mode": "standard",
+    "protocolFee": {
+      "kind": "known",
+      "value": "0.000000"
+    },
+    "quotedAt": 1700000000000,
+    "route": {
+      "destination": "solana-mainnet-beta",
+      "source": "ethereum-mainnet"
+    },
+    "solanaRent": {
+      "kind": "known",
+      "value": {
+        "accountBytes": 165,
+        "lamports": "2039280"
+      }
+    },
+    "sourceNativeFee": {
+      "kind": "known",
+      "value": {
+        "baseUnits": "1000",
+        "chain": "ethereum-mainnet",
+        "currency": "eth"
+      }
+    }
+  },
+  "route": {
+    "destination": "solana-mainnet-beta",
+    "source": "ethereum-mainnet"
+  },
+  "schemaVersion": "bridge-output/v1",
+  "sourceTx": {
+    "chain": "ethereum-mainnet",
+    "kind": {
+      "kind": "evm_hash",
+      "value": "0x1212121212121212121212121212121212121212121212121212121212121212"
+    }
+  },
+  "stepResult": "confirmed",
+  "submitted": "true",
+  "transferId": "transfer-0001",
+  "transferStatus": "completed",
+  "warnings": [
+    "public RPC can see address and transaction intent"
+  ]
+}
