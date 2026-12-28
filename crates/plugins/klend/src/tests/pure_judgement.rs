@@ -1,7 +1,5 @@
 //! Exhaustive and property-based tests for KLend pure judgement.
 
-use std::collections::BTreeSet;
-
 use crate::fixed::{
     FixedPointError, SCALE_SF, ScaledFactor, accrue_borrow_sf, certificate_to_token_amount,
     collateral_to_liquidity_atoms, liquidity_sf, render_atoms,
@@ -10,73 +8,6 @@ use crate::layout::{
     DecodeError, OBLIGATION_DATA_LEN, OBLIGATION_DISCRIMINATOR, RESERVE_DATA_LEN,
     RESERVE_DISCRIMINATOR, decode_obligation, decode_reserve,
 };
-use crate::task::{KlendResultClass, classify_klend_outcome, klend_read_flow};
-use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
-
-const ALL_STOPS: [StopReason; 7] = [
-    StopReason::PaginationInterrupted,
-    StopReason::Timeout,
-    StopReason::Rejected,
-    StopReason::LimitReached,
-    StopReason::DuplicateCursor,
-    StopReason::SourceFailed,
-    StopReason::Unsupported,
-];
-
-fn all_outcomes() -> Vec<EvidenceOutcome> {
-    let mut out = vec![
-        EvidenceOutcome::Complete,
-        EvidenceOutcome::Unsupported,
-        EvidenceOutcome::Rejected,
-        EvidenceOutcome::TimedOut,
-        EvidenceOutcome::LimitReached,
-        EvidenceOutcome::DuplicateCursor,
-        EvidenceOutcome::Failed,
-    ];
-    out.extend(ALL_STOPS.iter().map(|stop| EvidenceOutcome::Partial(*stop)));
-    out
-}
-
-// ---------------------------------------------------------------------------
-// KLend pure judgement
-// ---------------------------------------------------------------------------
-
-#[test]
-fn klend_result_classes_are_exhaustive_including_undecidable() {
-    let mut classes = BTreeSet::new();
-    for outcome in all_outcomes() {
-        for processing_undecidable in [false, true] {
-            let (class, event) = classify_klend_outcome(outcome, processing_undecidable);
-            let terminal = klend_read_flow::State::Finalizing
-                .step(event)
-                .expect("finalizing declares every KLend result event");
-            assert_eq!(terminal, class.terminal_state());
-            assert_eq!(KlendResultClass::from_terminal(terminal), Some(class));
-            if class == KlendResultClass::Undecidable {
-                assert_eq!(outcome, EvidenceOutcome::Failed);
-                assert!(processing_undecidable);
-            }
-            classes.insert(class.terminal_state().name());
-        }
-    }
-    assert_eq!(
-        classes,
-        [
-            "EvidenceComplete",
-            "EvidenceWithDifferences",
-            "Undecidable",
-            "Failed",
-            "Refused",
-            "UnavailableTimeout",
-            "StoppedByBudget",
-            "StoppedDuplicateCursor",
-            "Unsupported",
-        ]
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-    );
-}
-
 #[test]
 fn klend_fixed_point_properties_hold_over_deterministic_inputs() {
     let one = ScaledFactor::one();

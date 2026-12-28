@@ -5,7 +5,7 @@
 //! facts, reserve conversions and unresolved gaps as [`ExternalEvidence`], and
 //! to discover obligations and plan canonical deposit/withdraw transactions.
 //!
-//! Only the KLend read task machine, collateral planning task handle and
+//! Only the KLend read handle, collateral planning task handle and
 //! declared input/answer types are public; fixed-point, layout, decoding,
 //! planning and RPC internals stay private:
 //!
@@ -66,10 +66,6 @@
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::task::classify_klend_outcome;
-//! ```
-//!
-//! ```compile_fail
 //! use kamino_agent_plugin_klend::fixed_error_gap;
 //! ```
 //!
@@ -97,13 +93,9 @@ mod rpc;
 #[cfg(test)]
 mod tests;
 
-/// KLend read task state machine and result classes.
-pub mod task;
-
 pub use position::PositionPlannerTask;
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
-pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};
 
 use kamino_agent_data::oracle::OracleWork;
 use kamino_agent_data::position::{

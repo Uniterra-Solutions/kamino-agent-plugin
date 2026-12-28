@@ -2163,14 +2163,10 @@ fn klend_scan_query_builds_owner_memcmp_filter_and_carries_cursor() {
             context_slot: Some(Slot(2001)),
         },
     ]);
-    let outcome = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert_eq!(
-        outcome.result_class,
-        crate::KlendResultClass::EvidenceComplete
-    );
-    assert_eq!(outcome.evidence.outcome, EvidenceOutcome::Complete);
-    assert_eq!(
-        outcome.evidence.slot_range,
+        evidence.slot_range,
         Some(SlotRange::new(Some(Slot(2000)), Some(Slot(2001))))
     );
 
@@ -2196,12 +2192,7 @@ fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
         next_cursor: None,
         context_slot: Some(Slot(4242)),
     }]);
-    let outcome = crate::KlendTask::new(&mut source).run(&request);
-    assert_eq!(
-        outcome.result_class,
-        crate::KlendResultClass::EvidenceComplete
-    );
-    let evidence = outcome.evidence;
+    let evidence = crate::KlendTask::new(&mut source).run(&request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2221,12 +2212,7 @@ fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
         next_cursor: None,
         context_slot: Some(Slot(4243)),
     }]);
-    let outcome = crate::KlendTask::new(&mut source).run(&request);
-    assert_eq!(
-        outcome.result_class,
-        crate::KlendResultClass::EvidenceComplete
-    );
-    let evidence = outcome.evidence;
+    let evidence = crate::KlendTask::new(&mut source).run(&request);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2245,18 +2231,13 @@ fn missing_context_slot_is_a_gap_and_never_a_proven_empty_result() {
         next_cursor: None,
         context_slot: None,
     }]);
-    let outcome = crate::KlendTask::new(&mut source).run(&request);
-    assert_eq!(outcome.evidence.outcome, EvidenceOutcome::Failed);
-    assert_eq!(outcome.terminal, crate::klend_read_flow::State::Failed);
-    assert_ne!(
-        outcome.result_class,
-        crate::KlendResultClass::EvidenceComplete
-    );
-    assert!(has_issue(&outcome.evidence, IssueCode::SourceFailed));
-    assert!(!outcome.evidence.unexamined.is_empty());
-    assert!(outcome.evidence.accounts.is_empty());
-    assert!(outcome.evidence.observations.is_empty());
-    assert_eq!(outcome.evidence.slot_range, None);
+    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
+    assert!(has_issue(&evidence, IssueCode::SourceFailed));
+    assert!(!evidence.unexamined.is_empty());
+    assert!(evidence.accounts.is_empty());
+    assert!(evidence.observations.is_empty());
+    assert_eq!(evidence.slot_range, None);
 
     // A complete page with usable facts but no context slot is partial, not complete.
     let (market, mint, reserve, obligation, _) = base_addresses();

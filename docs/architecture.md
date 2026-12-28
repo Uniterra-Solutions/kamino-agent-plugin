@@ -47,7 +47,7 @@ The external contract of components and plugins consists only of their declared 
 
 - State machines are declared with the repository's `machine!` form DSL (`initial`/`states`/`terminal`/`events`/`open`/`transitions`) and the cross-boundary data shapes with `data!`. Form validation rejects missing cells, unreachable states, duplicate cells, type mismatches, and out-of-bounds field visibility.
 - Only the task state machine decides transitions; host and plugins exchange typed inputs, answers, and result classifications through public task contracts rather than duplicating decisions.
-- Component contracts include `binding_flow`, `query_flow`, `position_confirmation_flow`, `position_policy_flow`, `position_execution_flow`, `write_intent_flow`, and `write_execution_flow`. Plugin contracts include `klend_read_flow`, `rpc_exchange_flow`, `scope_decode_flow`, `portfolio_flow`, `metrics_flow`, `solana_compile_flow`, `tx_submit_flow`, `store_write_flow`, and `terminal_task`/`write_confirmation_flow`.
+- Component contracts include `binding_flow`, `query_flow`, `position_confirmation_flow`, `position_policy_flow`, `position_execution_flow`, `write_intent_flow`, and `write_execution_flow`. Plugin contracts include `rpc_exchange_flow`, `scope_decode_flow`, `portfolio_flow`, `metrics_flow`, `solana_compile_flow`, `tx_submit_flow`, `store_write_flow`, and `terminal_task`/`write_confirmation_flow`.
 - Complete legal state-machine transitions are defined by each crate's `src/task.rs` / `*_task.rs` source and `machine!` declaration. The knowledge-base scanner does not expand this custom DSL (`machine_tables: 0`), so branch tables list observable branches in functions and never fabricate transition rows.
 
 ## Position model and execution boundaries
