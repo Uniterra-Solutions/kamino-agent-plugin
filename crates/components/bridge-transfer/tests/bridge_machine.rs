@@ -1,0 +1,2220 @@
+//! I01 bridge-transfer component tests: full machine grids, bounded reachable
+//! paths, simulation/execution separation, digest field sensitivity, TTL and
+//! clock boundaries, fee bound equality, cross-step digest reuse rejection,
+//! R8 fail-closed execution, status/resume restoration and candidate selection.
+
+use std::fs;
+use std::path::Path;
+
+use uniclaviger_component_bridge_transfer::{
+    BridgeApprovalDecision, BridgeAttestationSession, BridgeCandidateSelection,
+    BridgeExecutionAuthority, BridgePolicyEvent, BridgePolicySession, BridgePrecheckRequest,
+    BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeStepBinding, BridgeStepPreview,
+    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, bridge_attestation_flow,
+    bridge_policy_flow, bridge_step_execution_flow, bridge_step_simulation_flow,
+    check_measured_fee, validate_fee_bound, validate_preview_time, validate_quote,
+};
+use uniclaviger_data::bridge::*;
+use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
+use uniclaviger_data::signer::{SignatureScheme, SignerKeySlot};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes};
+use uniclaviger_kernel::{MachineSpec, validate_machine};
+
+const TIME: i64 = 1_700_000_000_000;
+
+fn sol(byte: u8) -> WalletAddress {
+    WalletAddress::from_bytes([byte; 32])
+}
+
+fn mint() -> MintId {
+    MintId(sol(9).to_string())
+}
+
+fn evm(byte: u8) -> EvmAddress {
+    EvmAddress::from_bytes([byte; 20]).unwrap()
+}
+
+fn eth_to_sol() -> BridgeRoute {
+    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap()
+}
+
+fn sol_to_eth() -> BridgeRoute {
+    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet).unwrap()
+}
+
+fn payer(route: BridgeRoute) -> ChainAccountAddress {
+    if route.source().evm_chain_id().is_some() {
+        ChainAccountAddress::evm(route.source(), evm(0x11)).unwrap()
+    } else {
+        ChainAccountAddress::solana(sol(0x12))
+    }
+}
+
+fn recipient(route: BridgeRoute) -> BridgeRecipient {
+    if route.destination() == BridgeChain::SolanaMainnetBeta {
+        let owner = sol(0x55);
+        let ata = sol(0x66);
+        BridgeRecipient::solana(
+            SolanaUsdcRecipient::new(owner.clone(), mint(), ata, mint(), owner).unwrap(),
+        )
+        .unwrap()
+    } else {
+        BridgeRecipient::evm(route.destination(), evm(0x77)).unwrap()
+    }
+}
+
+fn asset(route: BridgeRoute) -> NativeUsdcAsset {
+    if route.source().evm_chain_id().is_some() {
+        NativeUsdcAsset::evm(route.source(), evm(0x22)).unwrap()
+    } else {
+        NativeUsdcAsset::solana(mint()).unwrap()
+    }
+}
+
+fn message_id(byte: u8) -> MessageId {
+    MessageId::from_bytes([byte; 32]).unwrap()
+}
+
+fn tx_for(chain: BridgeChain, hash_byte: u8) -> BridgeTransactionIdentity {
+    if chain.evm_chain_id().is_some() {
+        let hash = EvmTransactionHash::from_bytes([hash_byte; 32]).unwrap();
+        BridgeTransactionIdentity::evm(chain, hash).unwrap()
+    } else {
+        BridgeTransactionIdentity::solana(SignatureBytes::from_bytes([hash_byte; 64]))
+    }
+}
+
+fn verified(route: BridgeRoute, amount: UsdcAmount) -> VerifiedTransferFacts {
+    VerifiedTransferFacts::new(
+        route.source_domain(),
+        route.destination_domain(),
+        asset(route),
+        amount,
+        recipient(route),
+    )
+    .unwrap()
+}
+
+fn step_record(
+    step: BridgeWriteStep,
+    state: BridgeStepState,
+    tx: Option<BridgeTransactionIdentity>,
+    digest: Option<BridgeDigest>,
+) -> BridgeStepRecord {
+    BridgeStepRecord::new(step, state, tx, digest).unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_record(
+    route: BridgeRoute,
+    transfer_id: &str,
+    source_request_id: &str,
+    payer: ChainAccountAddress,
+    recipient: BridgeRecipient,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+    status: BridgeTransferStatus,
+    next_step: BridgeNextStep,
+    burn_tx: Option<BridgeTransactionIdentity>,
+    message_id: Option<MessageId>,
+    verified: Option<VerifiedTransferFacts>,
+    approve: BridgeStepRecord,
+    burn: BridgeStepRecord,
+    receive: BridgeStepRecord,
+) -> BridgeTransferRecord {
+    BridgeTransferRecord::new(
+        BridgeTransferId::parse(transfer_id).unwrap(),
+        route,
+        RequestId(source_request_id.to_string()),
+        payer,
+        recipient,
+        amount,
+        mode,
+        fee_bound,
+        status,
+        next_step,
+        burn_tx,
+        message_id,
+        verified,
+        approve,
+        burn,
+        receive,
+        Vec::new(),
+        Timestamp::from_millis(TIME),
+    )
+    .unwrap()
+}
+
+fn amount() -> UsdcAmount {
+    UsdcAmount::new(100_000_000).unwrap()
+}
+
+fn fee_bound() -> UsdcFee {
+    UsdcFee::new(1_000_000).unwrap()
+}
+
+fn approve_not_started() -> BridgeStepRecord {
+    step_record(
+        BridgeWriteStep::Approve,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+}
+
+fn approve_skipped() -> BridgeStepRecord {
+    step_record(
+        BridgeWriteStep::Approve,
+        BridgeStepState::Skipped,
+        None,
+        None,
+    )
+}
+
+fn not_started(step: BridgeWriteStep) -> BridgeStepRecord {
+    step_record(step, BridgeStepState::NotStarted, None, None)
+}
+
+fn approve_ready_record() -> BridgeTransferRecord {
+    let route = eth_to_sol();
+    make_record(
+        route,
+        "transfer-approve-001",
+        "request-approve-001",
+        payer(route),
+        recipient(route),
+        amount(),
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::Precheck,
+        BridgeNextStep::Precheck,
+        None,
+        None,
+        None,
+        approve_not_started(),
+        not_started(BridgeWriteStep::Burn),
+        not_started(BridgeWriteStep::Receive),
+    )
+}
+
+fn burn_ready_record(route: BridgeRoute) -> BridgeTransferRecord {
+    make_record(
+        route,
+        "transfer-burn-001",
+        "request-burn-001",
+        payer(route),
+        recipient(route),
+        amount(),
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::ApproveSkipped,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        approve_skipped(),
+        not_started(BridgeWriteStep::Burn),
+        not_started(BridgeWriteStep::Receive),
+    )
+}
+
+fn burn_simulated_record(route: BridgeRoute, digest: BridgeDigest) -> BridgeTransferRecord {
+    make_record(
+        route,
+        "transfer-burn-001",
+        "request-burn-001",
+        payer(route),
+        recipient(route),
+        amount(),
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::BurnSimulated,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(digest),
+        ),
+        not_started(BridgeWriteStep::Receive),
+    )
+}
+
+fn burn_confirmed_record(route: BridgeRoute) -> BridgeTransferRecord {
+    let burn_tx = tx_for(route.source(), 0x21);
+    let amount = amount();
+    make_record(
+        route,
+        "transfer-burn-001",
+        "request-burn-001",
+        payer(route),
+        recipient(route),
+        amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::AttestationReady,
+        BridgeNextStep::Receive,
+        Some(burn_tx.clone()),
+        Some(message_id(3)),
+        Some(verified(route, amount)),
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Confirmed,
+            Some(burn_tx),
+            Some(BridgeDigest::from_bytes([4; 32])),
+        ),
+        not_started(BridgeWriteStep::Receive),
+    )
+}
+
+fn receive_simulated_record(route: BridgeRoute, digest: BridgeDigest) -> BridgeTransferRecord {
+    let burn_tx = tx_for(route.source(), 0x21);
+    let amount = amount();
+    make_record(
+        route,
+        "transfer-burn-001",
+        "request-burn-001",
+        payer(route),
+        recipient(route),
+        amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::ReceiveSimulated,
+        BridgeNextStep::Receive,
+        Some(burn_tx.clone()),
+        Some(message_id(3)),
+        Some(verified(route, amount)),
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Confirmed,
+            Some(burn_tx),
+            Some(BridgeDigest::from_bytes([4; 32])),
+        ),
+        step_record(
+            BridgeWriteStep::Receive,
+            BridgeStepState::Simulated,
+            None,
+            Some(digest),
+        ),
+    )
+}
+
+fn step_account(route: BridgeRoute, step: BridgeWriteStep) -> ChainAccountAddress {
+    match step {
+        BridgeWriteStep::Approve | BridgeWriteStep::Burn => payer(route),
+        BridgeWriteStep::Receive => {
+            if route.destination().evm_chain_id().is_some() {
+                ChainAccountAddress::evm(route.destination(), evm(0x44)).unwrap()
+            } else {
+                ChainAccountAddress::solana(sol(0x45))
+            }
+        }
+    }
+}
+
+fn preview_for(
+    record: BridgeTransferRecord,
+    step: BridgeWriteStep,
+    message: Option<MessageId>,
+    nonce: &str,
+    issued_at: i64,
+) -> (BridgeTransferTask, BridgeStepPreview) {
+    let route = record.route();
+    let task = BridgeTransferTask::new(
+        record,
+        step,
+        step_account(route, step),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    let preview = task
+        .build_preview(message, nonce, Timestamp::from_millis(issued_at))
+        .unwrap();
+    (task, preview)
+}
+
+fn receipt_for(
+    preview: &BridgeStepPreview,
+    message: Option<MessageId>,
+    slot: u64,
+) -> BridgeSimulationReceipt {
+    let step = preview.binding().step();
+    let diff = BridgeStateDiff::new(
+        preview.binding().step_chain(),
+        preview.binding().account().clone(),
+        vec![1],
+        vec![2],
+    )
+    .unwrap();
+    BridgeSimulationReceipt::new(
+        step,
+        preview.digest(),
+        if step == BridgeWriteStep::Approve {
+            None
+        } else {
+            Some(MessageDigest::from_bytes([5; 32]))
+        },
+        message,
+        Slot(slot),
+        SimulationResult::succeeded(),
+        vec![diff],
+    )
+    .unwrap()
+}
+
+fn execute_task(
+    record: BridgeTransferRecord,
+    step: BridgeWriteStep,
+    digest: BridgeDigest,
+) -> BridgeTransferTask {
+    BridgeTransferTask::new(
+        record.clone(),
+        step,
+        step_account(record.route(), step),
+        BridgeRequestMode::Execute(digest),
+        BridgeExecutionAuthority::ExplicitlyAuthorized,
+    )
+    .unwrap()
+}
+
+fn execute_setup(
+    route: BridgeRoute,
+) -> (
+    BridgeTransferTask,
+    BridgePreviewRecord,
+    BridgeSimulationReceipt,
+) {
+    let base = burn_ready_record(route);
+    let (_, preview) = preview_for(
+        base,
+        BridgeWriteStep::Burn,
+        Some(message_id(3)),
+        "nonce-burn",
+        TIME,
+    );
+    let record = burn_simulated_record(route, preview.digest());
+    let stored = preview
+        .record(Revision::INITIAL, BridgePreviewState::Available)
+        .unwrap();
+    let task = execute_task(record, BridgeWriteStep::Burn, preview.digest());
+    let receipt = receipt_for(&preview, Some(message_id(3)), 42);
+    (task, stored, receipt)
+}
+
+fn assert_machine_shape(spec: &MachineSpec) {
+    assert_eq!(validate_machine(spec), Ok(()), "{} invalid", spec.name);
+    assert!(
+        spec.open.is_empty(),
+        "{} must declare every cell",
+        spec.name
+    );
+    for state in spec.states {
+        if spec.terminal.contains(state) {
+            continue;
+        }
+        for event in spec.events {
+            assert!(
+                spec.transitions
+                    .iter()
+                    .any(|transition| transition.from == *state && transition.event == *event),
+                "{} missing cell ({state}, {event})",
+                spec.name
+            );
+        }
+    }
+    for transition in spec.transitions {
+        assert!(
+            !spec.terminal.contains(&transition.from),
+            "{} terminal {} has outgoing edge",
+            spec.name,
+            transition.from
+        );
+    }
+}
+
+fn bounded_walk<S, E, F>(events: &[E], initial: S, depth: usize, step: &F) -> usize
+where
+    S: Copy,
+    E: Copy,
+    F: Fn(S, E) -> Option<S>,
+{
+    if depth == 0 {
+        return 1;
+    }
+    let mut count = 0;
+    for event in events {
+        let next = step(initial, *event).unwrap_or(initial);
+        count += bounded_walk(events, next, depth - 1, step);
+    }
+    count
+}
+
+fn reachable_count<S, E>(
+    initial: S,
+    states: &[S],
+    events: &[E],
+    step: impl Fn(S, E) -> Option<S>,
+) -> usize
+where
+    S: Copy + PartialEq,
+    E: Copy,
+{
+    let mut reached = vec![initial];
+    loop {
+        let before = reached.len();
+        for state in reached.clone() {
+            for event in events {
+                if let Some(next) = step(state, *event) {
+                    if !reached.contains(&next) {
+                        reached.push(next);
+                    }
+                }
+            }
+        }
+        if reached.len() == before {
+            break;
+        }
+    }
+    for state in states {
+        assert!(reached.contains(state));
+    }
+    reached.len()
+}
+
+#[test]
+fn every_machine_has_full_cells_and_bounded_reachable_paths() {
+    for spec in [
+        &bridge_policy_flow::SPEC,
+        &bridge_step_simulation_flow::SPEC,
+        &bridge_step_execution_flow::SPEC,
+        &bridge_attestation_flow::SPEC,
+    ] {
+        assert_machine_shape(spec);
+    }
+
+    assert_eq!(
+        bounded_walk(
+            bridge_policy_flow::Event::ALL,
+            bridge_policy_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        bridge_policy_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        bridge_policy_flow::State::Permitted,
+        bridge_policy_flow::State::Refused,
+    ] {
+        for event in bridge_policy_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            bridge_policy_flow::State::Requested,
+            bridge_policy_flow::State::ALL,
+            bridge_policy_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        bridge_policy_flow::State::ALL.len()
+    );
+
+    assert_eq!(
+        bounded_walk(
+            bridge_step_simulation_flow::Event::ALL,
+            bridge_step_simulation_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        bridge_step_simulation_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        bridge_step_simulation_flow::State::Simulated,
+        bridge_step_simulation_flow::State::SimulationFailed,
+        bridge_step_simulation_flow::State::Refused,
+    ] {
+        for event in bridge_step_simulation_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            bridge_step_simulation_flow::State::Requested,
+            bridge_step_simulation_flow::State::ALL,
+            bridge_step_simulation_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        bridge_step_simulation_flow::State::ALL.len()
+    );
+
+    assert_eq!(
+        bounded_walk(
+            bridge_step_execution_flow::Event::ALL,
+            bridge_step_execution_flow::State::Execute,
+            3,
+            &|state, event| state.step(event),
+        ),
+        bridge_step_execution_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        bridge_step_execution_flow::State::Confirmed,
+        bridge_step_execution_flow::State::Failed,
+        bridge_step_execution_flow::State::Rejected,
+        bridge_step_execution_flow::State::Unknown,
+        bridge_step_execution_flow::State::NeedsPreview,
+        bridge_step_execution_flow::State::SimulationFailed,
+        bridge_step_execution_flow::State::Refused,
+    ] {
+        for event in bridge_step_execution_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            bridge_step_execution_flow::State::Execute,
+            bridge_step_execution_flow::State::ALL,
+            bridge_step_execution_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        bridge_step_execution_flow::State::ALL.len()
+    );
+
+    assert_eq!(
+        bounded_walk(
+            bridge_attestation_flow::Event::ALL,
+            bridge_attestation_flow::State::Awaiting,
+            3,
+            &|state, event| state.step(event),
+        ),
+        bridge_attestation_flow::Event::ALL.len().pow(3)
+    );
+    for event in bridge_attestation_flow::Event::ALL {
+        assert_eq!(
+            bridge_attestation_flow::State::ManualIntervention.step(*event),
+            None
+        );
+    }
+    assert_eq!(
+        reachable_count(
+            bridge_attestation_flow::State::Awaiting,
+            bridge_attestation_flow::State::ALL,
+            bridge_attestation_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        bridge_attestation_flow::State::ALL.len()
+    );
+}
+
+#[test]
+fn machines_declare_no_sign_send_or_post_sign_return_edge() {
+    for event in bridge_step_simulation_flow::Event::ALL {
+        let name = event.name().to_ascii_lowercase();
+        for forbidden in [
+            "sign",
+            "submit",
+            "broadcast",
+            "claim",
+            "freeze",
+            "status",
+            "resend",
+        ] {
+            assert!(
+                !name.contains(forbidden),
+                "simulation machine event leaks effect vocabulary: {name}"
+            );
+        }
+    }
+    for transition in bridge_step_simulation_flow::SPEC.transitions {
+        let target = transition.target;
+        assert!(
+            !target.contains("Sign")
+                && !target.contains("Broadcast")
+                && !target.contains("Submitted"),
+            "simulation machine has an effect edge to {target}"
+        );
+    }
+
+    let signing_stage = [
+        "Execute",
+        "LoadPreview",
+        "ValidatePreview",
+        "Resimulate",
+        "ReadyToSign",
+        "IdentityChecked",
+        "Claimed",
+    ];
+    for transition in bridge_step_execution_flow::SPEC.transitions {
+        if matches!(transition.from, "SignedVerified" | "Frozen" | "Submitted") {
+            assert!(
+                !signing_stage.contains(&transition.target),
+                "post-sign state {} returns to signing stage {}",
+                transition.from,
+                transition.target
+            );
+        }
+        if matches!(transition.from, "Frozen" | "Submitted") {
+            assert_ne!(transition.target, "SignedVerified");
+            assert_ne!(transition.target, "Claimed");
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for entry in ["lib.rs", "task.rs", "digest.rs", "status.rs", "policy.rs"] {
+        let source = fs::read_to_string(root.join("src").join(entry)).unwrap();
+        for token in [
+            "std::time",
+            "std::thread",
+            "std::net",
+            "std::fs",
+            "std::process",
+            "SystemTime",
+            "Instant",
+            "std::process::Command",
+            "ureq",
+            "reqwest",
+            "openssl::",
+            "tokio",
+            "sleep(",
+            "backoff",
+        ] {
+            assert!(
+                !source.contains(token),
+                "{entry} must not contain I/O/clock/retry token {token}"
+            );
+        }
+    }
+}
+
+#[test]
+fn policy_precheck_quote_fee_bound_and_mode_gates() {
+    let route = eth_to_sol();
+    let request = BridgePrecheckRequest::new(
+        route,
+        amount(),
+        BridgeMode::Standard,
+        payer(route),
+        recipient(route),
+        fee_bound(),
+    )
+    .unwrap();
+    let quote = BridgeQuote::new(
+        route,
+        amount(),
+        BridgeMode::Standard,
+        Fact::Known(UsdcFee::new(500_000).unwrap()),
+        fee_bound(),
+        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 1_000).unwrap()),
+        Fact::Known(NativeFee::new(route.destination(), NativeCurrency::Sol, 2_000).unwrap()),
+        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 3_000).unwrap()),
+        Fact::Known(SolanaRentEstimate::new(165, 2_039_280).unwrap()),
+        Timestamp::from_millis(TIME),
+    )
+    .unwrap();
+    assert!(validate_quote(&request, &quote).is_ok());
+
+    // Fee bound equality is accepted; one base unit over is refused.
+    assert!(check_measured_fee(fee_bound(), fee_bound()).is_ok());
+    let over = UsdcFee::new(fee_bound().base_units() + 1).unwrap();
+    assert_eq!(
+        check_measured_fee(fee_bound(), over).unwrap_err().code(),
+        BridgeErrorCode::FeeExceeded
+    );
+    let tighter = BridgeQuote::new(
+        route,
+        amount(),
+        BridgeMode::Standard,
+        Fact::Known(UsdcFee::new(500_000).unwrap()),
+        UsdcFee::new(fee_bound().base_units() - 1).unwrap(),
+        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 1_000).unwrap()),
+        Fact::Known(NativeFee::new(route.destination(), NativeCurrency::Sol, 2_000).unwrap()),
+        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 3_000).unwrap()),
+        Fact::Known(SolanaRentEstimate::new(165, 2_039_280).unwrap()),
+        Timestamp::from_millis(TIME),
+    )
+    .unwrap();
+    assert!(validate_quote(&request, &tighter).is_ok());
+    let too_high_request = BridgePrecheckRequest::new(
+        route,
+        amount(),
+        BridgeMode::Standard,
+        payer(route),
+        recipient(route),
+        UsdcFee::new(500_000).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        validate_quote(&too_high_request, &quote)
+            .unwrap_err()
+            .code(),
+        BridgeErrorCode::FeeExceeded
+    );
+    assert_eq!(
+        validate_fee_bound(amount(), UsdcFee::new(amount().base_units()).unwrap())
+            .unwrap_err()
+            .code(),
+        BridgeErrorCode::InvalidFeeBound
+    );
+    let wrong_payer = BridgePrecheckRequest::new(
+        route,
+        amount(),
+        BridgeMode::Standard,
+        ChainAccountAddress::evm(BridgeChain::ArbitrumOne, evm(0x11)).unwrap(),
+        recipient(route),
+        fee_bound(),
+    );
+    assert_eq!(wrong_payer.unwrap_err().code(), BridgeErrorCode::WrongChain);
+
+    let mut policy = BridgePolicySession::new();
+    let decision = policy
+        .decide(
+            &request,
+            &quote,
+            BridgeRequestMode::Simulate,
+            BridgeExecutionAuthority::Disabled,
+            BridgeApprovalDecision::Skipped,
+        )
+        .unwrap();
+    assert_eq!(decision.mode, BridgeRequestMode::Simulate);
+    assert_eq!(policy.state(), bridge_policy_flow::State::Permitted);
+    let outcome = policy.advance(BridgePolicyEvent::Permit);
+    assert!(!outcome.accepted);
+    assert_eq!(policy.contract_errors().len(), 1);
+
+    let mut execute = BridgePolicySession::new();
+    let digest = BridgeDigest::from_bytes([0xAB; 32]);
+    assert_eq!(
+        execute
+            .decide(
+                &request,
+                &quote,
+                BridgeRequestMode::Execute(digest),
+                BridgeExecutionAuthority::Disabled,
+                BridgeApprovalDecision::Required,
+            )
+            .unwrap_err()
+            .code(),
+        BridgeErrorCode::ExecutionDisabled
+    );
+    assert_eq!(execute.state(), bridge_policy_flow::State::Refused);
+
+    let mut authorized = BridgePolicySession::new();
+    let decision = authorized
+        .decide(
+            &request,
+            &quote,
+            BridgeRequestMode::Execute(digest),
+            BridgeExecutionAuthority::ExplicitlyAuthorized,
+            BridgeApprovalDecision::Required,
+        )
+        .unwrap();
+    assert_eq!(decision.approval, BridgeApprovalDecision::Required);
+    assert_eq!(authorized.state(), bridge_policy_flow::State::Permitted);
+}
+
+#[test]
+fn preview_ttl_boundaries_clock_regression_and_clock_window() {
+    let route = eth_to_sol();
+    let base = burn_ready_record(route);
+    let task = BridgeTransferTask::new(
+        base,
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    let binding = task.preview_binding(Some(message_id(3))).unwrap();
+    let issued = Timestamp::from_millis(TIME);
+
+    // 299999 ms and 300001 ms are refused; exactly 300000 ms is accepted.
+    assert_eq!(
+        BridgeStepPreview::build(
+            binding.clone(),
+            "nonce-1",
+            issued,
+            Timestamp::from_millis(TIME + 299_999),
+        )
+        .unwrap_err()
+        .code(),
+        BridgeErrorCode::ConfirmationExpired
+    );
+    assert_eq!(
+        BridgeStepPreview::build(
+            binding.clone(),
+            "nonce-1",
+            issued,
+            Timestamp::from_millis(TIME + 300_001),
+        )
+        .unwrap_err()
+        .code(),
+        BridgeErrorCode::ConfirmationExpired
+    );
+    let preview = BridgeStepPreview::build(
+        binding,
+        "nonce-1",
+        issued,
+        Timestamp::from_millis(TIME + BRIDGE_PREVIEW_TTL_MILLIS),
+    )
+    .unwrap();
+
+    assert!(
+        validate_preview_time(
+            preview.issued_at(),
+            preview.expires_at(),
+            Timestamp::from_millis(TIME + 299_999),
+            None,
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        validate_preview_time(
+            preview.issued_at(),
+            preview.expires_at(),
+            Timestamp::from_millis(TIME + 300_000),
+            None,
+        )
+        .unwrap_err()
+        .code(),
+        BridgeErrorCode::ConfirmationExpired
+    );
+    assert_eq!(
+        validate_preview_time(
+            preview.issued_at(),
+            preview.expires_at(),
+            Timestamp::from_millis(TIME + 10),
+            Some(Timestamp::from_millis(TIME + 20)),
+        )
+        .unwrap_err()
+        .code(),
+        BridgeErrorCode::ConfirmationExpired
+    );
+    assert_eq!(
+        validate_preview_time(
+            preview.issued_at(),
+            preview.expires_at(),
+            Timestamp::from_millis(TIME - 1),
+            None,
+        )
+        .unwrap_err()
+        .code(),
+        BridgeErrorCode::ConfirmationExpired
+    );
+}
+
+#[test]
+fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
+    let route = eth_to_sol();
+    let base_record = burn_ready_record(route);
+    let (_, base_preview) = preview_for(
+        base_record,
+        BridgeWriteStep::Burn,
+        Some(message_id(3)),
+        "nonce-fixed",
+        TIME,
+    );
+    let base_binding = base_preview.binding().clone();
+    let issued = base_preview.issued_at();
+    let expires = base_preview.expires_at();
+
+    let mut variants: Vec<BridgeStepBinding> = Vec::new();
+
+    variants.push(
+        BridgeStepBinding::new(
+            BridgeTransferId::parse("transfer-other").unwrap(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            RequestId("request-other".to_string()),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    let arb_route =
+        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta).unwrap();
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            arb_route,
+            ChainAccountAddress::evm(BridgeChain::ArbitrumOne, evm(0x11)).unwrap(),
+            ChainAccountAddress::evm(BridgeChain::ArbitrumOne, evm(0x11)).unwrap(),
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    let payer_other = ChainAccountAddress::evm(BridgeChain::EthereumMainnet, evm(0x13)).unwrap();
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            payer_other.clone(),
+            payer_other,
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    let owner = sol(0x57);
+    let other_recipient = BridgeRecipient::solana(
+        SolanaUsdcRecipient::new(owner.clone(), mint(), sol(0x67), mint(), owner).unwrap(),
+    )
+    .unwrap();
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            other_recipient,
+            base_binding.amount(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            base_binding.recipient().clone(),
+            UsdcAmount::new(amount().base_units() + 1).unwrap(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            BridgeMode::Fast,
+            base_binding.fee_bound(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            base_binding.mode(),
+            UsdcFee::new(fee_bound().base_units() + 1).unwrap(),
+            base_binding.message_id(),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+    variants.push(
+        BridgeStepBinding::new(
+            base_binding.transfer_id().clone(),
+            base_binding.source_request_id().clone(),
+            base_binding.step(),
+            base_binding.route(),
+            base_binding.payer().clone(),
+            base_binding.account().clone(),
+            base_binding.recipient().clone(),
+            base_binding.amount(),
+            base_binding.mode(),
+            base_binding.fee_bound(),
+            Some(message_id(4)),
+            base_binding.signer_slot(),
+            base_binding.signer_scheme(),
+        )
+        .unwrap(),
+    );
+
+    // Receive step account binding (destination payer) changes the digest too.
+    let receive_record = burn_confirmed_record(route);
+    let receive_task = BridgeTransferTask::new(
+        receive_record,
+        BridgeWriteStep::Receive,
+        step_account(route, BridgeWriteStep::Receive),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    let receive_binding_a = receive_task.preview_binding(Some(message_id(3))).unwrap();
+    let receive_binding_b = BridgeStepBinding::new(
+        receive_binding_a.transfer_id().clone(),
+        receive_binding_a.source_request_id().clone(),
+        receive_binding_a.step(),
+        receive_binding_a.route(),
+        receive_binding_a.payer().clone(),
+        ChainAccountAddress::solana(sol(0x46)),
+        receive_binding_a.recipient().clone(),
+        receive_binding_a.amount(),
+        receive_binding_a.mode(),
+        receive_binding_a.fee_bound(),
+        receive_binding_a.message_id(),
+        receive_binding_a.signer_slot(),
+        receive_binding_a.signer_scheme(),
+    )
+    .unwrap();
+    let receive_preview_a =
+        BridgeStepPreview::build(receive_binding_a, "nonce-fixed", issued, expires).unwrap();
+    let receive_preview_b =
+        BridgeStepPreview::build(receive_binding_b, "nonce-fixed", issued, expires).unwrap();
+    assert_ne!(receive_preview_a.digest(), receive_preview_b.digest());
+
+    for (index, variant) in variants.into_iter().enumerate() {
+        let preview = BridgeStepPreview::build(variant, "nonce-fixed", issued, expires).unwrap();
+        assert_ne!(
+            preview.digest(),
+            base_preview.digest(),
+            "field variant {index} must change the digest"
+        );
+    }
+
+    let wrong_slot = BridgeStepBinding::new(
+        base_binding.transfer_id().clone(),
+        base_binding.source_request_id().clone(),
+        base_binding.step(),
+        base_binding.route(),
+        base_binding.payer().clone(),
+        base_binding.account().clone(),
+        base_binding.recipient().clone(),
+        base_binding.amount(),
+        base_binding.mode(),
+        base_binding.fee_bound(),
+        base_binding.message_id(),
+        SignerKeySlot::SolanaEd25519,
+        SignatureScheme::Ed25519,
+    );
+    assert_eq!(
+        wrong_slot.unwrap_err().code(),
+        BridgeErrorCode::SignerIdentityMismatch
+    );
+    let wrong_scheme = BridgeStepBinding::new(
+        base_binding.transfer_id().clone(),
+        base_binding.source_request_id().clone(),
+        base_binding.step(),
+        base_binding.route(),
+        base_binding.payer().clone(),
+        base_binding.account().clone(),
+        base_binding.recipient().clone(),
+        base_binding.amount(),
+        base_binding.mode(),
+        base_binding.fee_bound(),
+        base_binding.message_id(),
+        SignerKeySlot::EvmEcdsa,
+        SignatureScheme::Ed25519,
+    );
+    assert_eq!(
+        wrong_scheme.unwrap_err().code(),
+        BridgeErrorCode::SignerIdentityMismatch
+    );
+
+    let preview_record = base_preview
+        .record(Revision::INITIAL, BridgePreviewState::Available)
+        .unwrap();
+    let changed_amount = UsdcAmount::new(amount().base_units() + 1).unwrap();
+    let changed_record = make_record(
+        route,
+        "transfer-burn-001",
+        "request-burn-001",
+        payer(route),
+        recipient(route),
+        changed_amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::BurnSimulated,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(base_preview.digest()),
+        ),
+        not_started(BridgeWriteStep::Receive),
+    );
+    let mut changed_task =
+        execute_task(changed_record, BridgeWriteStep::Burn, base_preview.digest());
+    changed_task
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    match changed_task
+        .load_preview(preview_record, Timestamp::from_millis(TIME + 10))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ConfirmationDigestMismatch
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn cross_step_digest_reuse_and_single_claim_are_rejected() {
+    let route = eth_to_sol();
+
+    let approve_base = approve_ready_record();
+    let approve_task = BridgeTransferTask::new(
+        approve_base.clone(),
+        BridgeWriteStep::Approve,
+        step_account(route, BridgeWriteStep::Approve),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    let approve_preview = approve_task
+        .build_preview(None, "nonce-same", Timestamp::from_millis(TIME))
+        .unwrap();
+    let (_, burn_preview) = preview_for(
+        burn_ready_record(route),
+        BridgeWriteStep::Burn,
+        Some(message_id(3)),
+        "nonce-same",
+        TIME,
+    );
+    assert_ne!(approve_preview.digest(), burn_preview.digest());
+
+    let approve_record = approve_preview
+        .record(Revision::INITIAL, BridgePreviewState::Available)
+        .unwrap();
+    let burn_exec_ready = burn_simulated_record(route, approve_preview.digest());
+    let mut cross = execute_task(
+        burn_exec_ready,
+        BridgeWriteStep::Burn,
+        approve_preview.digest(),
+    );
+    cross
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    match cross
+        .load_preview(approve_record, Timestamp::from_millis(TIME + 10))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ConfirmationDigestMismatch
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let (mut task, stored, receipt) = execute_setup(route);
+    task.start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    task.load_preview(stored.clone(), Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    task.resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    task.identity_verified(Timestamp::from_millis(TIME + 12))
+        .unwrap();
+    task.claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .unwrap();
+    let claimed = BridgePreviewRecord::new(
+        stored.digest(),
+        stored.transfer_id().clone(),
+        stored.source_request_id().clone(),
+        stored.step(),
+        stored.route(),
+        stored.amount(),
+        stored.mode(),
+        stored.fee_bound(),
+        stored.recipient().clone(),
+        stored.message_id(),
+        stored.canonical_payload().to_vec(),
+        stored.nonce(),
+        stored.issued_at(),
+        stored.expires_at(),
+        Revision(1),
+        BridgePreviewState::Claimed {
+            claimed_at: Timestamp::from_millis(TIME + 13),
+        },
+    )
+    .unwrap();
+    let record = burn_simulated_record(route, stored.digest());
+    let mut again = execute_task(record, BridgeWriteStep::Burn, stored.digest());
+    again
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    match again
+        .load_preview(claimed, Timestamp::from_millis(TIME + 10))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::PreviewConsumed
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn simulation_default_stops_without_signer_and_r8_fail_closed_without_digest() {
+    let route = sol_to_eth();
+    let base = burn_ready_record(route);
+    let mut task = BridgeTransferTask::new(
+        base,
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    assert_eq!(
+        task.start_simulation(Timestamp::from_millis(TIME + 10))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::SimulateStep {
+            step: BridgeWriteStep::Burn
+        })
+    );
+    let preview = task
+        .build_preview(Some(message_id(3)), "nonce-1", Timestamp::from_millis(TIME))
+        .unwrap();
+    let receipt = receipt_for(&preview, Some(message_id(3)), 42);
+    let stored = match task
+        .simulation_ready(preview.clone(), receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap()
+    {
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { record }) => record,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(task.usable_digest(), None);
+    assert!(task.check_fee_bound(fee_bound()).is_ok());
+    let over = UsdcFee::new(fee_bound().base_units() + 1).unwrap();
+    assert_eq!(
+        task.check_fee_bound(over).unwrap_err().code(),
+        BridgeErrorCode::FeeExceeded
+    );
+    let report = match task
+        .preview_stored(stored, Timestamp::from_millis(TIME + 12))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Simulated);
+    assert_eq!(report.submitted(), SubmittedState::False);
+    assert_eq!(
+        report.transfer_status(),
+        BridgeTransferStatus::BurnSimulated
+    );
+    assert_eq!(report.confirmation_digest(), Some(preview.digest()));
+    assert_eq!(
+        report.expires_at(),
+        Some(Timestamp::from_millis(TIME + BRIDGE_PREVIEW_TTL_MILLIS))
+    );
+    assert_eq!(task.usable_digest(), Some(preview.digest()));
+    assert_eq!(
+        task.start_simulation(Timestamp::from_millis(TIME + 13))
+            .unwrap_err()
+            .code(),
+        BridgeErrorCode::InvalidInput
+    );
+
+    let base = burn_ready_record(route);
+    let mut unavailable = BridgeTransferTask::new(
+        base,
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    unavailable
+        .start_simulation(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    let preview2 = unavailable
+        .build_preview(Some(message_id(3)), "nonce-2", Timestamp::from_millis(TIME))
+        .unwrap();
+    let receipt2 = receipt_for(&preview2, Some(message_id(3)), 42);
+    unavailable
+        .simulation_ready(preview2, receipt2, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    let report = match unavailable
+        .preview_store_unavailable(
+            BridgeError::new(
+                BridgeErrorCode::PreviewUnavailable,
+                BridgeStage::Store,
+                false,
+                "store is unavailable; no usable digest",
+            )
+            .unwrap(),
+            Timestamp::from_millis(TIME + 12),
+        )
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.confirmation_digest(), None);
+    assert_eq!(report.expires_at(), None);
+    assert_eq!(unavailable.usable_digest(), None);
+
+    let no_digest_record = burn_ready_record(route);
+    let mut no_digest = execute_task(
+        no_digest_record,
+        BridgeWriteStep::Burn,
+        BridgeDigest::from_bytes([0xEE; 32]),
+    );
+    match no_digest
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::Refused);
+            assert_eq!(report.confirmation_digest(), None);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ExecutionDisabled
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(no_digest.usable_digest(), None);
+
+    let mut unauthorized = BridgeTransferTask::new(
+        burn_ready_record(route),
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Execute(BridgeDigest::from_bytes([0x11; 32])),
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    match unauthorized
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ExecutionDisabled
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn execution_flow_confirms_once_and_unknown_forbids_automatic_reburn() {
+    let route = sol_to_eth();
+
+    let (mut task, stored, receipt) = execute_setup(route);
+    assert_eq!(
+        task.start_execution(Timestamp::from_millis(TIME + 10))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::LoadPreview {
+            digest: stored.digest()
+        })
+    );
+    assert_eq!(
+        task.load_preview(stored.clone(), Timestamp::from_millis(TIME + 10))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::ResimulateStep {
+            step: BridgeWriteStep::Burn,
+            digest: stored.digest()
+        })
+    );
+    assert_eq!(
+        task.resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::CheckSignerIdentity {
+            chain: BridgeChain::SolanaMainnetBeta,
+            slot: SignerKeySlot::SolanaEd25519,
+            scheme: SignatureScheme::Ed25519,
+        })
+    );
+    assert_eq!(
+        task.identity_verified(Timestamp::from_millis(TIME + 12))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::ClaimPreview {
+            digest: stored.digest(),
+            expected_revision: Revision::INITIAL,
+        })
+    );
+    assert_eq!(
+        task.claim_preview(true, Timestamp::from_millis(TIME + 13))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::SignStep {
+            step: BridgeWriteStep::Burn,
+            digest: stored.digest(),
+            chain: BridgeChain::SolanaMainnetBeta,
+            slot: SignerKeySlot::SolanaEd25519,
+            scheme: SignatureScheme::Ed25519,
+        })
+    );
+    assert_eq!(
+        task.signature_verified(Timestamp::from_millis(TIME + 14))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::PersistFrozenSignature {
+            step: BridgeWriteStep::Burn,
+            digest: stored.digest(),
+        })
+    );
+    assert_eq!(
+        task.frozen(Timestamp::from_millis(TIME + 15)).unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::BroadcastFrozen {
+            step: BridgeWriteStep::Burn,
+            digest: stored.digest(),
+        })
+    );
+    let burn_tx = tx_for(route.source(), 0x31);
+    assert_eq!(
+        task.broadcast_accepted(burn_tx.clone(), Timestamp::from_millis(TIME + 16))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::CheckStepStatus {
+            step: BridgeWriteStep::Burn,
+            tx: burn_tx.clone(),
+        })
+    );
+    assert_eq!(
+        task.status_pending(burn_tx.clone(), Timestamp::from_millis(TIME + 17))
+            .unwrap(),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::CheckStepStatus {
+            step: BridgeWriteStep::Burn,
+            tx: burn_tx.clone(),
+        })
+    );
+    let report = match task
+        .status_confirmed(
+            burn_tx.clone(),
+            Some(message_id(3)),
+            Some(verified(route, amount())),
+            Timestamp::from_millis(TIME + 18),
+        )
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Confirmed);
+    assert_eq!(report.submitted(), SubmittedState::True);
+    assert_eq!(
+        report.transfer_status(),
+        BridgeTransferStatus::BurnConfirmed
+    );
+    assert_eq!(report.next_step(), Some(BridgeNextStep::WaitForAttestation));
+    assert_eq!(task.record().burn().state(), BridgeStepState::Confirmed);
+    assert_eq!(
+        task.start_execution(Timestamp::from_millis(TIME + 20))
+            .unwrap_err()
+            .code(),
+        BridgeErrorCode::InvalidInput
+    );
+    assert!(!task.contract_errors().is_empty());
+
+    let (mut ambiguous, stored2, receipt2) = execute_setup(route);
+    ambiguous
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    ambiguous
+        .load_preview(stored2, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    ambiguous
+        .resimulation_ready(receipt2, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    ambiguous
+        .identity_verified(Timestamp::from_millis(TIME + 12))
+        .unwrap();
+    ambiguous
+        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .unwrap();
+    ambiguous
+        .signature_verified(Timestamp::from_millis(TIME + 14))
+        .unwrap();
+    ambiguous.frozen(Timestamp::from_millis(TIME + 15)).unwrap();
+    let local_tx = tx_for(route.source(), 0x32);
+    let report = match ambiguous
+        .broadcast_ambiguous(local_tx.clone(), Timestamp::from_millis(TIME + 16))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Unknown);
+    assert_eq!(report.submitted(), SubmittedState::Unknown);
+    assert_eq!(report.transfer_status(), BridgeTransferStatus::BurnUnknown);
+    assert_eq!(report.next_step(), Some(BridgeNextStep::CheckStatus));
+    assert_eq!(
+        report.error().unwrap().code(),
+        BridgeErrorCode::SubmitUnknown
+    );
+    assert_eq!(
+        ambiguous.record().burn().state(),
+        BridgeStepState::SubmitUnknown
+    );
+    assert_eq!(ambiguous.record().burn().tx(), Some(&local_tx));
+    let updated = ambiguous.record().clone();
+    let reburn = BridgeTransferTask::new(
+        updated,
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    );
+    assert_eq!(reburn.unwrap_err().code(), BridgeErrorCode::SubmitUnknown);
+}
+
+#[test]
+fn execution_rejections_clock_regression_expiry_and_local_signature_failure() {
+    let route = sol_to_eth();
+
+    let (mut regressed, stored, _receipt) = execute_setup(route);
+    regressed
+        .start_execution(Timestamp::from_millis(TIME + 100))
+        .unwrap();
+    match regressed
+        .load_preview(stored, Timestamp::from_millis(TIME + 50))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ConfirmationExpired
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let (mut valid, stored, receipt) = execute_setup(route);
+    valid
+        .start_execution(Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+    valid
+        .load_preview(stored, Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+    valid
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+    valid
+        .identity_verified(Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+    valid
+        .claim_preview(true, Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+    valid
+        .signature_verified(Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+    valid
+        .frozen(Timestamp::from_millis(TIME + 299_999))
+        .unwrap();
+
+    let (mut expired, stored, _receipt) = execute_setup(route);
+    expired
+        .start_execution(Timestamp::from_millis(TIME + 300_000))
+        .unwrap();
+    match expired
+        .load_preview(stored, Timestamp::from_millis(TIME + 300_000))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ConfirmationExpired
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let (mut late_regression, stored, receipt) = execute_setup(route);
+    late_regression
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    late_regression
+        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    late_regression
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 20))
+        .unwrap();
+    match late_regression
+        .identity_verified(Timestamp::from_millis(TIME + 5))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => {
+            assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+            assert_eq!(
+                report.error().unwrap().code(),
+                BridgeErrorCode::ConfirmationExpired
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let (mut invalid, stored, receipt) = execute_setup(route);
+    invalid
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    invalid
+        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    invalid
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    invalid
+        .identity_verified(Timestamp::from_millis(TIME + 12))
+        .unwrap();
+    invalid
+        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .unwrap();
+    let report = match invalid
+        .signature_invalid(Timestamp::from_millis(TIME + 14))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Failed);
+    assert_eq!(report.submitted(), SubmittedState::False);
+    assert_eq!(report.source_tx(), None);
+    assert_eq!(
+        report.error().unwrap().code(),
+        BridgeErrorCode::InvalidSignature
+    );
+    assert_eq!(invalid.record().burn().state(), BridgeStepState::Failed);
+
+    let (mut mismatch, stored, receipt) = execute_setup(route);
+    mismatch
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    mismatch
+        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    mismatch
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    let report = match mismatch
+        .identity_mismatch(Timestamp::from_millis(TIME + 12))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Rejected);
+    assert_eq!(
+        report.error().unwrap().code(),
+        BridgeErrorCode::SignerIdentityMismatch
+    );
+
+    let (mut lost_claim, stored, receipt) = execute_setup(route);
+    lost_claim
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    lost_claim
+        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    lost_claim
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    lost_claim
+        .identity_verified(Timestamp::from_millis(TIME + 12))
+        .unwrap();
+    let report = match lost_claim
+        .claim_preview(false, Timestamp::from_millis(TIME + 13))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+    assert_eq!(
+        report.error().unwrap().code(),
+        BridgeErrorCode::PreviewConsumed
+    );
+}
+
+#[test]
+fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
+    let route = eth_to_sol();
+
+    let base = approve_ready_record();
+    let mut approve = BridgeTransferTask::new(
+        base,
+        BridgeWriteStep::Approve,
+        step_account(route, BridgeWriteStep::Approve),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    approve
+        .start_simulation(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    let preview = approve
+        .build_preview(None, "nonce-approve", Timestamp::from_millis(TIME))
+        .unwrap();
+    assert_eq!(preview.binding().signer_slot(), SignerKeySlot::EvmEcdsa);
+    assert_eq!(preview.binding().signer_scheme(), SignatureScheme::EvmEcdsa);
+    let receipt = receipt_for(&preview, None, 42);
+    let stored = match approve
+        .simulation_ready(preview.clone(), receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap()
+    {
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { record }) => record,
+        other => panic!("unexpected {other:?}"),
+    };
+    let report = match approve
+        .preview_stored(stored, Timestamp::from_millis(TIME + 12))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Simulated);
+    assert_eq!(
+        report.transfer_status(),
+        BridgeTransferStatus::ApproveSimulated
+    );
+    assert_eq!(report.next_step(), Some(BridgeNextStep::Approve));
+
+    let base = burn_confirmed_record(route);
+    let mut receive = BridgeTransferTask::new(
+        base,
+        BridgeWriteStep::Receive,
+        step_account(route, BridgeWriteStep::Receive),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    receive
+        .start_simulation(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    let receive_preview = receive
+        .build_preview(
+            Some(message_id(3)),
+            "nonce-receive",
+            Timestamp::from_millis(TIME),
+        )
+        .unwrap();
+    assert_eq!(
+        receive_preview.binding().signer_slot(),
+        SignerKeySlot::SolanaEd25519
+    );
+    assert_eq!(
+        receive_preview.binding().signer_scheme(),
+        SignatureScheme::Ed25519
+    );
+    let receipt = receipt_for(&receive_preview, Some(message_id(3)), 42);
+    let stored = match receive
+        .simulation_ready(
+            receive_preview.clone(),
+            receipt,
+            Timestamp::from_millis(TIME + 11),
+        )
+        .unwrap()
+    {
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { record }) => record,
+        other => panic!("unexpected {other:?}"),
+    };
+    let report = match receive
+        .preview_stored(stored, Timestamp::from_millis(TIME + 12))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Simulated);
+    assert_eq!(
+        report.transfer_status(),
+        BridgeTransferStatus::ReceiveSimulated
+    );
+    assert_eq!(report.message_id(), Some(message_id(3)));
+
+    let base = burn_confirmed_record(route);
+    let (_, preview) = preview_for(
+        base,
+        BridgeWriteStep::Receive,
+        Some(message_id(3)),
+        "nonce-receive-exec",
+        TIME,
+    );
+    let receive_record = receive_simulated_record(route, preview.digest());
+    let stored = preview
+        .record(Revision::INITIAL, BridgePreviewState::Available)
+        .unwrap();
+    let receipt = receipt_for(&preview, Some(message_id(3)), 42);
+    let mut completed = execute_task(receive_record, BridgeWriteStep::Receive, preview.digest());
+    completed
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    completed
+        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    completed
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    completed
+        .identity_verified(Timestamp::from_millis(TIME + 12))
+        .unwrap();
+    completed
+        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .unwrap();
+    completed
+        .signature_verified(Timestamp::from_millis(TIME + 14))
+        .unwrap();
+    completed.frozen(Timestamp::from_millis(TIME + 15)).unwrap();
+    let receive_tx = tx_for(route.destination(), 0x41);
+    completed
+        .broadcast_accepted(receive_tx.clone(), Timestamp::from_millis(TIME + 16))
+        .unwrap();
+    let report = match completed
+        .status_confirmed(
+            receive_tx.clone(),
+            None,
+            None,
+            Timestamp::from_millis(TIME + 18),
+        )
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Completed);
+    assert_eq!(report.transfer_status(), BridgeTransferStatus::Completed);
+    assert_eq!(report.submitted(), SubmittedState::True);
+    assert_eq!(report.destination_tx(), Some(&receive_tx));
+    assert!(report.source_tx().is_some());
+    assert_eq!(report.next_step(), Some(BridgeNextStep::Complete));
+    assert_eq!(
+        completed.record().receive().state(),
+        BridgeStepState::Confirmed
+    );
+
+    let base = burn_confirmed_record(route);
+    let (_, preview) = preview_for(
+        base,
+        BridgeWriteStep::Receive,
+        Some(message_id(3)),
+        "nonce-receive-unknown",
+        TIME,
+    );
+    let receive_record = receive_simulated_record(route, preview.digest());
+    let stored = preview
+        .record(Revision::INITIAL, BridgePreviewState::Available)
+        .unwrap();
+    let receipt = receipt_for(&preview, Some(message_id(3)), 42);
+    let mut unknown = execute_task(receive_record, BridgeWriteStep::Receive, preview.digest());
+    unknown
+        .start_execution(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    unknown
+        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    unknown
+        .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
+        .unwrap();
+    unknown
+        .identity_verified(Timestamp::from_millis(TIME + 12))
+        .unwrap();
+    unknown
+        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .unwrap();
+    unknown
+        .signature_verified(Timestamp::from_millis(TIME + 14))
+        .unwrap();
+    unknown.frozen(Timestamp::from_millis(TIME + 15)).unwrap();
+    let local_tx = tx_for(route.destination(), 0x42);
+    let report = match unknown
+        .broadcast_ambiguous(local_tx.clone(), Timestamp::from_millis(TIME + 16))
+        .unwrap()
+    {
+        BridgeTaskStep::Terminal(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Unknown);
+    assert_eq!(
+        report.transfer_status(),
+        BridgeTransferStatus::ReceiveUnknown
+    );
+    assert_eq!(report.destination_tx(), Some(&local_tx));
+    assert_eq!(
+        unknown.record().receive().state(),
+        BridgeStepState::SubmitUnknown
+    );
+    let rebroadcast = BridgeTransferTask::new(
+        unknown.record().clone(),
+        BridgeWriteStep::Receive,
+        step_account(route, BridgeWriteStep::Receive),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    );
+    assert_eq!(
+        rebroadcast.unwrap_err().code(),
+        BridgeErrorCode::SubmitUnknown
+    );
+}
+
+#[test]
+fn attestation_status_reattest_candidate_selection_and_resume_restore() {
+    let message = message_id(3);
+    let reason =
+        UnknownReason::new(UnknownReasonCode::PendingAttestation, "attestation pending").unwrap();
+    let ready_reason = UnknownReason::new(UnknownReasonCode::MissingEvidence, "not ready").unwrap();
+    let pending = IrisAttestation::new(
+        message,
+        IrisAttestationStatus::Pending,
+        None,
+        Timestamp::from_millis(TIME),
+        Some(reason),
+    )
+    .unwrap();
+    let expired = IrisAttestation::new(
+        message,
+        IrisAttestationStatus::Expired,
+        None,
+        Timestamp::from_millis(TIME),
+        Some(ready_reason.clone()),
+    )
+    .unwrap();
+    let ready = IrisAttestation::new(
+        message,
+        IrisAttestationStatus::Ready,
+        Some(vec![1, 2, 3]),
+        Timestamp::from_millis(TIME),
+        None,
+    )
+    .unwrap();
+    let unavailable = IrisAttestation::new(
+        message,
+        IrisAttestationStatus::Unavailable,
+        None,
+        Timestamp::from_millis(TIME),
+        Some(ready_reason),
+    )
+    .unwrap();
+    let mut session = BridgeAttestationSession::new();
+    assert_eq!(session.next_step(), BridgeNextStep::WaitForAttestation);
+    assert_eq!(
+        session.advance(&pending).unwrap(),
+        bridge_attestation_flow::State::Pending
+    );
+    assert_eq!(session.next_step(), BridgeNextStep::WaitForAttestation);
+    assert!(session.request_reattest().is_err());
+    assert_eq!(
+        session.advance(&expired).unwrap(),
+        bridge_attestation_flow::State::Expired
+    );
+    assert_eq!(session.next_step(), BridgeNextStep::RequestReattestation);
+    assert_eq!(
+        session.request_reattest().unwrap(),
+        bridge_attestation_flow::State::Awaiting
+    );
+    assert_eq!(
+        session.advance(&ready).unwrap(),
+        bridge_attestation_flow::State::Ready
+    );
+    assert_eq!(session.next_step(), BridgeNextStep::Receive);
+    assert_eq!(
+        session.advance(&unavailable).unwrap(),
+        bridge_attestation_flow::State::ManualIntervention
+    );
+    assert_eq!(session.next_step(), BridgeNextStep::ManualIntervention);
+    assert!(session.advance(&pending).is_err());
+    assert_eq!(session.contract_errors().len(), 1);
+
+    let selection = BridgeCandidateSelection::new(vec![message_id(1), message_id(2)]);
+    assert!(selection.requires_selection());
+    assert_eq!(
+        selection.select(None).unwrap_err().code(),
+        BridgeErrorCode::MultipleCandidates
+    );
+    assert_eq!(
+        selection.select(Some(message_id(2))).unwrap(),
+        message_id(2)
+    );
+    assert_eq!(
+        selection.select(Some(message_id(9))).unwrap_err().code(),
+        BridgeErrorCode::NoMatchingTransfer
+    );
+    let single = BridgeCandidateSelection::new(vec![message_id(1)]);
+    assert!(!single.requires_selection());
+    assert_eq!(single.select(None).unwrap(), message_id(1));
+    let empty = BridgeCandidateSelection::new(Vec::new());
+    assert_eq!(
+        empty.select(None).unwrap_err().code(),
+        BridgeErrorCode::NoMatchingTransfer
+    );
+
+    let route = eth_to_sol();
+    let ready_record = burn_confirmed_record(route);
+    let plan = BridgeResumePlan::from_record(&ready_record).unwrap();
+    assert_eq!(plan.action(), BridgeResumeAction::SimulateReceive);
+    assert_eq!(plan.next_step(), BridgeNextStep::Receive);
+    assert!(plan.restores(BridgeWriteStep::Approve));
+    assert!(plan.restores(BridgeWriteStep::Burn));
+    assert!(!plan.restores(BridgeWriteStep::Receive));
+
+    let expired_amount = amount();
+    let expired_record = make_record(
+        route,
+        "transfer-expired",
+        "request-expired",
+        payer(route),
+        recipient(route),
+        expired_amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::AttestationExpired,
+        BridgeNextStep::RequestReattestation,
+        Some(tx_for(route.source(), 0x51)),
+        Some(message_id(3)),
+        Some(verified(route, expired_amount)),
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Confirmed,
+            Some(tx_for(route.source(), 0x51)),
+            Some(BridgeDigest::from_bytes([4; 32])),
+        ),
+        not_started(BridgeWriteStep::Receive),
+    );
+    let plan = BridgeResumePlan::from_record(&expired_record).unwrap();
+    assert_eq!(plan.action(), BridgeResumeAction::RequestReattestationOnly);
+    assert_eq!(plan.next_step(), BridgeNextStep::RequestReattestation);
+    assert!(plan.restores(BridgeWriteStep::Burn));
+    assert_ne!(plan.action(), BridgeResumeAction::SimulateBurn);
+
+    let unknown_record = make_record(
+        route,
+        "transfer-unknown",
+        "request-unknown",
+        payer(route),
+        recipient(route),
+        expired_amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::BurnUnknown,
+        BridgeNextStep::CheckStatus,
+        Some(tx_for(route.source(), 0x52)),
+        None,
+        None,
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::SubmitUnknown,
+            Some(tx_for(route.source(), 0x52)),
+            Some(BridgeDigest::from_bytes([4; 32])),
+        ),
+        not_started(BridgeWriteStep::Receive),
+    );
+    let plan = BridgeResumePlan::from_record(&unknown_record).unwrap();
+    assert_eq!(plan.action(), BridgeResumeAction::CheckStatus);
+    assert_eq!(plan.next_step(), BridgeNextStep::CheckStatus);
+    assert!(!plan.restores(BridgeWriteStep::Burn));
+    assert_ne!(plan.action(), BridgeResumeAction::SimulateBurn);
+
+    let completed_amount = amount();
+    let completed_record = make_record(
+        route,
+        "transfer-completed",
+        "request-completed",
+        payer(route),
+        recipient(route),
+        completed_amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::Completed,
+        BridgeNextStep::Complete,
+        Some(tx_for(route.source(), 0x53)),
+        Some(message_id(3)),
+        Some(verified(route, completed_amount)),
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Confirmed,
+            Some(tx_for(route.source(), 0x53)),
+            Some(BridgeDigest::from_bytes([4; 32])),
+        ),
+        step_record(
+            BridgeWriteStep::Receive,
+            BridgeStepState::Confirmed,
+            Some(tx_for(route.destination(), 0x54)),
+            Some(BridgeDigest::from_bytes([6; 32])),
+        ),
+    );
+    let plan = BridgeResumePlan::from_record(&completed_record).unwrap();
+    assert_eq!(plan.action(), BridgeResumeAction::Complete);
+    assert_eq!(plan.next_step(), BridgeNextStep::Complete);
+    assert!(plan.restores(BridgeWriteStep::Approve));
+    assert!(plan.restores(BridgeWriteStep::Burn));
+    assert!(plan.restores(BridgeWriteStep::Receive));
+}
