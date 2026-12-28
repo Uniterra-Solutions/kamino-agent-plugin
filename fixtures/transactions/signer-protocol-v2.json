@@ -1,0 +1,811 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "transactions",
+  "source": "synthetic offline signer protocol vectors (public keys, addresses, digests and signatures only); contains no private keys, key paths or passphrases",
+  "secretMaterial": false,
+  "protocolVersions": {
+    "v1": 1,
+    "v2": 2
+  },
+  "v1": {
+    "identity": {
+      "protocol_version": 1,
+      "scheme": "ed25519",
+      "signer_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+      "network_supported": [
+        "mainnet_beta"
+      ],
+      "provider": "openssl",
+      "state": "unlocked"
+    },
+    "signMessageRequest": {
+      "request_id": "req-v2-solana",
+      "message_bytes": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "network": "mainnet_beta",
+      "context": "bridge-burn"
+    },
+    "signedMessage": {
+      "request_id": "req-v2-solana",
+      "signature": "7z8GcFcMNwCGuiNX7AzpkXrzhnqenSpYoA6hdHqfmbKSezHczNJCuakboR7M9FVPVsC9XxpKe8W99CuWRMYdMH7",
+      "signer_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+    }
+  },
+  "v2": {
+    "chains": [
+      {
+        "chain": "ethereum_mainnet",
+        "chainId": 1,
+        "slot": "evm_ecdsa",
+        "scheme": "evm_ecdsa"
+      },
+      {
+        "chain": "arbitrum_one",
+        "chainId": 42161,
+        "slot": "evm_ecdsa",
+        "scheme": "evm_ecdsa"
+      },
+      {
+        "chain": "solana_mainnet_beta",
+        "chainId": null,
+        "slot": "solana_ed25519",
+        "scheme": "ed25519"
+      }
+    ],
+    "slots": [
+      {
+        "slot": "solana_ed25519",
+        "scheme": "ed25519",
+        "capability": "solana_ed25519",
+        "chains": [
+          "solana_mainnet_beta"
+        ]
+      },
+      {
+        "slot": "evm_ecdsa",
+        "scheme": "evm_ecdsa",
+        "capability": "evm_ecdsa",
+        "chains": [
+          "ethereum_mainnet",
+          "arbitrum_one"
+        ]
+      }
+    ],
+    "identities": {
+      "singleSolanaSlot": {
+        "protocol_version": 2,
+        "provider": "openssl",
+        "slots": [
+          {
+            "slot": "solana_ed25519",
+            "scheme": "ed25519",
+            "capability": "solana_ed25519",
+            "chains": [
+              "solana_mainnet_beta"
+            ],
+            "public_identity": {
+              "solana_ed25519": {
+                "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+              }
+            },
+            "unlock_state": "unlocked"
+          }
+        ]
+      },
+      "singleEvmSlotUnlocked": {
+        "protocol_version": 2,
+        "provider": "openssl",
+        "slots": [
+          {
+            "slot": "evm_ecdsa",
+            "scheme": "evm_ecdsa",
+            "capability": "evm_ecdsa",
+            "chains": [
+              "ethereum_mainnet",
+              "arbitrum_one"
+            ],
+            "public_identity": {
+              "evm_ecdsa": {
+                "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+                "address": "0xabababababababababababababababababababab"
+              }
+            },
+            "unlock_state": "unlocked"
+          }
+        ]
+      },
+      "dualSlotSolanaUnlockedEvmLocked": {
+        "protocol_version": 2,
+        "provider": "openssl",
+        "slots": [
+          {
+            "slot": "solana_ed25519",
+            "scheme": "ed25519",
+            "capability": "solana_ed25519",
+            "chains": [
+              "solana_mainnet_beta"
+            ],
+            "public_identity": {
+              "solana_ed25519": {
+                "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+              }
+            },
+            "unlock_state": "unlocked"
+          },
+          {
+            "slot": "evm_ecdsa",
+            "scheme": "evm_ecdsa",
+            "capability": "evm_ecdsa",
+            "chains": [
+              "ethereum_mainnet",
+              "arbitrum_one"
+            ],
+            "public_identity": {
+              "evm_ecdsa": {
+                "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+                "address": "0xabababababababababababababababababababab"
+              }
+            },
+            "unlock_state": "locked"
+          }
+        ]
+      }
+    },
+    "requests": {
+      "getIdentitySolana": {
+        "protocol_version": 2,
+        "slot": "solana_ed25519",
+        "capability": "solana_ed25519"
+      },
+      "getIdentityEvm": {
+        "protocol_version": 2,
+        "slot": "evm_ecdsa",
+        "capability": "evm_ecdsa"
+      },
+      "signMessageSolana": {
+        "protocol_version": 2,
+        "request_id": "req-v2-solana",
+        "message_bytes": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "chain": "solana_mainnet_beta",
+        "slot": "solana_ed25519",
+        "scheme": "ed25519",
+        "capability": "solana_ed25519",
+        "expected_public_identity": {
+          "solana_ed25519": {
+            "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+          }
+        },
+        "context": "bridge-burn"
+      },
+      "signMessageEvmEthereum": {
+        "protocol_version": 2,
+        "request_id": "req-v2-evm-eth",
+        "message_bytes": [
+          222,
+          173,
+          190,
+          239
+        ],
+        "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "chain": "ethereum_mainnet",
+        "slot": "evm_ecdsa",
+        "scheme": "evm_ecdsa",
+        "capability": "evm_ecdsa",
+        "expected_public_identity": {
+          "evm_ecdsa": {
+            "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+            "address": "0xabababababababababababababababababababab"
+          }
+        },
+        "context": "bridge-approve"
+      },
+      "signMessageEvmArbitrum": {
+        "protocol_version": 2,
+        "request_id": "req-v2-evm-arb",
+        "message_bytes": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "message_digest": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        "chain": "arbitrum_one",
+        "slot": "evm_ecdsa",
+        "scheme": "evm_ecdsa",
+        "capability": "evm_ecdsa",
+        "expected_public_identity": {
+          "evm_ecdsa": {
+            "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+            "address": "0xabababababababababababababababababababab"
+          }
+        },
+        "context": "bridge-burn"
+      }
+    },
+    "signedMessages": {
+      "solanaEd25519": {
+        "protocol_version": 2,
+        "request_id": "req-v2-solana",
+        "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "scheme": "ed25519",
+        "chain": "solana_mainnet_beta",
+        "slot": "solana_ed25519",
+        "capability": "solana_ed25519",
+        "signer_public_identity": {
+          "solana_ed25519": {
+            "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+          }
+        },
+        "signature": {
+          "ed25519": "7z8GcFcMNwCGuiNX7AzpkXrzhnqenSpYoA6hdHqfmbKSezHczNJCuakboR7M9FVPVsC9XxpKe8W99CuWRMYdMH7"
+        }
+      },
+      "evmEcdsa": {
+        "protocol_version": 2,
+        "request_id": "req-v2-evm-eth",
+        "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scheme": "evm_ecdsa",
+        "chain": "ethereum_mainnet",
+        "slot": "evm_ecdsa",
+        "capability": "evm_ecdsa",
+        "signer_public_identity": {
+          "evm_ecdsa": {
+            "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+            "address": "0xabababababababababababababababababababab"
+          }
+        },
+        "signature": {
+          "evm_ecdsa": "0x111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222221b"
+        }
+      }
+    },
+    "requestEnvelopes": {
+      "getIdentityEvm": {
+        "get_identity": {
+          "protocol_version": 2,
+          "slot": "evm_ecdsa",
+          "capability": "evm_ecdsa"
+        }
+      },
+      "signMessageEvmArbitrum": {
+        "sign_message": {
+          "protocol_version": 2,
+          "request_id": "req-v2-evm-arb",
+          "message_bytes": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "message_digest": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "chain": "arbitrum_one",
+          "slot": "evm_ecdsa",
+          "scheme": "evm_ecdsa",
+          "capability": "evm_ecdsa",
+          "expected_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "context": "bridge-burn"
+        }
+      }
+    },
+    "responseEnvelopes": {
+      "identityEvm": {
+        "identity": {
+          "slot": "evm_ecdsa",
+          "scheme": "evm_ecdsa",
+          "capability": "evm_ecdsa",
+          "chains": [
+            "ethereum_mainnet",
+            "arbitrum_one"
+          ],
+          "public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "unlock_state": "unlocked"
+        }
+      },
+      "signedEvm": {
+        "signed": {
+          "protocol_version": 2,
+          "request_id": "req-v2-evm-eth",
+          "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "scheme": "evm_ecdsa",
+          "chain": "ethereum_mainnet",
+          "slot": "evm_ecdsa",
+          "capability": "evm_ecdsa",
+          "signer_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "signature": {
+            "evm_ecdsa": "0x111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222221b"
+          }
+        }
+      },
+      "errorUnsupportedProtocolVersion": {
+        "error": "unsupported_protocol_version"
+      }
+    },
+    "compatibility": {
+      "v2ClientVsV1OnlySignerEvm": {
+        "identity": {
+          "protocol_version": 1,
+          "scheme": "ed25519",
+          "signer_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+          "network_supported": [
+            "mainnet_beta"
+          ],
+          "provider": "openssl",
+          "state": "unlocked"
+        },
+        "requiredCapability": "evm_ecdsa",
+        "expectedError": "unsupported_protocol_version"
+      },
+      "v2ClientVsV1OnlySignerSolana": {
+        "identity": {
+          "protocol_version": 1,
+          "scheme": "ed25519",
+          "signer_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+          "network_supported": [
+            "mainnet_beta"
+          ],
+          "provider": "openssl",
+          "state": "unlocked"
+        },
+        "requiredCapability": "solana_ed25519",
+        "expectedError": "unsupported_protocol_version"
+      },
+      "v1SingleKeyEquivalentSingleSolanaSlot": {
+        "identity": {
+          "protocol_version": 1,
+          "scheme": "ed25519",
+          "signer_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+          "network_supported": [
+            "mainnet_beta"
+          ],
+          "provider": "openssl",
+          "state": "unlocked"
+        },
+        "expectedV2Identity": {
+          "protocol_version": 2,
+          "provider": "openssl",
+          "slots": [
+            {
+              "slot": "solana_ed25519",
+              "scheme": "ed25519",
+              "capability": "solana_ed25519",
+              "chains": [
+                "solana_mainnet_beta"
+              ],
+              "public_identity": {
+                "solana_ed25519": {
+                  "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+                }
+              },
+              "unlock_state": "unlocked"
+            }
+          ]
+        }
+      },
+      "v2SignerAcceptsV1RequestSolanaOnly": {
+        "identity": {
+          "protocol_version": 2,
+          "provider": "openssl",
+          "slots": [
+            {
+              "slot": "solana_ed25519",
+              "scheme": "ed25519",
+              "capability": "solana_ed25519",
+              "chains": [
+                "solana_mainnet_beta"
+              ],
+              "public_identity": {
+                "solana_ed25519": {
+                  "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+                }
+              },
+              "unlock_state": "unlocked"
+            }
+          ]
+        },
+        "v1Request": {
+          "request_id": "req-v2-solana",
+          "message_bytes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "network": "mainnet_beta",
+          "context": "bridge-burn"
+        },
+        "expectedV2Request": {
+          "protocol_version": 2,
+          "request_id": "req-v2-solana",
+          "message_bytes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "chain": "solana_mainnet_beta",
+          "slot": "solana_ed25519",
+          "scheme": "ed25519",
+          "capability": "solana_ed25519",
+          "expected_public_identity": {
+            "solana_ed25519": {
+              "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+            }
+          },
+          "context": "bridge-burn"
+        }
+      },
+      "evmRequestToSolanaOnlyIdentity": {
+        "identity": {
+          "protocol_version": 2,
+          "provider": "openssl",
+          "slots": [
+            {
+              "slot": "solana_ed25519",
+              "scheme": "ed25519",
+              "capability": "solana_ed25519",
+              "chains": [
+                "solana_mainnet_beta"
+              ],
+              "public_identity": {
+                "solana_ed25519": {
+                  "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+                }
+              },
+              "unlock_state": "unlocked"
+            }
+          ]
+        },
+        "request": {
+          "protocol_version": 2,
+          "request_id": "req-v2-evm-eth",
+          "message_bytes": [
+            222,
+            173,
+            190,
+            239
+          ],
+          "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "chain": "ethereum_mainnet",
+          "slot": "evm_ecdsa",
+          "scheme": "evm_ecdsa",
+          "capability": "evm_ecdsa",
+          "expected_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "context": "bridge-approve"
+        },
+        "expectedError": "unsupported_capability"
+      },
+      "evmRequestToDualSlotWhileEvmLocked": {
+        "identity": {
+          "protocol_version": 2,
+          "provider": "openssl",
+          "slots": [
+            {
+              "slot": "solana_ed25519",
+              "scheme": "ed25519",
+              "capability": "solana_ed25519",
+              "chains": [
+                "solana_mainnet_beta"
+              ],
+              "public_identity": {
+                "solana_ed25519": {
+                  "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+                }
+              },
+              "unlock_state": "unlocked"
+            },
+            {
+              "slot": "evm_ecdsa",
+              "scheme": "evm_ecdsa",
+              "capability": "evm_ecdsa",
+              "chains": [
+                "ethereum_mainnet",
+                "arbitrum_one"
+              ],
+              "public_identity": {
+                "evm_ecdsa": {
+                  "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+                  "address": "0xabababababababababababababababababababab"
+                }
+              },
+              "unlock_state": "locked"
+            }
+          ]
+        },
+        "request": {
+          "protocol_version": 2,
+          "request_id": "req-v2-evm-eth",
+          "message_bytes": [
+            222,
+            173,
+            190,
+            239
+          ],
+          "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "chain": "ethereum_mainnet",
+          "slot": "evm_ecdsa",
+          "scheme": "evm_ecdsa",
+          "capability": "evm_ecdsa",
+          "expected_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "context": "bridge-approve"
+        },
+        "expectedError": "signer_locked"
+      }
+    },
+    "invalid": [
+      {
+        "name": "v1_identity_evm_scheme",
+        "type": "SignerIdentity",
+        "expectedRejection": "v1 signer identity only supports ed25519",
+        "value": {
+          "protocol_version": 1,
+          "scheme": "evm_ecdsa",
+          "signer_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+          "network_supported": [
+            "mainnet_beta"
+          ],
+          "provider": "openssl",
+          "state": "unlocked"
+        }
+      },
+      {
+        "name": "slot_scheme_mismatch",
+        "type": "SignerSlotIdentity",
+        "expectedRejection": "scheme_mismatch",
+        "value": {
+          "slot": "solana_ed25519",
+          "scheme": "evm_ecdsa",
+          "capability": "solana_ed25519",
+          "chains": [
+            "solana_mainnet_beta"
+          ],
+          "public_identity": {
+            "solana_ed25519": {
+              "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+            }
+          },
+          "unlock_state": "unlocked"
+        }
+      },
+      {
+        "name": "slot_capability_mismatch",
+        "type": "SignerSlotIdentity",
+        "expectedRejection": "unsupported_capability",
+        "value": {
+          "slot": "solana_ed25519",
+          "scheme": "ed25519",
+          "capability": "evm_ecdsa",
+          "chains": [
+            "solana_mainnet_beta"
+          ],
+          "public_identity": {
+            "solana_ed25519": {
+              "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+            }
+          },
+          "unlock_state": "unlocked"
+        }
+      },
+      {
+        "name": "request_chain_mismatch",
+        "type": "SignMessageRequestV2",
+        "expectedRejection": "chain_mismatch",
+        "value": {
+          "protocol_version": 2,
+          "request_id": "req-v2-solana",
+          "message_bytes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "chain": "ethereum_mainnet",
+          "slot": "solana_ed25519",
+          "scheme": "ed25519",
+          "capability": "solana_ed25519",
+          "expected_public_identity": {
+            "solana_ed25519": {
+              "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+            }
+          },
+          "context": "bridge-burn"
+        }
+      },
+      {
+        "name": "request_capability_mismatch",
+        "type": "SignMessageRequestV2",
+        "expectedRejection": "unsupported_capability",
+        "value": {
+          "protocol_version": 2,
+          "request_id": "req-v2-evm-eth",
+          "message_bytes": [
+            222,
+            173,
+            190,
+            239
+          ],
+          "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "chain": "ethereum_mainnet",
+          "slot": "evm_ecdsa",
+          "scheme": "evm_ecdsa",
+          "capability": "solana_ed25519",
+          "expected_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "context": "bridge-approve"
+        }
+      },
+      {
+        "name": "request_expected_identity_scheme_mismatch",
+        "type": "SignMessageRequestV2",
+        "expectedRejection": "scheme_mismatch",
+        "value": {
+          "protocol_version": 2,
+          "request_id": "req-v2-solana",
+          "message_bytes": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "chain": "solana_mainnet_beta",
+          "slot": "solana_ed25519",
+          "scheme": "ed25519",
+          "capability": "solana_ed25519",
+          "expected_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "context": "bridge-burn"
+        }
+      },
+      {
+        "name": "get_identity_protocol_version",
+        "type": "SignerGetIdentityRequestV2",
+        "expectedRejection": "unsupported_protocol_version",
+        "value": {
+          "protocol_version": 1,
+          "slot": "evm_ecdsa",
+          "capability": "evm_ecdsa"
+        }
+      },
+      {
+        "name": "signed_signature_scheme_mismatch",
+        "type": "SignedMessageV2",
+        "expectedRejection": "scheme_mismatch",
+        "value": {
+          "protocol_version": 2,
+          "request_id": "req-v2-solana",
+          "message_digest": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "scheme": "ed25519",
+          "chain": "solana_mainnet_beta",
+          "slot": "solana_ed25519",
+          "capability": "solana_ed25519",
+          "signer_public_identity": {
+            "solana_ed25519": {
+              "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+            }
+          },
+          "signature": {
+            "evm_ecdsa": "0x111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222221b"
+          }
+        }
+      },
+      {
+        "name": "signed_chain_mismatch",
+        "type": "SignedMessageV2",
+        "expectedRejection": "chain_mismatch",
+        "value": {
+          "protocol_version": 2,
+          "request_id": "req-v2-evm-eth",
+          "message_digest": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+          "scheme": "evm_ecdsa",
+          "chain": "solana_mainnet_beta",
+          "slot": "evm_ecdsa",
+          "capability": "evm_ecdsa",
+          "signer_public_identity": {
+            "evm_ecdsa": {
+              "public_key": "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434",
+              "address": "0xabababababababababababababababababababab"
+            }
+          },
+          "signature": {
+            "evm_ecdsa": "0x111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222221b"
+          }
+        }
+      },
+      {
+        "name": "identity_unknown_secret_field",
+        "type": "SignerIdentityV2",
+        "expectedRejection": "unknown field",
+        "value": {
+          "protocol_version": 2,
+          "provider": "openssl",
+          "private_key": "must-not-be-accepted",
+          "slots": [
+            {
+              "slot": "solana_ed25519",
+              "scheme": "ed25519",
+              "capability": "solana_ed25519",
+              "chains": [
+                "solana_mainnet_beta"
+              ],
+              "public_identity": {
+                "solana_ed25519": {
+                  "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+                }
+              },
+              "unlock_state": "unlocked"
+            }
+          ]
+        }
+      },
+      {
+        "name": "slot_unknown_passphrase_field",
+        "type": "SignerSlotIdentity",
+        "expectedRejection": "unknown field",
+        "value": {
+          "slot": "solana_ed25519",
+          "scheme": "ed25519",
+          "capability": "solana_ed25519",
+          "chains": [
+            "solana_mainnet_beta"
+          ],
+          "public_identity": {
+            "solana_ed25519": {
+              "public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+            }
+          },
+          "unlock_state": "unlocked",
+          "passphrase": "must-not-be-accepted"
+        }
+      }
+    ]
+  }
+}
