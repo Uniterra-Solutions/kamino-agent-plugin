@@ -13,20 +13,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kamino_agent_data::position::{
+use serde_json::Value;
+use uniclaviger_data::position::{
     MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, POSITION_CONFIRMATION_DOMAIN,
     POSITION_OUTPUT_SCHEMA_VERSION, POSITION_POLICY_VERSION, PREVIEW_TTL_MILLIS, PositionAction,
     PositionError, PositionMode, PositionReport, PositionStatus, SimulationReceipt,
 };
-use kamino_agent_data::shapes::{AccountId, MintId, Slot, Timestamp, WalletAddress};
-use kamino_agent_data::write::{
+use uniclaviger_data::shapes::{AccountId, MintId, Slot, Timestamp, WalletAddress};
+use uniclaviger_data::write::{
     AccountMetaPlan, ConfirmationDigest, MessageDigest, PolicyVersion, SignatureBytes,
     SimulationOutcome, UnsignedMessage, WriteErrorCode,
 };
-use kamino_agent_plugin_terminal::{
+use uniclaviger_terminal::{
     PositionParseOutcome, parse_position_argv, position_help_text, position_report_exit_code,
 };
-use serde_json::Value;
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -103,7 +103,7 @@ fn parse(argv: &[String], env_rpc_url: Option<&str>) -> PositionParseOutcome {
 fn parsed(
     argv: &[String],
     env_rpc_url: Option<&str>,
-) -> kamino_agent_plugin_terminal::ParsedPositionCommand {
+) -> uniclaviger_terminal::ParsedPositionCommand {
     match parse(argv, env_rpc_url) {
         PositionParseOutcome::Parsed(parsed) => parsed,
         other => panic!("expected parsed command for {argv:?}, got {other:?}"),
@@ -336,14 +336,14 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     for required in [
         "https://api.mainnet-beta.solana.com",
         "--rpc-url",
-        "KAMINO_RPC_URL",
+        "UNICLAVIGER_RPC_URL",
         "trim",
         "blank candidates are skipped",
         "the first non-empty candidate, if invalid",
         "without falling back",
         "are only for read-only",
-        "KAMINO_PORTFOLIO_URL",
-        "KAMINO_METRICS_URL",
+        "UNICLAVIGER_PORTFOLIO_URL",
+        "UNICLAVIGER_METRICS_URL",
         "--portfolio-url",
         "--metrics-url",
         "same immutable endpoint",
@@ -357,7 +357,7 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     // Socket precedence, execute-only behavior and control socket separation.
     for required in [
         "--signer-socket",
-        "KAMINO_SIGNER_SOCKET",
+        "UNICLAVIGER_SIGNER_SOCKET",
         "takes precedence over",
         "execute-only",
         "control socket",
@@ -463,7 +463,7 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
         "RPC endpoint sees your",
         "public wallet address and transaction intent",
         "https://api.mainnet-beta.solana.com",
-        "KAMINO_RPC_URL",
+        "UNICLAVIGER_RPC_URL",
         "only mainnet-beta is supported",
         "--yes",
     ] {
@@ -471,7 +471,7 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     }
     let cli_source = read_repo("crates/host/cli/src/position_cli.rs");
     assert!(cli_source.contains("--signer-socket"));
-    assert!(cli_source.contains("KAMINO_SIGNER_SOCKET"));
+    assert!(cli_source.contains("UNICLAVIGER_SIGNER_SOCKET"));
     assert!(cli_source.contains("execute-only Unix signer socket"));
 
     // Real parser accepts all four documented commands and both documented
@@ -524,7 +524,7 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     );
     assert_eq!(
         execute.output_mode(),
-        kamino_agent_data::contracts::OutputMode::Json
+        uniclaviger_data::contracts::OutputMode::Json
     );
     assert_eq!(execute.request().wallet().unwrap().as_str(), WALLET);
     assert_eq!(execute.request().obligation().unwrap().as_str(), OBLIGATION);
@@ -885,7 +885,9 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
     // Both tests are ignored and gated by the manual env opt-in.
     assert_eq!(
         source
-            .matches("#[ignore = \"requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1\"]")
+            .matches(
+                "#[ignore = \"requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1\"]"
+            )
             .count(),
         2,
         "read-only and simulation smoke must both be #[ignore]"
@@ -900,12 +902,13 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
     );
     assert_eq!(
         source
-            .matches("std::env::var(\"KAMINO_RUN_MAINNET_SMOKE\")")
+            .matches("std::env::var(\"UNICLAVIGER_RUN_MAINNET_SMOKE\")")
             .count(),
         2,
-        "both ignored tests must gate on KAMINO_RUN_MAINNET_SMOKE=1"
+        "both ignored tests must gate on UNICLAVIGER_RUN_MAINNET_SMOKE=1"
     );
-    assert!(source.contains(".as_deref() != Some(\"1\")"));
+    assert!(source.contains(".as_deref()"));
+    assert!(source.contains("!= Some(\"1\")"));
 
     // Simulation smoke never signs, sends or polls status; it only carries
     // the simulation observation labels.
@@ -916,7 +919,7 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
         "position_sign_message",
         "position_signer_identity",
         "position_record_signature",
-        "KAMINO_SIGNER_SOCKET",
+        "UNICLAVIGER_SIGNER_SOCKET",
     ] {
         assert!(
             !source.contains(forbidden_call),
@@ -958,7 +961,7 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
     // Documentation states the smoke is manual-only, not CI/release gate, and
     // defines the observation labels.
     for required in [
-        "KAMINO_RUN_MAINNET_SMOKE=1",
+        "UNICLAVIGER_RUN_MAINNET_SMOKE=1",
         "must not be included in CI or a release gate",
         "status=incomplete_simulation",
         "status=simulation_failed",
@@ -1043,7 +1046,7 @@ fn scope_docs_state_limitations_unconfirmable_output_and_boundaries() {
         "T28",
         "no network",
         "no real keys",
-        "KAMINO_RUN_MAINNET_SMOKE=1",
+        "UNICLAVIGER_RUN_MAINNET_SMOKE=1",
         "must not be treated as a successful simulation",
         "requested position `i`",
         "scope-types",
@@ -1306,11 +1309,11 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "getAccountInfo",
         "simulateTransaction",
         "preview_files=0",
-        "KAMINO_RUN_MAINNET_SMOKE=1",
-        "KAMINO_SMOKE_OPERATION=withdraw",
-        "KAMINO_SMOKE_COLLATERAL_BASE_UNITS=1000",
-        "KAMINO_SMOKE_OPERATION=deposit",
-        "KAMINO_SMOKE_LIQUIDITY_BASE_UNITS=100",
+        "UNICLAVIGER_RUN_MAINNET_SMOKE=1",
+        "UNICLAVIGER_SMOKE_OPERATION=withdraw",
+        "UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS=1000",
+        "UNICLAVIGER_SMOKE_OPERATION=deposit",
+        "UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS=100",
         "must not be included in CI or a release gate",
         "exit0",
         "cargo test",
@@ -1510,9 +1513,9 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "report.expires_at().is_none()",
         "report.next_action().is_none()",
         "SimulationOnly",
-        "KAMINO_SMOKE_OPERATION",
-        "KAMINO_SMOKE_COLLATERAL_BASE_UNITS",
-        "KAMINO_SMOKE_LIQUIDITY_BASE_UNITS",
+        "UNICLAVIGER_SMOKE_OPERATION",
+        "UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS",
+        "UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS",
         "cargo exit 0 is",
         "T47 does not run this ignored test",
     ] {

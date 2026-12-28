@@ -1,6 +1,6 @@
 # kernel-form
 
-`kamino-agent-kernel` is the bottom form layer of the five-layer architecture: it provides only the two declarative macros `machine!` and `data!`, form types such as `MachineSpec`/`DataSpec`/`KernelError`, and compile-time validation, containing no product nouns, business states, or I/O. It depends on no workspace crate.
+`uniclaviger-kernel` is the bottom form layer of the five-layer architecture: it provides only the two declarative macros `machine!` and `data!`, form types such as `MachineSpec`/`DataSpec`/`KernelError`, and compile-time validation, containing no product nouns, business states, or I/O. It depends on no workspace crate.
 
 ## Entries and contracts
 

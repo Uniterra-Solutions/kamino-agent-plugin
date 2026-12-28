@@ -1,16 +1,16 @@
 //! Position-management CLI grammar, modes, single endpoint and exit-code
 //! contract matrices (R6-R9, R15 input/output routing).
 
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{
     POSITION_POLICY_VERSION, PositionAction, PositionAmount, PositionError, PositionFieldReason,
     PositionMode, PositionReport, PositionReportVariant, PositionRequest, PositionTaskResult,
     PositionUnit, WithdrawAmount,
 };
-use kamino_agent_data::shapes::Network;
-use kamino_agent_data::write::{ConfirmationDigest, PolicyVersion};
-use kamino_agent_plugin_terminal::{
+use uniclaviger_data::shapes::Network;
+use uniclaviger_data::write::{ConfirmationDigest, PolicyVersion};
+use uniclaviger_terminal::{
     ParsedPositionCommand, PositionParseOutcome, PositionReportProjectionTask, PositionSyntaxError,
     parse_position_argv, position_help_text, position_report_exit_code,
 };
@@ -1124,8 +1124,8 @@ fn parsed_request_projects_early_refusal_without_wallet_or_mint_and_exit_one() {
     assert!(request.wallet().is_none());
     assert_eq!(command.output_mode(), OutputMode::Text);
 
-    let failure = PositionTaskResult::<kamino_agent_data::position::PositionPlan>::Failed(
-        kamino_agent_data::position::PositionFailure::new(PositionError::SnapshotIncomplete),
+    let failure = PositionTaskResult::<uniclaviger_data::position::PositionPlan>::Failed(
+        uniclaviger_data::position::PositionFailure::new(PositionError::SnapshotIncomplete),
     );
     let failure = failure.failure().expect("typed failure");
     let report = PositionReport::early_refusal(
@@ -1164,7 +1164,7 @@ fn parsed_request_projects_early_refusal_without_wallet_or_mint_and_exit_one() {
     assert_eq!(report.mode(), request.mode());
     assert_eq!(
         report.status(),
-        kamino_agent_data::position::PositionStatus::Refused
+        uniclaviger_data::position::PositionStatus::Refused
     );
     assert_eq!(position_report_exit_code(&report), 1);
 

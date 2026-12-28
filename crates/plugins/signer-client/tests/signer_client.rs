@@ -13,22 +13,20 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::{
+use sha2::{Digest, Sha256};
+use uniclaviger_component_task_contract::contracts::{
     PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{Network, RequestId, SafeErrorCode};
-use kamino_agent_data::signer::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
     SignerConnectionConfig, SignerIdentity, SignerProvider, SignerState,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage, WriteErrorCode,
 };
-use kamino_agent_plugin_signer_client::{
-    PrepareSignRequestTask, SignerClient, prepare_sign_request,
-};
-use sha2::{Digest, Sha256};
+use uniclaviger_signer_client::{PrepareSignRequestTask, SignerClient, prepare_sign_request};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -58,7 +56,7 @@ impl TempSocket {
 
     fn config(&self) -> SignerConnectionConfig {
         SignerConnectionConfig::new(
-            kamino_agent_data::write::SignerSocketPath::parse(self.path().to_str().unwrap())
+            uniclaviger_data::write::SignerSocketPath::parse(self.path().to_str().unwrap())
                 .unwrap(),
             65_536,
         )
@@ -442,7 +440,7 @@ fn malformed_and_malicious_responses_fail_closed() {
         }),
     );
     let config = SignerConnectionConfig::new(
-        kamino_agent_data::write::SignerSocketPath::parse(socket.path().to_str().unwrap()).unwrap(),
+        uniclaviger_data::write::SignerSocketPath::parse(socket.path().to_str().unwrap()).unwrap(),
         128,
     )
     .unwrap();
@@ -489,7 +487,7 @@ fn client_crate_has_no_openssl_or_control_dependency() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap();
     for line in manifest.lines().map(str::trim) {
-        if line.starts_with("kamino-agent-") || line.starts_with("openssl") {
+        if line.starts_with("uniclaviger-") || line.starts_with("openssl") {
             assert!(!line.contains("openssl"), "forbidden dependency {line}");
             assert!(!line.contains("control"), "forbidden dependency {line}");
         }
@@ -541,7 +539,7 @@ fn prepare_sign_request_task_wraps_descriptor_and_validation() {
         other => panic!("valid task request was refused: {other:?}"),
     }
 
-    let wrong = kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor();
+    let wrong = uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor();
     match run(
         &task,
         wrong,

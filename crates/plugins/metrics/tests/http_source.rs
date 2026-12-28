@@ -8,13 +8,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason,
 };
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_metrics::{
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_metrics::{
     HttpRequest, HttpResponse, HttpTransport, MetricLookup, MetricsConfig, MetricsHttpSource,
     MetricsReadTask, MetricsSource, TransportError,
 };
@@ -206,7 +206,7 @@ fn run(
     transport: &ScriptedTransport,
     config: MetricsConfig,
     request: MetricsReadRequest,
-) -> kamino_agent_plugin_metrics::MetricsTaskOutcome {
+) -> uniclaviger_metrics::MetricsTaskOutcome {
     let source = MetricsHttpSource::new(Box::new(transport.clone()), config);
     MetricsReadTask::new(&source).run(request)
 }

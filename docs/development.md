@@ -1,14 +1,14 @@
 # Development guide
 
-This guide covers local tooling, required checks, plugin validation, documentation checks, and the knowledge-base workflow for `kamino-agent-plugin`.
+This guide covers local tooling, required checks, plugin validation, documentation checks, and the knowledge-base workflow for `uniclaviger`.
 
 ## Toolchain
 
 - Stable Rust with Rust 2024 edition support (`rustc >= 1.85`) and Cargo.
 - `rustfmt` and Clippy (`rustup component add rustfmt clippy`).
 - `git`.
-- Python 3 for `scripts/validate-agent-plugin.py` and the optional macOS Keychain unlock helper `skills/kamino-signer/scripts/keychain-unlock.py`.
-- For building `kamino-signer`: a C toolchain, `pkg-config`, and OpenSSL 1.1.1+ development files with Ed25519 support.
+- Python 3 for `scripts/validate-agent-plugin.py` and the optional macOS Keychain unlock helper `skills/uniclaviger-signer/scripts/keychain-unlock.py`.
+- For building `uniclaviger-signer`: a C toolchain, `pkg-config`, and OpenSSL 1.1.1+ development files with Ed25519 support.
 - No real keys, seed phrases, passphrases, or OS keychain entries are needed for development or tests. Tests generate throwaway keys at runtime in private temporary directories.
 
 Workspace settings live in the root `Cargo.toml` (`edition = "2024"`, `resolver = "3"`, `publish = false`). `vendor/` is excluded from the workspace and build; do not modify or commit generated build output there.
@@ -29,7 +29,7 @@ Notes:
 
 - Always use `--locked`; do not bypass the lockfile.
 - The default test suite is fully offline: fake signer servers generate ephemeral test keys at runtime, RPC/HTTP transports are scripted, and fixtures contain public or synthetic data. The macOS Keychain helper tests (`crates/host/signer/tests/keychain_unlock.rs`) use a temporary generated encrypted key, a throwaway test passphrase, and a fake `security` shim placed first on `PATH`; they never touch a real OS keychain item or real signer key.
-- Two tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and require explicit `KAMINO_RUN_MAINNET_SMOKE=1`. They are manual observation only and are not part of CI or a release gate. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
+- Two tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and require explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation only and are not part of CI or a release gate. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
 - Boundary tests (`crates/host/cli/tests/boundaries.rs`, `write_boundaries.rs`, `signer_boundary_audit.rs`) enforce crate dependency direction, public surfaces, and the signing boundary; docs-consistency tests live in `crates/host/cli/tests/position_docs.rs` and `crates/plugins/terminal/tests/write_projection.rs`.
 
 ## Plugin and skill validation
@@ -59,17 +59,17 @@ The installer scripts are shell scripts; verify them with temporary directories 
 tmp="$(mktemp -d)"
 
 # CLI install script help and argument validation (do not install into your real prefix)
-bash skills/kamino-agent-install/scripts/install.sh --help
-bash skills/kamino-agent-install/scripts/install-skills.sh --help
+bash skills/uniclaviger-install/scripts/install.sh --help
+bash skills/uniclaviger-install/scripts/install-skills.sh --help
 
 # Skills-only install for one runtime into an isolated target (symlink, then idempotent repeat)
-bash skills/kamino-agent-install/scripts/install-skills.sh \
+bash skills/uniclaviger-install/scripts/install-skills.sh \
   --agent pi --target-dir "$tmp/pi-skills" --link
-bash skills/kamino-agent-install/scripts/install-skills.sh \
+bash skills/uniclaviger-install/scripts/install-skills.sh \
   --agent pi --target-dir "$tmp/pi-skills" --link
 
 # Copy mode and conflict refusal check for a different checkout-free target
-bash skills/kamino-agent-install/scripts/install-skills.sh \
+bash skills/uniclaviger-install/scripts/install-skills.sh \
   --agent opencode --target-dir "$tmp/opencode-skills" --copy
 rm -rf "$tmp"
 ```

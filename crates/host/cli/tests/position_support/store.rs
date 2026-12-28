@@ -9,11 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     BindingChange, ConditionalWriteProposal, ProcessResult, StoreWriteResult,
 };
-use kamino_agent_data::shapes::{Binding, Network, Revision, Scope, WalletAddress};
-use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
+use uniclaviger_data::shapes::{Binding, Network, Revision, Scope, WalletAddress};
+use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

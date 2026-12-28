@@ -10,7 +10,7 @@
 //! signing; only the same frozen transaction may be broadcast or its status
 //! checked. A simulate-only request never enters this machine.
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Execute-only confirmation, signing and submission decision flow.
     pub position_execution_flow {
         initial: Execute;

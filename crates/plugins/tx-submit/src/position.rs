@@ -7,12 +7,12 @@
 //! initial attempt. All wire encoding and response parsing stays in the private
 //! `rpc` module.
 
-use kamino_agent_data::position::{
+use uniclaviger_data::position::{
     MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, PositionAccountSnapshot, PositionError,
     PositionFailure, PositionStatus, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
 };
-use kamino_agent_data::shapes::{Network, Slot, WalletAddress};
-use kamino_agent_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
+use uniclaviger_data::shapes::{Network, Slot, WalletAddress};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 
 use crate::rpc;
 use crate::task::TxSubmitOutcome;
@@ -28,19 +28,19 @@ fn position_error(error: TxSubmitError) -> PositionError {
         TxSubmitError::FeeExceeded => PositionError::FeeExceeded,
         TxSubmitError::FeeUnavailable => PositionError::FeeUnavailable,
         TxSubmitError::UnsupportedNetwork => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::UnsupportedNetwork)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::UnsupportedNetwork)
         }
         TxSubmitError::InvalidRequest => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::ContractViolation)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::ContractViolation)
         }
         TxSubmitError::RentExceeded => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::BoundsExceeded)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::BoundsExceeded)
         }
         TxSubmitError::BlockhashExpired => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::BlockhashExpired)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::BlockhashExpired)
         }
         TxSubmitError::SignatureMismatch => PositionError::from_write(
-            kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+            uniclaviger_data::write::WriteErrorCode::SignerIdentityMismatch,
         ),
         TxSubmitError::Timeout
         | TxSubmitError::ConnectionFailed
@@ -50,13 +50,13 @@ fn position_error(error: TxSubmitError) -> PositionError {
         | TxSubmitError::HttpRejected { .. }
         | TxSubmitError::JsonRpcError { .. }
         | TxSubmitError::MalformedResponse => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::SimulationFailed)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::SimulationFailed)
         }
         TxSubmitError::ResendMismatch => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::ContractViolation)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::ContractViolation)
         }
         TxSubmitError::RetryLimitExceeded => {
-            PositionError::from_write(kamino_agent_data::write::WriteErrorCode::SubmitUnknown)
+            PositionError::from_write(uniclaviger_data::write::WriteErrorCode::SubmitUnknown)
         }
     }
 }
@@ -112,14 +112,14 @@ impl<'a> PositionRpcTask<'a> {
         let review = selection_review_slot.map_or(0, Slot::get);
         if batch_slot.get() == 0 || blockhash_context_slot.get() == 0 {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::from_write(
-                kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                uniclaviger_data::write::WriteErrorCode::ContractViolation,
             )));
         }
         if let Some(slot) = selection_review_slot
             && slot.get() == 0
         {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::from_write(
-                kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                uniclaviger_data::write::WriteErrorCode::ContractViolation,
             )));
         }
         PositionTaskResult::Completed(Slot(
@@ -281,7 +281,7 @@ impl<'a> PositionRpcTask<'a> {
         let transport = self.transport;
         let config = self.config;
         let commitment = config.commitment();
-        let addresses: Vec<kamino_agent_data::shapes::AccountId> = before_accounts
+        let addresses: Vec<uniclaviger_data::shapes::AccountId> = before_accounts
             .iter()
             .map(|account| account.address().clone())
             .collect();
@@ -345,7 +345,7 @@ impl<'a> PositionRpcTask<'a> {
         let transport = self.transport;
         let config = self.config;
         let commitment = config.commitment();
-        let addresses: Vec<kamino_agent_data::shapes::AccountId> = before_accounts
+        let addresses: Vec<uniclaviger_data::shapes::AccountId> = before_accounts
             .iter()
             .map(|account| account.address().clone())
             .collect();

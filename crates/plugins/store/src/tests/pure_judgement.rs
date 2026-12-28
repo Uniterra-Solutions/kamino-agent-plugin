@@ -3,8 +3,8 @@
 use crate::encode_path_component;
 use crate::setting::{ConfigDecodeError, decode_binding_config, encode_binding_config};
 use crate::task::{ConditionalWritePlan, plan_conditional_write};
-use kamino_agent_data::contracts::{BindingChange, ConditionalWriteProposal, WriteConflict};
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::contracts::{BindingChange, ConditionalWriteProposal, WriteConflict};
+use uniclaviger_data::shapes::*;
 
 // ---------------------------------------------------------------------------
 // Store pure judgement

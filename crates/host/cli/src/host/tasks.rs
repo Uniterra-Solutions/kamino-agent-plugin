@@ -5,40 +5,40 @@
 //! only dispatches declared tasks by value and never reads files, sockets or
 //! the hidden clock.
 
-use kamino_agent_component_positions_query::query_task::{
+use uniclaviger_component_positions_query::query_task::{
     QueryReply, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
 };
-use kamino_agent_component_task_contract::contracts::*;
-use kamino_agent_component_wallet_binding::binding_task::{
+use uniclaviger_component_task_contract::contracts::*;
+use uniclaviger_component_wallet_binding::binding_task::{
     AddressValidationTask, BindingTaskInput, BindingTaskOutcome, BindingTaskSession,
 };
-use kamino_agent_component_write_transaction::PositionExecutionAuthority;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::position::{PositionError, PositionStatus, PreviewRecord};
-use kamino_agent_data::shapes::*;
+use uniclaviger_component_write_transaction::PositionExecutionAuthority;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
+use uniclaviger_data::shapes::*;
 
-use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
-use kamino_agent_data::write::{
+use uniclaviger_data::signer::{SignedMessage, SignerIdentity};
+use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
     UnsignedMessage, WriteErrorCode,
 };
-use kamino_agent_plugin_klend::{
+use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
 };
-use kamino_agent_plugin_metrics::{
+use uniclaviger_metrics::{
     HttpTransport as MetricsHttpTransport, MetricLookup, MetricTable, MetricsConfig,
     MetricsHttpSource, MetricsReadTask, MetricsSource,
 };
-use kamino_agent_plugin_portfolio::{
+use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
-use kamino_agent_plugin_rpc::{PositionReadEndpoint, RpcTransport};
-use kamino_agent_plugin_solana_tx::AssembleRequest;
-use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
-use kamino_agent_plugin_terminal::{
+use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
+use uniclaviger_solana_tx::AssembleRequest;
+use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
+use uniclaviger_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
 };
-use kamino_agent_plugin_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
+use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
 
 use super::http;
 use super::rpc::{self, HostKlendSource};
@@ -452,7 +452,7 @@ impl HostTasks for RealTaskRunner {
         &mut self,
         task: TaskDescriptor,
         input: (UnsignedMessage, RequestId, String),
-    ) -> Result<kamino_agent_data::signer::SignMessageRequest, PositionError> {
+    ) -> Result<uniclaviger_data::signer::SignMessageRequest, PositionError> {
         if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
             return Err(PositionError::ExecutionDisabled);
         }
@@ -462,7 +462,7 @@ impl HostTasks for RealTaskRunner {
     fn position_sign_message(
         &mut self,
         task: TaskDescriptor,
-        request: kamino_agent_data::signer::SignMessageRequest,
+        request: uniclaviger_data::signer::SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
         if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
@@ -490,7 +490,7 @@ impl HostTasks for RealTaskRunner {
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
-        stage: kamino_agent_plugin_store::PreviewSignatureStage,
+        stage: uniclaviger_store::PreviewSignatureStage,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
         if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
@@ -578,12 +578,10 @@ struct OfflineSolanaTransport;
 impl SolanaRpcTransport for OfflineSolanaTransport {
     fn post(
         &self,
-        _request: &kamino_agent_plugin_tx_submit::RpcHttpRequest,
-    ) -> Result<
-        kamino_agent_plugin_tx_submit::RpcHttpResponse,
-        kamino_agent_plugin_tx_submit::RpcTransportError,
-    > {
-        Err(kamino_agent_plugin_tx_submit::RpcTransportError::ConnectionFailed)
+        _request: &uniclaviger_tx_submit::RpcHttpRequest,
+    ) -> Result<uniclaviger_tx_submit::RpcHttpResponse, uniclaviger_tx_submit::RpcTransportError>
+    {
+        Err(uniclaviger_tx_submit::RpcTransportError::ConnectionFailed)
     }
 }
 

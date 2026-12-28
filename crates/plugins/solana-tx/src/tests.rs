@@ -4,10 +4,10 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
-use kamino_agent_data::shapes::AccountId;
-use kamino_agent_data::write::*;
-use kamino_agent_kernel::validate_machine;
 use solana_pubkey::Pubkey;
+use uniclaviger_data::shapes::AccountId;
+use uniclaviger_data::write::*;
+use uniclaviger_kernel::validate_machine;
 
 use crate::task::*;
 
@@ -986,7 +986,7 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
     }
     assert_eq!(
         TransactionCompiler::new().task_kind(),
-        kamino_agent_component_task_contract::contracts::TaskKind::CompileTransaction
+        uniclaviger_component_task_contract::contracts::TaskKind::CompileTransaction
     );
 
     let compiled = compile(&CompileRequest {
@@ -998,7 +998,7 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
     let process = compiled.into_process_result();
     assert!(matches!(
         process,
-        kamino_agent_data::contracts::ProcessResult::Completed(_)
+        uniclaviger_data::contracts::ProcessResult::Completed(_)
     ));
     let quote = CollateralQuote::deposit(1, 1, 1, 6, 6, 1, 1).unwrap();
     let plan = TransactionPlan::new(
@@ -1025,7 +1025,7 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
     });
     assert!(matches!(
         failed.into_process_result(),
-        kamino_agent_data::contracts::ProcessResult::Failed(_)
+        uniclaviger_data::contracts::ProcessResult::Failed(_)
     ));
 }
 

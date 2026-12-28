@@ -9,10 +9,10 @@
 use std::io::{Read, Write};
 
 use base64::Engine as _;
-use kamino_agent_data::shapes::{Network, RequestId};
-use kamino_agent_data::signer::SignMessageRequest;
-use kamino_agent_data::write::MessageDigest;
 use serde::Serialize;
+use uniclaviger_data::shapes::{Network, RequestId};
+use uniclaviger_data::signer::SignMessageRequest;
+use uniclaviger_data::write::MessageDigest;
 
 pub(crate) const FRAME_VERSION: u16 = 1;
 pub(crate) const KIND_GET_IDENTITY: u8 = 1;

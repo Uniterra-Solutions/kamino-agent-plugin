@@ -11,9 +11,9 @@
 
 use std::path::PathBuf;
 
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::position::{PositionAction, PositionMode};
-use kamino_agent_plugin_terminal::{PositionParseOutcome, parse_position_argv};
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::position::{PositionAction, PositionMode};
+use uniclaviger_terminal::{PositionParseOutcome, parse_position_argv};
 
 /// One borrow CLI case that C4 must run in default and `--simulate-only`
 /// modes, text and JSON, with TTY/pipe and a missing signer socket.

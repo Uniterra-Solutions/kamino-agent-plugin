@@ -5,8 +5,8 @@
 //! outside this task. Every failure terminates with a fixed result class and
 //! never turns into an empty success.
 
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_kernel::machine;
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_kernel::machine;
 
 use crate::TxSubmitError;
 

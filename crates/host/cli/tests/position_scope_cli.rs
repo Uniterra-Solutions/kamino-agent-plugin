@@ -16,12 +16,6 @@ mod position_cli;
 mod scope;
 
 use base64::Engine as _;
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{PositionAction, PositionMode, PositionRequest, PositionStatus};
-use kamino_agent_data::shapes::{AccountId, Network, Scope, WalletAddress};
-use kamino_agent_host::{HostRetryPolicy, HostStatus, PositionHostOutcome};
-use kamino_agent_plugin_terminal::PositionReportProjectionTask;
 use position_cli::{
     CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
 };
@@ -37,6 +31,12 @@ use scope::{
     parse_exchanges, set_exchange_result,
 };
 use serde_json::{Value, json};
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{PositionAction, PositionMode, PositionRequest, PositionStatus};
+use uniclaviger_data::shapes::{AccountId, Network, Scope, WalletAddress};
+use uniclaviger_host::{HostRetryPolicy, HostStatus, PositionHostOutcome};
+use uniclaviger_terminal::PositionReportProjectionTask;
 
 const COMMON_FIXTURE: &str = "klend/position/common.json";
 const NON_TARGET_SCOPE_RESERVE: &str = "37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK";
@@ -146,7 +146,7 @@ fn pyth_preview_digest_for(
     request: &PositionRequest,
     argv: &[String],
     endpoint: &str,
-) -> kamino_agent_data::write::ConfirmationDigest {
+) -> uniclaviger_data::write::ConfirmationDigest {
     let (lookup, program_accounts, _present) = observed_position_fixture(
         COMMON_FIXTURE,
         request.reserve().as_str(),
@@ -204,7 +204,7 @@ fn pyth_preview_digest_for(
         .expect("Pyth preview digest for old valid confirmation")
 }
 
-fn pyth_preview_digest(root: &TempRoot) -> kamino_agent_data::write::ConfirmationDigest {
+fn pyth_preview_digest(root: &TempRoot) -> uniclaviger_data::write::ConfirmationDigest {
     let request = PositionRequest::new(
         Scope::new("default", Network::MainnetBeta),
         Some(WalletAddress::parse(PUBLIC_WALLET).unwrap()),
@@ -561,7 +561,7 @@ fn early_refusal_simulation_failure_and_syntax_error_exit_codes() {
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::FeeExceeded)
+        Some(uniclaviger_data::position::PositionError::FeeExceeded)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
@@ -704,7 +704,7 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+        Some(uniclaviger_data::position::PositionError::ExecutionDisabled)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
@@ -782,7 +782,7 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+        Some(uniclaviger_data::position::PositionError::ExecutionDisabled)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
@@ -790,7 +790,7 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     assert_eq!(root.snapshot_files().len(), files_before.len());
     assert!(
         outcome.task_order.iter().any(|kind| *kind
-            == kamino_agent_component_task_contract::contracts::TaskKind::DecodeScopePrices),
+            == uniclaviger_component_task_contract::contracts::TaskKind::DecodeScopePrices),
         "non-target Scope must still trigger Scope decode before refusing execute"
     );
     assert!(!rpc.methods().iter().any(|method| matches!(
@@ -1058,7 +1058,7 @@ fn t47_stale_farm_refusal_matrix_early_failed_and_syntax() {
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::FeeExceeded)
+        Some(uniclaviger_data::position::PositionError::FeeExceeded)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
@@ -1231,7 +1231,7 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+        Some(uniclaviger_data::position::PositionError::ExecutionDisabled)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
@@ -1255,8 +1255,10 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
     assert_eq!(signer.stats().identity_calls, 0);
     assert_eq!(signer.stats().sign_calls, 0);
     assert!(signer.requests().is_empty());
-    assert!(outcome.task_order.iter().any(|kind| *kind
-        == kamino_agent_component_task_contract::contracts::TaskKind::DecodeScopePrices));
+    assert!(
+        outcome.task_order.iter().any(|kind| *kind
+            == uniclaviger_component_task_contract::contracts::TaskKind::DecodeScopePrices)
+    );
     let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
     assert_eq!(document["status"], "refused");
     assert_eq!(document["error"], "ExecutionDisabled");
@@ -1309,7 +1311,7 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+        Some(uniclaviger_data::position::PositionError::ExecutionDisabled)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());
@@ -1333,7 +1335,7 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
     );
     assert!(
         outcome.task_order.iter().any(|kind| *kind
-            == kamino_agent_component_task_contract::contracts::TaskKind::DecodeScopePrices),
+            == uniclaviger_component_task_contract::contracts::TaskKind::DecodeScopePrices),
         "non-target stale/Farm must trigger Scope decode before refusing execute"
     );
     assert_eq!(non_target_signer.stats().connections, 0);
@@ -1589,8 +1591,8 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::InsufficientLiquidity,
+        Some(uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::InsufficientLiquidity,
         })
     );
     assert_eq!(report.submitted(), Some(false));
@@ -1677,13 +1679,13 @@ fn btu_verified_market_execute_replans_resimulates_and_stops_at_signer_identity(
     assert_eq!(report.status(), PositionStatus::Rejected);
     assert_eq!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+        Some(uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::SignerIdentityMismatch,
         })
     );
     assert_ne!(
         report.error(),
-        Some(kamino_agent_data::position::PositionError::ExecutionDisabled)
+        Some(uniclaviger_data::position::PositionError::ExecutionDisabled)
     );
     assert_eq!(report.submitted(), Some(false));
     assert!(report.signature().is_none());

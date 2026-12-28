@@ -1,6 +1,6 @@
 # signer-client
 
-`kamino-agent-plugin-signer-client` is the Unix sign socket protocol client: it speaks only the versioned, length-prefixed frame `GetIdentity`/`SignMessage`, and checks protocol/provider/network/public-key/request-id/digest association and error-code mapping; it contains no keys, passphrase, OpenSSL, key paths, or control protocol. Depends only on `kernel` and `data`.
+`uniclaviger-signer-client` is the Unix sign socket protocol client: it speaks only the versioned, length-prefixed frame `GetIdentity`/`SignMessage`, and checks protocol/provider/network/public-key/request-id/digest association and error-code mapping; it contains no keys, passphrase, OpenSSL, key paths, or control protocol. Depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

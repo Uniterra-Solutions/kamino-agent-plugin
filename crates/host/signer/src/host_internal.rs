@@ -9,7 +9,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kamino_agent_data::write::WriteErrorCode;
+use uniclaviger_data::write::WriteErrorCode;
 use zeroize::Zeroizing;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]

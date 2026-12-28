@@ -1,6 +1,6 @@
 # scope
 
-`kamino-agent-plugin-scope` is the read-only stateless Scope OraclePrices decode plugin: reads a specified entry index of a single `OraclePrices` account, verifies owner, length 28,712 bytes, discriminator `598076dd0648b492`, feed identity, and exact coverage, and outputs checked price facts (`OracleFacts`) and the `SimulationOnly` usage ceiling. Depends only on `kernel` and `data`; contains no clock, network, signing, or persistence.
+`uniclaviger-scope` is the read-only stateless Scope OraclePrices decode plugin: reads a specified entry index of a single `OraclePrices` account, verifies owner, length 28,712 bytes, discriminator `598076dd0648b492`, feed identity, and exact coverage, and outputs checked price facts (`OracleFacts`) and the `SimulationOnly` usage ceiling. Depends only on `kernel` and `data`; contains no clock, network, signing, or persistence.
 
 ## Entries and contracts
 

@@ -1,6 +1,6 @@
 //! Crate-internal safe error mapping.
 
-use kamino_agent_data::shapes::{AffectedItem, Issue, IssueCode, SafeError, SafeErrorCode};
+use uniclaviger_data::shapes::{AffectedItem, Issue, IssueCode, SafeError, SafeErrorCode};
 
 /// Map a safe error to the stable user-facing issue row.
 pub(crate) fn issue_from_safe_error(error: &SafeError) -> Issue {

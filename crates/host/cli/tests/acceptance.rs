@@ -13,36 +13,36 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kamino_agent_component_position_reconcile::reconcile::ReconcileTask;
-use kamino_agent_component_positions_query::query_flow;
-use kamino_agent_component_positions_query::query_task::{
+use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
+use uniclaviger_component_positions_query::query_flow;
+use uniclaviger_component_positions_query::query_task::{
     MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome,
 };
-use kamino_agent_component_task_contract::contracts::*;
-use kamino_agent_component_wallet_binding::binding_flow;
-use kamino_agent_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{
+use uniclaviger_component_task_contract::contracts::*;
+use uniclaviger_component_wallet_binding::binding_flow;
+use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
     field_catalog, source_map, value_semantics, versions,
 };
-use kamino_agent_data::shapes::*;
-use kamino_agent_host::{
+use uniclaviger_data::shapes::*;
+use uniclaviger_host::{
     DEFAULT_MAINNET_RPC_URL, FixedClock, Host, HostCommand, HostConfig, HostIo, HostOutcome,
     HostRequest, HostSleeper, HostStatus, HostTasks, KLEND_PROGRAM_ID, RealTaskRunner,
 };
-use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
-use kamino_agent_plugin_metrics::{
+use uniclaviger_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use uniclaviger_metrics::{
     HttpRequest as MetricsHttpRequest, HttpResponse as MetricsHttpResponse,
     HttpTransport as MetricsHttpTransport, MetricFact, MetricQuality, MetricTable,
     TransportError as MetricsTransportError,
 };
-use kamino_agent_plugin_portfolio::{
+use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
-use kamino_agent_plugin_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
-use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
-use kamino_agent_plugin_terminal::TerminalIo;
+use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
+use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
+use uniclaviger_terminal::TerminalIo;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -86,7 +86,7 @@ fn report_requires_retry(report: &Report) -> bool {
     report.issues.iter().any(|issue| issue.retryable)
 }
 
-fn map_field(field: &FieldId) -> Option<&'static kamino_agent_data::positions::FieldContract> {
+fn map_field(field: &FieldId) -> Option<&'static uniclaviger_data::positions::FieldContract> {
     field_catalog().get(field.as_str())
 }
 
@@ -398,7 +398,7 @@ impl TempDir {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "kamino-agent-acceptance-{label}-{}-{nanos}-{}",
+            "uniclaviger-acceptance-{label}-{}-{nanos}-{}",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -1290,7 +1290,7 @@ impl HostTasks for RacingTasks {
     fn query_task_intruder(
         &mut self,
         task: TaskDescriptor,
-        reply: kamino_agent_component_positions_query::query_task::QueryReply,
+        reply: uniclaviger_component_positions_query::query_task::QueryReply,
     ) -> SafeError {
         self.inner.query_task_intruder(task, reply)
     }
@@ -2400,7 +2400,7 @@ impl HostTasks for SwitchingTasks {
     fn query_task_intruder(
         &mut self,
         task: TaskDescriptor,
-        reply: kamino_agent_component_positions_query::query_task::QueryReply,
+        reply: uniclaviger_component_positions_query::query_task::QueryReply,
     ) -> SafeError {
         self.inner.query_task_intruder(task, reply)
     }
@@ -2858,7 +2858,7 @@ fn text_and_json_outputs_share_semantics_schema_version_and_no_signing() {
 fn public_sample_evidence(target: &QueryTarget) -> ExternalEvidence {
     let body = fixture_text("public-deidentified-sample.json");
     let transport = ScriptedTransport::new(move |_| Ok(HttpResponse::ok(body.clone())));
-    kamino_agent_plugin_portfolio::PortfolioTask::new(
+    uniclaviger_portfolio::PortfolioTask::new(
         &transport,
         PortfolioConfig::new("https://offline.test"),
     )
@@ -3542,14 +3542,14 @@ fn run_binary(
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let binary = env!("CARGO_BIN_EXE_kamino-agent");
+    let binary = env!("CARGO_BIN_EXE_uniclaviger");
     let mut command = Command::new(binary);
     command
         .args(args)
         .env("XDG_CONFIG_HOME", config_home)
-        .env("KAMINO_RPC_URL", "http://[")
-        .env("KAMINO_PORTFOLIO_URL", "http://[")
-        .env_remove("KAMINO_METRICS_URL")
+        .env("UNICLAVIGER_RPC_URL", "http://[")
+        .env("UNICLAVIGER_PORTFOLIO_URL", "http://[")
+        .env_remove("UNICLAVIGER_METRICS_URL")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -3588,7 +3588,7 @@ fn binary_wires_real_host_and_offline_behavior_with_user_only_config() {
     assert!(stderr.contains("Public Solana address"));
     assert!(!stderr.contains(WALLET_A));
 
-    let store_root = config_home.join("kamino-agent-plugin");
+    let store_root = config_home.join("uniclaviger");
     let setting_file = store_root.join("default").join("mainnet-beta.json");
     assert!(setting_file.exists());
     assert_eq!(

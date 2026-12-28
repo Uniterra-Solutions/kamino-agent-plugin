@@ -5,24 +5,24 @@
 //! Signer Host control protocol, PEM/key parsing or key paths:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_signer_client::client::connect_signer;
+//! use uniclaviger_signer_client::client::connect_signer;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_signer_client::client::sign_message;
+//! use uniclaviger_signer_client::client::sign_message;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_openssl_signer::control::ControlRequest;
+//! use uniclaviger_openssl_signer::control::ControlRequest;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_signer_client::protocol::decode_sign_request;
+//! use uniclaviger_signer_client::protocol::decode_sign_request;
 //! ```
 use base64 as _;
-use kamino_agent_component_task_contract as _;
-use kamino_agent_kernel as _;
 use sha2 as _;
+use uniclaviger_component_task_contract as _;
+use uniclaviger_kernel as _;
 
 mod client;
 mod protocol;

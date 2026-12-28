@@ -1,6 +1,6 @@
 # klend
 
-`kamino-agent-plugin-klend` is the KLend domain plugin: with private readers/decoders it validates real SPL Mint layout, reserve/obligation/farm accounts, and oracles (legacy Pyth path and single-segment Scope), computes interest/health/LTV/fees/limits, plans single v0 transactions for deposit, withdraw, repay, and borrow (including explicit stale refresh and V2 collateral Farm sync), owns the private single verified-market Scope execution allowlist (`position_scope_policy.rs`), and builds/verifies T24 simulation evidence and post readback receipts. It depends only on `kernel` and `data`.
+`uniclaviger-klend` is the KLend domain plugin: with private readers/decoders it validates real SPL Mint layout, reserve/obligation/farm accounts, and oracles (legacy Pyth path and single-segment Scope), computes interest/health/LTV/fees/limits, plans single v0 transactions for deposit, withdraw, repay, and borrow (including explicit stale refresh and V2 collateral Farm sync), owns the private single verified-market Scope execution allowlist (`position_scope_policy.rs`), and builds/verifies T24 simulation evidence and post readback receipts. It depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

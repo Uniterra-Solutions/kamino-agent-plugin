@@ -1,35 +1,35 @@
 # Agent Plugin
 
-This repository is both the Rust workspace for `kamino-agent` / `kamino-signer` and an Agent Plugins 1.0.0 + Agent Skills plugin package. Copyright (c) 2026 Uniterra Solutions; the repository is licensed under the MIT License. Agents can load the skills directly from the repository; the plugin does not add an MCP server or hooks and only guides agents to call the local CLI binaries.
+This repository is both the Rust workspace for `uniclaviger` / `uniclaviger-signer` and an Agent Plugins 1.0.0 + Agent Skills plugin package. Copyright (c) 2026 Uniterra Solutions; the repository is licensed under the MIT License. Agents can load the skills directly from the repository; the plugin does not add an MCP server or hooks and only guides agents to call the local CLI binaries.
 
 Related guides: [Getting started](getting-started.md) for CLI installation and first commands, [CLI reference](cli.md) for exact command/flag behavior, and [Security model](security.md) for the confirmation gate, signer boundary, and limitations.
 
 ## Supported agent runtimes
 
-The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh (DeepSeek Harness), workbuddy (Tencent WorkBuddy / WorkBuddy Code CLI, the same plugin and skill interface as CodeBuddy Code), and orca (Orca). pi agent, opencode, muse, dsh, and workbuddy each have a native package or plugin path and a direct skills-directory path; Orca uses the official shared agent skills directory `~/.agents/skills` because Orca's native `orca-plugin.json` format reserves `skills` and does not yet build skill plugins. `skills/kamino-agent-install/scripts/install-skills.sh` implements the skills-only paths for all six.
+The same six skills install into pi agent, opencode, muse (Meta Muse Code), dsh (DeepSeek Harness), workbuddy (Tencent WorkBuddy / WorkBuddy Code CLI, the same plugin and skill interface as CodeBuddy Code), and orca (Orca). pi agent, opencode, muse, dsh, and workbuddy each have a native package or plugin path and a direct skills-directory path; Orca uses the official shared agent skills directory `~/.agents/skills` because Orca's native `orca-plugin.json` format reserves `skills` and does not yet build skill plugins. `skills/uniclaviger-install/scripts/install-skills.sh` implements the skills-only paths for all six.
 
 | Runtime | Repository support | Native installation | Skills-only installation |
 | --- | --- | --- | --- |
-| pi agent | `package.json` (`keywords` includes `pi-package`, `pi.skills: ["./skills"]`) | `pi install git:github.com/Uniterra-Solutions/kamino-agent-plugin` | `install-skills.sh --agent pi` targets `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills`; pi also reads shared `~/.agents/skills/` |
+| pi agent | `package.json` (`keywords` includes `pi-package`, `pi.skills: ["./skills"]`) | `pi install git:github.com/Uniterra-Solutions/uniclaviger` | `install-skills.sh --agent pi` targets `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills`; pi also reads shared `~/.agents/skills/` |
 | opencode | Skills discovered from global, compatibility, project, and `opencode.json` `skills` sources | Point the `opencode.json` or `opencode.jsonc` `skills` array at the checkout's `skills/` directory (use an absolute path) | `install-skills.sh --agent opencode` targets `~/.config/opencode/skills`; compatibility directories include `~/.agents/skills` and `~/.claude/skills` |
-| muse (Meta Muse Code) | `.muse-plugin/plugin.json` (`schemaVersion: 1`, all six skills listed under `capabilities.skills`); `.claude-plugin/marketplace.json` indexes the plugin | `MUSE_EXPERIMENTAL_PLUGINS=1` (older builds), `muse plugins marketplace add kamino-agent-plugin https://github.com/Uniterra-Solutions/kamino-agent-plugin`, `muse plugins install kamino-agent-plugin@kamino-agent-plugin`, `muse plugins approve kamino-agent-plugin` | `install-skills.sh --agent muse` targets `~/.agents/skills`; Muse also reads `~/.claude/skills` and project `.agents/skills`/`.claude/skills` |
+| muse (Meta Muse Code) | `.muse-plugin/plugin.json` (`schemaVersion: 1`, all six skills listed under `capabilities.skills`); `.claude-plugin/marketplace.json` indexes the plugin | `MUSE_EXPERIMENTAL_PLUGINS=1` (older builds), `muse plugins marketplace add uniclaviger https://github.com/Uniterra-Solutions/uniclaviger`, `muse plugins install uniclaviger@uniclaviger`, `muse plugins approve uniclaviger` | `install-skills.sh --agent muse` targets `~/.agents/skills`; Muse also reads `~/.claude/skills` and project `.agents/skills`/`.claude/skills` |
 | dsh (DeepSeek Harness) | Standard directory bundles `<name>/SKILL.md` for the official filesystem skills provider; no custom JS plugin needed | Use the official skills roots directly or configure `customSkillDirs` in `@deepseek-ai/dsh-skill-filesystem` | `install-skills.sh --agent dsh` targets `${DSH_HOME:-$HOME/.dsh}/skills` (skips `.system`); shared `~/.agents/skills` and project `.dsh/skills` or `.agents/skills` are also scanned |
-| workbuddy (WorkBuddy / WorkBuddy Code CLI) | `.codebuddy-plugin/plugin.json` and `.codebuddy-plugin/marketplace.json`; skills discovered from root `skills/<name>/SKILL.md` | `/plugin marketplace add Uniterra-Solutions/kamino-agent-plugin`, `/plugin install kamino-agent-plugin@kamino-agent-plugin`, `/reload-plugins`; desktop app: Skills manager > Upload Skill | `install-skills.sh --agent workbuddy` targets `~/.codebuddy/skills`; CLI also reads `~/.agents/skills` and project `.codebuddy/skills`/`.agents/skills` |
+| workbuddy (WorkBuddy / WorkBuddy Code CLI) | `.codebuddy-plugin/plugin.json` and `.codebuddy-plugin/marketplace.json`; skills discovered from root `skills/<name>/SKILL.md` | `/plugin marketplace add Uniterra-Solutions/uniclaviger`, `/plugin install uniclaviger@uniclaviger`, `/reload-plugins`; desktop app: Skills manager > Upload Skill | `install-skills.sh --agent workbuddy` targets `~/.codebuddy/skills`; CLI also reads `~/.agents/skills` and project `.codebuddy/skills`/`.agents/skills` |
 | orca (Orca) | Official shared agent skills directory `~/.agents/skills` (Orca provider `agent-skills`, source label `Agent skills home`); Orca's native `orca-plugin.json` format reserves `skills` (must stay an empty array) and does not yet build skill plugins, so no `orca-plugin.json` is shipped | No native plugin manifest for this repository; `orca skills install` installs only Orca's own bundled skills | `install-skills.sh --agent orca` targets `~/.agents/skills` (shared with muse and other agents); verify with `orca skills installed` or `orca skills installed --json` |
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
-| `plugin.json` | Canonical Agent Plugins 1.0.0 manifest (`$schema` `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, name `kamino-agent-plugin`). Skills are discovered from `skills/<name>/SKILL.md` one directory deep; the manifest does not declare custom skill paths. |
-| `package.json` | pi agent package manifest: name `kamino-agent-plugin`, version `0.1.0`, MIT license, `keywords` includes `pi-package`, and `pi.skills: ["./skills"]`; it does not participate in the Cargo workspace. |
+| `plugin.json` | Canonical Agent Plugins 1.0.0 manifest (`$schema` `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, name `uniclaviger`). Skills are discovered from `skills/<name>/SKILL.md` one directory deep; the manifest does not declare custom skill paths. |
+| `package.json` | pi agent package manifest: name `uniclaviger`, version `0.1.0`, MIT license, `keywords` includes `pi-package`, and `pi.skills: ["./skills"]`; it does not participate in the Cargo workspace. |
 | `.muse-plugin/plugin.json` | Muse native plugin manifest (`schemaVersion: 1`, `compat.source: native`, `manifestDir: .muse-plugin`) listing all six skills under `capabilities.skills` with `id`, `path`, and `enabledDefault: true`. |
 | `.codebuddy-plugin/plugin.json` | WorkBuddy Code / CodeBuddy Code plugin manifest with matching name, version, description, author, license, homepage, repository, and keywords; skills come from the plugin root `skills/` directory. |
 | `.codebuddy-plugin/marketplace.json` | WorkBuddy Code / CodeBuddy Code single-plugin marketplace index with `source: "./"`, owner, metadata, and license MIT. |
 | `skills/<name>/SKILL.md` | English Agent Skill, with flat YAML frontmatter using the standard fields `name`, `description`, and optional `license`, `compatibility`, `metadata`, `allowed-tools`. The `name` matches the directory. |
-| `skills/kamino-agent-install/scripts/install.sh` | Installer script referenced by `kamino-agent-install`: checks Rust 2024 support, runs `cargo build --locked --release --bin kamino-agent --bin kamino-signer`, and installs into `~/.local/bin` without overwriting unconfirmed files. |
-| `skills/kamino-agent-install/scripts/install-skills.sh` | Skills-only installer for pi, opencode, muse, dsh, workbuddy, and orca: symlinks (`--link`, default) or copies (`--copy`) the six skills into the runtime's skills directory, prints targets, and refuses to overwrite different entries unless confirmed or `--overwrite` is passed. muse and orca both target `~/.agents/skills`, so selecting both is idempotent. |
-| `skills/kamino-signer/scripts/keychain-unlock.py` | Optional macOS-only helper for owner-authorized automation: reads one fixed macOS Keychain generic password item (`service=kamino-signer-unlock`, `account=signer-key-passphrase`) in memory and passes it once to `kamino-signer unlock` through an anonymous pipe inherited fd. It never accepts a passphrase argument/env/file, prints no secrets, bounds time, and fails closed; it does not change the signer provider or lock/confirmation model. |
+| `skills/uniclaviger-install/scripts/install.sh` | Installer script referenced by `uniclaviger-install`: checks Rust 2024 support, runs `cargo build --locked --release --bin uniclaviger --bin uniclaviger-signer`, and installs into `~/.local/bin` without overwriting unconfirmed files. |
+| `skills/uniclaviger-install/scripts/install-skills.sh` | Skills-only installer for pi, opencode, muse, dsh, workbuddy, and orca: symlinks (`--link`, default) or copies (`--copy`) the six skills into the runtime's skills directory, prints targets, and refuses to overwrite different entries unless confirmed or `--overwrite` is passed. muse and orca both target `~/.agents/skills`, so selecting both is idempotent. |
+| `skills/uniclaviger-signer/scripts/keychain-unlock.py` | Optional macOS-only helper for owner-authorized automation: reads one fixed macOS Keychain generic password item (`service=uniclaviger-signer-unlock`, `account=signer-key-passphrase`) in memory and passes it once to `uniclaviger-signer unlock` through an anonymous pipe inherited fd. It never accepts a passphrase argument/env/file, prints no secrets, bounds time, and fails closed; it does not change the signer provider or lock/confirmation model. |
 | `.claude-plugin/plugin.json` | Claude Code compatible manifest with matching name, version, description, author, license, homepage, repository, and keywords. |
 | `.claude-plugin/marketplace.json` | Single-plugin marketplace index with `source: "./"` pointing at the repository root; also read by Muse as a marketplace index. |
 | `.agents/plugins/marketplace.json` | Codex-compatible marketplace index with `source.path: "./"`, installation/authentication policy, and category. |
@@ -41,35 +41,35 @@ The plugin files coexist with the Cargo workspace (`Cargo.toml`, `Cargo.lock`, `
 
 | Skill | Covers | Does not cover |
 | --- | --- | --- |
-| `kamino-agent-install` | `git clone` / update, Rust 2024 prerequisite check, locked release build of `kamino-agent` and `kamino-signer`, install to `~/.local/bin` without unconfirmed overwrite, PATH guidance, version/help verification, failure handling. | Account operations, signer key handling, `cargo install` (workspace has `publish = false`), publishing the plugin. |
-| `kamino-account-binding` | Local read-only binding via `bind`, `view`/`show`, `unbind`/`clear`; `--config`/`--network` scope isolation; default `default`/`mainnet-beta`; binding file location; rebind confirmation; `--wallet` override on write commands without changing binding. | Portfolio queries, transactions, signer identity, ownership proof. |
-| `kamino-portfolio` | Read-only `query`/`positions` over the bound wallet; Portfolio/KLend/Metrics coverage; `--json` `cli-output/v1`; endpoint precedence; PnL/metrics gaps and conflict issues. | Binding changes, simulation, signing, submission, standalone farm operations. |
-| `kamino-collateral` | Only `deposit-collateral` and `withdraw-collateral`; Vanilla obligation creation on deposit; withdraw amount or `--all` closing warning; mainnet-only inputs; Scope/stale-Farm `SimulationOnly` outside the single verified market/reserve allowlist; simulate-first default and explicit digest execution gate. | `borrow`/`repay`, portfolio query, binding, standalone farm operations, signer unlock. |
-| `kamino-debt` | Only `borrow` and `repay`; first borrow of a new reserve allowed on an existing collateralized obligation; fixed-cap repay without `--all`; no automatic obligation creation; Scope/stale-Farm `SimulationOnly` outside the single verified market/reserve allowlist; simulate-first default and explicit digest execution gate. | `deposit-collateral`/`withdraw-collateral`, portfolio query, binding, standalone farm operations, signer unlock. |
-| `kamino-signer` | `kamino-signer serve`/`unlock`/`lock`/`status`; encrypted Ed25519 key and Unix socket permissions; idle timeout, lockout/cooldown, key-change locking; optional macOS Keychain unlock helper for pre-authorized automation; explicit `--execute --confirm-digest <64 hex>` gate and `unknown` recovery. | Choosing operations/amounts, binding, read-only queries, hardware wallets, Linux Secret Service/TPM, standalone farm operations. |
+| `uniclaviger-install` | `git clone` / update, Rust 2024 prerequisite check, locked release build of `uniclaviger` and `uniclaviger-signer`, install to `~/.local/bin` without unconfirmed overwrite, PATH guidance, version/help verification, failure handling. | Account operations, signer key handling, `cargo install` (workspace has `publish = false`), publishing the plugin. |
+| `uniclaviger-account-binding` | Local read-only binding via `bind`, `view`/`show`, `unbind`/`clear`; `--config`/`--network` scope isolation; default `default`/`mainnet-beta`; binding file location; rebind confirmation; `--wallet` override on write commands without changing binding. | Portfolio queries, transactions, signer identity, ownership proof. |
+| `uniclaviger-portfolio` | Read-only `query`/`positions` over the bound wallet; Portfolio/KLend/Metrics coverage; `--json` `cli-output/v1`; endpoint precedence; PnL/metrics gaps and conflict issues. | Binding changes, simulation, signing, submission, standalone farm operations. |
+| `uniclaviger-collateral` | Only `deposit-collateral` and `withdraw-collateral`; Vanilla obligation creation on deposit; withdraw amount or `--all` closing warning; mainnet-only inputs; Scope/stale-Farm `SimulationOnly` outside the single verified market/reserve allowlist; simulate-first default and explicit digest execution gate. | `borrow`/`repay`, portfolio query, binding, standalone farm operations, signer unlock. |
+| `uniclaviger-debt` | Only `borrow` and `repay`; first borrow of a new reserve allowed on an existing collateralized obligation; fixed-cap repay without `--all`; no automatic obligation creation; Scope/stale-Farm `SimulationOnly` outside the single verified market/reserve allowlist; simulate-first default and explicit digest execution gate. | `deposit-collateral`/`withdraw-collateral`, portfolio query, binding, standalone farm operations, signer unlock. |
+| `uniclaviger-signer` | `uniclaviger-signer serve`/`unlock`/`lock`/`status`; encrypted Ed25519 key and Unix socket permissions; idle timeout, lockout/cooldown, key-change locking; optional macOS Keychain unlock helper for pre-authorized automation; explicit `--execute --confirm-digest <64 hex>` gate and `unknown` recovery. | Choosing operations/amounts, binding, read-only queries, hardware wallets, Linux Secret Service/TPM, standalone farm operations. |
 
 There is intentionally no dedicated farm skill: the CLI does not support standalone farm operations (no stake, unstake, claim, or reward command). Existing delegated collateral Farm V2 sync is only an automatic, simulation-only extension inside the Scope path of the collateral/debt commands; it has no Farm Init and repay/borrow refuse a configured target debt farm.
 
 ## Install and use
 
-The skills assume `kamino-agent` and (for signed execution) `kamino-signer` are installed on the user's machine by the `kamino-agent-install` skill. For a manual install from a clone:
+The skills assume `uniclaviger` and (for signed execution) `uniclaviger-signer` are installed on the user's machine by the `uniclaviger-install` skill. For a manual install from a clone:
 
 ```sh
-git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
-cd kamino-agent-plugin
-bash skills/kamino-agent-install/scripts/install.sh
+git clone https://github.com/Uniterra-Solutions/uniclaviger.git
+cd uniclaviger
+bash skills/uniclaviger-install/scripts/install.sh
 ```
 
-The script builds with `cargo build --locked --release --bin kamino-agent --bin kamino-signer` and installs both binaries into `~/.local/bin`; it uses no `cargo install` and never touches keys, passphrases, or OS keychains. It refuses to replace an existing different binary unless the caller passes `--overwrite` or confirms on a TTY. Use `--cli-only` if OpenSSL development files are unavailable and only `kamino-agent` is needed.
+The script builds with `cargo build --locked --release --bin uniclaviger --bin uniclaviger-signer` and installs both binaries into `~/.local/bin`; it uses no `cargo install` and never touches keys, passphrases, or OS keychains. It refuses to replace an existing different binary unless the caller passes `--overwrite` or confirms on a TTY. Use `--cli-only` if OpenSSL development files are unavailable and only `uniclaviger` is needed.
 
 After installation, verify:
 
 ```sh
-kamino-agent --version
-kamino-agent --help
-kamino-agent borrow --help
-kamino-signer --version
-kamino-signer --help
+uniclaviger --version
+uniclaviger --help
+uniclaviger borrow --help
+uniclaviger-signer --version
+uniclaviger-signer --help
 ```
 
 Agent Plugins 1.0.0-compatible hosts can read `plugin.json` and `skills/` from the repository root. Claude Code-compatible hosts can use `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`; Codex-compatible hosts can use `.claude-plugin/marketplace.json` or `.agents/plugins/marketplace.json`. No host-specific installation command is required to consume the skills from a local checkout.
@@ -78,16 +78,16 @@ Register the skills with an agent runtime using the native command from the tabl
 
 ```sh
 # Symlink the six skills for one runtime
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent opencode
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent muse
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent dsh
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent workbuddy
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent orca
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent pi
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent opencode
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent muse
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent dsh
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent workbuddy
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent orca
 
 # Copy instead of symlink, or install for all six runtimes (muse and orca share ~/.agents/skills)
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent pi --copy
-bash skills/kamino-agent-install/scripts/install-skills.sh --agent all --link
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent pi --copy
+bash skills/uniclaviger-install/scripts/install-skills.sh --agent all --link
 ```
 
 The script prints every destination path, never edits runtime settings, and refuses in a non-interactive shell to replace an existing different file, directory, or symlink unless `--overwrite` is passed or the user confirms on a TTY. `--target-dir <dir>` overrides the destination for exactly one selected agent. For Orca, install with `--agent orca` (which targets `~/.agents/skills`) and verify with `orca skills installed --json`, where the six skills appear under provider `agent-skills` / source label `Agent skills home`.
@@ -97,7 +97,7 @@ The script prints every destination path, never edits runtime settings, and refu
 - All write skills start with simulate-only: default or `--simulate-only` only simulates, never signs or sends, and never opens a signer socket.
 - Real submission requires the exact original command parameters plus both `--execute` and `--confirm-digest <64 hex>`, after the user explicitly confirms the digest. The digest TTL is 300000 ms (300 seconds); expiry and clock regression are rejected.
 - Scope and restricted stale/Farm plans are `SimulationOnly` and produce no executable preview (`--execute` refused with `ExecutionDisabled` before signing), except the single verified existing-position market/reserve Scope allowlist with TWAP-disabled spot shape and no Farm configuration; its matched plan can produce an executable digest/expiresAt under the normal explicit confirmation gate, while all other Scope/stale/Farm paths stay fail-closed.
-- `kamino-agent` never reads keys or passphrases and does not link OpenSSL. Signing is isolated in `kamino-signer` over a Unix sign socket; no OS keychain signer provider or hardware wallet integration is implemented. The optional macOS-only `kamino-signer` helper script reads a fixed macOS Keychain item only as passphrase storage and passes it to `kamino-signer unlock` over an inherited fd; it does not bypass the confirmation gate or same-UID limits.
+- `uniclaviger` never reads keys or passphrases and does not link OpenSSL. Signing is isolated in `uniclaviger-signer` over a Unix sign socket; no OS keychain signer provider or hardware wallet integration is implemented. The optional macOS-only `uniclaviger-signer` helper script reads a fixed macOS Keychain item only as passphrase storage and passes it to `uniclaviger-signer unlock` over an inherited fd; it does not bypass the confirmation gate or same-UID limits.
 - Never request a private key, seed phrase, or passphrase in chat, CLI arguments, environment variables, or repository files. `unknown` outcomes retain the local signature and must not be re-signed; verify the same signature with `getSignatureStatuses` (`searchTransactionHistory: true`).
 - All skills only guide an agent to call the local CLI. Do not reimplement liquidation, risk, quote, or confirmation digest logic in the agent.
 

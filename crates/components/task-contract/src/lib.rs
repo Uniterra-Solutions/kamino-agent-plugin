@@ -9,11 +9,11 @@
 //! Judgement helpers are not public exports of this declaration crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_component_task_contract::results::issue_from_safe_error;
+//! use uniclaviger_component_task_contract::results::issue_from_safe_error;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_task_contract::values::exact_decimal_is_zero;
+//! use uniclaviger_component_task_contract::values::exact_decimal_is_zero;
 //! ```
 
 /// Abstract task declarations and write authority.

@@ -9,24 +9,24 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-kamino-agent-component-position-reconcile = { path = "crates/components/position-reconcile" }
-kamino-agent-component-positions-query = { path = "crates/components/positions-query" }
-kamino-agent-component-task-contract = { path = "crates/components/task-contract" }
-kamino-agent-component-wallet-binding = { path = "crates/components/wallet-binding" }
-kamino-agent-component-write-transaction = { path = "crates/components/write-transaction" }
-kamino-agent-data = { path = "crates/data/shared" }
-kamino-agent-kernel = { path = "crates/kernel/form" }
-kamino-agent-plugin-klend = { path = "crates/plugins/klend" }
-kamino-agent-plugin-metrics = { path = "crates/plugins/metrics" }
-kamino-agent-plugin-openssl-signer = { path = "crates/plugins/openssl-signer" }
-kamino-agent-plugin-portfolio = { path = "crates/plugins/portfolio" }
-kamino-agent-plugin-rpc = { path = "crates/plugins/rpc" }
-kamino-agent-plugin-scope = { path = "crates/plugins/scope" }
-kamino-agent-plugin-signer-client = { path = "crates/plugins/signer-client" }
-kamino-agent-plugin-solana-tx = { path = "crates/plugins/solana-tx" }
-kamino-agent-plugin-store = { path = "crates/plugins/store" }
-kamino-agent-plugin-terminal = { path = "crates/plugins/terminal" }
-kamino-agent-plugin-tx-submit = { path = "crates/plugins/tx-submit" }
+uniclaviger-component-position-reconcile = { path = "crates/components/position-reconcile" }
+uniclaviger-component-positions-query = { path = "crates/components/positions-query" }
+uniclaviger-component-task-contract = { path = "crates/components/task-contract" }
+uniclaviger-component-wallet-binding = { path = "crates/components/wallet-binding" }
+uniclaviger-component-write-transaction = { path = "crates/components/write-transaction" }
+uniclaviger-data = { path = "crates/data/shared" }
+uniclaviger-kernel = { path = "crates/kernel/form" }
+uniclaviger-klend = { path = "crates/plugins/klend" }
+uniclaviger-metrics = { path = "crates/plugins/metrics" }
+uniclaviger-openssl-signer = { path = "crates/plugins/openssl-signer" }
+uniclaviger-portfolio = { path = "crates/plugins/portfolio" }
+uniclaviger-rpc = { path = "crates/plugins/rpc" }
+uniclaviger-scope = { path = "crates/plugins/scope" }
+uniclaviger-signer-client = { path = "crates/plugins/signer-client" }
+uniclaviger-solana-tx = { path = "crates/plugins/solana-tx" }
+uniclaviger-store = { path = "crates/plugins/store" }
+uniclaviger-terminal = { path = "crates/plugins/terminal" }
+uniclaviger-tx-submit = { path = "crates/plugins/tx-submit" }
 base64 = "0.22"
 bs58 = "0.5"
 ed25519-dalek = "2"

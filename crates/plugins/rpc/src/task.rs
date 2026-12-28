@@ -6,7 +6,7 @@
 
 use crate::RpcCallOutcome;
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Generic RPC exchange: accepted -> send -> receive -> decode -> terminal.
     pub rpc_exchange_flow {
         initial: Accepted;
@@ -55,7 +55,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::data! {
+uniclaviger_kernel::data! {
     /// Terminal result classes exposed by the RPC exchange task.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "snake_case")]
@@ -117,7 +117,7 @@ impl RpcTaskOutcome {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Complete position snapshot read: endpoint check -> network check ->
     /// full scan -> consistent batch -> terminal. No waiting or scheduling
     /// state lives in the table.
@@ -173,7 +173,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Single final getMultipleAccounts batch: validate retained request ->
     /// one confirmed RPC exchange -> decode all accounts -> terminal. No
     /// scanning, retry, sleep, endpoint switch or scheduling state lives here.
@@ -229,7 +229,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::data! {
+uniclaviger_kernel::data! {
     /// Terminal result classes exposed by the complete position read task.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "snake_case")]

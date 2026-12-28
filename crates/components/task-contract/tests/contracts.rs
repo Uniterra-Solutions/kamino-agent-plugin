@@ -4,26 +4,26 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use kamino_agent_component_task_contract::contracts::{
+use uniclaviger_component_task_contract::contracts::{
     CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ConfirmRebindTask,
     CreateQueryTargetTask, ProjectOutputTask, ReadBindingTask, ReconcilePositionsTask,
     SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, ValidateAddressTask,
     WriteAuthority,
 };
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
     EvidenceOutcome, ExternalEvidence, FieldAnswer, KlendReadRequest, MetricsReadRequest,
     ObservationPeriod, OutputMode, OutputRequest, PortfolioReadRequest, PricingBasis,
     ProcessResult, QueryTargetRequest, RebindConfirmation, ReconciledPositions, RenderedOutput,
     SealRequest, StoreWriteResult, UnexaminedScope, WriteConflict,
 };
-use kamino_agent_data::positions::{
+use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION,
     REFERENCE_DATE, field_catalog, load_field_catalog, load_source_map, load_value_semantics,
     load_versions, source_map, value_semantics, versions,
 };
-use kamino_agent_data::shapes::*;
-use kamino_agent_kernel::{
+use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::{
     BoundaryData, DataFieldSpec, DataSpec, FieldTypeKind, FieldVisibility, KernelError,
     MachineSpec, Transition, data, machine, validate_data, validate_machine,
     validate_machine_const,
@@ -670,7 +670,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         target: target.clone(),
         program_id: AccountId::new("2gdreoMtSHnPQVPxVzqaa1iKRh4ZZ6JQXJnWFRxh6hWi"),
     };
-    let field_request = kamino_agent_data::contracts::FieldRequest {
+    let field_request = uniclaviger_data::contracts::FieldRequest {
         target: target.clone(),
         key: sample_key(wallet.clone()),
         fields: vec![FieldId::new("borrowing.deposit_usd")],
@@ -713,7 +713,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         target: target.clone(),
         source: obs.source.clone(),
         outcome: EvidenceOutcome::Partial(
-            kamino_agent_data::contracts::StopReason::PaginationInterrupted,
+            uniclaviger_data::contracts::StopReason::PaginationInterrupted,
         ),
         observations: vec![obs.clone()],
         sections: vec![],
@@ -759,7 +759,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         },
     };
     let output_request = OutputRequest {
-        read_only_purpose: kamino_agent_data::contracts::READ_ONLY_PURPOSE.to_string(),
+        read_only_purpose: uniclaviger_data::contracts::READ_ONLY_PURPOSE.to_string(),
         report: Report {
             schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
             command: CommandKind::Query,

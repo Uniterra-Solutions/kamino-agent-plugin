@@ -19,9 +19,9 @@ mod position_deposit;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Slot, WalletAddress};
-use kamino_agent_data::write::{AccountMetaPlan, InstructionKind, InstructionPlan, WriteErrorCode};
 use solana_pubkey::Pubkey;
+use uniclaviger_data::shapes::{AccountId, ChainAccount, Slot, WalletAddress};
+use uniclaviger_data::write::{AccountMetaPlan, InstructionKind, InstructionPlan, WriteErrorCode};
 
 use position_support::collateral::position_risk::{
     ChainClock, FixedRatio, HealthMetrics, OracleConfidence, OracleKind, OracleObservation,
@@ -931,23 +931,23 @@ fn to_u128_limbs(limbs: [u64; 4]) -> u128 {
 
 use std::collections::VecDeque;
 
-use kamino_agent_data::position::{
-    LiquidityN, PositionAccountSnapshot, PositionAction, PositionChainContext,
-    PositionCompletenessEvidence, PositionDepositQuote, PositionFeeBreakdown, PositionPlan,
-    PositionPolicy, PositionQuote, PositionRisk, PositionRiskValues, PositionSnapshot,
-    PositionTargetView, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
-};
-use kamino_agent_data::shapes::{ExactDecimal, Network, Scope, Timestamp};
-use kamino_agent_data::write::{
-    FeeBound, MessageDigest, QuoteBounds, RentBound, RentEstimate, SimulationOutcome,
-    UnsignedMessage,
-};
 use position_core::{
     AccountLifecycle, SimulationEvidence, build_simulation_evidence, validate_simulation_evidence,
 };
 use position_support::ScriptedAccounts;
 use position_support::rpc::{KlendAccountSource, ScanPage};
 use sha2::{Digest, Sha256};
+use uniclaviger_data::position::{
+    LiquidityN, PositionAccountSnapshot, PositionAction, PositionChainContext,
+    PositionCompletenessEvidence, PositionDepositQuote, PositionFeeBreakdown, PositionPlan,
+    PositionPolicy, PositionQuote, PositionRisk, PositionRiskValues, PositionSnapshot,
+    PositionTargetView, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
+};
+use uniclaviger_data::shapes::{ExactDecimal, Network, Scope, Timestamp};
+use uniclaviger_data::write::{
+    FeeBound, MessageDigest, QuoteBounds, RentBound, RentEstimate, SimulationOutcome,
+    UnsignedMessage,
+};
 
 fn token_program_bytes() -> [u8; 32] {
     [
@@ -1174,7 +1174,7 @@ impl KlendAccountSource for T24Source {
         _query: &position_support::rpc::AccountScanQuery,
     ) -> ScanPage {
         self.pages.pop_front().unwrap_or(ScanPage::Failed {
-            reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+            reason: uniclaviger_data::contracts::StopReason::SourceFailed,
             context_slot: None,
         })
     }
@@ -2339,7 +2339,7 @@ fn t36_create_new_scope_target_passes_price_checks_and_keeps_feed_meta() {
 
 // ------------------------- T45 FarmState/UserState receipts -------------------------
 
-use kamino_agent_data::position::{
+use uniclaviger_data::position::{
     CollateralN, PositionBorrowQuote, PositionRepayQuote, PositionWithdrawQuote, WithdrawAmount,
 };
 

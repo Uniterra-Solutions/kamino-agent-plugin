@@ -17,12 +17,12 @@
 //! `PositionPreview::build` exposes the payload only through its result shape;
 //! the raw encoder stays private to this crate.
 
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::{AccountId, ExactDecimal, MintId, Timestamp, WalletAddress};
-use kamino_agent_data::write::{
+use sha2::{Digest, Sha256};
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Timestamp, WalletAddress};
+use uniclaviger_data::write::{
     AccountMetaPlan, ConfirmationDigest, InstructionPlan, WriteErrorCode,
 };
-use sha2::{Digest, Sha256};
 
 fn write_value(buffer: &mut Vec<u8>, name: &str, value: &[u8]) {
     buffer.extend_from_slice(&(name.len() as u32).to_be_bytes());
@@ -493,7 +493,7 @@ pub(crate) fn canonical_payload(
     write_value(&mut out, "action_amount", &opt_u64(action_amount));
 
     match plan.obligation_resolution() {
-        kamino_agent_data::write::ObligationResolution::UseExisting { address } => {
+        uniclaviger_data::write::ObligationResolution::UseExisting { address } => {
             write_value(&mut out, "obligation_resolution_kind", b"use_existing");
             write_value(
                 &mut out,
@@ -505,7 +505,7 @@ pub(crate) fn canonical_payload(
             write_value(&mut out, "obligation_new_id", &opt_u8(None));
             write_value(&mut out, "obligation_create_user_metadata", &opt_bool(None));
         }
-        kamino_agent_data::write::ObligationResolution::CreateNew {
+        uniclaviger_data::write::ObligationResolution::CreateNew {
             pda,
             tag,
             id,

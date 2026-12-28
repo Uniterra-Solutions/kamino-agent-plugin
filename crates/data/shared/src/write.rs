@@ -11,15 +11,15 @@
 //! this CLI-facing crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_data::write::control::ControlRequest;
+//! use uniclaviger_data::write::control::ControlRequest;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::signer::control::UnlockRequest;
+//! use uniclaviger_data::signer::control::UnlockRequest;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::write::WriteReport;
+//! use uniclaviger_data::write::WriteReport;
 //! let _ = WriteReport {
 //!     schema_version: unreachable!(),
 //!     command: unreachable!(),
@@ -58,9 +58,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use kamino_agent_kernel::data;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uniclaviger_kernel::data;
 
 use crate::shapes::*;
 

@@ -1,4 +1,4 @@
-//! End-to-end tests of the independent `kamino-signer` binary with dynamically
+//! End-to-end tests of the independent `uniclaviger-signer` binary with dynamically
 //! generated encrypted test keys in private temporary directories.
 
 mod support;
@@ -11,24 +11,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
-use kamino_agent_component_task_contract::contracts::{
+use support::{DynamicKey, TempDir, write_key_file};
+use uniclaviger_component_task_contract::contracts::{
     PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{Network, RequestId};
-use kamino_agent_data::signer::{SignerConnectionConfig, SignerProvider, SignerState};
-use kamino_agent_data::write::{SignerSocketPath, UnsignedMessage, WriteErrorCode};
-use kamino_agent_host_signer::CONTROL_MAX_FRAME_BYTES;
-use kamino_agent_plugin_openssl_signer::verify_message;
-use kamino_agent_plugin_signer_client::{PrepareSignRequestTask, SignerClient};
-use support::{DynamicKey, TempDir, write_key_file};
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{Network, RequestId};
+use uniclaviger_data::signer::{SignerConnectionConfig, SignerProvider, SignerState};
+use uniclaviger_data::write::{SignerSocketPath, UnsignedMessage, WriteErrorCode};
+use uniclaviger_host_signer::CONTROL_MAX_FRAME_BYTES;
+use uniclaviger_openssl_signer::verify_message;
+use uniclaviger_signer_client::{PrepareSignRequestTask, SignerClient};
 
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
 const SIGTERM: i32 = 15;
-const BIN: &str = env!("CARGO_BIN_EXE_kamino-signer");
+const BIN: &str = env!("CARGO_BIN_EXE_uniclaviger-signer");
 
 struct RunningSigner {
     child: Option<Child>,
@@ -389,7 +389,7 @@ fn version_flag_and_rejection_of_passphrase_arguments() {
     let output = Command::new(BIN).arg("--version").output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("kamino-signer"));
+    assert!(stdout.contains("uniclaviger-signer"));
     assert!(stdout.contains("0.1.0"));
 
     // A passphrase-string flag is rejected as an unknown argument.
@@ -418,9 +418,9 @@ fn version_flag_and_rejection_of_passphrase_arguments() {
 fn signer_host_manifest_does_not_depend_on_cli_host() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = fs::read_to_string(manifest_dir.join("Cargo.toml")).unwrap();
-    assert!(!manifest.contains("kamino-agent-host "));
-    assert!(!manifest.contains("kamino-agent-host.workspace"));
-    assert!(manifest.contains("kamino-agent-plugin-openssl-signer.workspace = true"));
+    assert!(!manifest.contains("uniclaviger-host "));
+    assert!(!manifest.contains("uniclaviger-host.workspace"));
+    assert!(manifest.contains("uniclaviger-openssl-signer.workspace = true"));
     let cli_manifest = fs::read_to_string(
         manifest_dir
             .parent()

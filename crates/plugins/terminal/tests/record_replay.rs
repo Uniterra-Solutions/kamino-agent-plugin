@@ -1,10 +1,10 @@
 //! Record-and-replay tests for the terminal plugin.
 
-use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_terminal::{AddressInputTask, OutputProjectionTask, TerminalIo};
+use uniclaviger_data::contracts::READ_ONLY_PURPOSE;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
+use uniclaviger_terminal::{AddressInputTask, OutputProjectionTask, TerminalIo};
 
 const NOW: i64 = 1_700_000_000_000;
 

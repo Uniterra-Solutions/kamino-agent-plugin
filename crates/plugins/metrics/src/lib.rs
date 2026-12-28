@@ -13,139 +13,139 @@
 //! private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::collect_metrics;
+//! use uniclaviger_metrics::collect_metrics;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::collect_metrics_task;
+//! use uniclaviger_metrics::collect_metrics_task;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::ratio_as_percent;
+//! use uniclaviger_metrics::ratio_as_percent;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::aggregate_metrics_outcome;
+//! use uniclaviger_metrics::aggregate_metrics_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::evidence_outcome;
+//! use uniclaviger_metrics::evidence_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::classify_metrics_outcome;
+//! use uniclaviger_metrics::classify_metrics_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::task::aggregate_metrics_outcome;
+//! use uniclaviger_metrics::task::aggregate_metrics_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::task::evidence_outcome;
+//! use uniclaviger_metrics::task::evidence_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::task::classify_metrics_outcome;
+//! use uniclaviger_metrics::task::classify_metrics_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::advance_state;
+//! use uniclaviger_metrics::advance_state;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::process_field;
+//! use uniclaviger_metrics::process_field;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::process_fact;
+//! use uniclaviger_metrics::process_fact;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::process_missing_reason;
+//! use uniclaviger_metrics::process_missing_reason;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::parse_catalog_unit;
+//! use uniclaviger_metrics::parse_catalog_unit;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::unit_matches_catalog;
+//! use uniclaviger_metrics::unit_matches_catalog;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::unit_for_catalog;
+//! use uniclaviger_metrics::unit_for_catalog;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::currency_matches_unit;
+//! use uniclaviger_metrics::currency_matches_unit;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::request_pricing_compatible;
+//! use uniclaviger_metrics::request_pricing_compatible;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::field_requires_period;
+//! use uniclaviger_metrics::field_requires_period;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::section_for_field;
+//! use uniclaviger_metrics::section_for_field;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::field_issue;
+//! use uniclaviger_metrics::field_issue;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::pending_issue;
+//! use uniclaviger_metrics::pending_issue;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::unexamined_field;
+//! use uniclaviger_metrics::unexamined_field;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::synthesized_missing_observation;
+//! use uniclaviger_metrics::synthesized_missing_observation;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::apply_pending;
+//! use uniclaviger_metrics::apply_pending;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::slot_range_of;
+//! use uniclaviger_metrics::slot_range_of;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::Processed;
+//! use uniclaviger_metrics::Processed;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::CatalogUnit;
+//! use uniclaviger_metrics::CatalogUnit;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::http_source::MetricsHttpSource;
+//! use uniclaviger_metrics::http_source::MetricsHttpSource;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::http_source::parse_json;
+//! use uniclaviger_metrics::http_source::parse_json;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::http_source::Endpoint;
+//! use uniclaviger_metrics::http_source::Endpoint;
 //! ```
 //!
 //! Private modules cannot be reached from outside the crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::tests;
+//! use uniclaviger_metrics::tests;
 //! ```
 //!
 //! Private fields cannot be constructed or mutated from outside the crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::MetricTable;
+//! use uniclaviger_metrics::MetricTable;
 //!
 //! fn main() {
 //!     let _ = MetricTable {
@@ -157,7 +157,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_metrics::{MetricsReadTask, MetricsSource};
+//! use uniclaviger_metrics::{MetricsReadTask, MetricsSource};
 //!
 //! fn main(source: &dyn MetricsSource) {
 //!     let _ = MetricsReadTask { source };
@@ -166,12 +166,12 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason, UnexaminedScope,
 };
-use kamino_agent_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
+use uniclaviger_data::shapes::*;
 
 mod http;
 mod http_source;
@@ -849,7 +849,7 @@ fn process_field(
     field_request: &FieldRequest,
     field: &FieldId,
     source: &dyn MetricsSource,
-    catalog: &kamino_agent_data::positions::FieldCatalog,
+    catalog: &uniclaviger_data::positions::FieldCatalog,
 ) -> Processed {
     if field_request.target != *target {
         let issue = field_issue(

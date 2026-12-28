@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use support::{DynamicKey, TempDir, write_key_file};
 
-const BIN: &str = env!("CARGO_BIN_EXE_kamino-signer");
+const BIN: &str = env!("CARGO_BIN_EXE_uniclaviger-signer");
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -33,7 +33,7 @@ fn workspace_root() -> PathBuf {
 }
 
 fn helper_path() -> PathBuf {
-    workspace_root().join("skills/kamino-signer/scripts/keychain-unlock.py")
+    workspace_root().join("skills/uniclaviger-signer/scripts/keychain-unlock.py")
 }
 
 fn python_bin() -> String {
@@ -81,7 +81,7 @@ impl RunningSigner {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn kamino-signer serve");
+            .expect("spawn uniclaviger-signer serve");
         let stdout = child.stdout.take().unwrap();
         let mut reader = BufReader::new(stdout);
         let mut ready = String::new();
@@ -104,7 +104,7 @@ fn control_command(control_socket: &Path, subcommand: &str) -> Output {
         .arg(control_socket)
         .stdin(Stdio::null())
         .output()
-        .expect("run kamino-signer control subcommand")
+        .expect("run uniclaviger-signer control subcommand")
 }
 
 fn status(control_socket: &Path) -> String {
@@ -212,7 +212,7 @@ fn keychain_helper_unlocks_locks_and_fails_closed_without_leaking() {
 
     let log = fs::read_to_string(&log_path).unwrap();
     assert!(log.contains(
-        "argv=find-generic-password -s kamino-signer-unlock -a signer-key-passphrase -w"
+        "argv=find-generic-password -s uniclaviger-signer-unlock -a signer-key-passphrase -w"
     ));
     assert!(
         !log.contains(&passphrase),

@@ -1,10 +1,10 @@
 //! Failure injection for the terminal plugin.
 
-use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_terminal::{
+use uniclaviger_data::contracts::READ_ONLY_PURPOSE;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
+use uniclaviger_terminal::{
     AddressInputTask, ConfirmationInputTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
     output_projection_flow, output_write_flow,
 };

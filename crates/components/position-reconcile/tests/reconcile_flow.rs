@@ -8,13 +8,13 @@
 
 mod support;
 
-use kamino_agent_component_position_reconcile::reconcile::{
+use uniclaviger_component_position_reconcile::reconcile::{
     ReconcileSession, ReconcileTask, ReconcileTerminal, reconcile_flow,
 };
-use kamino_agent_data::contracts::{ProcessResult, ReconciledPositions};
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_kernel::{MachineSpec, validate_machine};
+use uniclaviger_data::contracts::{ProcessResult, ReconciledPositions};
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::{MachineSpec, validate_machine};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const OBSERVED_AT: i64 = 1_700_000_000_000;
@@ -199,7 +199,7 @@ fn reconcile_flow_golden_paths_reach_both_terminal_classes() {
 }
 
 fn trace_names(
-    session: &kamino_agent_component_position_reconcile::reconcile::ReconcileSession,
+    session: &uniclaviger_component_position_reconcile::reconcile::ReconcileSession,
 ) -> Vec<(String, String, String)> {
     session
         .trace()

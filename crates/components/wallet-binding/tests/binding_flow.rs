@@ -6,10 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_component_wallet_binding::AddressValidationTask;
-use kamino_agent_component_wallet_binding::binding_flow;
-use kamino_agent_data::contracts::{AddressCandidate, ProcessResult};
-use kamino_agent_kernel::{MachineSpec, validate_machine};
+use uniclaviger_component_wallet_binding::AddressValidationTask;
+use uniclaviger_component_wallet_binding::binding_flow;
+use uniclaviger_data::contracts::{AddressCandidate, ProcessResult};
+use uniclaviger_kernel::{MachineSpec, validate_machine};
 
 #[derive(Debug, Default)]
 struct WalkReport {

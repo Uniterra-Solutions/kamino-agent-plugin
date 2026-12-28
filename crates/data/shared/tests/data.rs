@@ -3,10 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_kernel::{BoundaryData, FieldVisibility, validate_data};
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::{BoundaryData, FieldVisibility, validate_data};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const FIXED_ADDRESS_ERROR: &str =
@@ -411,7 +411,7 @@ fn embedded_contract_shapes_load_through_the_data_layer() {
     assert_eq!(versions.config_version, CONFIG_VERSION);
     assert_eq!(versions.json_schema_version, JSON_SCHEMA_VERSION);
     assert_eq!(versions.reference_date, REFERENCE_DATE);
-    assert_eq!(kamino_agent_data::positions::versions(), &versions);
+    assert_eq!(uniclaviger_data::positions::versions(), &versions);
 
     let catalog = load_field_catalog().unwrap();
     assert_eq!(catalog.page_version, PAGE_VERSION);
@@ -427,13 +427,13 @@ fn embedded_contract_shapes_load_through_the_data_layer() {
     let source_map = load_source_map().unwrap();
     assert_eq!(source_map.page_version, PAGE_VERSION);
     assert_eq!(source_map.sections.len(), PortfolioSection::ALL.len());
-    assert_eq!(kamino_agent_data::positions::source_map(), &source_map);
+    assert_eq!(uniclaviger_data::positions::source_map(), &source_map);
     assert_eq!(validate_data(&SourceMap::DATA_SPEC), Ok(()));
 
     let semantics = load_value_semantics().unwrap();
     assert_eq!(semantics.page_version, PAGE_VERSION);
     assert_eq!(semantics.rate_display.example_input, "-0.0446");
-    assert_eq!(kamino_agent_data::positions::value_semantics(), &semantics);
+    assert_eq!(uniclaviger_data::positions::value_semantics(), &semantics);
     assert_eq!(validate_data(&ValueSemantics::DATA_SPEC), Ok(()));
 
     let mint_decimals = load_mint_decimals().unwrap();
@@ -442,10 +442,7 @@ fn embedded_contract_shapes_load_through_the_data_layer() {
     assert_eq!(mint_decimals.reference_date, REFERENCE_DATE);
     assert!(!mint_decimals.source.trim().is_empty());
     assert!(!mint_decimals.notes.trim().is_empty());
-    assert_eq!(
-        kamino_agent_data::positions::mint_decimals(),
-        &mint_decimals
-    );
+    assert_eq!(uniclaviger_data::positions::mint_decimals(), &mint_decimals);
     assert_eq!(validate_data(&MintDecimalsCatalog::DATA_SPEC), Ok(()));
 }
 

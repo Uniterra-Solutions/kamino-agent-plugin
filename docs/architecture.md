@@ -1,6 +1,6 @@
 # Architecture
 
-This repository is a Rust 2024 workspace split into **20 crates** across five layers of responsibility, laid out as `crates/<layer>/<crate>`: `kernel`, `data`, `components`, `plugins`, and `host`. The `host` layer provides two independent binaries, `kamino-agent` (CLI Host) and `kamino-signer` (independent Signer Host). The repository is also an Agent Plugins 1.0.0 skills package whose skills guide agents to call the local CLI binaries.
+This repository is a Rust 2024 workspace split into **20 crates** across five layers of responsibility, laid out as `crates/<layer>/<crate>`: `kernel`, `data`, `components`, `plugins`, and `host`. The `host` layer provides two independent binaries, `uniclaviger` (CLI Host) and `uniclaviger-signer` (independent Signer Host). The repository is also an Agent Plugins 1.0.0 skills package whose skills guide agents to call the local CLI binaries.
 
 ## Layers and dependency direction
 
@@ -10,14 +10,14 @@ Dependencies point only inward; layer boundaries are enforced by Cargo package b
 - **data** (1 crate): depends on `kernel`. Cross-boundary data shapes, contracts, frozen v2 position shapes and errors, oracle/signer protocol data, and checked construction; no judgement methods.
 - **components** (5 crates): depend on `kernel`, `data`, and the shared declaration crate `task-contract`. Each capability exposes its own task state machine, does no I/O, and never names plugins or host.
 - **plugins** (11 crates): depend on `kernel`, `data` (and shared declarations). Each encapsulates external I/O boundaries or domain rules plus task state machines. Plugins do not depend on each other, and none depends on host or on a component implementation crate (only the shared declaration crate `task-contract`). `openssl-signer` is used only by Signer Host; `scope` depends only on `kernel` and `data`.
-- **host** (2 crates): the only assembly layer. It injects the clock, I/O, store, signer, and transport adapters and coordinates through public task contracts. `kamino-signer` does not depend on the CLI Host.
+- **host** (2 crates): the only assembly layer. It injects the clock, I/O, store, signer, and transport adapters and coordinates through public task contracts. `uniclaviger-signer` does not depend on the CLI Host.
 
 ## The 20 crates
 
 | Layer | Crate (package) | Responsibility |
 | --- | --- | --- |
-| kernel | [`crates/kernel/form`](../crates/kernel/form) (`kamino-agent-kernel`) | `machine!`/`data!` declarations and `validate_machine*`/`validate_data` form checks; compile-time form validation |
-| data | [`crates/data/shared`](../crates/data/shared) (`kamino-agent-data`) | `shapes`/`contracts`/`positions` (v1)/`write` (v1)/`position` (v2 frozen shapes and errors, `tx-output/v2`)/`oracle`/`signer` pure data and embedded contract loading |
+| kernel | [`crates/kernel/form`](../crates/kernel/form) (`uniclaviger-kernel`) | `machine!`/`data!` declarations and `validate_machine*`/`validate_data` form checks; compile-time form validation |
+| data | [`crates/data/shared`](../crates/data/shared) (`uniclaviger-data`) | `shapes`/`contracts`/`positions` (v1)/`write` (v1)/`position` (v2 frozen shapes and errors, `tx-output/v2`)/`oracle`/`signer` pure data and embedded contract loading |
 | components | [`crates/components/task-contract`](../crates/components/task-contract) | Shared abstract task declarations, write authority, and result-classification types only (no runtime judgement helpers) |
 | components | [`crates/components/wallet-binding`](../crates/components/wallet-binding) | Address validation, binding decisions, and `BindingTask` state machine |
 | components | [`crates/components/positions-query`](../crates/components/positions-query) | Query task state machine, coverage reduction, report sealing, and query task |
@@ -34,8 +34,8 @@ Dependencies point only inward; layer boundaries are enforced by Cargo package b
 | plugins | [`crates/plugins/openssl-signer`](../crates/plugins/openssl-signer) | OpenSSL EVP Ed25519 encrypted PKCS#8 decryption/signing/verification, key-file permissions, and passphrase zeroization; used only by Signer Host |
 | plugins | [`crates/plugins/store`](../crates/plugins/store) | Local config read-only lookup, cross-process lock/CAS conditional write, and v2 preview record storage |
 | plugins | [`crates/plugins/terminal`](../crates/plugins/terminal) | Position-management argv parsing and refusal matrix, `tx-output/v2`/`cli-output/v1` projection, exit codes, and sensitive-output scan |
-| host | [`crates/host/cli`](../crates/host/cli) (`kamino-agent-host`) | Host actor, sole external clock entry, exclusive shared-setting write authority, resource lifecycle, plugin assembly adapters, and `kamino-agent` CLI |
-| host | [`crates/host/signer`](../crates/host/signer) (`kamino-agent-host-signer`) | Independent `kamino-signer` (`serve`/`unlock`/`lock`/`status`), separated sign/control sockets, cached unlock state machine, and audit; does not depend on CLI Host |
+| host | [`crates/host/cli`](../crates/host/cli) (`uniclaviger-host`) | Host actor, sole external clock entry, exclusive shared-setting write authority, resource lifecycle, plugin assembly adapters, and `uniclaviger` CLI |
+| host | [`crates/host/signer`](../crates/host/signer) (`uniclaviger-host-signer`) | Independent `uniclaviger-signer` (`serve`/`unlock`/`lock`/`status`), separated sign/control sockets, cached unlock state machine, and audit; does not depend on CLI Host |
 
 The `vendor/klend` snapshot is excluded from the workspace and build; see [vendor/README.md](../vendor/README.md) for source, license, and verification notes.
 
@@ -52,10 +52,10 @@ The external contract of components and plugins consists only of their declared 
 
 ## Position model and execution boundaries
 
-- Frozen v2 position shapes (`PositionRequest`, `PositionAction`, `PositionSnapshot`, `PositionPlan`, `SimulationReceipt`, `PositionReport`, `PositionError`) live in `kamino-agent-data::position`. `PositionTask` is the official decision gate; the old bare plan entry rejects restricted inputs.
+- Frozen v2 position shapes (`PositionRequest`, `PositionAction`, `PositionSnapshot`, `PositionPlan`, `SimulationReceipt`, `PositionReport`, `PositionError`) live in `uniclaviger-data::position`. `PositionTask` is the official decision gate; the old bare plan entry rejects restricted inputs.
 - Confirmation digest domain is `kamino-write-confirmation/v2` (SHA-256 of canonical payload); preview TTL is fixed at 300000 ms, `now >= expiresAt` expires, and clock regression is rejected. Previews are stored at `position-previews/v2/<digest>.json` with a cross-process lock and CAS one-time claim.
 - `tx-output/v2` projects both text and JSON from one sealed report; `cli-output/v1` remains the read-only binding/query output.
-- Signing is isolated in the independent `kamino-signer` process. `kamino-agent` connects only to the local Unix sign socket for `GetIdentity`/`SignMessage` and does not link OpenSSL or read key files/passphrases. Signer Host owns the encrypted key file, decryption, unlocked cache, control socket, and audit.
+- Signing is isolated in the independent `uniclaviger-signer` process. `uniclaviger` connects only to the local Unix sign socket for `GetIdentity`/`SignMessage` and does not link OpenSSL or read key files/passphrases. Signer Host owns the encrypted key file, decryption, unlocked cache, control socket, and audit.
 
 ## Agent plugin and skills layout
 
@@ -66,7 +66,7 @@ The plugin layout coexists with the Rust workspace and does not change Cargo bui
 - `.claude-plugin/` and `.agents/plugins/`: Claude Code and Codex marketplace manifests.
 - `.muse-plugin/plugin.json`: Muse native plugin manifest listing all six skills.
 - `.codebuddy-plugin/`: WorkBuddy Code / CodeBuddy Code plugin and marketplace manifests.
-- `skills/`: `kamino-agent-install` (plus `install.sh` and `install-skills.sh`), `kamino-account-binding`, `kamino-portfolio`, `kamino-collateral`, `kamino-debt`, and `kamino-signer`.
+- `skills/`: `uniclaviger-install` (plus `install.sh` and `install-skills.sh`), `uniclaviger-account-binding`, `uniclaviger-portfolio`, `uniclaviger-collateral`, `uniclaviger-debt`, and `uniclaviger-signer`.
 - Orca uses the shared agent skills directory `~/.agents/skills` (`install-skills.sh --agent orca`); no `orca-plugin.json` is shipped because Orca's native plugin format currently reserves `skills`.
 
 Skills only guide agents to call the local binaries; there is no MCP server, no hooks, and no key handling. See [docs/agent-plugin.md](agent-plugin.md) for runtime installation details and [docs/cli.md](cli.md) for command semantics.

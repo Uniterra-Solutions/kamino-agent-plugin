@@ -1,11 +1,11 @@
 //! Component tests: exhaustive state tables, digest mutation, confirmation
 //! binding, single-sign/no-re-sign invariants and obligation warnings.
 
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     AccountId, ExactDecimal, MintId, Network, SafeErrorCode, Slot, WalletAddress,
 };
-use kamino_agent_data::write::*;
-use kamino_agent_kernel::validate_machine;
+use uniclaviger_data::write::*;
+use uniclaviger_kernel::validate_machine;
 
 use crate::execute::write_execution_flow;
 use crate::intent::write_intent_flow;

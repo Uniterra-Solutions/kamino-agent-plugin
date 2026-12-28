@@ -1,6 +1,6 @@
 # wallet-binding
 
-`kamino-agent-component-wallet-binding` owns address validation, binding decisions, and the host-facing `BindingTask` task state machine; it does no I/O, and Store reads/writes and confirmations are injected by the Host as results from other tasks. It depends on `kernel`, `data`, and `task-contract`.
+`uniclaviger-component-wallet-binding` owns address validation, binding decisions, and the host-facing `BindingTask` task state machine; it does no I/O, and Store reads/writes and confirmations are injected by the Host as results from other tasks. It depends on `kernel`, `data`, and `task-contract`.
 
 ## Entries and contracts
 

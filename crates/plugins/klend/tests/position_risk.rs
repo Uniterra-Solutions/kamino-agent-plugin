@@ -20,10 +20,10 @@ use std::str::FromStr;
 use base64::Engine as _;
 use collateral::position_risk::*;
 use fixed::{SCALE_SF, ScaledFactor, WideUint};
-use kamino_agent_data::shapes::{ChainAccount, Slot};
 use layout::*;
 use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use solana_pubkey::Pubkey;
+use uniclaviger_data::shapes::{ChainAccount, Slot};
 
 // ------------------------- minimal fixture JSON reader -------------------------
 
@@ -2429,7 +2429,7 @@ fn t43r_decode_hex(text: &str) -> Vec<u8> {
 }
 
 fn t43r_base_accounts(fixture: &Json) -> BTreeMap<String, ChainAccount> {
-    use kamino_agent_data::shapes::AccountId;
+    use uniclaviger_data::shapes::AccountId;
     let slot = Slot(fixture.get("slot").as_u64());
     let mut accounts = BTreeMap::new();
     for entry in fixture.get("accounts").as_arr() {
@@ -2494,12 +2494,12 @@ impl T43rScriptedAccounts {
 impl KlendAccountSource for T43rScriptedAccounts {
     fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
         ScanPage::Failed {
-            reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+            reason: uniclaviger_data::contracts::StopReason::SourceFailed,
             context_slot: None,
         }
     }
 
-    fn get_account(&mut self, address: &kamino_agent_data::shapes::AccountId) -> AccountResponse {
+    fn get_account(&mut self, address: &uniclaviger_data::shapes::AccountId) -> AccountResponse {
         match self.accounts.get(address.as_str()) {
             Some(account) => AccountResponse::Found(account.clone()),
             None => AccountResponse::NotFound { context_slot: None },
@@ -2512,8 +2512,8 @@ fn t43r_verify_for_target(
     accounts: &BTreeMap<String, ChainAccount>,
     target_reserve: &str,
     clock: ChainClock,
-) -> Result<collateral::snapshot::VerifiedPosition, kamino_agent_data::write::WriteErrorCode> {
-    use kamino_agent_data::shapes::{AccountId, Slot, WalletAddress};
+) -> Result<collateral::snapshot::VerifiedPosition, uniclaviger_data::write::WriteErrorCode> {
+    use uniclaviger_data::shapes::{AccountId, Slot, WalletAddress};
     let roles = fixture.get("roles");
     let request = collateral::snapshot::PositionVerifyRequest {
         program_id: AccountId::new(fixture.get("program_id").as_str()),

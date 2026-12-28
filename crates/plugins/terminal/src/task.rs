@@ -5,9 +5,9 @@
 //! redacted candidates or fixed errors. Output projection returns rendered
 //! text or JSON with declared terminal classes.
 
-use kamino_agent_data::contracts::{ProcessResult, RenderedOutput};
+use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Address input read: prompt -> read -> validate (optional) -> terminal.
     pub address_input_flow {
         initial: Accepted;
@@ -42,7 +42,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Output projection: one sealed report -> text or JSON document.
     pub output_projection_flow {
         initial: Accepted;
@@ -63,7 +63,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Rendered output write: accepted -> writing -> written or failed.
     pub output_write_flow {
         initial: Accepted;
@@ -83,7 +83,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Rebind confirmation input: prompt -> read -> decide -> terminal answer.
     pub confirmation_input_flow {
         initial: Accepted;
@@ -116,7 +116,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Write-preview confirmation input: prompt only on an interactive TTY in
     /// text mode; otherwise the request needs the two-stage digest. Blank or
     /// mismatched answers never confirm.
@@ -211,13 +211,13 @@ impl WriteConfirmationInputOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmationInputOutcome {
     pub terminal: confirmation_input_flow::State,
-    pub result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,
+    pub result: ProcessResult<uniclaviger_data::contracts::ConfirmationOutcome>,
 }
 
 impl ConfirmationInputOutcome {
     pub(crate) fn new(
         terminal: confirmation_input_flow::State,
-        result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,
+        result: ProcessResult<uniclaviger_data::contracts::ConfirmationOutcome>,
     ) -> Self {
         Self { terminal, result }
     }

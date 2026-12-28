@@ -1,9 +1,9 @@
 //! Failure injection for the metrics plugin.
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_metrics::{
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_metrics::{
     MetricFact, MetricQuality, MetricTable, MetricsReadTask, metrics_read_flow,
 };
 

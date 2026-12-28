@@ -14,12 +14,12 @@ mod position_borrow;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_data::position::{
+use uniclaviger_data::position::{
     NetLiquidityN, PositionAction, PositionError, PositionPlan, PositionPolicy, PositionQuote,
     PositionRiskValues, RiskRatioReason,
 };
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
-use kamino_agent_data::write::{
+use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
+use uniclaviger_data::write::{
     AccountMetaPlan, FeeBound, InstructionKind, InstructionPlan, ObligationResolution, QuoteBounds,
     RentBound, RentEstimate,
 };
@@ -421,7 +421,7 @@ fn json_metas(fixture: &Json, entries: &[Json]) -> Vec<(String, bool, bool)> {
 }
 
 fn assert_optional_decimal(
-    value: Option<&kamino_agent_data::shapes::ExactDecimal>,
+    value: Option<&uniclaviger_data::shapes::ExactDecimal>,
     expected: &Json,
 ) {
     match expected {

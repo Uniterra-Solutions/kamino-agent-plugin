@@ -10,10 +10,10 @@ use crate::binding::{
     BindingDecision, BindingIntent, PendingRebind, answer_confirmation, decide_binding,
 };
 use crate::results::{issue_from_safe_error, process_result_error};
-use kamino_agent_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::JSON_SCHEMA_VERSION;
-use kamino_agent_data::shapes::*;
+use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
+use uniclaviger_data::shapes::*;
 
 pub use crate::binding::binding_flow;
 

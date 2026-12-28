@@ -21,7 +21,7 @@ mod decode;
 mod layout;
 pub mod task;
 
-use kamino_agent_data::oracle::{OracleDecodeAnswer, OracleDecodeInput};
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput};
 
 pub use task::scope_decode_flow;
 

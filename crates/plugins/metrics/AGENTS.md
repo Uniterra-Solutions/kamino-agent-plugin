@@ -1,6 +1,6 @@
 # metrics
 
-`kamino-agent-plugin-metrics` wraps the five real Metrics API endpoints (obligation PnL, vault PnL, vault metrics, liquidity user PnL, strategy metrics), plus source quality, catalog unit matching, pending/not-applicable/missing reasons, and the task state machine. It is query-only, supports only `mainnet-beta`, never fabricates numbers or defaults periods; depends only on `kernel` and `data`.
+`uniclaviger-metrics` wraps the five real Metrics API endpoints (obligation PnL, vault PnL, vault metrics, liquidity user PnL, strategy metrics), plus source quality, catalog unit matching, pending/not-applicable/missing reasons, and the task state machine. It is query-only, supports only `mainnet-beta`, never fabricates numbers or defaults periods; depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

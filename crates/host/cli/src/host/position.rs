@@ -8,38 +8,34 @@
 //! and execution capabilities are absent by default through the refusable
 //! `HostTasks` execution port.
 
-use kamino_agent_component_task_contract::contracts::{
+use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
     DescribePositionOraclesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
     QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBatchTask,
     ReadPositionBlockHeightTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
-use kamino_agent_component_write_transaction::{
+use uniclaviger_component_write_transaction::{
     PositionPolicySession, PositionTask, PositionTaskRequirement, PositionTaskStep,
 };
-use kamino_agent_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
-use kamino_agent_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+use uniclaviger_data::position::{
     PlannedPosition, PositionAccountSnapshot, PositionError, PositionFailure, PositionPlan,
     PositionPlanUsage, PositionPlanningInput, PositionReport, PositionRequest, PositionSnapshot,
     PositionStatus, PositionTaskResult, PreviewRecord, SimulationReceipt,
 };
-use kamino_agent_data::shapes::{AccountId, RequestId, Revision, SafeError, Slot, Timestamp};
-use kamino_agent_data::write::{
+use uniclaviger_data::shapes::{AccountId, RequestId, Revision, SafeError, Slot, Timestamp};
+use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey, UnsignedMessage,
     WriteErrorCode,
 };
-use kamino_agent_plugin_klend::{KlendAccountSource, KlendBatchSource};
-use kamino_agent_plugin_rpc::{PositionReadEndpoint, RpcTransport};
-use kamino_agent_plugin_solana_tx::PositionTransactionCompiler;
-use kamino_agent_plugin_store::{
-    LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview,
-};
-use kamino_agent_plugin_terminal::PositionReportProjectionTask;
-use kamino_agent_plugin_tx_submit::{
-    PositionRpcTask, SendOutcome, SolanaRpcTransport, TxSubmitError,
-};
+use uniclaviger_klend::{KlendAccountSource, KlendBatchSource};
+use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
+use uniclaviger_solana_tx::PositionTransactionCompiler;
+use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
+use uniclaviger_terminal::PositionReportProjectionTask;
+use uniclaviger_tx_submit::{PositionRpcTask, SendOutcome, SolanaRpcTransport, TxSubmitError};
 
 use super::machine::host_position_flow;
 use super::rpc::HostPositionTransports;
@@ -105,7 +101,7 @@ pub trait PositionPlannerPort {
         batch_task: TaskDescriptor,
         source: &mut dyn KlendAccountSource,
         batch_source: &mut dyn KlendBatchSource,
-        input: kamino_agent_data::position::PositionReadInput,
+        input: uniclaviger_data::position::PositionReadInput,
         genesis_hash: AccountId,
         observed_at: Timestamp,
     ) -> PositionTaskResult<PositionSnapshot> {
@@ -151,7 +147,7 @@ pub trait PositionPlannerPort {
     fn decode_scope_prices(
         &mut self,
         task: TaskDescriptor,
-        input: kamino_agent_data::oracle::OracleDecodeInput,
+        input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<OracleDecodeAnswer> {
         let _ = input;
         if task != DecodeScopePricesTask::descriptor() {
@@ -545,7 +541,7 @@ impl<'a> HostPositionSession<'a> {
             }
             PositionTaskRequirement::CheckSignerIdentity => {
                 let descriptor =
-                    kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor();
+                    uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor();
                 run.record(descriptor.kind);
                 let result = match self.tasks.position_signer_identity(descriptor) {
                     Ok(key) => PositionTaskResult::Completed(key),
@@ -616,7 +612,7 @@ impl<'a> HostPositionSession<'a> {
                 run.record(descriptor.kind);
                 match self.tasks.position_signature_status(descriptor, &signature) {
                     Ok(PositionStatus::Confirmed) => {
-                        task.status_confirmed(kamino_agent_data::shapes::Slot(0), run.now)
+                        task.status_confirmed(uniclaviger_data::shapes::Slot(0), run.now)
                     }
                     Ok(PositionStatus::Failed) => task.status_failed(
                         PositionError::Write {
@@ -894,7 +890,7 @@ impl<'a> HostPositionSession<'a> {
         let plan = state.plan.clone().ok_or_else(|| contract_error())?;
         let message = state.message.clone().ok_or_else(|| contract_error())?;
         let descriptor =
-            kamino_agent_component_task_contract::contracts::PrepareSignRequestTask::descriptor();
+            uniclaviger_component_task_contract::contracts::PrepareSignRequestTask::descriptor();
         run.record(descriptor.kind);
         let prepared = match self.tasks.position_signer_request(
             descriptor,
@@ -910,7 +906,7 @@ impl<'a> HostPositionSession<'a> {
             }
         };
         let descriptor =
-            kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor();
+            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor();
         run.record(descriptor.kind);
         let expected = SignerPublicKey::from_bytes(plan.signer().bytes());
         let signed = match self
@@ -1022,14 +1018,14 @@ fn step_to_event(
 
 fn map_safe_error(error: &SafeError) -> PositionError {
     match error.code {
-        kamino_agent_data::shapes::SafeErrorCode::UnsupportedSource => {
+        uniclaviger_data::shapes::SafeErrorCode::UnsupportedSource => {
             PositionError::UnsupportedConfiguration
         }
-        kamino_agent_data::shapes::SafeErrorCode::SettingUnreadable => {
+        uniclaviger_data::shapes::SafeErrorCode::SettingUnreadable => {
             PositionError::PreviewUnavailable
         }
-        kamino_agent_data::shapes::SafeErrorCode::TimedOut => PositionError::SnapshotIncomplete,
-        kamino_agent_data::shapes::SafeErrorCode::InvalidInput => contract_error(),
+        uniclaviger_data::shapes::SafeErrorCode::TimedOut => PositionError::SnapshotIncomplete,
+        uniclaviger_data::shapes::SafeErrorCode::InvalidInput => contract_error(),
         _ => contract_error(),
     }
 }
@@ -1060,7 +1056,7 @@ fn contract_error() -> PositionError {
 
 fn contract_safe_error() -> SafeError {
     SafeError::new(
-        kamino_agent_data::shapes::SafeErrorCode::ContractViolation,
+        uniclaviger_data::shapes::SafeErrorCode::ContractViolation,
         "position host contract violation",
     )
 }

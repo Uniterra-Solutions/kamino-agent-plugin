@@ -17,16 +17,16 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-use kamino_agent_data::shapes::{Network, RequestId, WalletAddress};
-use kamino_agent_data::signer::{
+use serde_json::Value;
+use uniclaviger_data::shapes::{Network, RequestId, WalletAddress};
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignatureScheme, SignedMessage, SignerConnectionConfig,
     SignerIdentity, SignerProvider, SignerState as DataSignerState,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     MAX_SIGNER_FRAME_BYTES, SignatureBytes, SignerPublicKey, SignerSocketPath, WriteErrorCode,
 };
-use kamino_agent_plugin_signer_client::SignerClient;
-use serde_json::Value;
+use uniclaviger_signer_client::SignerClient;
 
 const FRAME_VERSION: u16 = 1;
 const KIND_GET_IDENTITY: u8 = 1;

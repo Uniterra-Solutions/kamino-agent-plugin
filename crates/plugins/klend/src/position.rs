@@ -12,21 +12,21 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::oracle::OraclePlanEvidence;
-use kamino_agent_data::position::{
+use solana_pubkey::Pubkey;
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::oracle::OraclePlanEvidence;
+use uniclaviger_data::position::{
     MAX_POSITION_AMOUNT, PlannedPosition, PositionAction, PositionDepositQuote, PositionError,
     PositionFeeBreakdown, PositionPlan, PositionPlanUsage, PositionPolicy, PositionQuote,
     PositionRepayQuote, PositionRequest, PositionRisk, PositionSnapshot, PositionTargetView,
 };
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     AccountId, ChainAccount, ExactDecimal, MintId, Scope, Slot, WalletAddress,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     AccountMetaPlan, FeeBound, InstructionPlan, ObligationResolution, QuoteBounds, RentBound,
     RentEstimate, WriteErrorCode,
 };
-use solana_pubkey::Pubkey;
 
 use crate::collateral::position_risk::{
     HealthMetrics, OracleObservation, PositionRefresh, PriceStatusFlags, RatioUndefined,
@@ -75,7 +75,7 @@ impl PositionPlannerTask {
 /// Plan with explicit oracle evidence and return the plan with its round usage
 /// ceiling. This is the single planning core used by `plan_position_input`.
 pub(crate) fn plan_with_input(
-    input: kamino_agent_data::position::PositionPlanningInput,
+    input: uniclaviger_data::position::PositionPlanningInput,
 ) -> Result<PlannedPosition, PositionError> {
     let operation = registered(input.request().action())
         .ok_or_else(|| PositionError::from_write(WriteErrorCode::UnsupportedOperation))?;
@@ -559,7 +559,7 @@ fn finish_deposit_plan_with_refresh(
         deposit_plan.reserve.clone(),
         deposit_plan.liquidity_mint.clone(),
         PositionAction::Deposit(
-            kamino_agent_data::position::LiquidityN::new(requested).map_err(|_| contract())?,
+            uniclaviger_data::position::LiquidityN::new(requested).map_err(|_| contract())?,
         ),
         deposit_plan.resolution.clone(),
         deposit_plan.instructions.clone(),

@@ -4,14 +4,14 @@
 //! reports, dispatch ordering, reply correlation/source checks, sealing,
 //! cancellation, intruder classification and error report construction.
 
-use kamino_agent_component_positions_query::query_task::{
+use uniclaviger_component_positions_query::query_task::{
     QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome,
     QueryTaskSession,
 };
-use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
+use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -34,7 +34,7 @@ fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
             required
                 .into_iter()
                 .map(|field| {
-                    kamino_agent_component_positions_query::query_task::MetricFieldRequirement {
+                    uniclaviger_component_positions_query::query_task::MetricFieldRequirement {
                         field,
                         pricing: PricingBasis {
                             currency: Currency::Usd,
@@ -108,7 +108,7 @@ fn evidence(
 
 fn report(
     outcome: QueryTaskOutcome,
-) -> kamino_agent_component_positions_query::query_task::QueryTaskReport {
+) -> uniclaviger_component_positions_query::query_task::QueryTaskReport {
     match outcome {
         QueryTaskOutcome::ReportReady(report) => report,
         other => panic!("expected report ready, got {other:?}"),
@@ -724,8 +724,8 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
 
 #[test]
 fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
-    use kamino_agent_component_positions_query::query_task::MetricFieldRequirement;
     use std::collections::BTreeMap;
+    use uniclaviger_component_positions_query::query_task::MetricFieldRequirement;
 
     let plan = QueryPlan::all_sections(AccountId::new(PROGRAM));
     assert_eq!(

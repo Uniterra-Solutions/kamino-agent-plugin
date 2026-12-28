@@ -19,11 +19,11 @@
 //! task machines. This module is private domain policy owned by the KLend
 //! plugin; it does not replace planning, risk, simulation or execution gates.
 
-use kamino_agent_data::oracle::{
+use uniclaviger_data::oracle::{
     SCOPE_ORACLE_OWNER, SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_DISCRIMINATOR,
 };
-use kamino_agent_data::position::PositionSnapshot;
-use kamino_agent_data::shapes::AccountId;
+use uniclaviger_data::position::PositionSnapshot;
+use uniclaviger_data::shapes::AccountId;
 
 use crate::collateral::snapshot::ObservedSelection;
 

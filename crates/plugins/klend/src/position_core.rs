@@ -17,14 +17,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
-use kamino_agent_data::position::{
+use sha2::{Digest, Sha256};
+use solana_pubkey::Pubkey;
+use uniclaviger_data::position::{
     PositionAccountSnapshot, PositionAction, PositionError, PositionPlan, PositionQuote,
     PositionSnapshot, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
 };
-use kamino_agent_data::shapes::{AccountId, ExactDecimal, Slot};
-use kamino_agent_data::write::{InstructionKind, SimulationOutcome, WriteErrorCode};
-use sha2::{Digest, Sha256};
-use solana_pubkey::Pubkey;
+use uniclaviger_data::shapes::{AccountId, ExactDecimal, Slot};
+use uniclaviger_data::write::{InstructionKind, SimulationOutcome, WriteErrorCode};
 
 use crate::collateral::{
     ATA_ACCOUNT_BYTES, ATA_PROGRAM_BYTES, KLEND_PROGRAM_BYTES, derive_ata as derive_ata_key,
@@ -362,7 +362,7 @@ impl SimulationEvidence {
 }
 
 fn derive_ata(
-    wallet: &kamino_agent_data::shapes::WalletAddress,
+    wallet: &uniclaviger_data::shapes::WalletAddress,
     token_program: &Pubkey,
     mint: &Pubkey,
 ) -> Result<AccountId, PositionError> {
@@ -519,10 +519,10 @@ fn build_simulation_evidence_inner(
         .obligation()
         .cloned()
         .or_else(|| match plan.obligation_resolution() {
-            kamino_agent_data::write::ObligationResolution::CreateNew { pda, .. } => {
+            uniclaviger_data::write::ObligationResolution::CreateNew { pda, .. } => {
                 Some(pda.clone())
             }
-            kamino_agent_data::write::ObligationResolution::UseExisting { address } => {
+            uniclaviger_data::write::ObligationResolution::UseExisting { address } => {
                 Some(address.clone())
             }
         })
@@ -531,7 +531,7 @@ fn build_simulation_evidence_inner(
         && snapshot_obligation != &obligation_address
         && !matches!(
             plan.obligation_resolution(),
-            kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+            uniclaviger_data::write::ObligationResolution::CreateNew { .. }
         )
     {
         return Err(contract_error());
@@ -543,7 +543,7 @@ fn build_simulation_evidence_inner(
     let mut refreshed_reserves: Vec<AccountId> = Vec::new();
     let mut refresh_reserve_count = 0usize;
     let mut refresh_obligation_count = 0usize;
-    let mut main_instruction: Option<&kamino_agent_data::write::InstructionPlan> = None;
+    let mut main_instruction: Option<&uniclaviger_data::write::InstructionPlan> = None;
     for instruction in plan.instructions() {
         match instruction.kind() {
             InstructionKind::InitUserMetadata => {
@@ -769,7 +769,7 @@ fn build_simulation_evidence_inner(
         if init_obligation.as_ref() != Some(&obligation_address)
             && !matches!(
                 plan.obligation_resolution(),
-                kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+                uniclaviger_data::write::ObligationResolution::CreateNew { .. }
             )
         {
             return Err(incomplete_error());
@@ -841,7 +841,7 @@ fn build_simulation_evidence_inner(
     let farms_program_account = AccountId::new(farms_program_text.clone());
     let main = main_instruction.ok_or_else(contract_error)?;
     let main_metas = main.accounts();
-    let require_meta = |meta: &kamino_agent_data::write::AccountMetaPlan,
+    let require_meta = |meta: &uniclaviger_data::write::AccountMetaPlan,
                         address: &AccountId,
                         writable: bool,
                         signer: bool|

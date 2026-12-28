@@ -12,25 +12,25 @@ mod support;
 
 use std::collections::VecDeque;
 
-use kamino_agent_component_positions_query::query_task::{
+use uniclaviger_component_positions_query::query_task::{
     QueryDispatch, QueryPlan, QueryReply, QueryTask, QueryTaskInput, QueryTaskOutcome,
     QueryTaskReport,
 };
-use kamino_agent_component_task_contract::contracts::*;
-use kamino_agent_component_wallet_binding::binding_task::{
+use uniclaviger_component_task_contract::contracts::*;
+use uniclaviger_component_wallet_binding::binding_task::{
     BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
 };
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
-use kamino_agent_host::host::machine::{
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
+use uniclaviger_host::host::machine::{
     host_binding_flow, host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
 };
-use kamino_agent_host::{
+use uniclaviger_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostLifecycle, HostOutcome, HostRequest,
     HostStatus, HostTasks, KLEND_PROGRAM_ID,
 };
-use kamino_agent_kernel::{MachineSpec, validate_machine};
+use uniclaviger_kernel::{MachineSpec, validate_machine};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

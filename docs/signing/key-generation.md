@@ -8,25 +8,25 @@ Operate in a directory readable/writable only by you (0700). Prefer letting Open
 
 ```sh
 umask 077
-mkdir -p "$HOME/.kamino-signer"
-chmod 700 "$HOME/.kamino-signer"
+mkdir -p "$HOME/.uniclaviger-signer"
+chmod 700 "$HOME/.uniclaviger-signer"
 openssl genpkey -algorithm ED25519 -aes-256-cbc \
-  -out "$HOME/.kamino-signer/key.pem"
-chmod 600 "$HOME/.kamino-signer/key.pem"
+  -out "$HOME/.uniclaviger-signer/key.pem"
+chmod 600 "$HOME/.uniclaviger-signer/key.pem"
 ```
 
 - This single step directly produces an encrypted PKCS#8 PEM without first writing a plaintext key to disk.
 - Local OpenSSL 4.1.1 observed output is PBES2 + PBKDF2-HMAC-SHA256 + AES-256-CBC, with PBKDF2 iteration defaulting to the OpenSSL default (e.g. 2048); for higher iterations you may re-encrypt in a trusted environment with `openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA256 -iter <n>` (again using an interactive prompt or protected passphrase source; never put the passphrase in argv).
 - OpenSSL-supported PKCS#8 v2 encryption such as `-scrypt` is also possible; decryption is handled by OpenSSL EVP and does not implement KDFs itself.
-- After generating the key do not back it up to version control or cloud plaintext directories; during rotation atomically replace with a new file and destroy the old key. This release does not provide a `kamino-signer init` subcommand or plaintext keypair import (use OpenSSL).
+- After generating the key do not back it up to version control or cloud plaintext directories; during rotation atomically replace with a new file and destroy the old key. This release does not provide a `uniclaviger-signer init` subcommand or plaintext keypair import (use OpenSSL).
 
 ## Obtaining the public key and converting to Base58
 
 Signer Host needs the configured public key `--public-key <base58>`. First export SPKI DER with OpenSSL; the last 32 bytes are the Ed25519 raw public key:
 
 ```sh
-openssl pkey -in "$HOME/.kamino-signer/key.pem" -pubout -outform DER \
-  -out "$HOME/.kamino-signer/key.pub.der"
+openssl pkey -in "$HOME/.uniclaviger-signer/key.pem" -pubout -outform DER \
+  -out "$HOME/.uniclaviger-signer/key.pub.der"
 ```
 
 Then Base58-encode the last 32 bytes of DER with any trusted tool (do not paste secret keys into public logs; public keys are public data). For example, a pure Python snippet:
@@ -50,7 +50,7 @@ print("1" * pad + out)
 ```
 
 ```sh
-python3 pubkey_to_base58.py "$HOME/.kamino-signer/key.pub.der"
+python3 pubkey_to_base58.py "$HOME/.uniclaviger-signer/key.pub.der"
 ```
 
 `key.pub.der` contains only the public key and may be kept; `key.pem` must remain 0600 with parent directory 0700. The public key may also be written directly into Signer Host private configuration.

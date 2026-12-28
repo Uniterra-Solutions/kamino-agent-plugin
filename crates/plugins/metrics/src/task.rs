@@ -5,11 +5,11 @@
 //! unavailable, undetermined/missing) stays in the typed answers while the
 //! task machine reports only process state and result class.
 
-use kamino_agent_data::contracts::ExternalEvidence;
+use uniclaviger_data::contracts::ExternalEvidence;
 
 use super::MetricsCollection;
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Metrics read task: request -> per-key lookup -> terminal answers class.
     pub metrics_read_flow {
         initial: Accepted;

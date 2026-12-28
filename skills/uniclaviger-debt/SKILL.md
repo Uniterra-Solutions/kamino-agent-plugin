@@ -1,23 +1,23 @@
 ---
-name: kamino-debt
-description: "Manage Kamino debt with kamino-agent borrow and repay only: simulate-only by default, borrow on an existing collateralized obligation including first borrow of a new reserve, fixed-cap repay without --all, mainnet-beta-only inputs, Scope/SimulationOnly boundaries including the single verified market execution allowlist, and explicit digest confirmation for real execution. Use when borrowing or repaying a Kamino obligation."
+name: uniclaviger-debt
+description: "Manage Kamino debt with uniclaviger borrow and repay only: simulate-only by default, borrow on an existing collateralized obligation including first borrow of a new reserve, fixed-cap repay without --all, mainnet-beta-only inputs, Scope/SimulationOnly boundaries including the single verified market execution allowlist, and explicit digest confirmation for real execution. Use when borrowing or repaying a Kamino obligation."
 license: "MIT"
-compatibility: "macOS and Linux; requires the kamino-agent CLI on PATH. Signed execution additionally requires an unlocked independent kamino-signer."
+compatibility: "macOS and Linux; requires the uniclaviger CLI on PATH. Signed execution additionally requires an unlocked independent uniclaviger-signer."
 metadata:
   author: "Uniterra Solutions"
   version: "0.1.0"
-  tags: "kamino-agent, debt, borrow, repay, solana, simulate-only"
-  related-skills: "kamino-account-binding, kamino-collateral, kamino-signer, kamino-portfolio"
+  tags: "uniclaviger, debt, borrow, repay, solana, simulate-only"
+  related-skills: "uniclaviger-account-binding, uniclaviger-collateral, uniclaviger-signer, uniclaviger-portfolio"
 ---
 
-# Kamino Debt Management
+# Uniclaviger Debt Management
 
 Use this skill only for the two debt commands: `borrow` and `repay`.
 
 ## What this covers
 
-- `kamino-agent borrow --market <account> --reserve <account> --liquidity-base-units <N>`
-- `kamino-agent repay --market <account> --reserve <account> --liquidity-base-units <N>`
+- `uniclaviger borrow --market <account> --reserve <account> --liquidity-base-units <N>`
+- `uniclaviger repay --market <account> --reserve <account> --liquidity-base-units <N>`
 - `borrow` on a wallet-owned existing obligation that already has collateral (`V > 0`); it may first borrow a new reserve if the debt slot is free, but never creates a new obligation.
 - `repay` is a fixed-cap repayment; `--liquidity-base-units <N>` is the maximum debit cap, not an exact-total or `--all` close. `repay --all` does not exist and is rejected.
 - Target selection via explicit `--obligation` or a full wallet-owned obligation scan; wallet via explicit `--wallet` or current scope binding.
@@ -26,17 +26,17 @@ Use this skill only for the two debt commands: `borrow` and `repay`.
 
 ## What this does not cover
 
-- `deposit-collateral` or `withdraw-collateral`; use `kamino-collateral`.
-- `query`/`positions`, binding management, or signer host setup; use `kamino-portfolio`, `kamino-account-binding`, or `kamino-signer`.
+- `deposit-collateral` or `withdraw-collateral`; use `uniclaviger-collateral`.
+- `query`/`positions`, binding management, or signer host setup; use `uniclaviger-portfolio`, `uniclaviger-account-binding`, or `uniclaviger-signer`.
 - Creating a new obligation automatically. `borrow` and `repay` require an existing wallet-owned obligation; only `deposit-collateral` can atomically create a Vanilla obligation, and only when no obligation exists and no `--obligation` was specified.
 - Standing up a new debt reserve's debt farm or any standalone farm operation. The CLI has no standalone farm stake, unstake, claim, or reward command and no Farm Init; a configured target debt farm is refused for repay/borrow (`UnsupportedConfiguration`).
 - Repaying another wallet's obligation, repaying all debt by alias, liquidations, loops, or strategies composed of multiple transactions.
 - Other networks, hardware wallets, OS keychain integration, or key/passphrase handling. Never ask for a private key, seed phrase, or passphrase in chat or CLI arguments.
-- Reimplementing risk, liquidation, or confirmation digest logic; always let `kamino-agent` compute and report it.
+- Reimplementing risk, liquidation, or confirmation digest logic; always let `uniclaviger` compute and report it.
 
 ## Prechecks
 
-1. CLI installed (`kamino-agent --version`) and network access to one valid mainnet RPC endpoint.
+1. CLI installed (`uniclaviger --version`) and network access to one valid mainnet RPC endpoint.
 2. Only `mainnet-beta` is accepted. `--network devnet`/`testnet` is rejected at parse time (exit 2) before any I/O.
 3. Choose scope: `--config <id>` (default `default`) and `--network mainnet-beta`.
 4. Determine wallet: explicit public `--wallet <address>` overrides the local binding for this invocation without modifying it; otherwise the current scope binding is used. A write command with neither fails before signing.
@@ -49,13 +49,13 @@ Use this skill only for the two debt commands: `borrow` and `repay`.
 9. Amount grammar: `--liquidity-base-units` is a canonical ASCII decimal in `1..=18446744073709551614`; leading zeros, signs, decimals, exponential notation, whitespace, overflow, and `u64::MAX` are rejected (exit 2). Units are base units, not human token amounts.
 10. For repay, the wallet's source token account for the reserve liquidity mint must exist; repay does not create a missing source ATA (`SourceTokenAccountMissing`).
 11. CLI fee/rent/size limits: network fee <= 5,000 lamports, rent <= 10,000,000 lamports, single v0 transaction <= 1,232 bytes. Rent/fee/quote bounds failures refuse before signing.
-12. Signer is not needed for simulate-only. Real execution requires `kamino-signer` served and unlocked with a public key equal to the wallet (`kamino-signer` skill). `--signer-socket <path>` or `KAMINO_SIGNER_SOCKET` is only resolved/opened in execute mode; paths must be absolute, <= 107 bytes, with no whitespace or NUL.
+12. Signer is not needed for simulate-only. Real execution requires `uniclaviger-signer` served and unlocked with a public key equal to the wallet (`uniclaviger-signer` skill). `--signer-socket <path>` or `UNICLAVIGER_SIGNER_SOCKET` is only resolved/opened in execute mode; paths must be absolute, <= 107 bytes, with no whitespace or NUL.
 
 ## Simulation-first and explicit confirmation
 
 This workflow is mandatory for both debt commands.
 
-1. **Default is simulate-only.** With no mode flag (same as `--simulate-only`), the CLI reads the single RPC endpoint, plans, estimates fee/rent, calls `simulateTransaction` exactly once, writes one `tx-output/v2` document, and exits without signing or sending. It never opens, reads, or resolves a signer socket (even if `--signer-socket` or `KAMINO_SIGNER_SOCKET` is set), and never calls `sendTransaction` or `getSignatureStatuses`.
+1. **Default is simulate-only.** With no mode flag (same as `--simulate-only`), the CLI reads the single RPC endpoint, plans, estimates fee/rent, calls `simulateTransaction` exactly once, writes one `tx-output/v2` document, and exits without signing or sending. It never opens, reads, or resolves a signer socket (even if `--signer-socket` or `UNICLAVIGER_SIGNER_SOCKET` is set), and never calls `sendTransaction` or `getSignatureStatuses`.
 2. **Inspect the simulated report before asking for execution.** Prefer `--json`. Confirm `schemaVersion: "tx-output/v2"`, `command`, `mode: "simulate"`, `status: "simulated"`, `submitted: false`, `signature: null`, plus `amount`, `quote`, `fees`, `rent`, `risk` (before/after health and LTV), `simulation`, `warnings`, `confirmationDigest`, `expiresAt`, `error`, `nextAction`, and `missingReasons`. Explain the quote (`requestedCap`/`settledDebt`/`actualDebit`/penalty for repay; net borrow, fees, before/after risk for borrow), fee/rent totals, warnings, and expiry to the user before requesting confirmation.
 3. **Digest and 300-second TTL.** A normal executable simulation returns a 64-hex `confirmationDigest` and RFC3339 UTC `expiresAt` with fixed TTL 300000 ms (300 seconds), `expiresAt = issuedAt + 300000 ms`. The digest is the SHA-256 of the canonical v2 payload binding policy version 2, operation, network/scope, wallet/expected signer, market, obligation, reserve, mint/decimals, amount, accounts/instructions, quote, fees/rent bounds, risk, and nonce. The preview lives locally at `position-previews/v2/<digest>.json` with a 300-second expiry; expiry at/after `expiresAt` and clock regression are rejected, and execution never extends the TTL. `PreviewExpiresIn300Seconds` appears in warnings.
 4. **Real submission requires explicit user confirmation of the digest.** Never execute autonomously. Ask the user to review the simulated report and explicitly confirm the exact digest. Then rerun the **same command with the same parameters** plus **both** `--execute` and `--confirm-digest <64 hex>`. There is no `--yes`, TTY confirmation, stdin authorization, or environment authorization, no single-flag form, and no skipping simulation. A lone `--execute` or lone `--confirm-digest`, or mixing with `--simulate-only`, is syntax-rejected (exit 2).
@@ -63,7 +63,7 @@ This workflow is mandatory for both debt commands.
 6. **Scope and stale/Farm restriction — SimulationOnly, with one verified-market allowlist.** Outside the single verified allowlist below, if any non-target reserve, new target, borrow, or deposit depends on a Scope oracle, the plan is capped at `SimulationOnly`. Verified single-segment spot/TWAP Scope pricing is supported, including the KLend token-info form with TWAP disabled (`max_twap_divergence_bps == 0`) that still requires a valid single-segment spot chain and spot freshness/heuristic/usage checks; multi-segment, mixed, or Switchboard configurations are refused. A `SimulationOnly` simulation succeeds with exit 0, `status: "simulated"`, `submitted: false`, `signature: null`, `confirmationDigest: null`, `expiresAt: null`, `nextAction: null`, `warnings` containing `SimulationOnly`, and **no preview file**. An old valid non-Scope confirmation that replans into a non-allowlisted Scope/restricted plan is refused with `ExecutionDisabled` (exit 1) before signing. Existing-position stale single-segment Scope reserves and existing delegated collateral Farm V2 sync may be admitted only in this simulation-only extension, with no Farm Init; for repay/borrow the target debt farm must be empty (a configured target debt farm is refused with `UnsupportedConfiguration`). There are no standalone farm operations. Other stale/non-Scope/Farm cases are refused.
    - **Verified-market execution allowlist:** existing positions on exact market `Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk`, target USDC reserve `5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR`, Scope feed `3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH`, TWAP-disabled single-segment spot shape (`max_twap_divergence_bps == 0`, index 13), reviewed same-batch feed traits, one existing reserve/Scope role, and no Pyth/Switchboard/Farm configuration may carry `ExecuteAllowed` (including its stale-only refresh without Farm sync). On match, default/`--simulate-only` still only simulates but returns a 64-hex `confirmationDigest`, `expiresAt`, `nextAction`, warning `PreviewExpiresIn300Seconds` (no `SimulationOnly`) and one local preview record; real execution still requires the exact original parameters plus `--execute --confirm-digest <64 hex>` within the 300-second TTL and all replan/re-simulate/signer/limits checks. Every other Scope/stale/Farm/new-target/non-target/unverified market or shape remains `SimulationOnly` or is refused.
 7. **Unknown result rule.** Only `status: "confirmed"` (on-chain confirmed or finalized with `err=null`) is bookable success; `processed` is never final. `unknown` (`submitted: null`, signature retained) must not be re-signed or retried through a new execute; check the same signature with `getSignatureStatuses` (`searchTransactionHistory: true`) first. `failed` retains a signature for a chain error; `rejected`/`refused`/`needs_preview`/`simulation_failed` are not sent.
-8. **No secrets in chat.** Never ask for a private key, seed phrase, or passphrase in chat, CLI args, environment, or files. Passphrase entry is only through `kamino-signer unlock` (`/dev/tty` or inherited fd) per `kamino-signer`.
+8. **No secrets in chat.** Never ask for a private key, seed phrase, or passphrase in chat, CLI args, environment, or files. Passphrase entry is only through `uniclaviger-signer unlock` (`/dev/tty` or inherited fd) per `uniclaviger-signer`.
 
 ## Examples
 
@@ -71,7 +71,7 @@ Always simulate first and inspect the report before asking for confirmation.
 
 ```sh
 # Borrow simulate-only (default): request N liquidity base units
-kamino-agent borrow \
+uniclaviger borrow \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -80,7 +80,7 @@ kamino-agent borrow \
   --network mainnet-beta --config default --json
 
 # Repay simulate-only (default): N is the maximum debit cap, not --all
-kamino-agent repay \
+uniclaviger repay \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -89,7 +89,7 @@ kamino-agent repay \
   --network mainnet-beta --simulate-only --json
 
 # Invalid: repay has no --all and borrow never creates an obligation
-kamino-agent repay --market <market> --reserve <reserve> --liquidity-base-units 40 --all
+uniclaviger repay --market <market> --reserve <reserve> --liquidity-base-units 40 --all
 # -> exit 2 syntax error; do not use
 ```
 
@@ -98,7 +98,7 @@ The example addresses come from the public sample obligation; actual acceptance 
 After the user explicitly confirms the exact digest from a non-restricted `simulated` report, execute using identical parameters plus the pair:
 
 ```sh
-kamino-agent repay \
+uniclaviger repay \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -106,10 +106,10 @@ kamino-agent repay \
   --liquidity-base-units 40 \
   --network mainnet-beta --config default --json \
   --execute --confirm-digest <64-hex-digest-from-the-simulated-report> \
-  --signer-socket "$HOME/.kamino-signer/sign.sock"
+  --signer-socket "$HOME/.uniclaviger-signer/sign.sock"
 ```
 
-`kamino-agent` never reads keys or passphrases; execute mode only connects to the independent sign socket. Signer lifecycle is covered by `kamino-signer`.
+`uniclaviger` never reads keys or passphrases; execute mode only connects to the independent sign socket. Signer lifecycle is covered by `uniclaviger-signer`.
 
 ## Output and exit codes
 

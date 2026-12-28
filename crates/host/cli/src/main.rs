@@ -1,14 +1,14 @@
 use std::process::ExitCode;
 use std::str::FromStr;
 
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::shapes::{Completeness, Network, RequestId, Scope};
-use kamino_agent_host::{
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::shapes::{Completeness, Network, RequestId, Scope};
+use uniclaviger_host::{
     DEFAULT_CONFIG_ID, Host, HostClock, HostCommand, HostConfig, HostRequest, RealTaskRunner,
     SystemClock, TerminalHostIo,
 };
-use kamino_agent_plugin_store::LocalStore;
-use kamino_agent_plugin_terminal::StdioTerminal;
+use uniclaviger_store::LocalStore;
+use uniclaviger_terminal::StdioTerminal;
 
 mod position_cli;
 
@@ -41,9 +41,9 @@ fn build_config(
     metrics_url: Option<String>,
     env_lookup: impl Fn(&str) -> Option<String>,
 ) -> HostConfig {
-    let rpc_url = choose_override(rpc_url, env_lookup("KAMINO_RPC_URL"));
-    let portfolio_url = choose_override(portfolio_url, env_lookup("KAMINO_PORTFOLIO_URL"));
-    let metrics_url = choose_override(metrics_url, env_lookup("KAMINO_METRICS_URL"));
+    let rpc_url = choose_override(rpc_url, env_lookup("UNICLAVIGER_RPC_URL"));
+    let portfolio_url = choose_override(portfolio_url, env_lookup("UNICLAVIGER_PORTFOLIO_URL"));
+    let metrics_url = choose_override(metrics_url, env_lookup("UNICLAVIGER_METRICS_URL"));
     let mut config = HostConfig::standard();
     if let Some(url) = rpc_url {
         config = config.with_rpc_url(url);
@@ -58,7 +58,7 @@ fn build_config(
 }
 
 fn usage() -> &'static str {
-    "usage: kamino-agent <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       kamino-agent <deposit-collateral|withdraw-collateral|repay|borrow> [--market <account> --reserve <account>] [--obligation <account>] [--wallet <address>] [--json] [--network <mainnet-beta>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--signer-socket <path>] [--simulate-only] [--execute --confirm-digest <64 hex>]\n       kamino-agent deposit-collateral --liquidity-base-units <u64>\n       kamino-agent withdraw-collateral (--collateral-base-units <u64> | --all)\n       kamino-agent repay --liquidity-base-units <u64>\n       kamino-agent borrow --liquidity-base-units <u64>\n       kamino-agent --version"
+    "usage: uniclaviger <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow> [--market <account> --reserve <account>] [--obligation <account>] [--wallet <address>] [--json] [--network <mainnet-beta>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--signer-socket <path>] [--simulate-only] [--execute --confirm-digest <64 hex>]\n       uniclaviger deposit-collateral --liquidity-base-units <u64>\n       uniclaviger withdraw-collateral (--collateral-base-units <u64> | --all)\n       uniclaviger repay --liquidity-base-units <u64>\n       uniclaviger borrow --liquidity-base-units <u64>\n       uniclaviger --version"
 }
 
 fn run() -> Result<ExitCode, &'static str> {
@@ -182,7 +182,7 @@ fn run() -> Result<ExitCode, &'static str> {
     }
 
     if show_version {
-        println!("kamino-agent {}", env!("CARGO_PKG_VERSION"));
+        println!("uniclaviger {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -230,7 +230,7 @@ fn run() -> Result<ExitCode, &'static str> {
     };
 
     let code = match outcome.status {
-        kamino_agent_host::HostStatus::Reported => match outcome.report {
+        uniclaviger_host::HostStatus::Reported => match outcome.report {
             Some(report) if report.status == Completeness::Error => 1,
             _ => 0,
         },
@@ -242,7 +242,7 @@ fn run() -> Result<ExitCode, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{build_config, choose_override};
-    use kamino_agent_host::HostConfig;
+    use uniclaviger_host::HostConfig;
 
     #[test]
     fn endpoint_override_uses_nonblank_flag_then_nonblank_env_then_none() {
@@ -283,7 +283,7 @@ mod tests {
         );
         assert_eq!(
             build_config(None, None, None, |key| match key {
-                "KAMINO_RPC_URL" => Some("  https://env.example/rpc  ".to_string()),
+                "UNICLAVIGER_RPC_URL" => Some("  https://env.example/rpc  ".to_string()),
                 _ => None,
             }),
             HostConfig::standard().with_rpc_url("https://env.example/rpc")
@@ -294,7 +294,7 @@ mod tests {
                 None,
                 None,
                 |key| match key {
-                    "KAMINO_RPC_URL" => Some("https://env.example/rpc".to_string()),
+                    "UNICLAVIGER_RPC_URL" => Some("https://env.example/rpc".to_string()),
                     _ => None,
                 },
             ),
@@ -302,21 +302,21 @@ mod tests {
         );
         assert_eq!(
             build_config(Some(" ".to_string()), None, None, |key| match key {
-                "KAMINO_RPC_URL" => Some("https://env.example/rpc".to_string()),
+                "UNICLAVIGER_RPC_URL" => Some("https://env.example/rpc".to_string()),
                 _ => None,
             },),
             HostConfig::standard().with_rpc_url("https://env.example/rpc")
         );
         assert_eq!(
             build_config(None, None, Some("   ".to_string()), |key| match key {
-                "KAMINO_METRICS_URL" => Some("  ".to_string()),
+                "UNICLAVIGER_METRICS_URL" => Some("  ".to_string()),
                 _ => None,
             }),
             default
         );
         assert_eq!(
             build_config(None, None, None, |key| match key {
-                "KAMINO_METRICS_URL" => Some("  https://env.example/metrics  ".to_string()),
+                "UNICLAVIGER_METRICS_URL" => Some("  https://env.example/metrics  ".to_string()),
                 _ => None,
             }),
             HostConfig::standard().with_metrics_url("https://env.example/metrics")
@@ -327,7 +327,7 @@ mod tests {
                 None,
                 Some("https://flag.example/metrics".to_string()),
                 |key| match key {
-                    "KAMINO_METRICS_URL" => Some("https://env.example/metrics".to_string()),
+                    "UNICLAVIGER_METRICS_URL" => Some("https://env.example/metrics".to_string()),
                     _ => None,
                 },
             ),

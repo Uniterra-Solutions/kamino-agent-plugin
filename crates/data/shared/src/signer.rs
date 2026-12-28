@@ -7,15 +7,15 @@
 //! from this CLI-facing crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_data::signer::control::ControlRequest;
+//! use uniclaviger_data::signer::control::ControlRequest;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::signer::UnlockFrame;
+//! use uniclaviger_data::signer::UnlockFrame;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::signer::SignMessageRequest;
+//! use uniclaviger_data::signer::SignMessageRequest;
 //! let _ = SignMessageRequest {
 //!     request_id: unreachable!(),
 //!     message_bytes: Vec::new(),
@@ -25,8 +25,8 @@
 //! };
 //! ```
 
-use kamino_agent_kernel::data;
 use serde::{Deserialize, Serialize};
+use uniclaviger_kernel::data;
 
 use crate::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use crate::write::{MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, WriteErrorCode};

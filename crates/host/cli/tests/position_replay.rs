@@ -26,49 +26,49 @@ use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
 
-use kamino_agent_component_task_contract::contracts::{
+use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
-use kamino_agent_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
-use kamino_agent_data::contracts::{
+use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_data::contracts::{
     AddressCandidate, ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence,
     KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
     ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
 };
-use kamino_agent_data::oracle::{
+use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeInput, OracleFeedView, OraclePlanEvidence, OraclePriceIndex,
 };
-use kamino_agent_data::position::{
+use uniclaviger_data::position::{
     AccountDemand, PositionAction, PositionBatchInput, PositionChainContext, PositionPlanningInput,
     PositionTaskResult as SharedTaskResult, ScanEvidence,
 };
-use kamino_agent_data::position::{
+use uniclaviger_data::position::{
     PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
     PositionTaskResult, PreviewRecord, PreviewState,
 };
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     AccountId, Binding, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
 };
-use kamino_agent_data::shapes::{Network, Slot};
-use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
-use kamino_agent_data::write::{
+use uniclaviger_data::shapes::{Network, Slot};
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
+use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
     UnsignedMessage,
 };
-use kamino_agent_host::{
+use uniclaviger_host::{
     HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
     PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
-use kamino_agent_plugin_klend::PositionPlannerTask as KlendPlannerTask;
-use kamino_agent_plugin_rpc::{
+use uniclaviger_klend::PositionPlannerTask as KlendPlannerTask;
+use uniclaviger_rpc::{
     PositionBatchTask, PositionReadEndpoint, PositionReadResultClass, RpcHttpRequest,
     RpcHttpResponse, RpcTransport, RpcTransportError,
 };
-use kamino_agent_plugin_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
-use kamino_agent_plugin_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
-use kamino_agent_plugin_tx_submit::SendOutcome;
-use serde_json::{Value, json};
+use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
+use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
+use uniclaviger_tx_submit::SendOutcome;
 
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
 use position_support::wire::{WireHeader, WireInstruction, WireMessage, WireVersion};
@@ -253,12 +253,12 @@ impl PositionPlannerPort for ScriptedPlanner {
     fn read_observed(
         &mut self,
         _task: TaskDescriptor,
-        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _request: PositionRequest,
         genesis_hash: AccountId,
         block_time: Option<Timestamp>,
         observed_at: Timestamp,
-        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+        _caller_floor: Option<uniclaviger_data::shapes::Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
         PositionTaskResult::Completed(scripted_observed_snapshot(
             &self.plan,
@@ -273,11 +273,11 @@ impl PositionPlannerPort for ScriptedPlanner {
         _task: TaskDescriptor,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
     ) -> PositionTaskResult<(
-        kamino_agent_data::shapes::Slot,
-        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+        uniclaviger_data::shapes::Slot,
+        Vec<uniclaviger_data::position::PositionAccountSnapshot>,
     )> {
         PositionTaskResult::Completed(scripted_post_accounts(snapshot))
     }
@@ -287,10 +287,10 @@ impl PositionPlannerPort for ScriptedPlanner {
         _task: TaskDescriptor,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
-        receipt: &kamino_agent_data::position::SimulationReceipt,
-    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
+        receipt: &uniclaviger_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> {
         PositionTaskResult::Completed(receipt.clone())
     }
 }
@@ -325,7 +325,7 @@ impl AuthorizedTasks {
     }
     fn enabled(&self) -> bool {
         self.wiring.authority()
-            == kamino_agent_component_write_transaction::PositionExecutionAuthority::ExplicitlyAuthorized
+            == uniclaviger_component_write_transaction::PositionExecutionAuthority::ExplicitlyAuthorized
     }
 }
 
@@ -336,14 +336,14 @@ impl HostTasks for AuthorizedTasks {
     fn query_task(
         &mut self,
         _: TaskDescriptor,
-        _: kamino_agent_component_positions_query::query_task::QueryTaskInput,
-    ) -> kamino_agent_component_positions_query::query_task::QueryTaskOutcome {
+        _: uniclaviger_component_positions_query::query_task::QueryTaskInput,
+    ) -> uniclaviger_component_positions_query::query_task::QueryTaskOutcome {
         unimplemented!("position harness never dispatches query tasks")
     }
     fn query_task_intruder(
         &mut self,
         _: TaskDescriptor,
-        _: kamino_agent_component_positions_query::query_task::QueryReply,
+        _: uniclaviger_component_positions_query::query_task::QueryReply,
     ) -> SafeError {
         unimplemented!("position harness never dispatches query tasks")
     }
@@ -393,7 +393,7 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_execution_authority(
         &mut self,
-    ) -> kamino_agent_component_write_transaction::PositionExecutionAuthority {
+    ) -> uniclaviger_component_write_transaction::PositionExecutionAuthority {
         self.wiring.authority()
     }
     fn position_load_preview(
@@ -473,7 +473,7 @@ impl HostTasks for AuthorizedTasks {
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
-        stage: kamino_agent_plugin_store::PreviewSignatureStage,
+        stage: uniclaviger_store::PreviewSignatureStage,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
         if !self.enabled() {
@@ -678,7 +678,7 @@ fn exact_ttl_expiry_and_backwards_clock_are_refused_with_zero_effects() {
     assert!(
         outcome.errors.iter().any(|error| *error
             == PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ConfirmationExpired
+                code: uniclaviger_data::write::WriteErrorCode::ConfirmationExpired
             }),
         "expected ConfirmationExpired, got {:?}",
         outcome.errors
@@ -836,12 +836,12 @@ fn wire_message_for_wallet(wallet: WalletAddress) -> UnsignedMessage {
 #[test]
 #[ignore = "spawned by two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sends"]
 fn cross_process_execute_child() {
-    let root_path = std::env::var("KAMINO_T18_REPLAY_ROOT").expect("root env");
-    let digest_text = std::env::var("KAMINO_T18_REPLAY_DIGEST").expect("digest env");
-    let wallet_text = std::env::var("KAMINO_T18_REPLAY_WALLET").expect("wallet env");
-    let socket_text = std::env::var("KAMINO_T18_REPLAY_SOCKET").expect("socket env");
-    let ready_path = std::env::var("KAMINO_T18_REPLAY_READY").expect("ready env");
-    let go_path = std::env::var("KAMINO_T18_REPLAY_GO").expect("go env");
+    let root_path = std::env::var("UNICLAVIGER_T18_REPLAY_ROOT").expect("root env");
+    let digest_text = std::env::var("UNICLAVIGER_T18_REPLAY_DIGEST").expect("digest env");
+    let wallet_text = std::env::var("UNICLAVIGER_T18_REPLAY_WALLET").expect("wallet env");
+    let socket_text = std::env::var("UNICLAVIGER_T18_REPLAY_SOCKET").expect("socket env");
+    let ready_path = std::env::var("UNICLAVIGER_T18_REPLAY_READY").expect("ready env");
+    let go_path = std::env::var("UNICLAVIGER_T18_REPLAY_GO").expect("go env");
 
     let root = TempRoot::open_shared(&root_path);
     let store = root.store();
@@ -925,7 +925,7 @@ fn cross_process_execute_child() {
                 digest,
                 claimed_fixed.revision(),
                 signed.signature(),
-                kamino_agent_plugin_store::PreviewSignatureStage::SignedVerified,
+                uniclaviger_store::PreviewSignatureStage::SignedVerified,
                 now,
                 &mut state,
             )
@@ -936,7 +936,7 @@ fn cross_process_execute_child() {
                 digest,
                 verified.revision(),
                 signed.signature(),
-                kamino_agent_plugin_store::PreviewSignatureStage::Frozen,
+                uniclaviger_store::PreviewSignatureStage::Frozen,
                 now,
                 &mut state,
             )
@@ -986,7 +986,7 @@ fn cross_process_execute_child() {
                     error,
                     PositionError::PreviewConsumed
                         | PositionError::Write {
-                            code: kamino_agent_data::write::WriteErrorCode::ConfirmationExpired
+                            code: uniclaviger_data::write::WriteErrorCode::ConfirmationExpired
                         }
                 ),
                 "loser must be refused at claim, got {error:?}"
@@ -1029,12 +1029,15 @@ fn two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sen
             .arg("--exact")
             .arg("cross_process_execute_child")
             .arg("--nocapture")
-            .env("KAMINO_T18_REPLAY_ROOT", root.path())
-            .env("KAMINO_T18_REPLAY_DIGEST", digest.to_hex())
-            .env("KAMINO_T18_REPLAY_WALLET", wallet.as_str())
-            .env("KAMINO_T18_REPLAY_SOCKET", signer.path().to_str().unwrap())
-            .env("KAMINO_T18_REPLAY_READY", ready)
-            .env("KAMINO_T18_REPLAY_GO", &go)
+            .env("UNICLAVIGER_T18_REPLAY_ROOT", root.path())
+            .env("UNICLAVIGER_T18_REPLAY_DIGEST", digest.to_hex())
+            .env("UNICLAVIGER_T18_REPLAY_WALLET", wallet.as_str())
+            .env(
+                "UNICLAVIGER_T18_REPLAY_SOCKET",
+                signer.path().to_str().unwrap(),
+            )
+            .env("UNICLAVIGER_T18_REPLAY_READY", ready)
+            .env("UNICLAVIGER_T18_REPLAY_GO", &go)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -1243,7 +1246,7 @@ fn t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli() {
     assert_eq!(q_outcome.result_class, PositionReadResultClass::Complete);
     assert_eq!(
         q_outcome.terminal,
-        kamino_agent_plugin_rpc::position_batch_flow::State::Complete
+        uniclaviger_rpc::position_batch_flow::State::Complete
     );
     assert_eq!(calls.get(), 1);
     let batch = match q_outcome.task_result() {
@@ -1291,7 +1294,7 @@ fn t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli() {
     assert_eq!(facts.batch_slot(), Slot(b_slot));
     assert_eq!(
         facts.usage(),
-        kamino_agent_data::position::PositionPlanUsage::SimulationOnly
+        uniclaviger_data::position::PositionPlanUsage::SimulationOnly
     );
     assert_eq!(facts.facts().len(), 4);
     for expected_price in expected["scopeFeed"]["prices"].as_array().unwrap() {

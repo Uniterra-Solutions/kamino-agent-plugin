@@ -9,8 +9,8 @@
 
 #![allow(dead_code)]
 
-use kamino_agent_component_write_transaction::PositionExecutionAuthority;
-use kamino_agent_data::position::POSITION_POLICY_VERSION;
+use uniclaviger_component_write_transaction::PositionExecutionAuthority;
+use uniclaviger_data::position::POSITION_POLICY_VERSION;
 
 /// Policy version bound to the reviewed execution wiring. It must track the
 /// frozen v2 position policy version.

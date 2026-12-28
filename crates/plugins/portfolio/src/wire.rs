@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::shapes::*;
 
 use super::json::{self, Json};
 
@@ -44,13 +44,13 @@ impl WireFailure {
         }
     }
 
-    pub(crate) fn stop_reason(self) -> kamino_agent_data::contracts::StopReason {
+    pub(crate) fn stop_reason(self) -> uniclaviger_data::contracts::StopReason {
         match self {
-            WireFailure::Timeout => kamino_agent_data::contracts::StopReason::Timeout,
-            WireFailure::LimitReached => kamino_agent_data::contracts::StopReason::LimitReached,
-            WireFailure::Rejected => kamino_agent_data::contracts::StopReason::Rejected,
+            WireFailure::Timeout => uniclaviger_data::contracts::StopReason::Timeout,
+            WireFailure::LimitReached => uniclaviger_data::contracts::StopReason::LimitReached,
+            WireFailure::Rejected => uniclaviger_data::contracts::StopReason::Rejected,
             WireFailure::SourceFailed | WireFailure::DecodeFailure => {
-                kamino_agent_data::contracts::StopReason::SourceFailed
+                uniclaviger_data::contracts::StopReason::SourceFailed
             }
         }
     }
@@ -2243,7 +2243,7 @@ fn mint_field<'a>(record: &'a Json, keys: &[&str]) -> Option<&'a str> {
 fn resolve_token_decimals(record: &Json, mint: Option<&str>) -> u8 {
     explicit_decimals(record)
         .or_else(|| {
-            mint.and_then(|mint| kamino_agent_data::positions::mint_decimals().decimals_for(mint))
+            mint.and_then(|mint| uniclaviger_data::positions::mint_decimals().decimals_for(mint))
         })
         .unwrap_or(0)
 }

@@ -5,9 +5,9 @@
 use std::fmt;
 
 use super::*;
-use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
-use kamino_agent_data::contracts::{OutputMode, OutputRequest, ProcessResult};
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::contracts::READ_ONLY_PURPOSE;
+use uniclaviger_data::contracts::{OutputMode, OutputRequest, ProcessResult};
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 

@@ -13,12 +13,12 @@ use std::collections::VecDeque;
 use std::fs;
 use std::rc::Rc;
 
-use kamino_agent_plugin_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
-use kamino_agent_plugin_tx_submit::{
+use serde_json::{Value, json};
+use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
+use uniclaviger_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
     RpcTransportError as TxTransportError, SolanaRpcTransport,
 };
-use serde_json::{Value, json};
 
 use crate::position_support::fixture_path;
 

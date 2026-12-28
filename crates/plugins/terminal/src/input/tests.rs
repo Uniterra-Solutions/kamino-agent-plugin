@@ -7,10 +7,10 @@ use std::fmt;
 
 use super::*;
 use crate::{OutputProjectionTask, OutputWriteTask};
-use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
-use kamino_agent_data::contracts::{OutputMode, OutputRequest};
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::contracts::READ_ONLY_PURPOSE;
+use uniclaviger_data::contracts::{OutputMode, OutputRequest};
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

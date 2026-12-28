@@ -1,6 +1,6 @@
 # write-transaction
 
-`kamino-agent-component-write-transaction` owns write authorization and execution policy: intent validation, v2 confirmation digest (`kamino-write-confirmation/v2`), preview/one-time claim/TTL/clock regression, fee/rent/risk limits, single-sign verification, sending/resending the same frozen bytes, status lookup and terminal rules; it also has legacy v1 `ConfirmationTask`/`ExecutionTask`. No I/O, no clock; time and slots are injected by the Host as discrete events. It depends on `kernel`, `data`, and `task-contract`.
+`uniclaviger-component-write-transaction` owns write authorization and execution policy: intent validation, v2 confirmation digest (`kamino-write-confirmation/v2`), preview/one-time claim/TTL/clock regression, fee/rent/risk limits, single-sign verification, sending/resending the same frozen bytes, status lookup and terminal rules; it also has legacy v1 `ConfirmationTask`/`ExecutionTask`. No I/O, no clock; time and slots are injected by the Host as discrete events. It depends on `kernel`, `data`, and `task-contract`.
 
 ## Entries and contracts
 
@@ -32,9 +32,9 @@
 | `B63` | None arm | value matches `None`; arm yields `None, }; write_value(&mut out, "obligation", &option_bytes(obligation)); write_value(&mut out, "res…` | `None` | `crates/components/write-transaction/src/position_digest.rs:480` | a value like `None` | impure ; partial: helper obligation |
 | `B64` | propagate error | when `account_bytes(plan.reserve())?` fails; the error from `account_bytes(plan.reserve())` is propagated | `account_bytes(plan.reserve())?` | `crates/components/write-transaction/src/position_digest.rs:483` | dependency returns Err for `account_bytes(plan.reserve())?` | impure ; partial: helper account_bytes |
 | `B65` | propagate error | when `mint_bytes(plan.liquidity_mint())?` fails; the error from `mint_bytes(plan.liquidity_mint())` is propagated | `mint_bytes(plan.liquidity_mint())?` | `crates/components/write-transaction/src/position_digest.rs:487` | dependency returns Err for `mint_bytes(plan.liquidity_mint())?` | impure ; partial: helper liquidity_mint |
-| `B66` | UseExisting arm | value matches `kamino_agent_data::write::ObligationResolution::UseExisting { address }`; enters this arm and continues | `kamino_agent_data::write::ObligationResolution::UseExisting { address }` | `crates/components/write-transaction/src/position_digest.rs:496` | a value like `kamino_agent_data::write::ObligationResolution::UseExisting…` | impure ; partial: helper obligation_resolution |
+| `B66` | UseExisting arm | value matches `uniclaviger_data::write::ObligationResolution::UseExisting { address }`; enters this arm and continues | `uniclaviger_data::write::ObligationResolution::UseExisting { address }` | `crates/components/write-transaction/src/position_digest.rs:496` | a value like `uniclaviger_data::write::ObligationResolution::UseExisting…` | impure ; partial: helper obligation_resolution |
 | `B67` | propagate error | when `account_bytes(address)?` fails; the error from `account_bytes(address)` is propagated | `account_bytes(address)?` | `crates/components/write-transaction/src/position_digest.rs:501` | dependency returns Err for `account_bytes(address)?` | impure ; partial: external read address |
-| `B68` | CreateNew arm | value matches `kamino_agent_data::write::ObligationResolution::CreateNew { pda, tag, id, create_user_met…`; enters this arm and continues | `kamino_agent_data::write::ObligationResolution::CreateNew {             pda,             tag,             id,             create_user_metadata,         }` | `crates/components/write-transaction/src/position_digest.rs:508` | a value like `kamino_agent_data::write::ObligationResolution::CreateNew {…` | impure ; partial: helper obligation_resolution |
+| `B68` | CreateNew arm | value matches `uniclaviger_data::write::ObligationResolution::CreateNew { pda, tag, id, create_user_met…`; enters this arm and continues | `uniclaviger_data::write::ObligationResolution::CreateNew {             pda,             tag,             id,             create_user_metadata,         }` | `crates/components/write-transaction/src/position_digest.rs:508` | a value like `uniclaviger_data::write::ObligationResolution::CreateNew {…` | impure ; partial: helper obligation_resolution |
 | `B69` | propagate error | when `account_bytes(pda)?` fails; the error from `account_bytes(pda)` is propagated | `account_bytes(pda)?` | `crates/components/write-transaction/src/position_digest.rs:519` | dependency returns Err for `account_bytes(pda)?` | impure ; partial: external read pda |
 | `B70` | propagate error | when `instruction_item(instruction)?` fails; the error from `instruction_item(instruction)` is propagated | `instruction_item(instruction)?` | `crates/components/write-transaction/src/position_digest.rs:533` | dependency returns Err for `instruction_item(instruction)?` | impure ; partial: external read instruction |
 | `B88` | position_policy_flow State guard | when `self.state != position_policy_flow::State::Requested` holds; caller receives `Err(contract_violation())` | `self.state != position_policy_flow::State::Requested` | `crates/components/write-transaction/src/position_policy.rs:213` | input with `self.state != position_policy_flow::State::Requested` true | state |
@@ -266,7 +266,7 @@ flowchart TD
   B65["B65 propagate error"]
   E0 --> P6
   P6 -- "yes" --> B65
-  P7{"kamino_agent_data::write::ObligationResolution::UseExisting &#123; address &#125;<br/>crates/components/write-transaction/src/position_digest.rs:496"}
+  P7{"uniclaviger_data::write::ObligationResolution::UseExisting &#123; address &#125;<br/>crates/components/write-transaction/src/position_digest.rs:496"}
   B66["B66 UseExisting arm"]
   E0 --> P7
   P7 -- "yes" --> B66
@@ -274,7 +274,7 @@ flowchart TD
   B67["B67 propagate error"]
   E0 --> P8
   P8 -- "yes" --> B67
-  P9{"kamino_agent_data::write::ObligationResolution::CreateNew &#123; pda, tag, id, create_user_metadata, &#125;<br/>crates/components/write-transaction/src/position_digest.rs:508"}
+  P9{"uniclaviger_data::write::ObligationResolution::CreateNew &#123; pda, tag, id, create_user_metadata, &#125;<br/>crates/components/write-transaction/src/position_digest.rs:508"}
   B68["B68 CreateNew arm"]
   E0 --> P9
   P9 -- "yes" --> B68

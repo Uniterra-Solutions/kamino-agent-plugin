@@ -10,10 +10,10 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_data::position::{PositionAction, PositionPlan};
-use kamino_agent_data::shapes::AccountId;
-use kamino_agent_data::write::{InstructionKind, MessageDigest, UnsignedMessage};
 use sha2::{Digest, Sha256};
+use uniclaviger_data::position::{PositionAction, PositionPlan};
+use uniclaviger_data::shapes::AccountId;
+use uniclaviger_data::write::{InstructionKind, MessageDigest, UnsignedMessage};
 
 use crate::codec::{encode_message, parse_account_id};
 use crate::compile::{check_signed_size, compile_prepared, validate_position_plan};

@@ -5,10 +5,10 @@ use std::fs;
 use std::path::Path;
 
 use base64::Engine as _;
-use kamino_agent_data::shapes::AccountId;
-use kamino_agent_data::write::*;
-use kamino_agent_plugin_solana_tx::*;
 use serde_json::Value;
+use uniclaviger_data::shapes::AccountId;
+use uniclaviger_data::write::*;
+use uniclaviger_solana_tx::*;
 
 fn load_vectors() -> Value {
     let path =

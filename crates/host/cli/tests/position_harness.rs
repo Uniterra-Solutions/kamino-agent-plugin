@@ -17,26 +17,24 @@ use std::process::Command;
 use std::time::Duration;
 
 use base64::Engine as _;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::signer::SignMessageRequest;
-use kamino_agent_data::write::*;
-use kamino_agent_host::{HostClock, HostSleeper};
-use kamino_agent_plugin_klend::{KlendAccountSource, ScanPage};
-use kamino_agent_plugin_metrics::{
-    HttpRequest as MetricsRequest, HttpTransport as _, MetricsSource as _,
-};
-use kamino_agent_plugin_portfolio::{HttpRequest as PortfolioRequest, HttpTransport as _};
-use kamino_agent_plugin_rpc::{RpcCallRequest, RpcQuery, RpcResultClass, RpcTask, RpcTransport};
-use kamino_agent_plugin_solana_tx::{
+use serde_json::{Value, json};
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::signer::SignMessageRequest;
+use uniclaviger_data::write::*;
+use uniclaviger_host::{HostClock, HostSleeper};
+use uniclaviger_klend::{KlendAccountSource, ScanPage};
+use uniclaviger_metrics::{HttpRequest as MetricsRequest, HttpTransport as _, MetricsSource as _};
+use uniclaviger_portfolio::{HttpRequest as PortfolioRequest, HttpTransport as _};
+use uniclaviger_rpc::{RpcCallRequest, RpcQuery, RpcResultClass, RpcTask, RpcTransport};
+use uniclaviger_solana_tx::{
     AssembleRequest, CompileRequest, LookupTable, TransactionAssembler, TransactionCompiler,
 };
-use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
+use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as TxRequest, SendOutcome, SignatureStatus, SolanaRpcTransport,
     TxSubmitConfig, TxSubmitTask,
 };
-use serde_json::{Value, json};
 
 use position_support::clock::deterministic_nonce;
 use position_support::wire;
@@ -226,7 +224,7 @@ fn scripted_rpc_rejects_undeclared_exhausted_wrong_endpoint_and_extra_calls() {
     let rpc = ScriptedRpc::empty("https://rpc.position-harness.invalid/rpc");
     let read = rpc.read_transport();
     let unscripted = catch_panic_text(|| {
-        let _ = read.post(&kamino_agent_plugin_rpc::RpcHttpRequest {
+        let _ = read.post(&uniclaviger_rpc::RpcHttpRequest {
             url: rpc.endpoint().to_string(),
             body: json!({
                 "jsonrpc": "2.0",
@@ -314,7 +312,7 @@ fn scripted_rpc_rejects_undeclared_exhausted_wrong_endpoint_and_extra_calls() {
             body: body.clone(),
         })
         .unwrap_err(),
-        kamino_agent_plugin_tx_submit::RpcTransportError::Timeout
+        uniclaviger_tx_submit::RpcTransportError::Timeout
     );
     assert_eq!(
         tx.post(&TxRequest {
@@ -322,7 +320,7 @@ fn scripted_rpc_rejects_undeclared_exhausted_wrong_endpoint_and_extra_calls() {
             body: body.clone(),
         })
         .unwrap_err(),
-        kamino_agent_plugin_tx_submit::RpcTransportError::ConnectionReset
+        uniclaviger_tx_submit::RpcTransportError::ConnectionReset
     );
     let error = tx
         .post(&TxRequest {
@@ -378,7 +376,7 @@ fn scripted_klend_source_rejects_undeclared_reads_and_serves_declared_ones() {
     let key = RuntimeKey::generate();
     let wallet = key.wallet();
     let (accounts, obligations) = adapt_klend_fixture("existing-7u3.json", &wallet, false);
-    let query = kamino_agent_plugin_klend::AccountScanQuery {
+    let query = uniclaviger_klend::AccountScanQuery {
         program_id: AccountId::new(KLEND_PROGRAM_ID),
         filters: Vec::new(),
         cursor: None,
@@ -409,7 +407,7 @@ fn scripted_klend_source_rejects_undeclared_reads_and_serves_declared_ones() {
         other => panic!("unexpected scan page: {other:?}"),
     }
     match declared.get_account(&AccountId::new(OBLIGATION_7U3)) {
-        kamino_agent_plugin_klend::AccountResponse::Found(account) => {
+        uniclaviger_klend::AccountResponse::Found(account) => {
             assert_eq!(&account.data[64..96], &wallet.bytes());
         }
         other => panic!("expected declared obligation account, got {other:?}"),
@@ -1351,9 +1349,12 @@ fn cross_process_shared_temp_root_is_visible_across_processes() {
             "cross_process_shared_root_child",
             "--nocapture",
         ])
-        .env("KAMINO_POSITION_CHILD_ROOT", &root_path)
-        .env("KAMINO_POSITION_CHILD_WALLET_A", first_wallet.as_str())
-        .env("KAMINO_POSITION_CHILD_WALLET_B", second_wallet.as_str())
+        .env("UNICLAVIGER_POSITION_CHILD_ROOT", &root_path)
+        .env("UNICLAVIGER_POSITION_CHILD_WALLET_A", first_wallet.as_str())
+        .env(
+            "UNICLAVIGER_POSITION_CHILD_WALLET_B",
+            second_wallet.as_str(),
+        )
         .output()
         .expect("spawn shared-root child test process");
     assert!(
@@ -1389,13 +1390,13 @@ fn cross_process_shared_temp_root_is_visible_across_processes() {
 #[test]
 #[ignore = "spawned by cross_process_shared_temp_root_is_visible_across_processes"]
 fn cross_process_shared_root_child() {
-    let root_path = std::env::var("KAMINO_POSITION_CHILD_ROOT").expect("child root env");
+    let root_path = std::env::var("UNICLAVIGER_POSITION_CHILD_ROOT").expect("child root env");
     let wallet_a = WalletAddress::parse(
-        &std::env::var("KAMINO_POSITION_CHILD_WALLET_A").expect("child wallet A env"),
+        &std::env::var("UNICLAVIGER_POSITION_CHILD_WALLET_A").expect("child wallet A env"),
     )
     .unwrap();
     let wallet_b = WalletAddress::parse(
-        &std::env::var("KAMINO_POSITION_CHILD_WALLET_B").expect("child wallet B env"),
+        &std::env::var("UNICLAVIGER_POSITION_CHILD_WALLET_B").expect("child wallet B env"),
     )
     .unwrap();
     let root = TempRoot::open_shared(&root_path);

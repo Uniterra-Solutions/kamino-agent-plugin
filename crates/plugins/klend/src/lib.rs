@@ -10,66 +10,66 @@
 //! planning and RPC internals stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::fixed::liquidity_sf;
+//! use uniclaviger_klend::fixed::liquidity_sf;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::fixed::certificate_to_token_amount;
+//! use uniclaviger_klend::fixed::certificate_to_token_amount;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::fixed::render_atoms;
+//! use uniclaviger_klend::fixed::render_atoms;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::fixed::WideUint;
+//! use uniclaviger_klend::fixed::WideUint;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::fixed::ScaledFactor;
+//! use uniclaviger_klend::fixed::ScaledFactor;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::layout::decode_obligation;
+//! use uniclaviger_klend::layout::decode_obligation;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::layout::decode_reserve;
+//! use uniclaviger_klend::layout::decode_reserve;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::layout::DecodedReserve;
+//! use uniclaviger_klend::layout::DecodedReserve;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::layout::OBLIGATION_LAYOUT;
+//! use uniclaviger_klend::layout::OBLIGATION_LAYOUT;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::collect_klend_evidence;
+//! use uniclaviger_klend::collect_klend_evidence;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::run_klend_task;
+//! use uniclaviger_klend::run_klend_task;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::read::run_klend_task;
+//! use uniclaviger_klend::read::run_klend_task;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::read::KlendTask;
+//! use uniclaviger_klend::read::KlendTask;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::rpc::KlendAccountSource;
+//! use uniclaviger_klend::rpc::KlendAccountSource;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_klend::fixed_error_gap;
+//! use uniclaviger_klend::fixed_error_gap;
 //! ```
 //!
-//! [`ExternalEvidence`]: kamino_agent_data::contracts::ExternalEvidence
+//! [`ExternalEvidence`]: uniclaviger_data::contracts::ExternalEvidence
 
 mod collateral;
 mod fixed;
@@ -99,13 +99,13 @@ pub use position::PositionPlannerTask;
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
 
-use kamino_agent_data::oracle::OracleWork;
-use kamino_agent_data::position::{
+use uniclaviger_data::oracle::OracleWork;
+use uniclaviger_data::position::{
     PlannedPosition, PositionAccountSnapshot, PositionAction, PositionError, PositionFailure,
     PositionPlan, PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
     PositionTaskResult, SimulationReceipt,
 };
-use kamino_agent_data::shapes::{AccountId, Slot, Timestamp};
+use uniclaviger_data::shapes::{AccountId, Slot, Timestamp};
 
 /// Opaque T24 simulation evidence derived from one frozen plan and observed
 /// snapshot. The Host can read the newest context floor and request the exact

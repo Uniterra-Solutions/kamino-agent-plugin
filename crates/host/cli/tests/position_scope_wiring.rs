@@ -16,39 +16,6 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::{
-    DecodeScopePricesTask as DecodeScopeContract, DescribePositionOraclesTask, PositionPlannerTask,
-    PreviewStoreTask, ReadPositionBatchTask, ReadPositionSnapshotTask,
-    SimulatePositionTransactionTask, TaskContract, TaskKind,
-};
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
-use kamino_agent_data::position::{
-    ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionAction,
-    PositionBatchInput, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
-    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot, PositionStatus,
-    PositionTaskResult,
-};
-use kamino_agent_data::shapes::{
-    AccountId, ChainAccount, Network, RequestId, Scope, Slot, Timestamp, WalletAddress,
-};
-use kamino_agent_data::write::{ConfirmationDigest, WriteErrorCode};
-use kamino_agent_host::{
-    HostPositionSession, HostRetryPolicy, HostStatus, PositionHostOutcome, PositionHostRequest,
-    PositionNonceSource, PositionPlannerPort, RealTaskRunner,
-};
-use kamino_agent_plugin_klend::{
-    KlendBatchSource, PositionPlannerTask as KlendPlannerTask, SimulationEvidence,
-};
-use kamino_agent_plugin_rpc::{
-    PositionReadEndpoint, RpcHttpRequest as ReadHttpRequest, RpcHttpResponse as ReadHttpResponse,
-    RpcTransport as PositionReadTransport, RpcTransportError as ReadTransportError,
-};
-use kamino_agent_plugin_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
-use kamino_agent_plugin_tx_submit::{
-    RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
-    RpcTransportError as TxTransportError, SolanaRpcTransport,
-};
 use position_cli::{
     CliTerminal, KlendPlannerAdapter, ProductionHostDependencies, hosted_exit_code,
     run_production_with,
@@ -58,6 +25,39 @@ use position_support::rpc::{
 };
 use position_support::*;
 use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::{
+    DecodeScopePricesTask as DecodeScopeContract, DescribePositionOraclesTask, PositionPlannerTask,
+    PreviewStoreTask, ReadPositionBatchTask, ReadPositionSnapshotTask,
+    SimulatePositionTransactionTask, TaskContract, TaskKind,
+};
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+use uniclaviger_data::position::{
+    ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionAction,
+    PositionBatchInput, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
+    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot, PositionStatus,
+    PositionTaskResult,
+};
+use uniclaviger_data::shapes::{
+    AccountId, ChainAccount, Network, RequestId, Scope, Slot, Timestamp, WalletAddress,
+};
+use uniclaviger_data::write::{ConfirmationDigest, WriteErrorCode};
+use uniclaviger_host::{
+    HostPositionSession, HostRetryPolicy, HostStatus, PositionHostOutcome, PositionHostRequest,
+    PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+};
+use uniclaviger_klend::{
+    KlendBatchSource, PositionPlannerTask as KlendPlannerTask, SimulationEvidence,
+};
+use uniclaviger_rpc::{
+    PositionReadEndpoint, RpcHttpRequest as ReadHttpRequest, RpcHttpResponse as ReadHttpResponse,
+    RpcTransport as PositionReadTransport, RpcTransportError as ReadTransportError,
+};
+use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
+use uniclaviger_tx_submit::{
+    RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
+    RpcTransportError as TxTransportError, SolanaRpcTransport,
+};
 
 const ENDPOINT: &str = "https://rpc.position-scope-wiring.invalid/rpc";
 const FIXTURE_NONCE: &str = "nonce_01-AbC";
@@ -134,7 +134,7 @@ struct PlanBundle {
     planning: PositionPlanningInput,
     evidence: SimulationEvidence,
     required: Vec<PositionAccountSnapshot>,
-    decode_input: Option<kamino_agent_data::oracle::OracleDecodeInput>,
+    decode_input: Option<uniclaviger_data::oracle::OracleDecodeInput>,
 }
 
 fn scope_request(mode: PositionMode, obligation: Option<&str>) -> PositionRequest {
@@ -302,7 +302,7 @@ fn run_host(
     root: &TempRoot,
     rpc: &ScriptedRpc,
     request: PositionRequest,
-    signer_socket: Option<&kamino_agent_data::write::SignerSocketPath>,
+    signer_socket: Option<&uniclaviger_data::write::SignerSocketPath>,
 ) -> (PositionHostOutcome, ScriptedHostIo, FixedNonce) {
     let endpoint = PositionReadEndpoint::parse(ENDPOINT).unwrap();
     let clock = TestClock::standard();
@@ -666,10 +666,10 @@ fn t40_post_accounts(material: &T40Material, bundle: &T40Bundle, receipt_slot: u
     let plan = bundle.planned.plan();
     let mut post = fixture_post_accounts(plan, &bundle.required, receipt_slot);
     let collateral_after = match plan.quote() {
-        kamino_agent_data::position::PositionQuote::Deposit(quote) => quote.after().collateral(),
-        kamino_agent_data::position::PositionQuote::Withdraw(quote) => quote.after().collateral(),
-        kamino_agent_data::position::PositionQuote::Repay(quote) => quote.after().collateral(),
-        kamino_agent_data::position::PositionQuote::Borrow(quote) => quote.after().collateral(),
+        uniclaviger_data::position::PositionQuote::Deposit(quote) => quote.after().collateral(),
+        uniclaviger_data::position::PositionQuote::Withdraw(quote) => quote.after().collateral(),
+        uniclaviger_data::position::PositionQuote::Repay(quote) => quote.after().collateral(),
+        uniclaviger_data::position::PositionQuote::Borrow(quote) => quote.after().collateral(),
     };
     let farm_address = material.role("usdcFarmState");
     let user_address = material.role("usdcUserState");
@@ -900,7 +900,7 @@ fn run_t40_host(
     root: &TempRoot,
     rpc: &T40Rpc,
     request: PositionRequest,
-    signer_socket: Option<&kamino_agent_data::write::SignerSocketPath>,
+    signer_socket: Option<&uniclaviger_data::write::SignerSocketPath>,
 ) -> (PositionHostOutcome, ScriptedHostIo, FixedNonce) {
     let endpoint = PositionReadEndpoint::parse(ENDPOINT).unwrap();
     let clock = TestClock::standard();

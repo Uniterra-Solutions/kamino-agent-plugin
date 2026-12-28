@@ -12,23 +12,23 @@ use std::fs;
 use std::rc::Rc;
 
 use base64::Engine as _;
-use kamino_agent_data::shapes::{AccountId, ChainAccount, FieldId, PositionKey};
-use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
-use kamino_agent_plugin_metrics::{
+use serde_json::{Value, json};
+use uniclaviger_data::shapes::{AccountId, ChainAccount, FieldId, PositionKey};
+use uniclaviger_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use uniclaviger_metrics::{
     HttpRequest as MetricsHttpRequest, HttpResponse as MetricsHttpResponse,
     HttpTransport as MetricsHttpTransport, MetricLookup, MetricsSource,
     TransportError as MetricsTransportError,
 };
-use kamino_agent_plugin_portfolio::{
+use uniclaviger_portfolio::{
     HttpRequest as PortfolioHttpRequest, HttpResponse as PortfolioHttpResponse,
     HttpTransport as PortfolioHttpTransport, TransportError as PortfolioTransportError,
 };
-use kamino_agent_plugin_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
+use uniclaviger_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
     RpcTransportError as TxTransportError, SolanaRpcTransport,
 };
-use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportKind {
@@ -565,7 +565,7 @@ impl SolanaRpcTransport for ScriptedTxTransport {
 pub struct ScriptedKlendSource {
     accounts: BTreeMap<String, ChainAccount>,
     not_found: BTreeSet<String>,
-    failed: BTreeMap<String, kamino_agent_data::contracts::StopReason>,
+    failed: BTreeMap<String, uniclaviger_data::contracts::StopReason>,
     pages: VecDeque<ScanPage>,
     calls: Rc<RefCell<Vec<String>>>,
 }
@@ -594,7 +594,7 @@ impl ScriptedKlendSource {
     pub fn declare_failed(
         mut self,
         address: &str,
-        reason: kamino_agent_data::contracts::StopReason,
+        reason: uniclaviger_data::contracts::StopReason,
     ) -> Self {
         self.failed.insert(address.to_string(), reason);
         self
@@ -625,12 +625,12 @@ impl KlendAccountSource for ScriptedKlendSource {
         if let Some(reason) = self.failed.get(address.as_str()) {
             return AccountResponse::Failed {
                 reason: *reason,
-                context_slot: Some(kamino_agent_data::shapes::Slot(super::clock::FIXED_SLOT)),
+                context_slot: Some(uniclaviger_data::shapes::Slot(super::clock::FIXED_SLOT)),
             };
         }
         if self.not_found.contains(address.as_str()) {
             return AccountResponse::NotFound {
-                context_slot: Some(kamino_agent_data::shapes::Slot(super::clock::FIXED_SLOT)),
+                context_slot: Some(uniclaviger_data::shapes::Slot(super::clock::FIXED_SLOT)),
             };
         }
         panic!("undeclared KLend get_account call for {}", address.as_str());
@@ -758,7 +758,7 @@ fn observed_chain_account(address: &str, owner: &str, data: Vec<u8>, slot: u64) 
         address: AccountId::new(address.to_string()),
         owner: AccountId::new(owner.to_string()),
         data,
-        slot: Some(kamino_agent_data::shapes::Slot(slot)),
+        slot: Some(uniclaviger_data::shapes::Slot(slot)),
     }
 }
 
@@ -1078,7 +1078,7 @@ impl KlendAccountSource for FixtureKlendSource {
         ScanPage::Page {
             accounts: self.program_accounts.clone(),
             next_cursor: None,
-            context_slot: Some(kamino_agent_data::shapes::Slot(self.slot)),
+            context_slot: Some(uniclaviger_data::shapes::Slot(self.slot)),
         }
     }
 
@@ -1086,7 +1086,7 @@ impl KlendAccountSource for FixtureKlendSource {
         match self.lookup.get(address.as_str()) {
             Some(Some(account)) => AccountResponse::Found(account.clone()),
             Some(None) => AccountResponse::NotFound {
-                context_slot: Some(kamino_agent_data::shapes::Slot(self.slot)),
+                context_slot: Some(uniclaviger_data::shapes::Slot(self.slot)),
             },
             None => panic!("undeclared fixture source address {}", address.as_str()),
         }
@@ -1096,26 +1096,26 @@ impl KlendAccountSource for FixtureKlendSource {
 /// Compute the real K observed snapshot, plan and T24 simulation evidence for
 /// one fixture request, preserving non-zero lamports like the Host adapter.
 pub fn fixture_plan_evidence(
-    request: &kamino_agent_data::position::PositionRequest,
+    request: &uniclaviger_data::position::PositionRequest,
     lookup: &BTreeMap<String, Option<ChainAccount>>,
     program_accounts: &[ChainAccount],
 ) -> (
-    kamino_agent_data::position::PositionSnapshot,
-    kamino_agent_data::position::PositionPlan,
-    kamino_agent_plugin_klend::SimulationEvidence,
-    Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    uniclaviger_data::position::PositionSnapshot,
+    uniclaviger_data::position::PositionPlan,
+    uniclaviger_klend::SimulationEvidence,
+    Vec<uniclaviger_data::position::PositionAccountSnapshot>,
 ) {
-    use kamino_agent_data::position::PositionTaskResult;
+    use uniclaviger_data::position::PositionTaskResult;
     let mut source =
         FixtureKlendSource::new(lookup.clone(), program_accounts.to_vec(), super::FIXED_SLOT);
-    let snapshot = match kamino_agent_plugin_klend::PositionPlannerTask.read_observed(
+    let snapshot = match uniclaviger_klend::PositionPlannerTask.read_observed(
         &mut source,
         request,
         AccountId::new(super::FIXED_GENESIS_HASH),
-        Some(kamino_agent_data::shapes::Timestamp::from_millis(
+        Some(uniclaviger_data::shapes::Timestamp::from_millis(
             1_700_000_000_000,
         )),
-        kamino_agent_data::shapes::Timestamp::from_millis(super::FIXED_NOW_MILLIS),
+        uniclaviger_data::shapes::Timestamp::from_millis(super::FIXED_NOW_MILLIS),
         None,
     ) {
         PositionTaskResult::Completed(snapshot) => snapshot,
@@ -1129,7 +1129,7 @@ pub fn fixture_plan_evidence(
                     Some(Some(_)) => 1_000_000,
                     _ => panic!("missing fixture lamports for {}", entry.address().as_str()),
                 };
-                let rebuilt = kamino_agent_data::position::PositionAccountSnapshot::new(
+                let rebuilt = uniclaviger_data::position::PositionAccountSnapshot::new(
                     account.address().clone(),
                     account.owner().clone(),
                     lamports,
@@ -1137,16 +1137,16 @@ pub fn fixture_plan_evidence(
                 )
                 .unwrap();
                 entries.push(
-                    kamino_agent_data::position::ObservedAccountEntry::present(rebuilt).unwrap(),
+                    uniclaviger_data::position::ObservedAccountEntry::present(rebuilt).unwrap(),
                 );
             }
             None => entries.push(
-                kamino_agent_data::position::ObservedAccountEntry::absent(entry.address().clone())
+                uniclaviger_data::position::ObservedAccountEntry::absent(entry.address().clone())
                     .unwrap(),
             ),
         }
     }
-    let batch = kamino_agent_data::position::ObservedBatch::new(
+    let batch = uniclaviger_data::position::ObservedBatch::new(
         snapshot.batch().demand().clone(),
         snapshot.batch().scan_slot(),
         snapshot.batch().exploration_high_slot(),
@@ -1155,7 +1155,7 @@ pub fn fixture_plan_evidence(
         entries,
     )
     .unwrap();
-    let snapshot = kamino_agent_data::position::PositionSnapshot::with_observed(
+    let snapshot = uniclaviger_data::position::PositionSnapshot::with_observed(
         snapshot.scope().clone(),
         snapshot.chain().clone(),
         snapshot.scan().clone(),
@@ -1166,16 +1166,15 @@ pub fn fixture_plan_evidence(
         snapshot.target_reserve().clone(),
     )
     .unwrap();
-    let plan =
-        match kamino_agent_plugin_klend::PositionPlannerTask.plan_position(request, &snapshot) {
-            PositionTaskResult::Completed(plan) => plan,
-            PositionTaskResult::Failed(failure) => panic!("fixture plan failed: {failure:?}"),
-        };
-    let evidence = match kamino_agent_plugin_klend::PositionPlannerTask.build_simulation_evidence(
+    let plan = match uniclaviger_klend::PositionPlannerTask.plan_position(request, &snapshot) {
+        PositionTaskResult::Completed(plan) => plan,
+        PositionTaskResult::Failed(failure) => panic!("fixture plan failed: {failure:?}"),
+    };
+    let evidence = match uniclaviger_klend::PositionPlannerTask.build_simulation_evidence(
         &plan,
         &snapshot,
         None,
-        kamino_agent_data::shapes::Slot(super::FIXED_SLOT),
+        uniclaviger_data::shapes::Slot(super::FIXED_SLOT),
     ) {
         PositionTaskResult::Completed(evidence) => evidence,
         PositionTaskResult::Failed(failure) => panic!("fixture evidence failed: {failure:?}"),
@@ -1222,7 +1221,7 @@ fn observed_decimal_to_atoms(text: &str, decimals: u8) -> Option<u128> {
 
 fn observed_token_account_value(
     _address: &str,
-    required_snapshot: &kamino_agent_data::position::PositionAccountSnapshot,
+    required_snapshot: &uniclaviger_data::position::PositionAccountSnapshot,
     mint: &str,
     token_owner: &str,
     amount: u64,
@@ -1254,22 +1253,22 @@ fn observed_token_account_value(
 /// Build the exact post-simulation account response for the real T24
 /// validation from a plan, its required before snapshots and receipt slot.
 pub fn fixture_post_accounts(
-    plan: &kamino_agent_data::position::PositionPlan,
-    required: &[kamino_agent_data::position::PositionAccountSnapshot],
+    plan: &uniclaviger_data::position::PositionPlan,
+    required: &[uniclaviger_data::position::PositionAccountSnapshot],
     receipt_slot: u64,
 ) -> Vec<Value> {
-    use kamino_agent_data::position::PositionAction;
-    use kamino_agent_data::position::PositionQuote;
+    use uniclaviger_data::position::PositionAction;
+    use uniclaviger_data::position::PositionQuote;
     let wallet = plan.wallet();
     let wallet_bytes = wallet.bytes();
     let obligation_address = plan
         .obligation()
         .cloned()
         .or_else(|| match plan.obligation_resolution() {
-            kamino_agent_data::write::ObligationResolution::CreateNew { pda, .. } => {
+            uniclaviger_data::write::ObligationResolution::CreateNew { pda, .. } => {
                 Some(pda.clone())
             }
-            kamino_agent_data::write::ObligationResolution::UseExisting { address } => {
+            uniclaviger_data::write::ObligationResolution::UseExisting { address } => {
                 Some(address.clone())
             }
         })
@@ -1519,16 +1518,16 @@ pub fn fixture_post_accounts(
 /// Build a synthetic observed snapshot for isolated Host machine tests that
 /// inject a scripted planner port (no real K reader/plan/evidence involved).
 pub fn scripted_observed_snapshot(
-    plan: &kamino_agent_data::position::PositionPlan,
+    plan: &uniclaviger_data::position::PositionPlan,
     genesis_hash: AccountId,
-    block_time: Option<kamino_agent_data::shapes::Timestamp>,
-    observed_at: kamino_agent_data::shapes::Timestamp,
-) -> kamino_agent_data::position::PositionSnapshot {
-    use kamino_agent_data::position::{
+    block_time: Option<uniclaviger_data::shapes::Timestamp>,
+    observed_at: uniclaviger_data::shapes::Timestamp,
+) -> uniclaviger_data::position::PositionSnapshot {
+    use uniclaviger_data::position::{
         PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence,
         PositionSnapshot,
     };
-    let slot = kamino_agent_data::shapes::Slot(super::FIXED_SLOT);
+    let slot = uniclaviger_data::shapes::Slot(super::FIXED_SLOT);
     let mut addresses = Vec::new();
     for address in [
         plan.market().clone(),
@@ -1555,7 +1554,7 @@ pub fn scripted_observed_snapshot(
         })
         .collect();
     let chain = PositionChainContext::new(
-        kamino_agent_data::shapes::Network::MainnetBeta,
+        uniclaviger_data::shapes::Network::MainnetBeta,
         genesis_hash,
         slot,
         None,
@@ -1587,13 +1586,13 @@ pub fn scripted_observed_snapshot(
 
 /// Scripted post-account request matching the synthetic observed snapshot.
 pub fn scripted_post_accounts(
-    snapshot: &kamino_agent_data::position::PositionSnapshot,
+    snapshot: &uniclaviger_data::position::PositionSnapshot,
 ) -> (
-    kamino_agent_data::shapes::Slot,
-    Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+    uniclaviger_data::shapes::Slot,
+    Vec<uniclaviger_data::position::PositionAccountSnapshot>,
 ) {
     (
-        kamino_agent_data::shapes::Slot(super::FIXED_SLOT),
+        uniclaviger_data::shapes::Slot(super::FIXED_SLOT),
         snapshot.accounts().to_vec(),
     )
 }

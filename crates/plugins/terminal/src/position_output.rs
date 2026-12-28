@@ -12,15 +12,15 @@
 //! like a private key, credential URL, RPC credential, signer socket or other
 //! secret is withheld rather than echoed.
 
-use kamino_agent_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
-use kamino_agent_data::position::{
+use serde_json::{Value, json};
+use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
+use uniclaviger_data::position::{
     PositionAction, PositionAmount, PositionFeeBreakdown, PositionQuote, PositionReport,
     PositionRisk, PositionRiskValues, PositionStatus, PositionTargetView, RiskRatioReason,
     SimulationReceipt, WithdrawAmount,
 };
-use kamino_agent_data::shapes::{ExactDecimal, SafeError, SafeErrorCode, Timestamp};
-use kamino_agent_data::write::{QuoteBounds, RentEstimate, SimulationOutcome};
-use serde_json::{Value, json};
+use uniclaviger_data::shapes::{ExactDecimal, SafeError, SafeErrorCode, Timestamp};
+use uniclaviger_data::write::{QuoteBounds, RentEstimate, SimulationOutcome};
 
 use crate::task::{advance_projection, output_projection_flow};
 
@@ -150,9 +150,9 @@ fn action_text(action: PositionAction) -> String {
 
 fn amount_unit_label(amount: &PositionAmount) -> &'static str {
     match amount.unit() {
-        kamino_agent_data::position::PositionUnit::LiquidityBaseUnits => "liquidity-base-units",
-        kamino_agent_data::position::PositionUnit::CollateralBaseUnits => "collateral-base-units",
-        kamino_agent_data::position::PositionUnit::AllCollateral => "all-collateral",
+        uniclaviger_data::position::PositionUnit::LiquidityBaseUnits => "liquidity-base-units",
+        uniclaviger_data::position::PositionUnit::CollateralBaseUnits => "collateral-base-units",
+        uniclaviger_data::position::PositionUnit::AllCollateral => "all-collateral",
     }
 }
 
@@ -172,7 +172,7 @@ fn amount_text(amount: &PositionAmount) -> String {
     }
 }
 
-fn account_json(account: &kamino_agent_data::write::AccountMetaPlan) -> Value {
+fn account_json(account: &uniclaviger_data::write::AccountMetaPlan) -> Value {
     json!({
         "address": account.address().as_str(),
         "isSigner": account.is_signer(),
@@ -781,8 +781,8 @@ fn contains_sensitive_material(content: &str) -> bool {
         "begin openssh",
         "seed phrase",
         "keychain",
-        "kamino_signer_socket",
-        "kamino_rpc_url",
+        "uniclaviger_signer_socket",
+        concat!("uniclaviger_", "rpc_url"),
         "authorization:",
         "authorization=",
         "bearer ",

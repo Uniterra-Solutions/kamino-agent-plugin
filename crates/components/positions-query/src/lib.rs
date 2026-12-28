@@ -6,67 +6,67 @@
 //! inside the crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::seal_dataset;
+//! use uniclaviger_component_positions_query::query::seal_dataset;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::assess_dataset;
+//! use uniclaviger_component_positions_query::query::assess_dataset;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::may_claim_no_positions;
+//! use uniclaviger_component_positions_query::query::may_claim_no_positions;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::requires_retry;
+//! use uniclaviger_component_positions_query::query::requires_retry;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::issue_for_evidence_outcome;
+//! use uniclaviger_component_positions_query::query::issue_for_evidence_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::issue_for_missing_value;
+//! use uniclaviger_component_positions_query::query::issue_for_missing_value;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::push_issue;
+//! use uniclaviger_component_positions_query::query::push_issue;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::combine_slot_ranges;
+//! use uniclaviger_component_positions_query::query::combine_slot_ranges;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::seal::push_issue;
+//! use uniclaviger_component_positions_query::query::seal::push_issue;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::start_query;
+//! use uniclaviger_component_positions_query::query::start_query;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::QuerySession;
+//! use uniclaviger_component_positions_query::query::QuerySession;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::QueryTerminal;
+//! use uniclaviger_component_positions_query::query::QueryTerminal;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::ReplyDisposition;
+//! use uniclaviger_component_positions_query::query::ReplyDisposition;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query::query_flow::State;
+//! use uniclaviger_component_positions_query::query::query_flow::State;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::results::issue_from_safe_error;
+//! use uniclaviger_component_positions_query::results::issue_from_safe_error;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_positions_query::query_task::issue_from_safe_error;
+//! use uniclaviger_component_positions_query::query_task::issue_from_safe_error;
 //! ```
 
 mod query;

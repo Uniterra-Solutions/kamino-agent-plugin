@@ -8,7 +8,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use kamino_agent_kernel::data;
+use uniclaviger_kernel::data;
 
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

@@ -1,6 +1,6 @@
 # Documentation index
 
-Start here for Kamino Agent Plugin documentation. All public guides are in English.
+Start here for Uniclaviger documentation. All public guides are in English.
 
 ## Getting started
 
@@ -13,7 +13,7 @@ Start here for Kamino Agent Plugin documentation. All public guides are in Engli
 
 ## CLI reference
 
-- [CLI reference](cli.md): complete `kamino-agent` reference, global options, binding and read-only commands, the four position-management commands, confirmation/execution flow, `tx-output/v2`, error codes, signer summary, and manual smoke tests.
+- [CLI reference](cli.md): complete `uniclaviger` reference, global options, binding and read-only commands, the four position-management commands, confirmation/execution flow, `tx-output/v2`, error codes, signer summary, and manual smoke tests.
 - [Output migration](position-output-migration.md): `tx-preview/v1`/`tx-output/v1` to `tx-output/v2`, nullable early-refusal fields, `missingReasons`, delivery failure, and exit codes.
 
 ## Security

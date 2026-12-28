@@ -14,15 +14,15 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kamino_agent_data::contracts::{
+use serde_json::{Value, json};
+use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PortfolioReadRequest, PricingBasis,
 };
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_metrics as metrics_plugin;
-use kamino_agent_plugin_portfolio as portfolio_plugin;
-use serde_json::{Value, json};
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_metrics as metrics_plugin;
+use uniclaviger_portfolio as portfolio_plugin;
 
 const API_BASE: &str = "https://api.kamino.finance";
 const READ_AT: i64 = 1_767_000_000_000;
@@ -1507,7 +1507,7 @@ impl TempContractDir {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "kamino-agent-contract-suite-{label}-{}-{nanos}-{}",
+            "uniclaviger-contract-suite-{label}-{}-{nanos}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

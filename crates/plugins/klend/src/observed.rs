@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
+use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 
 use super::layout;
 use super::rpc::AccountScanQuery;

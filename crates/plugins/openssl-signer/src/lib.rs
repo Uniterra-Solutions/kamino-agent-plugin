@@ -8,15 +8,15 @@
 //! parsing and task helpers stay crate-private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_openssl_signer::key_store::decrypt_key;
+//! use uniclaviger_openssl_signer::key_store::decrypt_key;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_openssl_signer::task::open_private_key;
+//! use uniclaviger_openssl_signer::task::open_private_key;
 //! ```
 use std::path::Path;
 
-use kamino_agent_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
+use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
 
 mod key_store;
 mod task;

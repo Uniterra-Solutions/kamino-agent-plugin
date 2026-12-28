@@ -13,12 +13,12 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{
     MAX_PREVIEW_PAYLOAD_BYTES, POSITION_PREVIEW_SCHEMA_VERSION, PreviewRecord, PreviewState,
 };
-use kamino_agent_data::shapes::{Revision, SafeError, SafeErrorCode, Slot, Timestamp};
-use kamino_agent_data::write::{ConfirmationDigest, SignatureBytes};
+use uniclaviger_data::shapes::{Revision, SafeError, SafeErrorCode, Slot, Timestamp};
+use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
 
 use crate::LocalStore;
 
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn owner_check_rejects_mismatched_owner_uid() {
         let path = std::env::temp_dir().join(format!(
-            "kamino-preview-owner-{}-{}",
+            "uniclaviger-preview-owner-{}-{}",
             std::process::id(),
             PREVIEW_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

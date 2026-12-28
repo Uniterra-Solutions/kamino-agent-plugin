@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason, UnexaminedScope,
 };
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::shapes::*;
 
 use super::http::{HttpRequest, HttpTransport, TransportError};
 use super::task::{

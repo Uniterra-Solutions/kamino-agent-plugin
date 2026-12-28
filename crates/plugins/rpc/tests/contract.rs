@@ -1,9 +1,9 @@
 //! Contract tests for the RPC exchange plugin declarations.
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
-use kamino_agent_kernel::{MachineSpec, validate_machine};
-use kamino_agent_plugin_rpc::{
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
+use uniclaviger_kernel::{MachineSpec, validate_machine};
+use uniclaviger_rpc::{
     DataSlice, RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery,
     RpcResultClass, RpcTaskOutcome, RpcTransport, RpcTransportError, rpc_exchange_flow,
 };

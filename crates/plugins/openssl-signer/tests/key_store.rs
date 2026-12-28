@@ -7,15 +7,15 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_data::signer::SignerProvider;
-use kamino_agent_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
-use kamino_agent_plugin_openssl_signer::{
-    MIN_OPENSSL_NUMBER, PassphraseBytes, harden_process, key_file_snapshot, probe_openssl,
-    probe_openssl_with, sign_message, unlock_key, verify_message,
-};
 use openssl::pkey::{Id, PKey};
 use openssl::sign::Verifier;
 use openssl::symm::Cipher;
+use uniclaviger_data::signer::SignerProvider;
+use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
+use uniclaviger_openssl_signer::{
+    MIN_OPENSSL_NUMBER, PassphraseBytes, harden_process, key_file_snapshot, probe_openssl,
+    probe_openssl_with, sign_message, unlock_key, verify_message,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -26,7 +26,7 @@ struct TempDir {
 impl TempDir {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "kamino-openssl-signer-{}-{}",
+            "uniclaviger-openssl-signer-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

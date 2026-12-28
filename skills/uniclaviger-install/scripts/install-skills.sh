@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the six Kamino Agent Skills into supported agent runtime skill
+# Install the six Uniclaviger Skills into supported agent runtime skill
 # directories by symlink or copy, without overwriting existing unconfirmed
 # entries.
 set -euo pipefail
@@ -136,7 +136,7 @@ if [ -z "$selected_agents" ]; then
 fi
 
 if [ ! -d "$repo_dir/skills" ]; then
-  echo "error: not a kamino-agent-plugin checkout (missing skills/): $repo_dir" >&2
+  echo "error: not a uniclaviger checkout (missing skills/): $repo_dir" >&2
   exit 1
 fi
 

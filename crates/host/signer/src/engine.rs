@@ -6,19 +6,19 @@
 
 use std::path::PathBuf;
 
-use kamino_agent_data::shapes::Network;
-use kamino_agent_data::signer::{
+use sha2::{Digest, Sha256};
+use uniclaviger_data::shapes::Network;
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage, SignerIdentity,
     SignerProvider, SignerResponse, SignerState,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, SignerPublicKey, SignerSocketPath, WriteErrorCode,
 };
-use kamino_agent_plugin_openssl_signer::{
+use uniclaviger_openssl_signer::{
     ControlResponse, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes, UnlockedKey,
     key_file_snapshot, probe_openssl, sign_message, unlock_key,
 };
-use sha2::{Digest, Sha256};
 
 use crate::signer_unlock_flow;
 
@@ -88,7 +88,7 @@ impl AuditEvent {
     }
 }
 
-/// Complete Signer Host configuration held by `kamino-signer serve`.
+/// Complete Signer Host configuration held by `uniclaviger-signer serve`.
 #[derive(Debug, Clone)]
 pub struct SignerHostConfig {
     sign_socket: SignerSocketPath,

@@ -6,24 +6,24 @@
 use std::fs;
 use std::path::PathBuf;
 
-use kamino_agent_component_write_transaction::{
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use uniclaviger_component_write_transaction::{
     MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS, PositionExecutionAuthority,
     PositionPolicyDecision, PositionPolicyEvent, PositionPolicySession, PositionPreview,
     PositionTask, PositionTaskRequirement, PositionTaskStep, position_confirmation_flow,
     position_execution_flow, position_policy_flow,
 };
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::{
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::{
     AccountId, ExactDecimal, MintId, Network, Revision, Scope, Slot, Timestamp, WalletAddress,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     AccountMetaPlan, ConfirmationDigest, FeeBound, InstructionKind, InstructionPlan, MessageDigest,
     ObligationResolution, QuoteBounds, RentBound, RentEstimate, SignatureBytes, SignerPublicKey,
     SimulationOutcome, UnsignedMessage, WriteErrorCode,
 };
-use kamino_agent_kernel::validate_machine;
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use uniclaviger_kernel::validate_machine;
 
 const KLEND: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const COMPUTE: &str = "ComputeBudget111111111111111111111111111111";
@@ -1256,7 +1256,7 @@ fn limits_accept_equality_and_reject_one_unit_over() {
 // Machine full grid, bounded reachable paths and failures not ignored
 // ---------------------------------------------------------------------------
 
-fn assert_machine_shape(spec: &kamino_agent_kernel::MachineSpec) {
+fn assert_machine_shape(spec: &uniclaviger_kernel::MachineSpec) {
     assert_eq!(validate_machine(spec), Ok(()), "{} invalid", spec.name);
     assert!(
         spec.open.is_empty(),

@@ -16,22 +16,22 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::{
+use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::{
     PositionPlannerTask as PlannerDescriptor, TaskContract,
 };
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::position::{
     PlannedPosition, PositionAction, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
     PositionPlanningInput, PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult,
 };
-use kamino_agent_data::shapes::{AccountId, RequestId, Timestamp};
-use kamino_agent_data::write::ConfirmationDigest;
-use kamino_agent_host::{
+use uniclaviger_data::shapes::{AccountId, RequestId, Timestamp};
+use uniclaviger_data::write::ConfirmationDigest;
+use uniclaviger_host::{
     HostConfig, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome, PositionHostRequest,
     PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
-use kamino_agent_plugin_rpc::PositionReadEndpoint;
-use serde_json::{Value, json};
+use uniclaviger_rpc::PositionReadEndpoint;
 
 use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with, run_with_env};
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
@@ -182,7 +182,7 @@ fn push_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent: u64) {
 
 struct ScriptedPlanner {
     plan: PositionPlan,
-    descriptors: Rc<RefCell<Vec<kamino_agent_component_task_contract::contracts::TaskDescriptor>>>,
+    descriptors: Rc<RefCell<Vec<uniclaviger_component_task_contract::contracts::TaskDescriptor>>>,
 }
 
 impl ScriptedPlanner {
@@ -197,7 +197,7 @@ impl ScriptedPlanner {
 impl PositionPlannerPort for ScriptedPlanner {
     fn plan_position_input(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         _input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         self.descriptors.borrow_mut().push(task);
@@ -209,13 +209,13 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn read_observed(
         &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _request: PositionRequest,
         genesis_hash: AccountId,
         block_time: Option<Timestamp>,
         observed_at: Timestamp,
-        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+        _caller_floor: Option<uniclaviger_data::shapes::Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
         PositionTaskResult::Completed(scripted_observed_snapshot(
             &self.plan,
@@ -227,27 +227,27 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn simulation_post_accounts(
         &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
     ) -> PositionTaskResult<(
-        kamino_agent_data::shapes::Slot,
-        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+        uniclaviger_data::shapes::Slot,
+        Vec<uniclaviger_data::position::PositionAccountSnapshot>,
     )> {
         PositionTaskResult::Completed(scripted_post_accounts(snapshot))
     }
 
     fn validate_simulation(
         &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
-        receipt: &kamino_agent_data::position::SimulationReceipt,
-    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
+        receipt: &uniclaviger_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> {
         PositionTaskResult::Completed(receipt.clone())
     }
 }
@@ -554,7 +554,7 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
     help.assert_exit(0);
     assert!(
         help.stdout
-            .starts_with("usage: kamino-agent <bind|view|show|unbind|clear|query>"),
+            .starts_with("usage: uniclaviger <bind|view|show|unbind|clear|query>"),
         "root help must keep the read/bind command group: {}",
         help.stdout
     );
@@ -605,7 +605,7 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
     assert!(
         position_help
             .stdout
-            .contains("usage: kamino-agent <deposit-collateral|withdraw-collateral|repay|borrow>"),
+            .contains("usage: uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow>"),
         "position command help must use position help: {}",
         position_help.stdout
     );
@@ -689,7 +689,7 @@ fn binary_help_invalid_mode_and_unauthorized_execute_are_offline() {
             "--rpc-url",
             "http://127.0.0.1:1/never-called",
         ],
-        &[("KAMINO_SIGNER_SOCKET", &signer_socket)],
+        &[("UNICLAVIGER_SIGNER_SOCKET", &signer_socket)],
     );
     outcome.assert_exit(1);
     let document = outcome.json();

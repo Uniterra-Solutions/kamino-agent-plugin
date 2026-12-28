@@ -7,13 +7,13 @@
 //! inclusive policy ceilings: an amount equal to a bound is accepted and one
 //! unit above is refused.
 
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::Network;
-use kamino_agent_data::write::{
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::Network;
+use uniclaviger_data::write::{
     ConfirmationDigest, MAX_TRANSACTION_BYTES, PolicyVersion, WriteErrorCode,
 };
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Request policy gate: mode -> explicit execution authorization -> limits.
     pub position_policy_flow {
         initial: Requested;

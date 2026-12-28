@@ -1,6 +1,6 @@
 # portfolio
 
-`kamino-agent-plugin-portfolio` wraps the Portfolio external I/O boundary: a single `GET /portfolio/{wallet}` returns eight sections at once, parses raw JSON, translates each section, preserves partial/failure gaps and issues, and reports via the task state machine (`portfolio_task`). Depends only on `kernel` and `data`.
+`uniclaviger-portfolio` wraps the Portfolio external I/O boundary: a single `GET /portfolio/{wallet}` returns eight sections at once, parses raw JSON, translates each section, preserves partial/failure gaps and issues, and reports via the task state machine (`portfolio_task`). Depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

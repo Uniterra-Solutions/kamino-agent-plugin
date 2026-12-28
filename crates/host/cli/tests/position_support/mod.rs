@@ -22,14 +22,14 @@ use std::process::{Command, Stdio};
 use std::str::FromStr;
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::write::{Preview, WriteErrorCode, WriteStatus};
-use kamino_agent_host::{HostIo, HostStatus};
-use kamino_agent_plugin_klend::ScanPage;
-use kamino_agent_plugin_terminal::{TerminalIo, WriteConfirmationAnswer};
 use solana_pubkey::Pubkey;
+use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::write::{Preview, WriteErrorCode, WriteStatus};
+use uniclaviger_host::{HostIo, HostStatus};
+use uniclaviger_klend::ScanPage;
+use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer};
 
 pub use clock::{
     FIXED_BLOCK_HEIGHT, FIXED_BLOCKHASH, FIXED_CONFIRMATION_DIGEST_BYTES, FIXED_GENESIS_HASH,
@@ -378,8 +378,8 @@ impl CliRun {
             "seed_phrase",
             "control_socket",
             "control-socket",
-            "kamino-agent-host-signer",
-            "kamino-agent-plugin-openssl-signer",
+            "uniclaviger-host-signer",
+            "uniclaviger-openssl-signer",
         ] {
             assert!(
                 !self.stdout.contains(token),
@@ -428,16 +428,16 @@ impl CliHarness {
     }
 
     pub fn run_with_env(&self, args: &[&str], extra_env: &[(&str, &str)]) -> CliRun {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kamino-agent"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_uniclaviger"));
         command
             .args(args)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.home)
-            .env_remove("KAMINO_SIGNER_SOCKET")
-            .env_remove("KAMINO_PORTFOLIO_URL")
-            .env_remove("KAMINO_METRICS_URL")
+            .env_remove("UNICLAVIGER_SIGNER_SOCKET")
+            .env_remove("UNICLAVIGER_PORTFOLIO_URL")
+            .env_remove("UNICLAVIGER_METRICS_URL")
             .env(
-                "KAMINO_RPC_URL",
+                "UNICLAVIGER_RPC_URL",
                 "http://127.0.0.1:1/position-harness-never",
             )
             .stdin(Stdio::null())
@@ -446,7 +446,7 @@ impl CliHarness {
         for (key, value) in extra_env {
             command.env(key, value);
         }
-        let output = command.output().expect("run kamino-agent CLI");
+        let output = command.output().expect("run uniclaviger CLI");
         CliRun {
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
             code: output.status.code().unwrap_or(-1),

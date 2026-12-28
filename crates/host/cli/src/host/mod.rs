@@ -28,29 +28,27 @@ use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kamino_agent_component_positions_query::query_task::{
+use uniclaviger_component_positions_query::query_task::{
     QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
     QueryTaskReport,
 };
-use kamino_agent_component_task_contract::contracts::*;
-use kamino_agent_component_wallet_binding::binding_task::{
+use uniclaviger_component_task_contract::contracts::*;
+use uniclaviger_component_wallet_binding::binding_task::{
     BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
     BindingTaskStart,
 };
-use kamino_agent_component_write_transaction::PositionExecutionAuthority;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::position::{PositionError, PositionStatus, PreviewRecord};
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
-use kamino_agent_data::write::*;
-use kamino_agent_plugin_solana_tx::AssembleRequest;
-use kamino_agent_plugin_store::PreviewSignatureStage;
-use kamino_agent_plugin_terminal as terminal;
-use kamino_agent_plugin_terminal::{
-    TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask,
-};
-use kamino_agent_plugin_tx_submit::{SendOutcome, SignatureStatus};
+use uniclaviger_component_write_transaction::PositionExecutionAuthority;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
+use uniclaviger_data::write::*;
+use uniclaviger_solana_tx::AssembleRequest;
+use uniclaviger_store::PreviewSignatureStage;
+use uniclaviger_terminal as terminal;
+use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask};
+use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
 /// Canonical KLend program id used for direct obligation scans.
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -1113,7 +1111,7 @@ impl<'a> Host<'a> {
             OutputRequest {
                 report,
                 mode,
-                read_only_purpose: kamino_agent_data::contracts::READ_ONLY_PURPOSE.to_string(),
+                read_only_purpose: uniclaviger_data::contracts::READ_ONLY_PURPOSE.to_string(),
             },
         )
     }

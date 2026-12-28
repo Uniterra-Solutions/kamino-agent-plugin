@@ -1,8 +1,8 @@
 //! Policy mapping from a contract field record to a field requirement.
 
-use kamino_agent_data::contracts::{FieldRequirement, FieldRequirementStatus};
-use kamino_agent_data::positions::FieldContract;
-use kamino_agent_data::shapes::{FieldId, SourceOrigin};
+use uniclaviger_data::contracts::{FieldRequirement, FieldRequirementStatus};
+use uniclaviger_data::positions::FieldContract;
+use uniclaviger_data::shapes::{FieldId, SourceOrigin};
 
 /// Extract the typed field requirement for one page-contract field.
 #[allow(dead_code)]
@@ -43,7 +43,7 @@ pub(super) fn field_requirement_from_contract(contract: &FieldContract) -> Field
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kamino_agent_data::positions::load_field_catalog;
+    use uniclaviger_data::positions::load_field_catalog;
 
     #[test]
     fn contract_rows_map_source_and_verification_status() {

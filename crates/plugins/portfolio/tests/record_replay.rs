@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_portfolio::{
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
     portfolio_read_flow,
 };
@@ -280,7 +280,7 @@ fn portfolio_default_endpoint_replays_real_contract_fixture() {
 
     // Every real fixture observation maps to a catalog field; real lending
     // fields are projected as dedicated field ids (never hidden in composites).
-    let catalog = kamino_agent_data::positions::field_catalog();
+    let catalog = uniclaviger_data::positions::field_catalog();
     for observation in &outcome.evidence.observations {
         assert!(
             catalog.get(observation.field.as_str()).is_some(),

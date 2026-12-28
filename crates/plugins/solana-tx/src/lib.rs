@@ -9,28 +9,28 @@
 //! only:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_solana_tx::compile::compile_message;
+//! use uniclaviger_solana_tx::compile::compile_message;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_solana_tx::decode::decode_transaction;
+//! use uniclaviger_solana_tx::decode::decode_transaction;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_solana_tx::codec::encode_message;
+//! use uniclaviger_solana_tx::codec::encode_message;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_solana_tx::sign::verify_signature;
+//! use uniclaviger_solana_tx::sign::verify_signature;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_solana_tx::task::TransactionCompiler;
+//! use uniclaviger_solana_tx::task::TransactionCompiler;
 //! let _ = TransactionCompiler { hidden: () };
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_solana_tx::position::compile_position_plan;
+//! use uniclaviger_solana_tx::position::compile_position_plan;
 //! ```
 
 mod codec;

@@ -1,5 +1,5 @@
 //! Host layer crate: table-driven Host actor, lifecycle stack and the
-//! `kamino-agent` binary.
+//! `uniclaviger` binary.
 //!
 //! The Host only wires declared task machines by value. Concrete component
 //! and plugin implementations are assembled by the wiring adapter in
@@ -13,51 +13,51 @@
 //! configuration fields stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::lifecycle::HostLifecycle;
+//! use uniclaviger_host::host::lifecycle::HostLifecycle;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::tasks::RealTaskRunner;
+//! use uniclaviger_host::host::tasks::RealTaskRunner;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::tasks::OfflineHttpTransport;
+//! use uniclaviger_host::host::tasks::OfflineHttpTransport;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::tasks::OfflineKlendSource;
+//! use uniclaviger_host::host::tasks::OfflineKlendSource;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::route_command;
+//! use uniclaviger_host::host::route_command;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::binding_outcome_event;
+//! use uniclaviger_host::host::binding_outcome_event;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::query_outcome_event;
+//! use uniclaviger_host::host::query_outcome_event;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::HostRun;
+//! use uniclaviger_host::host::HostRun;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::BindingPending;
+//! use uniclaviger_host::host::BindingPending;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::QueryPending;
+//! use uniclaviger_host::host::QueryPending;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::QueryFlowOutcome;
+//! use uniclaviger_host::host::QueryFlowOutcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::HostConfig;
+//! use uniclaviger_host::HostConfig;
 //!
 //! fn main() {
 //!     let _ = HostConfig {
@@ -68,7 +68,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! let config = kamino_agent_host::HostConfig::standard();
+//! let config = uniclaviger_host::HostConfig::standard();
 //! let _ = config.query_plan;
 //! ```
 
@@ -77,7 +77,7 @@ pub mod host;
 pub use host::*;
 
 fn binding_wallet(
-    binding: &kamino_agent_data::shapes::Binding,
-) -> Option<kamino_agent_data::shapes::WalletAddress> {
+    binding: &uniclaviger_data::shapes::Binding,
+) -> Option<uniclaviger_data::shapes::WalletAddress> {
     binding.wallet().cloned()
 }

@@ -121,9 +121,9 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
 
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = ["kamino-agent-data", "kamino-agent-kernel"];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
-        if !line.starts_with("kamino-agent-") {
+        if !line.starts_with("uniclaviger-") {
             continue;
         }
         assert!(

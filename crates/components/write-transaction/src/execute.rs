@@ -5,7 +5,7 @@
 //! current state so the session records a contract error; after a signature is
 //! received there is no cell that returns to simulating or awaiting signature.
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Execution task: compile -> simulate -> sign -> submit -> confirm.
     pub write_execution_flow {
         initial: Ready;

@@ -1,6 +1,6 @@
 # openssl-signer
 
-`kamino-agent-plugin-openssl-signer` is the key plugin used only by Signer Host: OpenSSL EVP Ed25519 encrypted PKCS#8 decryption, public-key derivation, signing and strict verification, key-file permission/regular-file/length checks, zeroize and best-effort mlock passphrase types, OpenSSL version and Ed25519 capability probing, and core dump limits. It does no network or socket I/O and contains no control protocol request handling; depends only on `kernel` and `data`.
+`uniclaviger-openssl-signer` is the key plugin used only by Signer Host: OpenSSL EVP Ed25519 encrypted PKCS#8 decryption, public-key derivation, signing and strict verification, key-file permission/regular-file/length checks, zeroize and best-effort mlock passphrase types, OpenSSL version and Ed25519 capability probing, and core dump limits. It does no network or socket I/O and contains no control protocol request handling; depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

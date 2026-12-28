@@ -9,20 +9,20 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use kamino_agent_component_task_contract::contracts::{
+use sha2::{Digest, Sha256};
+use uniclaviger_component_task_contract::contracts::{
     PrepareSignRequestTask as PrepareSignRequestContract, TaskContract, TaskDescriptor,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
-use kamino_agent_data::signer::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
     SignerConnectionConfig, SignerIdentity,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage,
     WriteErrorCode,
 };
-use sha2::{Digest, Sha256};
 
 use crate::protocol::{
     ClientFailure, FRAME_VERSION, Frame, KIND_ERROR, KIND_GET_IDENTITY, KIND_IDENTITY,

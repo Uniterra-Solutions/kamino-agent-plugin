@@ -6,24 +6,24 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kamino_agent_component_positions_query::query_task::{
+use uniclaviger_component_positions_query::query_task::{
     QueryReply, QueryTaskInput, QueryTaskOutcome,
 };
-use kamino_agent_component_task_contract::contracts::*;
-use kamino_agent_component_wallet_binding::binding_task::{
+use uniclaviger_component_task_contract::contracts::*;
+use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
 };
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
-use kamino_agent_data::write::*;
-use kamino_agent_host::{
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::signer::{SignedMessage, SignerIdentity};
+use uniclaviger_data::write::*;
+use uniclaviger_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostRequest, HostRetryPolicy, HostSleeper,
     HostStatus, HostTasks,
 };
-use kamino_agent_plugin_terminal::WriteConfirmationAnswer;
-use kamino_agent_plugin_tx_submit::{SendOutcome, SignatureStatus};
+use uniclaviger_terminal::WriteConfirmationAnswer;
+use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
 const WALLET: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const NOW: i64 = 1_700_000_000_000;
@@ -165,7 +165,7 @@ impl HostTasks for ScriptedWriteTasks {
 
     fn assemble_signed_transaction(
         &mut self,
-        _request: kamino_agent_plugin_solana_tx::AssembleRequest,
+        _request: uniclaviger_solana_tx::AssembleRequest,
     ) -> Result<SignedTransaction, WriteErrorCode> {
         self.record("assemble_signed_transaction");
         Err(WriteErrorCode::UnsupportedOperation)
@@ -250,7 +250,7 @@ impl HostSleeper for RecordingSleeper {
 
 fn config() -> HostConfig {
     HostConfig::standard()
-        .with_signer_socket(SignerSocketPath::parse("/tmp/kamino-test-sign.sock").unwrap())
+        .with_signer_socket(SignerSocketPath::parse("/tmp/uniclaviger-test-sign.sock").unwrap())
         .with_write_attempts(3, 2)
         .with_write_confirmation_ttl(Duration::from_secs(300))
         .with_retry_policy(HostRetryPolicy::new(

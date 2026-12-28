@@ -2,10 +2,10 @@
 //! Ed25519 verification against the confirmed fee payer.
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use kamino_agent_data::write::{
+use sha2::{Digest, Sha256};
+use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage,
 };
-use sha2::{Digest, Sha256};
 
 use crate::codec::{encode_shortvec, parse_account_id, signed_transaction_size};
 use crate::decode::decode_message_for_verification;

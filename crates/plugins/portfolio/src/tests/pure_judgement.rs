@@ -6,7 +6,7 @@ use crate::task::{
     PortfolioResultClass, aggregate_portfolio_outcome, classify_portfolio_outcome,
     portfolio_read_flow,
 };
-use kamino_agent_data::contracts::{EvidenceOutcome, StopReason};
+use uniclaviger_data::contracts::{EvidenceOutcome, StopReason};
 
 const ALL_STOPS: [StopReason; 5] = [
     StopReason::Timeout,

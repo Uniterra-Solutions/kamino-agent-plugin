@@ -6,7 +6,7 @@
 //! little-endian u64 fields are read; reserved fields and the trailing u16
 //! index field are preserved but never treated as version or validity guesses.
 
-use kamino_agent_data::oracle::{
+use uniclaviger_data::oracle::{
     OracleFeedView, SCOPE_ORACLE_OWNER, SCOPE_PRICE_ENTRY_BYTES, SCOPE_PRICE_ENTRY_COUNT,
     SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_DISCRIMINATOR, SCOPE_PRICES_HEADER_BYTES,
 };

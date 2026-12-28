@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::query::query_flow;
 use crate::query::*;
 use crate::tests::support;
-use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
+use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -401,7 +401,7 @@ fn query_event_from_spec(name: &str) -> query_flow::Event {
 
 #[test]
 fn query_flow_is_bounded_exhaustively_reachable() {
-    use kamino_agent_kernel::{MachineSpec, validate_machine};
+    use uniclaviger_kernel::{MachineSpec, validate_machine};
 
     assert_eq!(validate_machine(&query_flow::SPEC), Ok(()));
     let spec: &MachineSpec = &query_flow::SPEC;

@@ -1,6 +1,6 @@
 //! Exhaustive finite table checks for the T32 Scope decode task machine.
 
-use kamino_agent_plugin_scope::scope_decode_flow::{Event, State};
+use uniclaviger_scope::scope_decode_flow::{Event, State};
 
 fn state_by_name(name: &str) -> State {
     *State::ALL
@@ -18,8 +18,8 @@ fn event_by_name(name: &str) -> Event {
 
 #[test]
 fn every_state_event_cell_matches_the_declared_transition_table() {
-    let spec = &kamino_agent_plugin_scope::scope_decode_flow::SPEC;
-    kamino_agent_kernel::validate_machine(spec).unwrap();
+    let spec = &uniclaviger_scope::scope_decode_flow::SPEC;
+    uniclaviger_kernel::validate_machine(spec).unwrap();
     assert_eq!(
         spec.states,
         &[
@@ -77,7 +77,7 @@ fn every_state_event_cell_matches_the_declared_transition_table() {
 
 #[test]
 fn terminals_are_closed_and_only_declared_open_events_advance() {
-    let spec = &kamino_agent_plugin_scope::scope_decode_flow::SPEC;
+    let spec = &uniclaviger_scope::scope_decode_flow::SPEC;
     for state in State::ALL {
         let is_terminal = spec.terminal.contains(&state.name());
         let declared_open = spec.open.contains(&state.name());
@@ -153,7 +153,7 @@ fn terminals_are_closed_and_only_declared_open_events_advance() {
 
 #[test]
 fn machine_has_no_scheduling_words_and_every_state_is_reachable() {
-    let spec = &kamino_agent_plugin_scope::scope_decode_flow::SPEC;
+    let spec = &uniclaviger_scope::scope_decode_flow::SPEC;
     for name in spec
         .states
         .iter()

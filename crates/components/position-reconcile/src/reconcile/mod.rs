@@ -20,10 +20,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
-use kamino_agent_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
-use kamino_agent_data::shapes::*;
 use requirements::field_requirement_from_contract;
+use uniclaviger_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
+use uniclaviger_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
+use uniclaviger_data::shapes::*;
 
 mod requirements;
 mod session;
@@ -32,7 +32,7 @@ mod tests;
 
 pub use session::{ReconcileEdge, ReconcileSession, ReconcileTask, ReconcileTerminal};
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Reconciliation task stages from receiving a frozen dataset to sealing
     /// unique position records and display groups.
     ///

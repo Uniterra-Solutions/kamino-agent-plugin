@@ -12,17 +12,17 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_data::position::{
+use solana_pubkey::Pubkey;
+use uniclaviger_data::position::{
     NetLiquidityN, PositionAction, PositionBorrowQuote, PositionFeeBreakdown, PositionPlan,
     PositionPolicy, PositionQuote, PositionRisk, PositionRiskValues, PositionTargetView,
     RiskRatioReason,
 };
-use kamino_agent_data::shapes::{AccountId, ExactDecimal, MintId, Scope, WalletAddress};
-use kamino_agent_data::write::{
+use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Scope, WalletAddress};
+use uniclaviger_data::write::{
     AccountMetaPlan, InstructionKind, InstructionPlan, MAX_TRANSACTION_BYTES, ObligationResolution,
     QuoteBounds, RentEstimate, WriteErrorCode,
 };
-use solana_pubkey::Pubkey;
 
 use crate::collateral::position_risk::{
     HealthMetrics, OracleObservation, PositionRefresh, RatioUndefined, RiskError, borrow_factor_sf,
@@ -59,11 +59,11 @@ fn contract() -> WriteErrorCode {
     WriteErrorCode::ContractViolation
 }
 
-fn map_safe(_error: kamino_agent_data::shapes::SafeError) -> PositionError {
+fn map_safe(_error: uniclaviger_data::shapes::SafeError) -> PositionError {
     PositionError::from_write(WriteErrorCode::ContractViolation)
 }
 
-use kamino_agent_data::position::PositionError;
+use uniclaviger_data::position::PositionError;
 
 /// Host-supplied planning context for a borrow. Rent is only required when
 /// the wallet destination ATA does not exist and must be created atomically.

@@ -6,11 +6,11 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_data::signer::SignerProvider;
-use kamino_agent_data::write::{SignerPublicKey, SignerSocketPath};
-use kamino_agent_host_signer::SignerHostConfig;
 use openssl::pkey::{PKey, Private};
 use openssl::symm::Cipher;
+use uniclaviger_data::signer::SignerProvider;
+use uniclaviger_data::write::{SignerPublicKey, SignerSocketPath};
+use uniclaviger_host_signer::SignerHostConfig;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 

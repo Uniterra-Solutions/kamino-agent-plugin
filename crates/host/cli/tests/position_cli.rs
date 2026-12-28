@@ -31,20 +31,20 @@ use std::time::Duration;
 
 use base64::Engine as _;
 
-use kamino_agent_component_task_contract::contracts::TaskContract;
-use kamino_agent_data::contracts::{AddressCandidate, ProcessResult, RenderedOutput};
-use kamino_agent_data::position::{
+use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::TaskContract;
+use uniclaviger_data::contracts::{AddressCandidate, ProcessResult, RenderedOutput};
+use uniclaviger_data::position::{
     PositionError, PositionStatus, PositionTaskResult, WithdrawAmount,
 };
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     Network, RequestId, Revision, SafeError, SafeErrorCode, Scope, Timestamp, WalletAddress,
 };
-use kamino_agent_host::{
+use uniclaviger_host::{
     HostIo, HostRetryPolicy, HostStatus, PositionHostOutcome, PositionNonceSource, RealTaskRunner,
 };
-use kamino_agent_plugin_rpc::PositionReadEndpoint;
-use kamino_agent_plugin_terminal::parse_position_argv;
-use serde_json::{Value, json};
+use uniclaviger_rpc::PositionReadEndpoint;
+use uniclaviger_terminal::parse_position_argv;
 
 use position_cli::{
     CliTerminal, HostDependencies, KlendPlannerAdapter, hosted_exit_code, run_with, run_with_env,
@@ -193,14 +193,14 @@ fn target_ata_amount(action: ActionFixture) -> Option<u64> {
     }
 }
 
-fn parse_request(argv: &[String], wallet: &str) -> kamino_agent_data::position::PositionRequest {
+fn parse_request(argv: &[String], wallet: &str) -> uniclaviger_data::position::PositionRequest {
     match parse_position_argv(argv, None) {
-        kamino_agent_plugin_terminal::PositionParseOutcome::Parsed(parsed) => {
+        uniclaviger_terminal::PositionParseOutcome::Parsed(parsed) => {
             let request = parsed.request().clone();
             if request.wallet().is_some() {
                 request
             } else {
-                kamino_agent_data::position::PositionRequest::new(
+                uniclaviger_data::position::PositionRequest::new(
                     request.scope().clone(),
                     Some(WalletAddress::parse(wallet).unwrap()),
                     request.market().clone(),
@@ -222,7 +222,7 @@ fn prepare_rpc_for_action(
     wallet: &str,
     fee: u64,
     rent_override: Option<u64>,
-) -> (ScriptedRpc, kamino_agent_data::position::PositionPlan) {
+) -> (ScriptedRpc, uniclaviger_data::position::PositionPlan) {
     prepare_rpc_for_action_inner(action, argv, wallet, fee, rent_override, false)
 }
 
@@ -233,7 +233,7 @@ fn prepare_rpc_for_action_inner(
     fee: u64,
     rent_override: Option<u64>,
     corrupt_simulation: bool,
-) -> (ScriptedRpc, kamino_agent_data::position::PositionPlan) {
+) -> (ScriptedRpc, uniclaviger_data::position::PositionPlan) {
     let (fixture, target_reserve, _) = action_command(action);
     let request = parse_request(argv, wallet);
     let (lookup, program_accounts, _present) = observed_position_fixture(
@@ -432,17 +432,20 @@ fn assert_simulated_report(run: &CliCapture, json_output: bool, _simulate_only: 
     assert!(methods.iter().any(|method| method == "simulateTransaction"));
     assert!(
         run.outcome.task_order.contains(
-            &kamino_agent_component_task_contract::contracts::ReadPositionSnapshotTask::descriptor(
+            &uniclaviger_component_task_contract::contracts::ReadPositionSnapshotTask::descriptor()
+                .kind
+        )
+    );
+    assert!(run.outcome.task_order.contains(
+        &uniclaviger_component_task_contract::contracts::PositionPlannerTask::descriptor().kind
+    ));
+    assert!(
+        run.outcome.task_order.contains(
+            &uniclaviger_component_task_contract::contracts::ProjectPositionOutputTask::descriptor(
             )
             .kind
         )
     );
-    assert!(run.outcome.task_order.contains(
-        &kamino_agent_component_task_contract::contracts::PositionPlannerTask::descriptor().kind
-    ));
-    assert!(run.outcome.task_order.contains(
-        &kamino_agent_component_task_contract::contracts::ProjectPositionOutputTask::descriptor().kind
-    ));
 }
 
 #[test]
@@ -476,7 +479,7 @@ fn binding_wallet_matches_explicit_wallet_and_explicit_wallet_never_touches_bind
     let scope = Scope::new("default", Network::MainnetBeta);
     assert!(matches!(
         bind_wallet(&root, &scope, Revision::INITIAL, &bound),
-        kamino_agent_data::contracts::StoreWriteResult::Applied(_)
+        uniclaviger_data::contracts::StoreWriteResult::Applied(_)
     ));
     let before = read_binding(&root, &scope);
     let files_before = root.snapshot_files();

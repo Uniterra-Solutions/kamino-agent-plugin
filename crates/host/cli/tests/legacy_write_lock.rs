@@ -21,7 +21,7 @@ impl TempRoot {
     fn new(label: &str) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "kamino-legacy-lock-{label}-{}-{}",
+            "uniclaviger-legacy-lock-{label}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -47,7 +47,7 @@ fn cli_binary_parse_errors_refuse_before_any_signer_or_rpc_connection() {
     let tcp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     tcp_listener.set_nonblocking(true).unwrap();
     let rpc_url = format!("http://{}/rpc", tcp_listener.local_addr().unwrap());
-    let binary = env!("CARGO_BIN_EXE_kamino-agent");
+    let binary = env!("CARGO_BIN_EXE_uniclaviger");
     let output = Command::new(binary)
         .args([
             "deposit-collateral",
@@ -66,13 +66,13 @@ fn cli_binary_parse_errors_refuse_before_any_signer_or_rpc_connection() {
             &rpc_url,
         ])
         .env("XDG_CONFIG_HOME", &config_home)
-        .env("KAMINO_SIGNER_SOCKET", &signer_socket)
-        .env("KAMINO_RPC_URL", &rpc_url)
+        .env("UNICLAVIGER_SIGNER_SOCKET", &signer_socket)
+        .env("UNICLAVIGER_RPC_URL", &rpc_url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .expect("run kamino-agent binary");
+        .expect("run uniclaviger binary");
     let code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
