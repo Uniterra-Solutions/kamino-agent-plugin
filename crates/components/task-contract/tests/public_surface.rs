@@ -108,6 +108,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub struct BridgeResumeTask;",
         "pub struct BridgeReceiveTask;",
         "pub struct BridgeSignerCapabilityTask;",
+        "pub struct BridgeEventAccountCapabilityTask;",
         "pub struct BridgeSubmitTask;",
         "pub struct BridgeRecordTask;",
         "pub struct BridgePreviewTask;",

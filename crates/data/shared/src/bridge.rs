@@ -2762,7 +2762,7 @@ impl LastKnownFact {
         {
             return Err(invalid("last known fact key is invalid"));
         }
-        if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
+        if value.is_empty() || value.len() > 8_192 || value.chars().any(char::is_control) {
             return Err(invalid("last known fact value is invalid"));
         }
         if observed_at.as_millis() <= 0 {

@@ -922,6 +922,51 @@ impl BridgeTransferTask {
         BridgeStepPreview::build(binding, nonce, issued_at, expires_at)
     }
 
+    /// Attach one public, secret-free last-known fact (for example the
+    /// ephemeral event account public key or frozen signed bytes digest) to
+    /// the durable record without advancing the execution state machine.
+    pub fn attach_last_known_fact(
+        &mut self,
+        key: &str,
+        value: &str,
+        now: Timestamp,
+    ) -> Result<(), BridgeError> {
+        self.ensure_active()?;
+        if now.as_millis() <= 0 {
+            return Err(contract_violation());
+        }
+        let fact = LastKnownFact::new(key, value, now).map_err(|_| contract_violation())?;
+        let mut facts = self.record.last_known().to_vec();
+        if let Some(existing) = facts.iter_mut().find(|entry| entry.key() == fact.key()) {
+            *existing = fact;
+        } else {
+            facts.push(fact);
+        }
+        let record = BridgeTransferRecord::new(
+            self.record.transfer_id().clone(),
+            self.record.route(),
+            self.record.source_request_id().clone(),
+            self.record.payer().clone(),
+            self.record.recipient().clone(),
+            self.record.amount(),
+            self.record.mode(),
+            self.record.fee_bound(),
+            self.record.status(),
+            self.record.next_step(),
+            self.record.burn_tx().cloned(),
+            self.record.message_id(),
+            self.record.verified().cloned(),
+            self.record.approve().clone(),
+            self.record.burn().clone(),
+            self.record.receive().clone(),
+            facts,
+            now,
+        )
+        .map_err(|_| contract_violation())?;
+        self.record = record;
+        Ok(())
+    }
+
     fn step_parts(&self) -> (BridgeStepRecord, BridgeStepRecord, BridgeStepRecord) {
         (
             self.record.approve().clone(),

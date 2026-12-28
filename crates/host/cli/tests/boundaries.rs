@@ -1279,12 +1279,16 @@ fn t30_exclusive_authority_counts_do_not_grow() {
     for (authority, allowed, label) in [
         (
             "SignExactDigest",
-            ["BridgeSignerCapabilityTask", "SignMessageTask"],
+            &[
+                "BridgeEventAccountCapabilityTask",
+                "BridgeSignerCapabilityTask",
+                "SignMessageTask",
+            ][..],
             "exact sign",
         ),
         (
             "ExternalTransactionBroadcast",
-            ["BridgeSubmitTask", "SubmitTransactionTask"],
+            &["BridgeSubmitTask", "SubmitTransactionTask"][..],
             "broadcast",
         ),
     ] {
@@ -1311,7 +1315,7 @@ fn t30_exclusive_authority_counts_do_not_grow() {
             );
         }
     }
-    // All four declarers reuse the shared signer protocol and frozen-bytes
+    // All five declarers reuse the shared signer protocol and frozen-bytes
     // submit shapes rather than declaring a second boundary.
     for (task, input, output) in [
         (
@@ -1323,6 +1327,11 @@ fn t30_exclusive_authority_counts_do_not_grow() {
             "BridgeSignerCapabilityTask",
             "SignMessageRequestV2",
             "ProcessResult<SignedMessageV2>",
+        ),
+        (
+            "BridgeEventAccountCapabilityTask",
+            "SignerRequestV2",
+            "ProcessResult<SignerResponseV2>",
         ),
         (
             "SubmitTransactionTask",

@@ -4,6 +4,7 @@
 //! fail-closed deserialization.
 
 use serde_json::{Value, json};
+use uniclaviger_data::bridge::BridgeWriteStep;
 use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_data::signer::*;
 use uniclaviger_data::write::{
@@ -1217,6 +1218,170 @@ fn invalid_fixture_vectors_fail_closed_without_echoing_input() {
             SignerCapability::EvmEcdsa,
             evm_identity(),
             "",
+        )
+        .is_err()
+    );
+}
+
+const EVENT_FIXTURE: &str =
+    include_str!("../../../../fixtures/transactions/signer-event-capability-v2.json");
+
+#[test]
+fn event_account_capability_v2_fixture_binds_transfer_step_chain_public_key_and_digest() {
+    let fixture: Value = serde_json::from_str(EVENT_FIXTURE).unwrap();
+    assert_eq!(fixture["secretMaterial"], json!(false));
+
+    let allocate_request: SignerAllocateEventAccountRequest =
+        serde_json::from_value(fixture["allocateRequest"].clone()).unwrap();
+    let allocation: SignerEventAccountAllocation =
+        serde_json::from_value(fixture["allocation"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&allocate_request).unwrap(),
+        fixture["allocateRequest"]
+    );
+    assert_eq!(
+        serde_json::to_value(&allocation).unwrap(),
+        fixture["allocation"]
+    );
+    assert_eq!(
+        allocation.handle().as_str(),
+        "event-0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(allocation.event_public_key(), &solana_key());
+    assert_eq!(allocation.capability_expires_at_ms(), 300_000);
+    assert_eq!(
+        allocate_request.capability(),
+        SignerEventAccountCapability::SolanaBurnEventEd25519
+    );
+
+    let sign_request: SignerSignEventAccountRequest =
+        serde_json::from_value(fixture["signRequest"].clone()).unwrap();
+    let event_signature: SignerEventAccountSignature =
+        serde_json::from_value(fixture["eventSignature"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&sign_request).unwrap(),
+        fixture["signRequest"]
+    );
+    assert_eq!(
+        serde_json::to_value(&event_signature).unwrap(),
+        fixture["eventSignature"]
+    );
+    assert_eq!(
+        event_signature.validate_against_request(&sign_request),
+        Ok(())
+    );
+    assert_eq!(event_signature.signature().bytes().len(), 64);
+
+    let retire_request: SignerRetireEventAccountRequest =
+        serde_json::from_value(fixture["retireRequest"].clone()).unwrap();
+    let retirement: SignerEventAccountRetirement =
+        serde_json::from_value(fixture["retirement"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&retire_request).unwrap(),
+        fixture["retireRequest"]
+    );
+    assert_eq!(
+        serde_json::to_value(&retirement).unwrap(),
+        fixture["retirement"]
+    );
+    assert!(retirement.retired());
+
+    for value in fixture["requestEnvelopes"].as_object().unwrap().values() {
+        let parsed: SignerRequestV2 = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), *value);
+        assert_no_secret_fields(value);
+    }
+    for value in fixture["responseEnvelopes"].as_object().unwrap().values() {
+        let parsed: SignerResponseV2 = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), *value);
+        assert_no_secret_fields(value);
+    }
+
+    // Wrong transfer, step, chain, public key or digest fails closed.
+    let mut wrong_transfer = fixture["signRequest"].clone();
+    wrong_transfer["transfer_id"] = json!("bridge-other");
+    let wrong_transfer: SignerSignEventAccountRequest =
+        serde_json::from_value(wrong_transfer).unwrap();
+    assert_eq!(
+        event_signature
+            .validate_against_request(&wrong_transfer)
+            .unwrap_err(),
+        SignerProtocolError::EventAccountBindingMismatch
+    );
+    let mut wrong_step = fixture["allocateRequest"].clone();
+    wrong_step["step"] = json!("receive");
+    assert!(serde_json::from_value::<SignerAllocateEventAccountRequest>(wrong_step).is_err());
+    let mut wrong_chain = fixture["allocateRequest"].clone();
+    wrong_chain["chain"] = json!("ethereum_mainnet");
+    assert!(serde_json::from_value::<SignerAllocateEventAccountRequest>(wrong_chain).is_err());
+    let mut wrong_key = fixture["signRequest"].clone();
+    wrong_key["event_public_key"] = json!("4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a");
+    let wrong_key: SignerSignEventAccountRequest = serde_json::from_value(wrong_key).unwrap();
+    assert_eq!(
+        event_signature
+            .validate_against_request(&wrong_key)
+            .unwrap_err(),
+        SignerProtocolError::EventAccountBindingMismatch
+    );
+    let mut wrong_digest = fixture["eventSignature"].clone();
+    wrong_digest["message_digest"] =
+        json!("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+    let wrong_digest: SignerEventAccountSignature = serde_json::from_value(wrong_digest).unwrap();
+    assert_eq!(
+        wrong_digest
+            .validate_against_request(&sign_request)
+            .unwrap_err(),
+        SignerProtocolError::InvalidRequest
+    );
+    // Wrong step/chain for the sign and retire requests are rejected at
+    // construction (including EVM chains and non-burn steps).
+    assert!(
+        SignerSignEventAccountRequest::new(
+            2,
+            RequestId("req-wrong".to_string()),
+            allocation.handle().clone(),
+            allocation.transfer_id().clone(),
+            BridgeWriteStep::Receive,
+            SignerChain::SolanaMainnetBeta,
+            SignerEventAccountCapability::SolanaBurnEventEd25519,
+            allocation.event_public_key().clone(),
+            vec![1, 2, 3, 4],
+            sign_request.message_digest(),
+        )
+        .is_err()
+    );
+    assert!(
+        SignerSignEventAccountRequest::new(
+            2,
+            RequestId("req-wrong".to_string()),
+            allocation.handle().clone(),
+            allocation.transfer_id().clone(),
+            BridgeWriteStep::Burn,
+            SignerChain::EthereumMainnet,
+            SignerEventAccountCapability::SolanaBurnEventEd25519,
+            allocation.event_public_key().clone(),
+            vec![1, 2, 3, 4],
+            sign_request.message_digest(),
+        )
+        .is_err()
+    );
+    assert!(
+        SignerRetireEventAccountRequest::new(
+            2,
+            allocation.handle().clone(),
+            allocation.transfer_id().clone(),
+            BridgeWriteStep::Burn,
+            SignerChain::ArbitrumOne,
+            SignerEventAccountCapability::SolanaBurnEventEd25519,
+            allocation.event_public_key().clone(),
+        )
+        .is_err()
+    );
+
+    // The v1 wire request enum cannot see event-account allocation.
+    assert!(
+        serde_json::from_str::<SignerRequest>(
+            r#"{"allocate_event_account":{"protocol_version":2}}"#
         )
         .is_err()
     );

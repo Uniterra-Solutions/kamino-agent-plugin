@@ -55,6 +55,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uniclaviger_kernel::data;
 
+use crate::bridge::{BridgeTransferId, BridgeWriteStep};
 use crate::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use crate::write::{MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, WriteErrorCode};
 
@@ -72,6 +73,9 @@ pub const SIGNER_PROTOCOL_VERSION_V2: u16 = 2;
 /// signer-protocol limit, not the Solana transaction size limit, so EVM
 /// transactions are not constrained by Solana-only limits.
 pub const MAX_SIGNER_V2_MESSAGE_BYTES: usize = 16 * 1_024;
+
+/// Maximum lifetime of a one-time controlled event-account capability.
+pub const SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS: u64 = 300_000;
 
 fn invalid(message: &'static str) -> SafeError {
     SafeError::new(SafeErrorCode::InvalidInput, message)
@@ -91,6 +95,8 @@ data! {
         ExpectedIdentityMismatch,
         InvalidRequest,
         SignerLocked,
+        EventAccountUnavailable,
+        EventAccountBindingMismatch,
     }
 }
 
@@ -105,6 +111,8 @@ impl SignerProtocolError {
             SignerProtocolError::ExpectedIdentityMismatch => "ExpectedIdentityMismatch",
             SignerProtocolError::InvalidRequest => "InvalidRequest",
             SignerProtocolError::SignerLocked => "SignerLocked",
+            SignerProtocolError::EventAccountUnavailable => "EventAccountUnavailable",
+            SignerProtocolError::EventAccountBindingMismatch => "EventAccountBindingMismatch",
         }
     }
 }
@@ -124,6 +132,12 @@ impl fmt::Display for SignerProtocolError {
             }
             SignerProtocolError::InvalidRequest => "signer request is invalid",
             SignerProtocolError::SignerLocked => "signer key slot is locked",
+            SignerProtocolError::EventAccountUnavailable => {
+                "signer event account capability is unavailable"
+            }
+            SignerProtocolError::EventAccountBindingMismatch => {
+                "signer event account capability binding does not match"
+            }
         })
     }
 }
@@ -1703,26 +1717,916 @@ impl<'de> Deserialize<'de> for SignedMessageV2 {
 }
 
 data! {
-    /// v2 sign-socket request enum: explicit-slot identity discovery and
-    /// exact-message signing. No unlock/lock/status or key-export message
-    /// exists on the CLI-facing sign socket.
+    /// Capability class for one controlled one-time ephemeral event account.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SignerEventAccountCapability {
+        SolanaBurnEventEd25519,
+    }
+}
+
+impl SignerEventAccountCapability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SignerEventAccountCapability::SolanaBurnEventEd25519 => "solana_burn_event_ed25519",
+        }
+    }
+}
+
+fn valid_event_account_handle_text(input: &str) -> bool {
+    !input.is_empty()
+        && input.len() <= 128
+        && input
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && !input.starts_with('.')
+        && !input.ends_with('.')
+}
+
+data! {
+    /// Opaque, public, one-time handle returned by the Signer Host for a
+    /// controlled ephemeral event account. It is not a key and carries no
+    /// key material or persistent slot identity.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct SignerEventAccountHandle(String);
+}
+
+impl SignerEventAccountHandle {
+    pub fn parse(input: &str) -> Result<Self, SignerProtocolError> {
+        if !valid_event_account_handle_text(input) {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        Ok(Self(input.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SignerEventAccountHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for SignerEventAccountHandle {
+    type Err = SignerProtocolError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl Serialize for SignerEventAccountHandle {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SignerEventAccountHandle {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(D::Error::custom)
+    }
+}
+
+fn valid_event_account_public_key(public_key: &SignerPublicKey) -> bool {
+    !public_key.bytes().iter().all(|byte| *byte == 0)
+}
+
+data! {
+    /// v2 controlled allocation request for one ephemeral event account bound
+    /// to a transfer id, the source burn step and the Solana mainnet chain.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignerAllocateEventAccountRequest {
+        protocol_version: u16,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+    }
+}
+
+impl SignerAllocateEventAccountRequest {
+    pub fn new(
+        protocol_version: u16,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+    ) -> Result<Self, SignerProtocolError> {
+        if protocol_version != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if step != BridgeWriteStep::Burn || chain != SignerChain::SolanaMainnetBeta {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        Ok(Self {
+            protocol_version,
+            transfer_id,
+            step,
+            chain,
+            capability,
+        })
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        &self.transfer_id
+    }
+
+    pub fn step(&self) -> BridgeWriteStep {
+        self.step
+    }
+
+    pub fn chain(&self) -> SignerChain {
+        self.chain
+    }
+
+    pub fn capability(&self) -> SignerEventAccountCapability {
+        self.capability
+    }
+}
+
+impl Serialize for SignerAllocateEventAccountRequest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("SignerAllocateEventAccountRequest", 5)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("transfer_id", &self.transfer_id)?;
+        state.serialize_field("step", &self.step)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("capability", &self.capability)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerAllocateEventAccountRequestWire {
+    protocol_version: u16,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+}
+
+impl<'de> Deserialize<'de> for SignerAllocateEventAccountRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerAllocateEventAccountRequestWire::deserialize(deserializer)?;
+        Self::new(
+            wire.protocol_version,
+            wire.transfer_id,
+            wire.step,
+            wire.chain,
+            wire.capability,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// Signer reply to one allocation: public key, opaque handle and capability
+    /// expiry only. No key material or persistent slot exists in this shape.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignerEventAccountAllocation {
+        protocol_version: u16,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        capability_expires_at_ms: u64,
+    }
+}
+
+impl SignerEventAccountAllocation {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        protocol_version: u16,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        capability_expires_at_ms: u64,
+    ) -> Result<Self, SignerProtocolError> {
+        if protocol_version != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if step != BridgeWriteStep::Burn || chain != SignerChain::SolanaMainnetBeta {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        if !valid_event_account_public_key(&event_public_key) || capability_expires_at_ms == 0 {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        Ok(Self {
+            protocol_version,
+            handle,
+            transfer_id,
+            step,
+            chain,
+            capability,
+            event_public_key,
+            capability_expires_at_ms,
+        })
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn handle(&self) -> &SignerEventAccountHandle {
+        &self.handle
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        &self.transfer_id
+    }
+
+    pub fn step(&self) -> BridgeWriteStep {
+        self.step
+    }
+
+    pub fn chain(&self) -> SignerChain {
+        self.chain
+    }
+
+    pub fn capability(&self) -> SignerEventAccountCapability {
+        self.capability
+    }
+
+    pub fn event_public_key(&self) -> &SignerPublicKey {
+        &self.event_public_key
+    }
+
+    pub fn capability_expires_at_ms(&self) -> u64 {
+        self.capability_expires_at_ms
+    }
+}
+
+impl Serialize for SignerEventAccountAllocation {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("SignerEventAccountAllocation", 8)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("handle", &self.handle)?;
+        state.serialize_field("transfer_id", &self.transfer_id)?;
+        state.serialize_field("step", &self.step)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("capability", &self.capability)?;
+        state.serialize_field("event_public_key", &self.event_public_key)?;
+        state.serialize_field("capability_expires_at_ms", &self.capability_expires_at_ms)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerEventAccountAllocationWire {
+    protocol_version: u16,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+    capability_expires_at_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for SignerEventAccountAllocation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerEventAccountAllocationWire::deserialize(deserializer)?;
+        Self::new(
+            wire.protocol_version,
+            wire.handle,
+            wire.transfer_id,
+            wire.step,
+            wire.chain,
+            wire.capability,
+            wire.event_public_key,
+            wire.capability_expires_at_ms,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// v2 request to sign exactly one frozen burn transaction digest with the
+    /// ephemeral event-account capability identified by `handle`. The handle
+    /// binds transfer id, burn step, chain, public key and exact digest.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignerSignEventAccountRequest {
+        protocol_version: u16,
+        request_id: RequestId,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        message_bytes: Vec<u8>,
+        message_digest: MessageDigest,
+    }
+}
+
+impl SignerSignEventAccountRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        protocol_version: u16,
+        request_id: RequestId,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        message_bytes: Vec<u8>,
+        message_digest: MessageDigest,
+    ) -> Result<Self, SignerProtocolError> {
+        if protocol_version != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if request_id.0.is_empty()
+            || message_bytes.is_empty()
+            || message_bytes.len() > MAX_TRANSACTION_BYTES
+        {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        if step != BridgeWriteStep::Burn || chain != SignerChain::SolanaMainnetBeta {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        if !valid_event_account_public_key(&event_public_key) {
+            return Err(SignerProtocolError::ExpectedIdentityMismatch);
+        }
+        Ok(Self {
+            protocol_version,
+            request_id,
+            handle,
+            transfer_id,
+            step,
+            chain,
+            capability,
+            event_public_key,
+            message_bytes,
+            message_digest,
+        })
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn request_id(&self) -> &RequestId {
+        &self.request_id
+    }
+
+    pub fn handle(&self) -> &SignerEventAccountHandle {
+        &self.handle
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        &self.transfer_id
+    }
+
+    pub fn step(&self) -> BridgeWriteStep {
+        self.step
+    }
+
+    pub fn chain(&self) -> SignerChain {
+        self.chain
+    }
+
+    pub fn capability(&self) -> SignerEventAccountCapability {
+        self.capability
+    }
+
+    pub fn event_public_key(&self) -> &SignerPublicKey {
+        &self.event_public_key
+    }
+
+    pub fn message_bytes(&self) -> &[u8] {
+        &self.message_bytes
+    }
+
+    pub fn message_digest(&self) -> MessageDigest {
+        self.message_digest
+    }
+}
+
+impl Serialize for SignerSignEventAccountRequest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("SignerSignEventAccountRequest", 10)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("request_id", &self.request_id)?;
+        state.serialize_field("handle", &self.handle)?;
+        state.serialize_field("transfer_id", &self.transfer_id)?;
+        state.serialize_field("step", &self.step)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("capability", &self.capability)?;
+        state.serialize_field("event_public_key", &self.event_public_key)?;
+        state.serialize_field("message_bytes", &self.message_bytes)?;
+        state.serialize_field("message_digest", &self.message_digest)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerSignEventAccountRequestWire {
+    protocol_version: u16,
+    request_id: RequestId,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+    message_bytes: Vec<u8>,
+    message_digest: MessageDigest,
+}
+
+impl<'de> Deserialize<'de> for SignerSignEventAccountRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerSignEventAccountRequestWire::deserialize(deserializer)?;
+        Self::new(
+            wire.protocol_version,
+            wire.request_id,
+            wire.handle,
+            wire.transfer_id,
+            wire.step,
+            wire.chain,
+            wire.capability,
+            wire.event_public_key,
+            wire.message_bytes,
+            wire.message_digest,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// Successful one-time event-account signature reply bound to the exact
+    /// request handle, transfer, burn step, chain, public key and digest.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignerEventAccountSignature {
+        protocol_version: u16,
+        request_id: RequestId,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        message_digest: MessageDigest,
+        signature: SignatureBytes,
+        capability_expires_at_ms: u64,
+    }
+}
+
+impl SignerEventAccountSignature {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        protocol_version: u16,
+        request_id: RequestId,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        message_digest: MessageDigest,
+        signature: SignatureBytes,
+        capability_expires_at_ms: u64,
+    ) -> Result<Self, SignerProtocolError> {
+        if protocol_version != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if request_id.0.is_empty()
+            || step != BridgeWriteStep::Burn
+            || chain != SignerChain::SolanaMainnetBeta
+            || !valid_event_account_public_key(&event_public_key)
+            || capability_expires_at_ms == 0
+        {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        Ok(Self {
+            protocol_version,
+            request_id,
+            handle,
+            transfer_id,
+            step,
+            chain,
+            capability,
+            event_public_key,
+            message_digest,
+            signature,
+            capability_expires_at_ms,
+        })
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn request_id(&self) -> &RequestId {
+        &self.request_id
+    }
+
+    pub fn handle(&self) -> &SignerEventAccountHandle {
+        &self.handle
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        &self.transfer_id
+    }
+
+    pub fn step(&self) -> BridgeWriteStep {
+        self.step
+    }
+
+    pub fn chain(&self) -> SignerChain {
+        self.chain
+    }
+
+    pub fn capability(&self) -> SignerEventAccountCapability {
+        self.capability
+    }
+
+    pub fn event_public_key(&self) -> &SignerPublicKey {
+        &self.event_public_key
+    }
+
+    pub fn message_digest(&self) -> MessageDigest {
+        self.message_digest
+    }
+
+    pub fn signature(&self) -> SignatureBytes {
+        self.signature
+    }
+
+    pub fn capability_expires_at_ms(&self) -> u64 {
+        self.capability_expires_at_ms
+    }
+
+    pub fn validate_against_request(
+        &self,
+        request: &SignerSignEventAccountRequest,
+    ) -> Result<(), SignerProtocolError> {
+        if self.protocol_version != request.protocol_version {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if self.request_id != request.request_id || self.message_digest != request.message_digest {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        if self.chain != request.chain || self.step != request.step {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        if self.capability != request.capability {
+            return Err(SignerProtocolError::UnsupportedCapability);
+        }
+        if self.handle != request.handle
+            || self.transfer_id != request.transfer_id
+            || self.event_public_key != request.event_public_key
+        {
+            return Err(SignerProtocolError::EventAccountBindingMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for SignerEventAccountSignature {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("SignerEventAccountSignature", 11)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("request_id", &self.request_id)?;
+        state.serialize_field("handle", &self.handle)?;
+        state.serialize_field("transfer_id", &self.transfer_id)?;
+        state.serialize_field("step", &self.step)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("capability", &self.capability)?;
+        state.serialize_field("event_public_key", &self.event_public_key)?;
+        state.serialize_field("message_digest", &self.message_digest)?;
+        state.serialize_field("signature", &self.signature)?;
+        state.serialize_field("capability_expires_at_ms", &self.capability_expires_at_ms)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerEventAccountSignatureWire {
+    protocol_version: u16,
+    request_id: RequestId,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+    message_digest: MessageDigest,
+    signature: SignatureBytes,
+    capability_expires_at_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for SignerEventAccountSignature {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerEventAccountSignatureWire::deserialize(deserializer)?;
+        Self::new(
+            wire.protocol_version,
+            wire.request_id,
+            wire.handle,
+            wire.transfer_id,
+            wire.step,
+            wire.chain,
+            wire.capability,
+            wire.event_public_key,
+            wire.message_digest,
+            wire.signature,
+            wire.capability_expires_at_ms,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// v2 request to retire one controlled event-account capability after a
+    /// confirmed pre-broadcast source failure. No further signing is allowed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignerRetireEventAccountRequest {
+        protocol_version: u16,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+    }
+}
+
+impl SignerRetireEventAccountRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        protocol_version: u16,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+    ) -> Result<Self, SignerProtocolError> {
+        if protocol_version != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if step != BridgeWriteStep::Burn || chain != SignerChain::SolanaMainnetBeta {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        if !valid_event_account_public_key(&event_public_key) {
+            return Err(SignerProtocolError::ExpectedIdentityMismatch);
+        }
+        Ok(Self {
+            protocol_version,
+            handle,
+            transfer_id,
+            step,
+            chain,
+            capability,
+            event_public_key,
+        })
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn handle(&self) -> &SignerEventAccountHandle {
+        &self.handle
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        &self.transfer_id
+    }
+
+    pub fn step(&self) -> BridgeWriteStep {
+        self.step
+    }
+
+    pub fn chain(&self) -> SignerChain {
+        self.chain
+    }
+
+    pub fn capability(&self) -> SignerEventAccountCapability {
+        self.capability
+    }
+
+    pub fn event_public_key(&self) -> &SignerPublicKey {
+        &self.event_public_key
+    }
+}
+
+impl Serialize for SignerRetireEventAccountRequest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("SignerRetireEventAccountRequest", 7)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("handle", &self.handle)?;
+        state.serialize_field("transfer_id", &self.transfer_id)?;
+        state.serialize_field("step", &self.step)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("capability", &self.capability)?;
+        state.serialize_field("event_public_key", &self.event_public_key)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerRetireEventAccountRequestWire {
+    protocol_version: u16,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+}
+
+impl<'de> Deserialize<'de> for SignerRetireEventAccountRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerRetireEventAccountRequestWire::deserialize(deserializer)?;
+        Self::new(
+            wire.protocol_version,
+            wire.handle,
+            wire.transfer_id,
+            wire.step,
+            wire.chain,
+            wire.capability,
+            wire.event_public_key,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// Successful retirement reply for one controlled event-account capability.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignerEventAccountRetirement {
+        protocol_version: u16,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        retired: bool,
+    }
+}
+
+impl SignerEventAccountRetirement {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        protocol_version: u16,
+        handle: SignerEventAccountHandle,
+        transfer_id: BridgeTransferId,
+        step: BridgeWriteStep,
+        chain: SignerChain,
+        capability: SignerEventAccountCapability,
+        event_public_key: SignerPublicKey,
+        retired: bool,
+    ) -> Result<Self, SignerProtocolError> {
+        if protocol_version != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if !retired {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        if step != BridgeWriteStep::Burn
+            || chain != SignerChain::SolanaMainnetBeta
+            || !valid_event_account_public_key(&event_public_key)
+        {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        Ok(Self {
+            protocol_version,
+            handle,
+            transfer_id,
+            step,
+            chain,
+            capability,
+            event_public_key,
+            retired,
+        })
+    }
+
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol_version
+    }
+
+    pub fn handle(&self) -> &SignerEventAccountHandle {
+        &self.handle
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        &self.transfer_id
+    }
+
+    pub fn step(&self) -> BridgeWriteStep {
+        self.step
+    }
+
+    pub fn chain(&self) -> SignerChain {
+        self.chain
+    }
+
+    pub fn capability(&self) -> SignerEventAccountCapability {
+        self.capability
+    }
+
+    pub fn event_public_key(&self) -> &SignerPublicKey {
+        &self.event_public_key
+    }
+
+    pub fn retired(&self) -> bool {
+        self.retired
+    }
+}
+
+impl Serialize for SignerEventAccountRetirement {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("SignerEventAccountRetirement", 8)?;
+        state.serialize_field("protocol_version", &self.protocol_version)?;
+        state.serialize_field("handle", &self.handle)?;
+        state.serialize_field("transfer_id", &self.transfer_id)?;
+        state.serialize_field("step", &self.step)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("capability", &self.capability)?;
+        state.serialize_field("event_public_key", &self.event_public_key)?;
+        state.serialize_field("retired", &self.retired)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerEventAccountRetirementWire {
+    protocol_version: u16,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+    retired: bool,
+}
+
+impl<'de> Deserialize<'de> for SignerEventAccountRetirement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerEventAccountRetirementWire::deserialize(deserializer)?;
+        Self::new(
+            wire.protocol_version,
+            wire.handle,
+            wire.transfer_id,
+            wire.step,
+            wire.chain,
+            wire.capability,
+            wire.event_public_key,
+            wire.retired,
+        )
+        .map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// v2 sign-socket request enum: explicit-slot identity discovery,
+    /// exact-message signing and controlled one-time event-account capability
+    /// allocation/signing/retirement. No unlock/lock/status or key-export
+    /// message exists on the CLI-facing sign socket.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum SignerRequestV2 {
         GetIdentity(SignerGetIdentityRequestV2),
         SignMessage(SignMessageRequestV2),
+        AllocateEventAccount(SignerAllocateEventAccountRequest),
+        SignEventAccountDigest(SignerSignEventAccountRequest),
+        RetireEventAccount(SignerRetireEventAccountRequest),
     }
 }
 
 data! {
-    /// v2 sign-socket response enum with per-slot identity, signed reply and
-    /// fixed protocol errors.
+    /// v2 sign-socket response enum with per-slot identity, signed reply,
+    /// controlled event-account capability replies and fixed protocol errors.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum SignerResponseV2 {
         Identity(SignerSlotIdentity),
         Signed(SignedMessageV2),
         Error(SignerProtocolError),
+        EventAccountAllocated(SignerEventAccountAllocation),
+        EventAccountSigned(SignerEventAccountSignature),
+        EventAccountRetired(SignerEventAccountRetirement),
     }
 }
 

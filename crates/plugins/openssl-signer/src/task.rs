@@ -8,8 +8,9 @@ use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, Wr
 
 use crate::control::PassphraseBytes;
 use crate::key_store::{
-    KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, inspect_key_file, probe_secp256k1,
-    unlock_evm_key_file, unlock_key_file, verify_evm_digest_bytes, verify_message_bytes,
+    EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, generate_ephemeral_event_key,
+    inspect_key_file, probe_secp256k1, random_event_account_handle, unlock_evm_key_file,
+    unlock_key_file, verify_evm_digest_bytes, verify_message_bytes,
 };
 
 /// Minimum OpenSSL version number accepted for EVP Ed25519 one-shot signing
@@ -185,4 +186,19 @@ pub(crate) fn verify_evm_digest_task(
     signature: &EvmSignature,
 ) -> Result<(), WriteErrorCode> {
     verify_evm_digest_bytes(public_key, address, digest, signature)
+}
+
+pub(crate) fn generate_ephemeral_event_key_task() -> Result<EphemeralEventKey, WriteErrorCode> {
+    generate_ephemeral_event_key()
+}
+
+pub(crate) fn sign_ephemeral_event_message_task(
+    key: &EphemeralEventKey,
+    message: &[u8],
+) -> Result<SignatureBytes, WriteErrorCode> {
+    key.sign_message(message)
+}
+
+pub(crate) fn random_event_account_handle_task() -> Result<String, WriteErrorCode> {
+    random_event_account_handle()
 }

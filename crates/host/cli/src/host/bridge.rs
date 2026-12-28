@@ -16,8 +16,10 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
 use uniclaviger_data::shapes::{RequestId, Timestamp};
 use uniclaviger_data::signer::{
-    EvmPublicKey, EvmSignature, SignMessageRequestV2, SignedMessageV2, SignerKeySlot,
-    SignerSlotIdentity,
+    EvmPublicKey, EvmSignature, SignMessageRequestV2, SignedMessageV2,
+    SignerAllocateEventAccountRequest, SignerEventAccountAllocation, SignerEventAccountRetirement,
+    SignerEventAccountSignature, SignerKeySlot, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSlotIdentity,
 };
 use uniclaviger_evm::{EvmError, ResolvedEndpoint};
 use uniclaviger_signer_client::SignerClientError;
@@ -69,6 +71,39 @@ pub trait BridgeSignerPort {
         &mut self,
         request: &SignMessageRequestV2,
     ) -> Result<SignedMessageV2, BridgeError>;
+    fn allocate_event_account(
+        &mut self,
+        _request: &SignerAllocateEventAccountRequest,
+    ) -> Result<SignerEventAccountAllocation, BridgeError> {
+        Err(bridge_error(
+            BridgeErrorCode::SignerUnavailable,
+            BridgeStage::Sign,
+            false,
+            "start the independent signer host and expose its sign socket",
+        ))
+    }
+    fn sign_event_account_digest(
+        &mut self,
+        _request: &SignerSignEventAccountRequest,
+    ) -> Result<SignerEventAccountSignature, BridgeError> {
+        Err(bridge_error(
+            BridgeErrorCode::SignerUnavailable,
+            BridgeStage::Sign,
+            false,
+            "start the independent signer host and expose its sign socket",
+        ))
+    }
+    fn retire_event_account(
+        &mut self,
+        _request: &SignerRetireEventAccountRequest,
+    ) -> Result<SignerEventAccountRetirement, BridgeError> {
+        Err(bridge_error(
+            BridgeErrorCode::SignerUnavailable,
+            BridgeStage::Sign,
+            false,
+            "start the independent signer host and expose its sign socket",
+        ))
+    }
 }
 
 /// Production signer port backed by the existing signer socket client.
@@ -100,6 +135,8 @@ fn signer_error(error: SignerClientError) -> BridgeError {
             Protocol::ExpectedIdentityMismatch => BridgeErrorCode::SignerIdentityMismatch,
             Protocol::InvalidRequest => BridgeErrorCode::InvalidInput,
             Protocol::SignerLocked => BridgeErrorCode::SignerLocked,
+            Protocol::EventAccountUnavailable => BridgeErrorCode::SignerDenied,
+            Protocol::EventAccountBindingMismatch => BridgeErrorCode::SignerIdentityMismatch,
         };
         return bridge_error(
             code,
@@ -161,6 +198,53 @@ impl BridgeSignerPort for SignerClientPort {
             ));
         };
         client.sign_message_v2(request).map_err(signer_error)
+    }
+
+    fn allocate_event_account(
+        &mut self,
+        request: &SignerAllocateEventAccountRequest,
+    ) -> Result<SignerEventAccountAllocation, BridgeError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerUnavailable,
+                BridgeStage::Sign,
+                false,
+                "start the independent signer host and expose its sign socket",
+            ));
+        };
+        client.allocate_event_account(request).map_err(signer_error)
+    }
+
+    fn sign_event_account_digest(
+        &mut self,
+        request: &SignerSignEventAccountRequest,
+    ) -> Result<SignerEventAccountSignature, BridgeError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerUnavailable,
+                BridgeStage::Sign,
+                false,
+                "start the independent signer host and expose its sign socket",
+            ));
+        };
+        client
+            .sign_event_account_digest(request)
+            .map_err(signer_error)
+    }
+
+    fn retire_event_account(
+        &mut self,
+        request: &SignerRetireEventAccountRequest,
+    ) -> Result<SignerEventAccountRetirement, BridgeError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerUnavailable,
+                BridgeStage::Sign,
+                false,
+                "start the independent signer host and expose its sign socket",
+            ));
+        };
+        client.retire_event_account(request).map_err(signer_error)
     }
 }
 

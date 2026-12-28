@@ -7,6 +7,7 @@
 //! signing once. Business state stays in `BridgeTransferTask`; this module
 //! only performs injected I/O and passes typed answers back.
 
+use base64::Engine as _;
 use uniclaviger_cctp::{
     BurnMessageExpectation, CctpMessageTask, IrisAttestationRequest, IrisAttestationResultClass,
     IrisAttestationTask, IrisConfig,
@@ -20,8 +21,10 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
-    SignatureScheme, SignerCapability, SignerChain, SignerKeySlot, SignerSignature,
-    SignerSlotIdentity, SignerSlotPublicIdentity,
+    SignatureScheme, SignerAllocateEventAccountRequest, SignerCapability, SignerChain,
+    SignerEventAccountAllocation, SignerEventAccountCapability, SignerEventAccountHandle,
+    SignerKeySlot, SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSignature,
+    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 use uniclaviger_evm::{
@@ -79,6 +82,7 @@ enum StepPlan {
         chain: BridgeChain,
         compiled: CompiledCctpTransaction,
         owner_signers: Vec<WalletAddress>,
+        event_allocation: Option<SignerEventAccountAllocation>,
     },
 }
 
@@ -98,6 +102,8 @@ enum SignatureArtifact {
         frozen_bytes: FrozenSignedBytes,
         tx_identity: BridgeTransactionIdentity,
         bridge_signature: BridgeSignature,
+        event_account: Option<WalletAddress>,
+        event_signature: Option<SignatureBytes>,
     },
 }
 
@@ -465,12 +471,35 @@ fn compile_burn_plan(
     digest: BridgeDigest,
     message_id: MessageId,
     now: Timestamp,
+    event_allocation: Option<&SignerEventAccountAllocation>,
 ) -> Result<SimulatedPlan, BridgeError> {
     let owner = match step_account.address() {
         ChainAddress::Solana(wallet) => wallet.clone(),
         _ => return Err(unsupported_stage(BridgeStage::Burn)),
     };
-    let event_account = event_account_for_transfer(record.transfer_id());
+    let event_account = match event_allocation {
+        Some(allocation) => {
+            if allocation.transfer_id() != record.transfer_id()
+                || allocation.step() != BridgeWriteStep::Burn
+                || allocation.chain() != SignerChain::SolanaMainnetBeta
+                || allocation.capability() != SignerEventAccountCapability::SolanaBurnEventEd25519
+                || allocation
+                    .event_public_key()
+                    .bytes()
+                    .iter()
+                    .all(|byte| *byte == 0)
+            {
+                return Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Burn,
+                    false,
+                    "event account capability does not match this transfer burn step",
+                ));
+            }
+            WalletAddress::from_bytes(allocation.event_public_key().bytes())
+        }
+        None => event_account_for_transfer(record.transfer_id()),
+    };
     let burn_token_account = read_solana_account(deps, &derive_usdc_ata(&owner)?)?;
     let usdc_mint_account = read_mint_account(deps)?;
     let mint_recipient = match record.recipient().address() {
@@ -579,6 +608,7 @@ fn compile_burn_plan(
             chain: BridgeChain::SolanaMainnetBeta,
             compiled,
             owner_signers: vec![owner, event_account],
+            event_allocation: event_allocation.cloned(),
         },
         receipt,
     })
@@ -956,6 +986,7 @@ fn solana_compiled_receive(
             chain: BridgeChain::SolanaMainnetBeta,
             compiled,
             owner_signers: vec![payer],
+            event_allocation: None,
         },
         receipt,
     })
@@ -969,6 +1000,7 @@ fn build_and_simulate_step(
     digest: BridgeDigest,
     message_id: Option<MessageId>,
     now: Timestamp,
+    event_allocation: Option<&SignerEventAccountAllocation>,
 ) -> Result<SimulatedPlan, BridgeError> {
     match step {
         BridgeWriteStep::Approve => {
@@ -1036,9 +1068,15 @@ fn build_and_simulate_step(
                         now,
                     )
                 }
-                BridgeChain::SolanaMainnetBeta => {
-                    compile_burn_plan(deps, record, step_account, digest, message_id, now)
-                }
+                BridgeChain::SolanaMainnetBeta => compile_burn_plan(
+                    deps,
+                    record,
+                    step_account,
+                    digest,
+                    message_id,
+                    now,
+                    event_allocation,
+                ),
             }
         }
         BridgeWriteStep::Receive => {
@@ -1143,6 +1181,7 @@ fn simulate_task(
         preview.digest(),
         message_id,
         now,
+        None,
     );
     let mut next = match simulated {
         Ok(simulated) => task.simulation_ready(preview, simulated.receipt, now)?,
@@ -1285,6 +1324,7 @@ fn local_verify_and_artifact(
             chain,
             compiled,
             owner_signers,
+            event_allocation,
         } => {
             let expected_identity = identity.public_identity();
             let signer_key = match expected_identity {
@@ -1310,103 +1350,198 @@ fn local_verify_and_artifact(
                     "signer Solana public key does not match the confirmed payer",
                 )));
             }
-            let mut signatures: Vec<CctpSignerSignature> = Vec::new();
-            let mut first_signature: Option<SignatureBytes> = None;
-            for (index, required) in owner_signers.iter().enumerate() {
-                let slot_identity_expected = if required == &owner {
-                    expected_identity.clone()
-                } else {
-                    SignerSlotPublicIdentity::solana_ed25519(
-                        uniclaviger_data::write::SignerPublicKey::from_bytes(required.bytes()),
-                    )
+            if owner_signers.is_empty() || owner_signers.len() > 2 || owner_signers[0] != owner {
+                return Err(unsupported_stage(BridgeStage::Sign));
+            }
+            let owner_request_id = RequestId(format!(
+                "bridge-{}-{}-0",
+                &digest.to_hex()[..16],
+                step.as_str()
+            ));
+            let owner_request = SignMessageRequestV2::new(
+                SIGNER_PROTOCOL_VERSION_V2,
+                owner_request_id,
+                compiled.unsigned_message().bytes().to_vec(),
+                compiled.message_digest(),
+                SignerChain::SolanaMainnetBeta,
+                SignerKeySlot::SolanaEd25519,
+                SignatureScheme::Ed25519,
+                SignerCapability::SolanaEd25519,
+                expected_identity.clone(),
+                format!("bridge {} {}", record.transfer_id().as_str(), step.as_str()),
+            )
+            .map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Sign,
+                    false,
+                    "build the Solana owner sign request",
+                )
+            })?;
+            let owner_signed = match deps.signer.sign_message_v2(&owner_request) {
+                Ok(signed) => signed,
+                Err(error) => return Ok(Err(error)),
+            };
+            let owner_signature = match owner_signed.signature() {
+                SignerSignature::Ed25519(signature) => *signature,
+                _ => {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "signer returned a non-Ed25519 signature for a Solana step",
+                    )));
+                }
+            };
+            if SolanaCctpTask::new()
+                .verify_signature(compiled.unsigned_message(), &owner, &owner_signature)
+                .is_err()
+            {
+                return Ok(Err(bridge_error(
+                    BridgeErrorCode::InvalidSignature,
+                    BridgeStage::Sign,
+                    false,
+                    "local Solana owner signature verification failed; zero broadcast",
+                )));
+            }
+            let mut signatures = vec![CctpSignerSignature {
+                signer: owner.clone(),
+                signature: owner_signature,
+            }];
+            let mut event_account_out = None;
+            let mut event_signature_out = None;
+            let envelope = if owner_signers.len() == 2 {
+                let event_account = owner_signers[1].clone();
+                let Some(allocation) = event_allocation.as_ref() else {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::SignerDenied,
+                        BridgeStage::Sign,
+                        false,
+                        "burn event account capability is unavailable; never fall back to the main slot",
+                    )));
                 };
-                let request_id = RequestId(format!(
-                    "bridge-{}-{}-{}",
+                if allocation.transfer_id() != record.transfer_id()
+                    || allocation.step() != BridgeWriteStep::Burn
+                    || allocation.chain() != SignerChain::SolanaMainnetBeta
+                    || allocation.capability()
+                        != SignerEventAccountCapability::SolanaBurnEventEd25519
+                    || WalletAddress::from_bytes(allocation.event_public_key().bytes())
+                        != event_account
+                {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "event account capability does not match the frozen burn message",
+                    )));
+                }
+                let event_request_id = RequestId(format!(
+                    "bridge-{}-{}-event",
                     &digest.to_hex()[..16],
-                    step.as_str(),
-                    index
+                    step.as_str()
                 ));
-                let request = SignMessageRequestV2::new(
+                let event_request = SignerSignEventAccountRequest::new(
                     SIGNER_PROTOCOL_VERSION_V2,
-                    request_id,
+                    event_request_id,
+                    allocation.handle().clone(),
+                    record.transfer_id().clone(),
+                    BridgeWriteStep::Burn,
+                    SignerChain::SolanaMainnetBeta,
+                    SignerEventAccountCapability::SolanaBurnEventEd25519,
+                    allocation.event_public_key().clone(),
                     compiled.unsigned_message().bytes().to_vec(),
                     compiled.message_digest(),
-                    SignerChain::SolanaMainnetBeta,
-                    SignerKeySlot::SolanaEd25519,
-                    SignatureScheme::Ed25519,
-                    SignerCapability::SolanaEd25519,
-                    slot_identity_expected,
-                    format!("bridge {} {}", record.transfer_id().as_str(), step.as_str()),
                 )
                 .map_err(|_| {
                     bridge_error(
                         BridgeErrorCode::InvalidInput,
                         BridgeStage::Sign,
                         false,
-                        "build the Solana sign request",
+                        "build the event account sign request",
                     )
                 })?;
-                let signed = match deps.signer.sign_message_v2(&request) {
+                let event_signed = match deps.signer.sign_event_account_digest(&event_request) {
                     Ok(signed) => signed,
                     Err(error) => return Ok(Err(error)),
                 };
-                let signature = match signed.signature() {
-                    SignerSignature::Ed25519(signature) => *signature,
-                    _ => {
-                        return Ok(Err(bridge_error(
-                            BridgeErrorCode::SignerIdentityMismatch,
-                            BridgeStage::Sign,
-                            false,
-                            "signer returned a non-Ed25519 signature for a Solana step",
-                        )));
-                    }
-                };
+                if event_signed
+                    .validate_against_request(&event_request)
+                    .is_err()
+                    || event_signed.event_public_key() != allocation.event_public_key()
+                {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "signer returned a mismatched event account signature binding",
+                    )));
+                }
+                let event_signature = event_signed.signature();
                 if SolanaCctpTask::new()
-                    .verify_signature(compiled.unsigned_message(), required, &signature)
+                    .verify_signature(
+                        compiled.unsigned_message(),
+                        &event_account,
+                        &event_signature,
+                    )
                     .is_err()
                 {
                     return Ok(Err(bridge_error(
                         BridgeErrorCode::InvalidSignature,
                         BridgeStage::Sign,
                         false,
-                        "local Solana signature verification failed; zero broadcast",
+                        "local Solana event account signature verification failed; zero broadcast",
                     )));
                 }
-                if index == 0 {
-                    first_signature = Some(signature);
-                }
                 signatures.push(CctpSignerSignature {
-                    signer: required.clone(),
-                    signature,
+                    signer: event_account.clone(),
+                    signature: event_signature,
                 });
-            }
-            let envelope = SolanaCctpTask::new()
-                .assemble_frozen_signed_bytes(
+                let message_account =
+                    WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM).map_err(|_| {
+                        bridge_error(
+                            BridgeErrorCode::InvalidInput,
+                            BridgeStage::Sign,
+                            false,
+                            "message transmitter program identity is invalid",
+                        )
+                    })?;
+                let envelope = SolanaCctpTask::new()
+                    .assemble_frozen_burn_signed_bytes(
+                        compiled.unsigned_message(),
+                        &compiled.message_digest(),
+                        &owner,
+                        &event_account,
+                        &message_account,
+                        &signatures,
+                    )
+                    .map_err(|error| {
+                        bridge_error(
+                            error.code(),
+                            BridgeStage::Sign,
+                            false,
+                            "local Solana burn frozen bytes assembly failed; zero broadcast",
+                        )
+                    })?;
+                event_account_out = Some(event_account);
+                event_signature_out = Some(event_signature);
+                envelope
+            } else {
+                match SolanaCctpTask::new().assemble_frozen_signed_bytes(
                     compiled.unsigned_message(),
                     &compiled.message_digest(),
                     &signatures,
-                )
-                .map_err(|error| {
-                    bridge_error(
-                        BridgeErrorCode::InvalidSignature,
-                        BridgeStage::Sign,
-                        false,
-                        "local Solana frozen bytes assembly failed; zero broadcast",
-                    )
-                });
-            let envelope = match envelope {
-                Ok(envelope) => envelope,
-                Err(_) => {
-                    return Ok(Err(bridge_error(
-                        BridgeErrorCode::InvalidSignature,
-                        BridgeStage::Sign,
-                        false,
-                        "local Solana signature verification failed; zero broadcast",
-                    )));
+                ) {
+                    Ok(envelope) => envelope,
+                    Err(_) => {
+                        return Ok(Err(bridge_error(
+                            BridgeErrorCode::InvalidSignature,
+                            BridgeStage::Sign,
+                            false,
+                            "local Solana signature verification failed; zero broadcast",
+                        )));
+                    }
                 }
             };
-            let owner_signature =
-                first_signature.ok_or_else(|| unsupported_stage(BridgeStage::Sign))?;
             let signed_transaction = SignedTransaction::new(
                 envelope.bytes().to_vec(),
                 owner_signature,
@@ -1421,9 +1556,62 @@ fn local_verify_and_artifact(
                 frozen_bytes: envelope,
                 tx_identity,
                 bridge_signature,
+                event_account: event_account_out,
+                event_signature: event_signature_out,
             }))
         }
     }
+}
+
+fn event_artifact_facts(artifact: &SignatureArtifact) -> Vec<(&'static str, String)> {
+    match artifact {
+        SignatureArtifact::Evm { .. } => Vec::new(),
+        SignatureArtifact::Solana {
+            signed_transaction,
+            frozen_bytes,
+            event_account,
+            event_signature,
+            ..
+        } => match (event_account, event_signature) {
+            (Some(account), Some(signature)) => vec![
+                ("eventAccount", account.as_str().to_string()),
+                ("eventSignature", signature.to_base58()),
+                (
+                    "eventAccountDigest",
+                    signed_transaction.message_digest().to_hex(),
+                ),
+                (
+                    "eventFrozenSignedBytes",
+                    base64::engine::general_purpose::STANDARD.encode(frozen_bytes.bytes()),
+                ),
+            ],
+            _ => Vec::new(),
+        },
+    }
+}
+
+fn retire_event_account_for_failure(
+    deps: &mut BridgeDependencies<'_>,
+    allocation: &SignerEventAccountAllocation,
+) -> Result<(), BridgeError> {
+    let request = SignerRetireEventAccountRequest::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        allocation.handle().clone(),
+        allocation.transfer_id().clone(),
+        allocation.step(),
+        allocation.chain(),
+        allocation.capability(),
+        allocation.event_public_key().clone(),
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Sign,
+            false,
+            "build the event account retirement request",
+        )
+    })?;
+    deps.signer.retire_event_account(&request).map(|_| ())
 }
 
 fn signer_chain(chain: BridgeChain) -> SignerChain {
@@ -1444,6 +1632,7 @@ fn identity_matches_step(
     if identity.slot() != slot
         || identity.scheme() != scheme
         || identity.capability() != slot.capability()
+        || identity.unlock_state() != SignerState::Unlocked
         || !identity.chains().contains(&signer_chain(chain))
     {
         return false;
@@ -1937,6 +2126,8 @@ fn execute_task(
     let mut preview_revision: Option<Revision> = None;
     let mut preview_message_id: Option<MessageId> = None;
     let mut artifact: Option<SignatureArtifact> = None;
+    let mut prechecked_identity: Option<SignerSlotIdentity> = None;
+    let mut event_allocation: Option<SignerEventAccountAllocation> = None;
     loop {
         match next {
             BridgeTaskStep::Terminal(report) => {
@@ -1977,6 +2168,74 @@ fn execute_task(
                             )),
                             BridgeWriteStep::Receive => task.record().message_id(),
                         });
+                        let needs_event_account = rstep == BridgeWriteStep::Burn
+                            && task.record().route().source() == BridgeChain::SolanaMainnetBeta;
+                        event_allocation = None;
+                        prechecked_identity = None;
+                        if needs_event_account {
+                            let slot = SignerKeySlot::SolanaEd25519;
+                            let main_identity = deps.signer.slot_identity(slot)?;
+                            if main_identity.unlock_state() != SignerState::Unlocked {
+                                return Err(bridge_error(
+                                    BridgeErrorCode::SignerLocked,
+                                    BridgeStage::Sign,
+                                    false,
+                                    "unlock the Solana main slot separately before allocating an event account",
+                                ));
+                            }
+                            if !identity_matches_step(
+                                &main_identity,
+                                slot,
+                                slot.scheme(),
+                                BridgeChain::SolanaMainnetBeta,
+                                step_account,
+                            ) {
+                                return Err(bridge_error(
+                                    BridgeErrorCode::SignerIdentityMismatch,
+                                    BridgeStage::Sign,
+                                    false,
+                                    "Solana main slot must match the confirmed payer before allocating an event account",
+                                ));
+                            }
+                            prechecked_identity = Some(main_identity);
+                            let allocation_request = SignerAllocateEventAccountRequest::new(
+                                SIGNER_PROTOCOL_VERSION_V2,
+                                task.record().transfer_id().clone(),
+                                BridgeWriteStep::Burn,
+                                SignerChain::SolanaMainnetBeta,
+                                SignerEventAccountCapability::SolanaBurnEventEd25519,
+                            )
+                            .map_err(|_| {
+                                bridge_error(
+                                    BridgeErrorCode::InvalidInput,
+                                    BridgeStage::Sign,
+                                    false,
+                                    "build the event account allocation request",
+                                )
+                            })?;
+                            let allocated =
+                                deps.signer.allocate_event_account(&allocation_request)?;
+                            if allocated.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
+                                || allocated.transfer_id() != allocation_request.transfer_id()
+                                || allocated.step() != allocation_request.step()
+                                || allocated.chain() != allocation_request.chain()
+                                || allocated.capability() != allocation_request.capability()
+                                || allocated
+                                    .event_public_key()
+                                    .bytes()
+                                    .iter()
+                                    .all(|byte| *byte == 0)
+                                || allocated.capability_expires_at_ms() == 0
+                            {
+                                return Err(bridge_error(
+                                    BridgeErrorCode::SignerIdentityMismatch,
+                                    BridgeStage::Sign,
+                                    false,
+                                    "signer returned a mismatched event account capability",
+                                ));
+                            }
+                            event_allocation = Some(allocated);
+                        }
                         let simulated = build_and_simulate_step(
                             deps,
                             task.record(),
@@ -1985,6 +2244,7 @@ fn execute_task(
                             rdigest,
                             expected_message_id,
                             current_now,
+                            event_allocation.as_ref(),
                         );
                         match simulated {
                             Ok(simulated) => {
@@ -2013,8 +2273,9 @@ fn execute_task(
                         slot,
                         scheme,
                     } => {
-                        let verified = match deps.signer.slot_identity(slot) {
-                            Ok(found) => {
+                        let cached = prechecked_identity.take();
+                        let verified = match cached {
+                            Some(found) => {
                                 if identity_matches_step(&found, slot, scheme, chain, step_account)
                                 {
                                     identity = Some(found);
@@ -2023,7 +2284,23 @@ fn execute_task(
                                     false
                                 }
                             }
-                            Err(_) => false,
+                            None => match deps.signer.slot_identity(slot) {
+                                Ok(found) => {
+                                    if identity_matches_step(
+                                        &found,
+                                        slot,
+                                        scheme,
+                                        chain,
+                                        step_account,
+                                    ) {
+                                        identity = Some(found);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Err(_) => false,
+                            },
                         };
                         next = if verified {
                             task.identity_verified(current_now)?
@@ -2081,6 +2358,13 @@ fn execute_task(
                         )?;
                         match attempt {
                             Ok(found) => {
+                                for (fact_key, fact_value) in event_artifact_facts(&found) {
+                                    task.attach_last_known_fact(
+                                        fact_key,
+                                        &fact_value,
+                                        current_now,
+                                    )?;
+                                }
                                 artifact = Some(found);
                                 next = task.signature_verified(current_now)?;
                             }
@@ -2195,6 +2479,13 @@ fn execute_task(
                                     current_now,
                                 )?;
                                 preview_revision = Some(closed.revision());
+                                if bstep == BridgeWriteStep::Burn
+                                    && task.record().route().source()
+                                        == BridgeChain::SolanaMainnetBeta
+                                    && let Some(allocation) = event_allocation.as_ref()
+                                {
+                                    let _ = retire_event_account_for_failure(deps, allocation);
+                                }
                                 next = task.broadcast_rejected(error, current_now)?;
                             }
                             BroadcastOutcome::Ambiguous(holder) => {

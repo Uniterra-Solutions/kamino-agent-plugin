@@ -1034,6 +1034,9 @@ fn v2_rejects_wrong_chain_scheme_identity_digest_and_locked() {
                     SignerResponseV2::Identity(_) => 1,
                     SignerResponseV2::Signed(_) => 2,
                     SignerResponseV2::Error(_) => 3,
+                    SignerResponseV2::EventAccountAllocated(_) => 4,
+                    SignerResponseV2::EventAccountSigned(_) => 5,
+                    SignerResponseV2::EventAccountRetired(_) => 6,
                 };
                 write_frame(stream, 2, kind, &body);
             }),
@@ -1279,4 +1282,305 @@ fn v2_offline_malformed_and_large_messages_fail_closed() {
     );
     drop(client);
     handle.join().unwrap();
+}
+
+#[test]
+fn event_account_capability_v2_roundtrip_and_binding_fail_closed() {
+    use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
+    use uniclaviger_data::signer::{
+        SignerAllocateEventAccountRequest, SignerEventAccountAllocation,
+        SignerEventAccountCapability, SignerEventAccountHandle, SignerEventAccountRetirement,
+        SignerEventAccountSignature, SignerRetireEventAccountRequest,
+        SignerSignEventAccountRequest,
+    };
+
+    let transfer = BridgeTransferId::parse("bridge-client-event-1").unwrap();
+    let handle = SignerEventAccountHandle::parse("event-client-handle-1").unwrap();
+    let event_key = SignerPublicKey::from_bytes([0x61u8; 32]);
+    let message = b"exact frozen burn message bytes".to_vec();
+    let message_digest = {
+        let hash = Sha256::digest(&message);
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&hash);
+        MessageDigest::from_bytes(bytes)
+    };
+    let allocate_request = SignerAllocateEventAccountRequest::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+    )
+    .unwrap();
+    let allocation = SignerEventAccountAllocation::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        handle.clone(),
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        300_000,
+    )
+    .unwrap();
+    let expected_allocate_body = serde_json::to_vec(&SignerRequestV2::AllocateEventAccount(
+        allocate_request.clone(),
+    ))
+    .unwrap();
+    let response_body =
+        serde_json::to_vec(&SignerResponseV2::EventAccountAllocated(allocation.clone())).unwrap();
+    let socket = TempSocket::new();
+    let (server, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 3);
+            assert_eq!(request.body, expected_allocate_body);
+            write_frame(stream, 2, 4, &response_body);
+        }),
+    );
+    let got = SignerClient::new(socket.config())
+        .allocate_event_account(&allocate_request)
+        .unwrap();
+    assert_eq!(got, allocation);
+    assert_eq!(got.handle(), &handle);
+    assert_eq!(got.event_public_key(), &event_key);
+    assert_eq!(got.capability_expires_at_ms(), 300_000);
+    server.join().unwrap();
+    assert_eq!(captured.recv().unwrap().kind, 3);
+
+    // Wrong allocation binding in the reply is refused.
+    let wrong_allocation = SignerEventAccountAllocation::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        handle.clone(),
+        BridgeTransferId::parse("bridge-other").unwrap(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        300_000,
+    )
+    .unwrap();
+    let wrong_body =
+        serde_json::to_vec(&SignerResponseV2::EventAccountAllocated(wrong_allocation)).unwrap();
+    let socket = TempSocket::new();
+    let (server, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, _request, stream| {
+            write_frame(stream, 2, 4, &wrong_body);
+        }),
+    );
+    assert_eq!(
+        SignerClient::new(socket.config())
+            .allocate_event_account(&allocate_request)
+            .unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::EventAccountBindingMismatch)
+    );
+    server.join().unwrap();
+
+    // Event-account exact digest signing roundtrip.
+    let sign_request = SignerSignEventAccountRequest::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        RequestId("req-client-event-1".to_string()),
+        handle.clone(),
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        message.clone(),
+        message_digest,
+    )
+    .unwrap();
+    let event_signature = SignerEventAccountSignature::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        RequestId("req-client-event-1".to_string()),
+        handle.clone(),
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        message_digest,
+        SignatureBytes::from_bytes([0x71u8; 64]),
+        300_000,
+    )
+    .unwrap();
+    let expected_sign_body = serde_json::to_vec(&SignerRequestV2::SignEventAccountDigest(
+        sign_request.clone(),
+    ))
+    .unwrap();
+    let signed_body = serde_json::to_vec(&SignerResponseV2::EventAccountSigned(
+        event_signature.clone(),
+    ))
+    .unwrap();
+    let socket = TempSocket::new();
+    let (server, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 4);
+            assert_eq!(request.body, expected_sign_body);
+            write_frame(stream, 2, 5, &signed_body);
+        }),
+    );
+    let signed = SignerClient::new(socket.config())
+        .sign_event_account_digest(&sign_request)
+        .unwrap();
+    assert_eq!(signed, event_signature);
+    assert_eq!(signed.signature().bytes().len(), 64);
+    server.join().unwrap();
+    assert_eq!(captured.recv().unwrap().kind, 4);
+
+    // Digest mismatch is rejected locally before any connection attempt.
+    let bad_digest_request = SignerSignEventAccountRequest::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        RequestId("req-client-event-bad".to_string()),
+        handle.clone(),
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        message.clone(),
+        MessageDigest::from_bytes([0u8; 32]),
+    )
+    .unwrap();
+    let missing = TempSocket::new();
+    assert_eq!(
+        SignerClient::new(missing.config())
+            .sign_event_account_digest(&bad_digest_request)
+            .unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::InvalidRequest)
+    );
+
+    // Wrong signer reply binding/digest is refused.
+    let wrong_reply = SignerEventAccountSignature::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        RequestId("req-client-event-1".to_string()),
+        handle.clone(),
+        BridgeTransferId::parse("bridge-other").unwrap(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        message_digest,
+        SignatureBytes::from_bytes([0x71u8; 64]),
+        300_000,
+    )
+    .unwrap();
+    let wrong_reply_body =
+        serde_json::to_vec(&SignerResponseV2::EventAccountSigned(wrong_reply)).unwrap();
+    let socket = TempSocket::new();
+    let (server, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, _request, stream| {
+            write_frame(stream, 2, 5, &wrong_reply_body);
+        }),
+    );
+    assert_eq!(
+        SignerClient::new(socket.config())
+            .sign_event_account_digest(&sign_request)
+            .unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::EventAccountBindingMismatch)
+    );
+    server.join().unwrap();
+
+    // Retirement roundtrip and binding failure.
+    let retire_request = SignerRetireEventAccountRequest::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        handle.clone(),
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+    )
+    .unwrap();
+    let retirement = SignerEventAccountRetirement::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        handle.clone(),
+        transfer.clone(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key.clone(),
+        true,
+    )
+    .unwrap();
+    let expected_retire_body =
+        serde_json::to_vec(&SignerRequestV2::RetireEventAccount(retire_request.clone())).unwrap();
+    let retire_body =
+        serde_json::to_vec(&SignerResponseV2::EventAccountRetired(retirement.clone())).unwrap();
+    let socket = TempSocket::new();
+    let (server, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 5);
+            assert_eq!(request.body, expected_retire_body);
+            write_frame(stream, 2, 6, &retire_body);
+        }),
+    );
+    let retired = SignerClient::new(socket.config())
+        .retire_event_account(&retire_request)
+        .unwrap();
+    assert_eq!(retired, retirement);
+    assert!(retired.retired());
+    server.join().unwrap();
+    assert_eq!(captured.recv().unwrap().kind, 5);
+
+    let wrong_retire_reply = SignerEventAccountRetirement::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        handle,
+        BridgeTransferId::parse("bridge-other").unwrap(),
+        BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        SignerEventAccountCapability::SolanaBurnEventEd25519,
+        event_key,
+        true,
+    )
+    .unwrap();
+    let wrong_retire_body =
+        serde_json::to_vec(&SignerResponseV2::EventAccountRetired(wrong_retire_reply)).unwrap();
+    let socket = TempSocket::new();
+    let (server, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, _request, stream| {
+            write_frame(stream, 2, 6, &wrong_retire_body);
+        }),
+    );
+    assert_eq!(
+        SignerClient::new(socket.config())
+            .retire_event_account(&retire_request)
+            .unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::EventAccountBindingMismatch)
+    );
+    server.join().unwrap();
+
+    // Offline signer fails closed for every event capability operation.
+    let missing = TempSocket::new();
+    let offline = SignerClient::new(missing.config());
+    assert_eq!(
+        offline
+            .allocate_event_account(&allocate_request)
+            .unwrap_err(),
+        SignerClientError::Write(WriteErrorCode::SignerUnavailable)
+    );
+    assert_eq!(
+        offline
+            .sign_event_account_digest(&sign_request)
+            .unwrap_err(),
+        SignerClientError::Write(WriteErrorCode::SignerUnavailable)
+    );
+    assert_eq!(
+        offline.retire_event_account(&retire_request).unwrap_err(),
+        SignerClientError::Write(WriteErrorCode::SignerUnavailable)
+    );
 }

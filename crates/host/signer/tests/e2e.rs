@@ -1050,3 +1050,157 @@ fn legacy_only_signer_rejects_evm_slot_and_v1_only_fails_explicitly() {
         Err(WriteErrorCode::SignerUnavailable)
     );
 }
+
+#[test]
+fn event_account_v2_socket_capability_is_one_time_audited_and_invisible_to_v1() {
+    let dir = TempDir::new("evente2e");
+    let sol_key = DynamicKey::generate();
+    let sol_path = dir.path().join("sol.pem");
+    let sol_pass = b"e2e event account passphrase";
+    write_key_file(&sol_path, &sol_key.pem(sol_pass), 0o600);
+    let sign_socket = dir.path().join("s.sock");
+    let _control_socket = dir.path().join("c.sock");
+    let (mut signer, ready) =
+        RunningSigner::spawn(&dir, &sol_path, sol_key.public_key.as_str(), &[]);
+    assert!(ready.contains("ready"));
+
+    let config = SignerConnectionConfig::new(
+        SignerSocketPath::parse(sign_socket.to_str().unwrap()).unwrap(),
+        65_536,
+    )
+    .unwrap();
+    let client = SignerClient::new(config);
+    let transfer_id =
+        uniclaviger_data::bridge::BridgeTransferId::parse("bridge-event-e2e-1").unwrap();
+    let allocate_request = uniclaviger_data::signer::SignerAllocateEventAccountRequest::new(
+        uniclaviger_data::signer::SIGNER_PROTOCOL_VERSION_V2,
+        transfer_id.clone(),
+        uniclaviger_data::bridge::BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        uniclaviger_data::signer::SignerEventAccountCapability::SolanaBurnEventEd25519,
+    )
+    .unwrap();
+    // Main slot is locked, yet the controlled event capability is independent.
+    let allocation = client.allocate_event_account(&allocate_request).unwrap();
+    assert_eq!(allocation.transfer_id(), &transfer_id);
+    assert_eq!(
+        allocation.step(),
+        uniclaviger_data::bridge::BridgeWriteStep::Burn
+    );
+    assert_eq!(allocation.chain(), SignerChain::SolanaMainnetBeta);
+    assert!(allocation.capability_expires_at_ms() > 0);
+    assert_eq!(
+        client
+            .get_slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Locked
+    );
+
+    let message = b"e2e frozen burn unsigned message bytes";
+    let digest = {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(message);
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&hash);
+        MessageDigest::from_bytes(bytes)
+    };
+    let sign_request = uniclaviger_data::signer::SignerSignEventAccountRequest::new(
+        uniclaviger_data::signer::SIGNER_PROTOCOL_VERSION_V2,
+        RequestId("req-event-e2e-1".to_string()),
+        allocation.handle().clone(),
+        transfer_id.clone(),
+        uniclaviger_data::bridge::BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        uniclaviger_data::signer::SignerEventAccountCapability::SolanaBurnEventEd25519,
+        allocation.event_public_key().clone(),
+        message.to_vec(),
+        digest,
+    )
+    .unwrap();
+    let signed = client.sign_event_account_digest(&sign_request).unwrap();
+    assert_eq!(signed.validate_against_request(&sign_request), Ok(()));
+    verify_message(allocation.event_public_key(), message, &signed.signature()).unwrap();
+    // One-time capability: a second sign request is refused.
+    assert_eq!(
+        client.sign_event_account_digest(&sign_request).unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::EventAccountUnavailable)
+    );
+    // Main slot remains locked; event sign did not unlock it.
+    assert_eq!(
+        client
+            .get_slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Locked
+    );
+
+    // A second allocation can be retired before use and never signs.
+    let second_request = uniclaviger_data::signer::SignerAllocateEventAccountRequest::new(
+        uniclaviger_data::signer::SIGNER_PROTOCOL_VERSION_V2,
+        uniclaviger_data::bridge::BridgeTransferId::parse("bridge-event-e2e-2").unwrap(),
+        uniclaviger_data::bridge::BridgeWriteStep::Burn,
+        SignerChain::SolanaMainnetBeta,
+        uniclaviger_data::signer::SignerEventAccountCapability::SolanaBurnEventEd25519,
+    )
+    .unwrap();
+    let second = client.allocate_event_account(&second_request).unwrap();
+    let retire_request = uniclaviger_data::signer::SignerRetireEventAccountRequest::new(
+        uniclaviger_data::signer::SIGNER_PROTOCOL_VERSION_V2,
+        second.handle().clone(),
+        second.transfer_id().clone(),
+        second.step(),
+        second.chain(),
+        second.capability(),
+        second.event_public_key().clone(),
+    )
+    .unwrap();
+    assert!(
+        client
+            .retire_event_account(&retire_request)
+            .unwrap()
+            .retired()
+    );
+    let second_sign = uniclaviger_data::signer::SignerSignEventAccountRequest::new(
+        uniclaviger_data::signer::SIGNER_PROTOCOL_VERSION_V2,
+        RequestId("req-event-e2e-2".to_string()),
+        second.handle().clone(),
+        second.transfer_id().clone(),
+        second.step(),
+        second.chain(),
+        second.capability(),
+        second.event_public_key().clone(),
+        message.to_vec(),
+        digest,
+    )
+    .unwrap();
+    assert_eq!(
+        client.sign_event_account_digest(&second_sign).unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::EventAccountUnavailable)
+    );
+
+    // A v1 client frame cannot request event-account allocation.
+    let body = serde_json::to_vec(
+        &uniclaviger_data::signer::SignerRequestV2::AllocateEventAccount(allocate_request),
+    )
+    .unwrap();
+    let (version, kind, response_body) = raw_roundtrip(&sign_socket, 1, 3, &body);
+    assert_eq!(version, 1);
+    assert_eq!(kind, 3);
+    assert_eq!(
+        serde_json::from_slice::<WriteErrorCode>(&response_body).unwrap(),
+        WriteErrorCode::ContractViolation
+    );
+
+    signer.send_sigterm();
+    assert!(signer.wait().success());
+    let stderr = signer.stderr_text();
+    assert!(stderr.contains("capability=event_account"));
+    assert!(stderr.contains("event_account_allocate"));
+    assert!(stderr.contains("event_account_sign"));
+    assert!(stderr.contains("event_account_wipe"));
+    assert!(stderr.contains("event_account_retire"));
+    assert!(!stderr.contains("e2e event account passphrase"));
+    assert!(!stderr.contains("PRIVATE KEY"));
+    assert!(!stderr.contains(sol_path.to_str().unwrap()));
+}

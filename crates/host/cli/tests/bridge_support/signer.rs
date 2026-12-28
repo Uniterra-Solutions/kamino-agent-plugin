@@ -1,15 +1,21 @@
 #![allow(dead_code)]
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest, Sha256};
-use uniclaviger_data::bridge::{BridgeError, BridgeErrorCode, BridgeStage};
+use uniclaviger_data::bridge::{
+    BridgeError, BridgeErrorCode, BridgeStage, BridgeTransferId, BridgeWriteStep,
+};
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, EvmPublicKey, EvmSignature, SIGNER_PROTOCOL_VERSION_V2,
-    SignMessageRequestV2, SignatureScheme, SignedMessageV2, SignerCapability, SignerChain,
-    SignerKeySlot, SignerProtocolError, SignerProvider, SignerSignature, SignerSlotIdentity,
-    SignerSlotPublicIdentity, SignerState,
+    SignMessageRequestV2, SignatureScheme, SignedMessageV2, SignerAllocateEventAccountRequest,
+    SignerCapability, SignerChain, SignerEventAccountAllocation, SignerEventAccountCapability,
+    SignerEventAccountHandle, SignerEventAccountRetirement, SignerEventAccountSignature,
+    SignerKeySlot, SignerProtocolError, SignerProvider, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
+    SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey};
 use uniclaviger_host::host::bridge::BridgeSignerPort;
@@ -27,6 +33,9 @@ pub enum FakeSignerMode {
     WrongSignature,
     WrongIdentityKey,
     WrongSignerPublicKey,
+    EventDenied,
+    EventWrongSignature,
+    EventBindingMismatch,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,6 +44,10 @@ pub struct FakeSignerStats {
     pub sign_calls: usize,
     pub solana_sign_calls: usize,
     pub evm_sign_calls: usize,
+    pub event_allocate_calls: usize,
+    pub event_sign_calls: usize,
+    pub event_retire_calls: usize,
+    pub event_wipe_calls: usize,
 }
 
 #[derive(Clone)]
@@ -42,7 +55,23 @@ pub struct FakeSigner {
     state: Rc<RefCell<FakeSignerState>>,
 }
 
+struct FakeEventAccount {
+    key: Option<SigningKey>,
+    public: [u8; 32],
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    expires_at_ms: u64,
+    bound_digest: Option<MessageDigest>,
+    retired: bool,
+}
+
 struct FakeSignerState {
+    event_keys: BTreeMap<String, FakeEventAccount>,
+    event_counter: u64,
+    last_event_public: Option<[u8; 32]>,
+    last_event_secret_hex: Option<String>,
     evm_secret: [u8; 32],
     evm_public: [u8; 64],
     evm_address: [u8; 20],
@@ -77,6 +106,10 @@ impl FakeSigner {
         let other_wallet = other_key.verifying_key().to_bytes();
         Self {
             state: Rc::new(RefCell::new(FakeSignerState {
+                event_keys: BTreeMap::new(),
+                event_counter: 0,
+                last_event_public: None,
+                last_event_secret_hex: None,
                 evm_secret,
                 evm_public,
                 evm_address,
@@ -108,6 +141,15 @@ impl FakeSigner {
     pub fn other_solana_wallet(&self) -> uniclaviger_data::shapes::WalletAddress {
         uniclaviger_data::shapes::WalletAddress::from_bytes(self.state.borrow().other_wallet)
     }
+    pub fn last_event_public_key(&self) -> Option<uniclaviger_data::shapes::WalletAddress> {
+        self.state
+            .borrow()
+            .last_event_public
+            .map(uniclaviger_data::shapes::WalletAddress::from_bytes)
+    }
+    pub fn last_event_secret_hex(&self) -> Option<String> {
+        self.state.borrow().last_event_secret_hex.clone()
+    }
     pub fn evm_address(&self) -> uniclaviger_data::bridge::EvmAddress {
         uniclaviger_data::bridge::EvmAddress::from_bytes(self.state.borrow().evm_address).unwrap()
     }
@@ -121,6 +163,18 @@ impl FakeSigner {
             "zero signer identity contact required"
         );
         assert_eq!(stats.sign_calls, 0, "zero signer sign requests required");
+        assert_eq!(
+            stats.event_allocate_calls, 0,
+            "zero event account capability allocations required"
+        );
+        assert_eq!(
+            stats.event_sign_calls, 0,
+            "zero event account sign requests required"
+        );
+        assert_eq!(
+            stats.event_retire_calls, 0,
+            "zero event account retirements required"
+        );
     }
 }
 
@@ -305,6 +359,213 @@ impl BridgeSignerPort for FakeSigner {
                 })
             }
         }
+    }
+
+    fn allocate_event_account(
+        &mut self,
+        request: &SignerAllocateEventAccountRequest,
+    ) -> Result<SignerEventAccountAllocation, BridgeError> {
+        let mut state = self.state.borrow_mut();
+        state.stats.event_allocate_calls += 1;
+        if matches!(
+            state.mode,
+            FakeSignerMode::Denied | FakeSignerMode::EventDenied | FakeSignerMode::Locked
+        ) {
+            return Err(berr(BridgeErrorCode::SignerDenied));
+        }
+        state.event_counter += 1;
+        let handle_text = format!("event-fake-{:032x}", state.event_counter);
+        let handle = SignerEventAccountHandle::parse(&handle_text).map_err(|_| {
+            BridgeError::new(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Sign,
+                false,
+                "fake signer handle invalid",
+            )
+            .unwrap()
+        })?;
+        let seed = Sha256::digest(format!("fake-event-key-{handle_text}").as_bytes());
+        let seed: [u8; 32] = seed.into();
+        let signing_key = SigningKey::from_bytes(&seed);
+        let public = signing_key.verifying_key().to_bytes();
+        let secret_hex = seed.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let expires_at_ms = uniclaviger_data::signer::SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS;
+        state.event_keys.insert(
+            handle_text,
+            FakeEventAccount {
+                key: Some(signing_key),
+                public,
+                transfer_id: request.transfer_id().clone(),
+                step: request.step(),
+                chain: request.chain(),
+                capability: request.capability(),
+                expires_at_ms,
+                bound_digest: None,
+                retired: false,
+            },
+        );
+        state.last_event_public = Some(public);
+        state.last_event_secret_hex = Some(secret_hex);
+        SignerEventAccountAllocation::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            handle,
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            SignerPublicKey::from_bytes(public),
+            expires_at_ms,
+        )
+        .map_err(|_| {
+            BridgeError::new(
+                BridgeErrorCode::SignerDenied,
+                BridgeStage::Sign,
+                false,
+                "fake signer allocation invalid",
+            )
+            .unwrap()
+        })
+    }
+
+    fn sign_event_account_digest(
+        &mut self,
+        request: &SignerSignEventAccountRequest,
+    ) -> Result<SignerEventAccountSignature, BridgeError> {
+        let mut state = self.state.borrow_mut();
+        state.stats.event_sign_calls += 1;
+        state.stats.sign_calls += 1;
+        if matches!(
+            state.mode,
+            FakeSignerMode::Denied | FakeSignerMode::EventDenied | FakeSignerMode::Locked
+        ) {
+            return Err(berr(BridgeErrorCode::SignerDenied));
+        }
+        let digest = Sha256::digest(request.message_bytes());
+        let mut expected = [0u8; 32];
+        expected.copy_from_slice(&digest);
+        if request.message_digest().bytes() != expected {
+            return Err(berr(BridgeErrorCode::InvalidInput));
+        }
+        let key = request.handle().as_str().to_string();
+        let mode = state.mode;
+        let (signing_key, public_key, expires_at_ms) = {
+            let Some(entry) = state.event_keys.get_mut(&key) else {
+                return Err(berr(BridgeErrorCode::SignerDenied));
+            };
+            if entry.transfer_id != *request.transfer_id()
+                || entry.step != request.step()
+                || entry.chain != request.chain()
+                || entry.capability != request.capability()
+                || entry.public != request.event_public_key().bytes()
+            {
+                return Err(berr(BridgeErrorCode::SignerIdentityMismatch));
+            }
+            if entry.retired || entry.key.is_none() {
+                return Err(berr(BridgeErrorCode::SignerDenied));
+            }
+            if let Some(bound) = entry.bound_digest
+                && bound != request.message_digest()
+            {
+                return Err(berr(BridgeErrorCode::SignerIdentityMismatch));
+            }
+            entry.bound_digest = Some(request.message_digest());
+            let Some(signing_key) = entry.key.take() else {
+                return Err(berr(BridgeErrorCode::SignerDenied));
+            };
+            (
+                signing_key,
+                SignerPublicKey::from_bytes(entry.public),
+                entry.expires_at_ms,
+            )
+        };
+        state.stats.event_wipe_calls += 1;
+        let bytes = if mode == FakeSignerMode::EventWrongSignature {
+            b"wrong-event-signing-bytes".as_slice()
+        } else {
+            request.message_bytes()
+        };
+        let signature = SignatureBytes::from_bytes(signing_key.sign(bytes).to_bytes());
+        let public = public_key;
+        let returned_transfer = if mode == FakeSignerMode::EventBindingMismatch {
+            BridgeTransferId::parse("bridge-wrong-transfer").unwrap()
+        } else {
+            request.transfer_id().clone()
+        };
+        SignerEventAccountSignature::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            request.request_id().clone(),
+            request.handle().clone(),
+            returned_transfer,
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public,
+            request.message_digest(),
+            signature,
+            expires_at_ms,
+        )
+        .map_err(|_| {
+            BridgeError::new(
+                BridgeErrorCode::SignerIdentityMismatch,
+                BridgeStage::Sign,
+                false,
+                "fake signer event reply invalid",
+            )
+            .unwrap()
+        })
+    }
+
+    fn retire_event_account(
+        &mut self,
+        request: &SignerRetireEventAccountRequest,
+    ) -> Result<SignerEventAccountRetirement, BridgeError> {
+        let mut state = self.state.borrow_mut();
+        state.stats.event_retire_calls += 1;
+        if matches!(
+            state.mode,
+            FakeSignerMode::Denied | FakeSignerMode::EventDenied | FakeSignerMode::Locked
+        ) {
+            return Err(berr(BridgeErrorCode::SignerDenied));
+        }
+        let key = request.handle().as_str().to_string();
+        let (wiped, public) = {
+            let Some(entry) = state.event_keys.get_mut(&key) else {
+                return Err(berr(BridgeErrorCode::SignerDenied));
+            };
+            if entry.transfer_id != *request.transfer_id()
+                || entry.step != request.step()
+                || entry.chain != request.chain()
+                || entry.capability != request.capability()
+                || entry.public != request.event_public_key().bytes()
+            {
+                return Err(berr(BridgeErrorCode::SignerIdentityMismatch));
+            }
+            let wiped = entry.key.take().is_some();
+            entry.retired = true;
+            (wiped, SignerPublicKey::from_bytes(entry.public))
+        };
+        if wiped {
+            state.stats.event_wipe_calls += 1;
+        }
+        SignerEventAccountRetirement::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            request.handle().clone(),
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public,
+            true,
+        )
+        .map_err(|_| {
+            BridgeError::new(
+                BridgeErrorCode::SignerIdentityMismatch,
+                BridgeStage::Sign,
+                false,
+                "fake signer event retirement invalid",
+            )
+            .unwrap()
+        })
     }
 }
 

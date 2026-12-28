@@ -9,24 +9,31 @@
 //! timeout, failure counter, cooldown and audit events. Unlocking one slot
 //! never authorizes the other slot.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
+use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
 use uniclaviger_data::shapes::Network;
 use uniclaviger_data::signer::{
-    EvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
-    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage, SignedMessageV2,
-    SignerCapability, SignerChain, SignerIdentity, SignerIdentityV2, SignerKeySlot,
-    SignerProtocolError, SignerProvider, SignerResponse, SignerResponseV2, SignerSignature,
-    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
+    EvmAddress, EvmPublicKey, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS, SIGNER_PROTOCOL_VERSION,
+    SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest, SignMessageRequestV2, SignatureScheme,
+    SignedMessage, SignedMessageV2, SignerAllocateEventAccountRequest, SignerCapability,
+    SignerChain, SignerEventAccountAllocation, SignerEventAccountCapability,
+    SignerEventAccountHandle, SignerEventAccountRetirement, SignerEventAccountSignature,
+    SignerIdentity, SignerIdentityV2, SignerKeySlot, SignerProtocolError, SignerProvider,
+    SignerResponse, SignerResponseV2, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
+    SignerState,
 };
 use uniclaviger_data::write::{
-    MAX_TRANSACTION_BYTES, SignerPublicKey, SignerSocketPath, WriteErrorCode,
+    MAX_TRANSACTION_BYTES, MessageDigest, SignerPublicKey, SignerSocketPath, WriteErrorCode,
 };
 use uniclaviger_openssl_signer::{
-    ControlResponse, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes, UnlockedEvmKey,
-    UnlockedKey, key_file_snapshot, probe_openssl, sign_evm_digest, sign_message, unlock_evm_key,
-    unlock_key,
+    ControlResponse, EphemeralEventKey, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes,
+    UnlockedEvmKey, UnlockedKey, generate_event_account_key, key_file_snapshot, probe_openssl,
+    random_event_account_handle, sign_event_account_message, sign_evm_digest, sign_message,
+    unlock_evm_key, unlock_key, verify_message,
 };
 
 use crate::signer_unlock_flow;
@@ -74,6 +81,7 @@ impl LockReason {
 pub struct AuditEvent {
     time_ms: u64,
     slot: SignerKeySlot,
+    event_account: bool,
     event: &'static str,
     detail: String,
 }
@@ -88,6 +96,17 @@ impl AuditEvent {
         Self {
             time_ms,
             slot,
+            event_account: false,
+            event,
+            detail: detail.into(),
+        }
+    }
+
+    fn new_event_account(time_ms: u64, event: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            time_ms,
+            slot: SignerKeySlot::SolanaEd25519,
+            event_account: true,
             event,
             detail: detail.into(),
         }
@@ -99,6 +118,12 @@ impl AuditEvent {
 
     pub fn slot(&self) -> SignerKeySlot {
         self.slot
+    }
+
+    /// True when this audit record belongs to a controlled one-time event
+    /// account capability rather than either unlockable key slot.
+    pub fn is_event_account(&self) -> bool {
+        self.event_account
     }
 
     pub fn event(&self) -> &'static str {
@@ -473,12 +498,52 @@ fn unlock_runtime<K>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventAccountState {
+    Active,
+    Signed,
+    Retired,
+    Expired,
+}
+
+struct EventAccountEntry {
+    key: Option<EphemeralEventKey>,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    public_key: SignerPublicKey,
+    expires_at_ms: u64,
+    bound_digest: Option<MessageDigest>,
+    state: EventAccountState,
+}
+
+fn event_account_audit_detail(
+    transfer_id: &BridgeTransferId,
+    step: BridgeWriteStep,
+    public_key: Option<&SignerPublicKey>,
+    digest: Option<MessageDigest>,
+    result: &str,
+) -> String {
+    format!(
+        "transfer_id={} step={} public_key={} digest={} result={}",
+        transfer_id.as_str(),
+        step.as_str(),
+        public_key.map(SignerPublicKey::as_str).unwrap_or("-"),
+        digest
+            .map(|value| value.to_hex())
+            .unwrap_or_else(|| "-".to_string()),
+        result
+    )
+}
+
 /// Signer Host state machine, cached unlocked keys and policy enforcement.
 pub struct SignerEngine {
     config: SignerHostConfig,
     capabilities: OpenSslCapabilities,
     solana: SlotRuntime<UnlockedKey>,
     evm: Option<SlotRuntime<UnlockedEvmKey>>,
+    event_accounts: BTreeMap<SignerEventAccountHandle, EventAccountEntry>,
     audit: Vec<AuditEvent>,
 }
 
@@ -519,6 +584,7 @@ impl SignerEngine {
             capabilities,
             solana: SlotRuntime::new(key_snapshot),
             evm,
+            event_accounts: BTreeMap::new(),
             audit: Vec::new(),
         })
     }
@@ -800,7 +866,8 @@ impl SignerEngine {
         }
     }
 
-    /// Lock every configured slot (used at process end).
+    /// Lock every configured slot (used at process end) and wipe any
+    /// unspent ephemeral event-account capability key.
     pub fn lock_all(&mut self, now_ms: u64, reason: LockReason) {
         lock_runtime(
             &mut self.solana,
@@ -818,6 +885,27 @@ impl SignerEngine {
                 &mut self.audit,
             );
         }
+        let mut audits = Vec::new();
+        for entry in self.event_accounts.values_mut() {
+            if let Some(key) = entry.key.take() {
+                key.wipe();
+                if entry.state == EventAccountState::Active {
+                    entry.state = EventAccountState::Expired;
+                }
+                audits.push(AuditEvent::new_event_account(
+                    now_ms,
+                    "event_account_wipe",
+                    event_account_audit_detail(
+                        &entry.transfer_id,
+                        entry.step,
+                        Some(&entry.public_key),
+                        entry.bound_digest,
+                        "process_end",
+                    ),
+                ));
+            }
+        }
+        self.audit.extend(audits);
     }
 
     /// External timer and key-file watcher tick. Each slot is ticked
@@ -842,7 +930,36 @@ impl SignerEngine {
                 &mut self.audit,
             ) || locked;
         }
+        self.tick_event_accounts(now_ms);
         locked
+    }
+
+    fn tick_event_accounts(&mut self, now_ms: u64) {
+        let mut audits = Vec::new();
+        for entry in self.event_accounts.values_mut() {
+            if matches!(
+                entry.state,
+                EventAccountState::Active | EventAccountState::Signed
+            ) && now_ms >= entry.expires_at_ms
+            {
+                let had_key = entry.key.take().is_some();
+                entry.state = EventAccountState::Expired;
+                if had_key {
+                    audits.push(AuditEvent::new_event_account(
+                        now_ms,
+                        "event_account_wipe",
+                        event_account_audit_detail(
+                            &entry.transfer_id,
+                            entry.step,
+                            Some(&entry.public_key),
+                            entry.bound_digest,
+                            "expired",
+                        ),
+                    ));
+                }
+            }
+        }
+        self.audit.extend(audits);
     }
 
     /// Attempt to decrypt the legacy Solana key and cache it.
@@ -1176,6 +1293,362 @@ impl SignerEngine {
                 self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
                 SignerResponseV2::Error(error)
             }
+        }
+    }
+
+    /// Allocate one controlled one-time Solana burn event-account capability.
+    /// The key pair is generated in Signer Host memory and only the public
+    /// key, handle and capability expiry leave the signer. Neither main key
+    /// slot unlock state authorizes this capability nor vice versa.
+    pub fn allocate_event_account(
+        &mut self,
+        request: &SignerAllocateEventAccountRequest,
+        now_ms: u64,
+    ) -> SignerResponseV2 {
+        self.tick(now_ms);
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            self.audit.push(AuditEvent::new_event_account(
+                now_ms,
+                "event_account_allocate",
+                event_account_audit_detail(
+                    request.transfer_id(),
+                    request.step(),
+                    None,
+                    None,
+                    "unsupported_protocol_version",
+                ),
+            ));
+            return SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        let key = match generate_event_account_key() {
+            Ok(key) => key,
+            Err(_) => {
+                self.audit.push(AuditEvent::new_event_account(
+                    now_ms,
+                    "event_account_allocate",
+                    event_account_audit_detail(
+                        request.transfer_id(),
+                        request.step(),
+                        None,
+                        None,
+                        "key_generation_unavailable",
+                    ),
+                ));
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            }
+        };
+        let handle = match random_event_account_handle()
+            .ok()
+            .and_then(|text| SignerEventAccountHandle::parse(&text).ok())
+        {
+            Some(handle) if !self.event_accounts.contains_key(&handle) => handle,
+            _ => {
+                let public_key = key.public_key().clone();
+                key.wipe();
+                self.audit.push(AuditEvent::new_event_account(
+                    now_ms,
+                    "event_account_allocate",
+                    event_account_audit_detail(
+                        request.transfer_id(),
+                        request.step(),
+                        Some(&public_key),
+                        None,
+                        "handle_generation_unavailable",
+                    ),
+                ));
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            }
+        };
+        let public_key = key.public_key().clone();
+        let expires_at_ms = now_ms.saturating_add(SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS);
+        let allocation = match SignerEventAccountAllocation::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            handle.clone(),
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public_key.clone(),
+            expires_at_ms,
+        ) {
+            Ok(allocation) => allocation,
+            Err(error) => {
+                key.wipe();
+                return SignerResponseV2::Error(error);
+            }
+        };
+        self.event_accounts.insert(
+            handle,
+            EventAccountEntry {
+                key: Some(key),
+                transfer_id: request.transfer_id().clone(),
+                step: request.step(),
+                chain: request.chain(),
+                capability: request.capability(),
+                public_key: public_key.clone(),
+                expires_at_ms,
+                bound_digest: None,
+                state: EventAccountState::Active,
+            },
+        );
+        self.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_allocate",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                None,
+                "allocated",
+            ),
+        ));
+        SignerResponseV2::EventAccountAllocated(allocation)
+    }
+
+    /// Sign exactly one frozen burn transaction with the bound ephemeral event
+    /// account capability. The capability is single-use: the key is wiped
+    /// immediately after signing, and any wrong binding, digest, retired,
+    /// expired or already-used handle fails closed with no fallback.
+    pub fn sign_event_account(
+        &mut self,
+        request: &SignerSignEventAccountRequest,
+        now_ms: u64,
+    ) -> SignerResponseV2 {
+        self.tick(now_ms);
+        let fail = |engine: &mut SignerEngine, result: &str, digest: Option<MessageDigest>| {
+            engine.audit.push(AuditEvent::new_event_account(
+                now_ms,
+                "event_account_sign",
+                event_account_audit_detail(
+                    request.transfer_id(),
+                    request.step(),
+                    Some(request.event_public_key()),
+                    digest,
+                    result,
+                ),
+            ));
+        };
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            fail(self, "unsupported_protocol_version", None);
+            return SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        let computed = Sha256::digest(request.message_bytes());
+        let mut expected_digest = [0u8; 32];
+        expected_digest.copy_from_slice(&computed);
+        if expected_digest != request.message_digest().bytes() {
+            fail(self, "digest_mismatch", Some(request.message_digest()));
+            return SignerResponseV2::Error(SignerProtocolError::InvalidRequest);
+        }
+        let Some(entry) = self.event_accounts.get(request.handle()) else {
+            fail(self, "unavailable", Some(request.message_digest()));
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+        };
+        if entry.transfer_id != *request.transfer_id()
+            || entry.step != request.step()
+            || entry.chain != request.chain()
+            || entry.capability != request.capability()
+            || entry.public_key != *request.event_public_key()
+        {
+            let entry_public = entry.public_key.clone();
+            fail(self, "binding_mismatch", Some(request.message_digest()));
+            let _ = entry_public;
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch);
+        }
+        match entry.state {
+            EventAccountState::Active => {}
+            EventAccountState::Signed => {
+                fail(self, "already_used", Some(request.message_digest()));
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            }
+            EventAccountState::Retired => {
+                fail(self, "retired", Some(request.message_digest()));
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            }
+            EventAccountState::Expired => {
+                fail(self, "expired", Some(request.message_digest()));
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            }
+        }
+        if entry.expires_at_ms <= now_ms {
+            fail(self, "expired", Some(request.message_digest()));
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+        }
+        if let Some(bound) = entry.bound_digest
+            && bound != request.message_digest()
+        {
+            fail(
+                self,
+                "digest_binding_mismatch",
+                Some(request.message_digest()),
+            );
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch);
+        }
+        let public_key = entry.public_key.clone();
+        let expires_at_ms = entry.expires_at_ms;
+        let signature = {
+            let entry = self
+                .event_accounts
+                .get_mut(request.handle())
+                .expect("event account entry exists");
+            entry.bound_digest = Some(request.message_digest());
+            let Some(key) = entry.key.as_ref() else {
+                fail(self, "unavailable", Some(request.message_digest()));
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            };
+            match sign_event_account_message(key, request.message_bytes()) {
+                Ok(signature) => signature,
+                Err(_) => {
+                    fail(self, "sign_failed", Some(request.message_digest()));
+                    return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+                }
+            }
+        };
+        if verify_message(&public_key, request.message_bytes(), &signature).is_err() {
+            fail(self, "local_verify_failed", Some(request.message_digest()));
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+        }
+        if let Some(entry) = self.event_accounts.get_mut(request.handle()) {
+            entry.state = EventAccountState::Signed;
+            if let Some(key) = entry.key.take() {
+                key.wipe();
+            }
+        }
+        self.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_sign",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                Some(request.message_digest()),
+                "signed",
+            ),
+        ));
+        self.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_wipe",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                Some(request.message_digest()),
+                "wiped_after_sign",
+            ),
+        ));
+        match SignerEventAccountSignature::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            request.request_id().clone(),
+            request.handle().clone(),
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public_key,
+            request.message_digest(),
+            signature,
+            expires_at_ms,
+        ) {
+            Ok(signed) => SignerResponseV2::EventAccountSigned(signed),
+            Err(error) => SignerResponseV2::Error(error),
+        }
+    }
+
+    /// Retire one controlled event-account capability. Any remaining in-memory
+    /// key is wiped and later signing with the same handle is refused.
+    pub fn retire_event_account(
+        &mut self,
+        request: &SignerRetireEventAccountRequest,
+        now_ms: u64,
+    ) -> SignerResponseV2 {
+        self.tick(now_ms);
+        let fail = |engine: &mut SignerEngine, result: &str| {
+            engine.audit.push(AuditEvent::new_event_account(
+                now_ms,
+                "event_account_retire",
+                event_account_audit_detail(
+                    request.transfer_id(),
+                    request.step(),
+                    Some(request.event_public_key()),
+                    None,
+                    result,
+                ),
+            ));
+        };
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            fail(self, "unsupported_protocol_version");
+            return SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        let Some(entry) = self.event_accounts.get(request.handle()) else {
+            fail(self, "unavailable");
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+        };
+        if entry.transfer_id != *request.transfer_id()
+            || entry.step != request.step()
+            || entry.chain != request.chain()
+            || entry.capability != request.capability()
+            || entry.public_key != *request.event_public_key()
+        {
+            fail(self, "binding_mismatch");
+            return SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch);
+        }
+        let state = entry.state;
+        let public_key = entry.public_key.clone();
+        let bound_digest = entry.bound_digest;
+        match state {
+            EventAccountState::Expired => {
+                fail(self, "expired");
+                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
+            }
+            EventAccountState::Retired => {
+                // Idempotent retirement of the same bound capability.
+            }
+            EventAccountState::Active | EventAccountState::Signed => {
+                let key = self
+                    .event_accounts
+                    .get_mut(request.handle())
+                    .and_then(|entry| {
+                        entry.state = EventAccountState::Retired;
+                        entry.key.take()
+                    });
+                if let Some(key) = key {
+                    key.wipe();
+                    self.audit.push(AuditEvent::new_event_account(
+                        now_ms,
+                        "event_account_wipe",
+                        event_account_audit_detail(
+                            request.transfer_id(),
+                            request.step(),
+                            Some(&public_key),
+                            bound_digest,
+                            "wiped_on_retire",
+                        ),
+                    ));
+                }
+            }
+        }
+        self.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_retire",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                bound_digest,
+                "retired",
+            ),
+        ));
+        match SignerEventAccountRetirement::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            request.handle().clone(),
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public_key,
+            true,
+        ) {
+            Ok(retired) => SignerResponseV2::EventAccountRetired(retired),
+            Err(error) => SignerResponseV2::Error(error),
         }
     }
 }

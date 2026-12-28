@@ -121,6 +121,9 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
         ("client.rs", "pub fn get_identity_v2("),
         ("client.rs", "pub fn get_slot_identity("),
         ("client.rs", "pub fn sign_message_v2("),
+        ("client.rs", "pub fn allocate_event_account("),
+        ("client.rs", "pub fn sign_event_account_digest("),
+        ("client.rs", "pub fn retire_event_account("),
         (
             "client.rs",
             "pub fn new(config: SignerConnectionConfig) -> Self {",

@@ -32,6 +32,94 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Remove line/block comments while preserving code and string/char literals so
+/// source scans reject actual CLI code tokens without failing on documentation
+/// prose (matching the sibling boundary audits).
+fn strip_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut block_depth = 0usize;
+    let mut in_string = false;
+    let mut in_char = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if block_depth > 0 {
+            if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+                block_depth += 1;
+                index += 2;
+            } else if index + 1 < bytes.len() && byte == b'*' && bytes[index + 1] == b'/' {
+                block_depth -= 1;
+                index += 2;
+            } else {
+                if byte == b'\n' {
+                    out.push(b'\n');
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if in_string {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if in_char {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'\'' {
+                in_char = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' {
+            let is_char_literal = (index + 2 < bytes.len() && bytes[index + 2] == b'\'')
+                || (index + 1 < bytes.len()
+                    && bytes[index + 1] == b'\\'
+                    && bytes[index + 2..].iter().take(6).any(|byte| *byte == b'\''));
+            if is_char_literal {
+                in_char = true;
+            }
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+            block_depth = 1;
+            index += 2;
+            continue;
+        }
+        out.push(byte);
+        index += 1;
+    }
+    String::from_utf8(out).expect("comment stripping preserves UTF-8")
+}
+
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -110,7 +198,8 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
         "passphrase",
     ];
     for file in &files {
-        let text = fs::read_to_string(file).unwrap();
+        let raw = fs::read_to_string(file).unwrap();
+        let text = strip_comments(&raw);
         for token in forbidden {
             assert!(
                 !text.contains(token),

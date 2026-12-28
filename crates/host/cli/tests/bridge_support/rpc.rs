@@ -248,6 +248,7 @@ struct SolanaState {
     url: String,
     queues: BTreeMap<String, VecDeque<ScriptReply>>,
     accounts: BTreeMap<String, Option<Value>>,
+    default_account: Option<Value>,
     trace: Vec<SolanaTraceEntry>,
     sent: Vec<Vec<u8>>,
 }
@@ -264,6 +265,7 @@ impl ScriptedSolana {
                 url: url.to_string(),
                 queues: BTreeMap::new(),
                 accounts: BTreeMap::new(),
+                default_account: None,
                 trace: Vec::new(),
                 sent: Vec::new(),
             })),
@@ -282,6 +284,9 @@ impl ScriptedSolana {
             .borrow_mut()
             .accounts
             .insert(address.as_str().to_string(), value);
+    }
+    pub fn set_default_account_value(&self, value: Option<Value>) {
+        self.inner.borrow_mut().default_account = value;
     }
     pub fn trace(&self) -> Vec<SolanaTraceEntry> {
         self.inner.borrow().trace.clone()
@@ -382,6 +387,7 @@ impl ScriptedSolana {
                     .get(&address)
                     .cloned()
                     .flatten()
+                    .or_else(|| state.default_account.clone())
                     .unwrap_or(Value::Null);
                 ScriptReply::Result(json!({
                     "context": {"slot": 300_000_001u64},

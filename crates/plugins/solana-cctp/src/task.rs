@@ -395,6 +395,21 @@ pub struct MessageReceivedEvent {
     pub message_body: Vec<u8>,
 }
 
+/// Read-only status presentation for one source `MessageSent` event account.
+/// It reports the original rent payer for manual disposal guidance only; P0
+/// never builds or submits a reclaim action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventAccountStatus {
+    pub account: WalletAddress,
+    pub exists: bool,
+    pub owner_matches_message_transmitter: bool,
+    pub rent_payer: Option<WalletAddress>,
+    pub created_at: Option<i64>,
+    pub message_present: bool,
+    pub reclaim_eligible: bool,
+    pub reclaim_action_supported: bool,
+}
+
 /// Stateless Solana CCTP V2 task handle.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SolanaCctpTask;
@@ -773,6 +788,94 @@ impl SolanaCctpTask {
             finality_threshold_executed: parsed.finality_threshold_executed,
             message_body: parsed.message_body,
         })
+    }
+
+    /// Read-only check/status presentation for one source event account. It
+    /// never builds a reclaim instruction and reports `reclaim_action_supported`
+    /// as false. The original rent payer is decoded from the account data for
+    /// manual disposal guidance only.
+    pub fn check_event_account_status(
+        &self,
+        account: &WalletAddress,
+        owner_program: Option<&WalletAddress>,
+        exists: bool,
+        data: Option<&[u8]>,
+    ) -> EventAccountStatus {
+        let expected_owner = program::pubkey_to_wallet(program::message_transmitter_v2_program());
+        let owner_matches_message_transmitter =
+            owner_program.is_some_and(|owner| *owner == expected_owner);
+        let mut status = EventAccountStatus {
+            account: account.clone(),
+            exists,
+            owner_matches_message_transmitter,
+            rent_payer: None,
+            created_at: None,
+            message_present: false,
+            reclaim_eligible: false,
+            reclaim_action_supported: false,
+        };
+        if !exists || !owner_matches_message_transmitter {
+            return status;
+        }
+        let Some(data) = data else {
+            return status;
+        };
+        if let Ok(parsed) = event::parse_message_sent_account(&expected_owner, data) {
+            status.rent_payer = Some(WalletAddress::from_bytes(parsed.rent_payer));
+            status.created_at = Some(parsed.created_at);
+            status.message_present = true;
+            status.reclaim_eligible = true;
+        }
+        status
+    }
+
+    /// Assemble one frozen Solana CCTP burn envelope after verifying both
+    /// exact public identities, the required two-signature set, the burn
+    /// message account/event-account layout and the frozen message bytes.
+    pub fn assemble_frozen_burn_signed_bytes(
+        &self,
+        unsigned_message: &UnsignedMessage,
+        expected_digest: &MessageDigest,
+        owner: &WalletAddress,
+        event_account: &WalletAddress,
+        message_account: &WalletAddress,
+        signatures: &[CctpSignerSignature],
+    ) -> Result<FrozenSignedBytes, BridgeError> {
+        let message_bytes = unsigned_message.bytes();
+        let parsed = instruction::parse_legacy_message(message_bytes)?;
+        let signers = required_signers(&parsed);
+        if signers.len() != 2 || signers[0] != *owner || signers[1] != *event_account {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerIdentityMismatch,
+                BridgeStage::Sign,
+                false,
+                "burn transaction required signers must be the owner and event account",
+            ));
+        }
+        if signatures.len() != 2 {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerIdentityMismatch,
+                BridgeStage::Sign,
+                false,
+                "burn transaction requires exactly two signatures",
+            ));
+        }
+        let owner_pubkey = program::wallet_to_pubkey(owner);
+        let event_pubkey = program::wallet_to_pubkey(event_account);
+        let message_pubkey = program::wallet_to_pubkey(message_account);
+        instruction::validate_burn_message_layout(
+            &parsed,
+            &owner_pubkey,
+            &event_pubkey,
+            &message_pubkey,
+        )?;
+        let envelope =
+            self.assemble_frozen_signed_bytes(unsigned_message, expected_digest, signatures)?;
+        // Re-decode and verify the final frozen bytes and both identities
+        // before the envelope can be delivered to submission.
+        let _ =
+            self.verify_frozen_signed_bytes(&envelope, &[owner.clone(), event_account.clone()])?;
+        Ok(envelope)
     }
 
     fn plan_burn_inner(&self, request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {
