@@ -1253,11 +1253,11 @@ pub(crate) fn parts_from_record(
     submitted: SubmittedState,
     observed_at: Timestamp,
 ) -> ReportParts {
-    let source_tx = if record.burn_tx().is_some() {
-        record.burn_tx().cloned()
-    } else {
-        record.approve().tx().cloned()
-    };
+    let source_tx = record
+        .burn_tx()
+        .cloned()
+        .or_else(|| record.burn().tx().cloned())
+        .or_else(|| record.approve().tx().cloned());
     let destination_tx = record.receive().tx().cloned();
     let mut parts = ReportParts::new(
         command,

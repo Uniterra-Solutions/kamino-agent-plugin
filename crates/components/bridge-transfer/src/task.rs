@@ -2767,13 +2767,18 @@ impl BridgeTransferTask {
             BridgeWriteStep::Burn => burn = step_record,
             BridgeWriteStep::Receive => receive = step_record,
         }
+        let burn_tx = if self.step == BridgeWriteStep::Burn {
+            Some(tx.clone())
+        } else {
+            self.record.burn_tx().cloned()
+        };
         self.rebuild_record(
             status,
             next_step,
             approve,
             burn,
             receive,
-            self.record.burn_tx().cloned(),
+            burn_tx,
             self.record.message_id(),
             self.record.verified().cloned(),
             now,
