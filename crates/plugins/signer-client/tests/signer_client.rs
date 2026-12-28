@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use base64::Engine as _;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uniclaviger_component_task_contract::contracts::{
     PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
@@ -20,13 +21,18 @@ use uniclaviger_component_task_contract::contracts::{
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
 use uniclaviger_data::signer::{
-    SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
-    SignerConnectionConfig, SignerIdentity, SignerProvider, SignerState,
+    EvmAddress, EvmPublicKey, EvmSignature, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
+    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage, SignedMessageV2,
+    SignerCapability, SignerChain, SignerConnectionConfig, SignerGetIdentityRequestV2,
+    SignerIdentity, SignerKeySlot, SignerProtocolError, SignerProvider, SignerRequestV2,
+    SignerResponseV2, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage, WriteErrorCode,
 };
-use uniclaviger_signer_client::{PrepareSignRequestTask, SignerClient, prepare_sign_request};
+use uniclaviger_signer_client::{
+    PrepareSignRequestTask, SignerClient, SignerClientError, prepare_sign_request,
+};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -565,4 +571,712 @@ fn prepare_sign_request_task_wraps_descriptor_and_validation() {
         ProcessResult::Refused(error) => assert_eq!(error.code, SafeErrorCode::ContractViolation),
         other => panic!("oversized context must be refused: {other:?}"),
     }
+}
+
+const PROTOCOL_FIXTURE: &str =
+    include_str!("../../../../fixtures/transactions/signer-protocol-v2.json");
+const EVM_PUBLIC_KEY_HEX: &str = "0x12121212121212121212121212121212121212121212121212121212121212123434343434343434343434343434343434343434343434343434343434343434";
+const EVM_ADDRESS_HEX: &str = "0xabababababababababababababababababababab";
+
+fn protocol_fixture() -> Value {
+    serde_json::from_str(PROTOCOL_FIXTURE).unwrap()
+}
+
+fn evm_public_key() -> EvmPublicKey {
+    EvmPublicKey::parse(EVM_PUBLIC_KEY_HEX).unwrap()
+}
+
+fn evm_address() -> EvmAddress {
+    EvmAddress::parse(EVM_ADDRESS_HEX).unwrap()
+}
+
+fn evm_identity() -> SignerSlotPublicIdentity {
+    SignerSlotPublicIdentity::evm_ecdsa(evm_public_key(), evm_address())
+}
+
+fn solana_identity() -> SignerSlotPublicIdentity {
+    SignerSlotPublicIdentity::solana_ed25519(SignerPublicKey::from_bytes([0x33u8; 32]))
+}
+
+fn evm_signature() -> EvmSignature {
+    EvmSignature::new([0x11u8; 32], [0x22u8; 32], 27).unwrap()
+}
+
+fn fixture_evm_request(name: &str) -> SignMessageRequestV2 {
+    let fixture = protocol_fixture();
+    serde_json::from_value(fixture["v2"]["requests"][name].clone()).unwrap()
+}
+
+fn evm_request(
+    request_id: &str,
+    chain: SignerChain,
+    message: &[u8],
+    digest: [u8; 32],
+) -> SignMessageRequestV2 {
+    SignMessageRequestV2::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        RequestId(request_id.to_string()),
+        message.to_vec(),
+        MessageDigest::from_bytes(digest),
+        chain,
+        SignerKeySlot::EvmEcdsa,
+        SignatureScheme::EvmEcdsa,
+        SignerCapability::EvmEcdsa,
+        evm_identity(),
+        "bridge-burn",
+    )
+    .unwrap()
+}
+
+fn evm_signed(
+    request: &SignMessageRequestV2,
+    identity: SignerSlotPublicIdentity,
+) -> SignedMessageV2 {
+    SignedMessageV2::new(
+        SIGNER_PROTOCOL_VERSION_V2,
+        request.request_id().clone(),
+        request.message_digest(),
+        request.scheme(),
+        request.chain(),
+        request.slot(),
+        request.capability(),
+        identity,
+        SignerSignature::EvmEcdsa(evm_signature()),
+    )
+    .unwrap()
+}
+
+fn v2_identity_body(response: &SignerResponseV2) -> Vec<u8> {
+    serde_json::to_vec(response).unwrap()
+}
+
+fn raw_server(path: &Path, response: Vec<u8>) -> (JoinHandle<()>, Receiver<Vec<u8>>) {
+    let listener = UnixListener::bind(path).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut length_bytes = [0u8; 4];
+        stream.read_exact(&mut length_bytes).unwrap();
+        let payload_len = u32::from_be_bytes(length_bytes) as usize;
+        let mut payload = vec![0u8; payload_len];
+        stream.read_exact(&mut payload).unwrap();
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.extend_from_slice(&length_bytes);
+        frame.extend_from_slice(&payload);
+        let _ = sender.send(frame);
+        stream.write_all(&response).unwrap();
+        stream.flush().unwrap();
+    });
+    (handle, receiver)
+}
+
+fn encode_frame(version: u16, kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(4 + 3 + body.len());
+    frame.extend_from_slice(&(3u32 + body.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&version.to_be_bytes());
+    frame.push(kind);
+    frame.extend_from_slice(body);
+    frame
+}
+
+#[test]
+fn fixed_v1_v2_framing_vectors_match_fixture() {
+    // Frozen v1 GetIdentity frame: length=3, version=1, kind=1, empty body.
+    let socket = TempSocket::new();
+    let fixture = protocol_fixture();
+    let v1_identity_value = &fixture["v1"]["identity"];
+    let v1_identity: SignerIdentity = serde_json::from_value(v1_identity_value.clone()).unwrap();
+    let v1_body = serde_json::to_vec(&v1_identity_value).unwrap();
+    let v1_response = encode_frame(1, 1, &v1_body);
+    let (handle, captured) = raw_server(socket.path(), v1_response);
+    let got = SignerClient::new(socket.config()).get_identity().unwrap();
+    assert_eq!(got, v1_identity);
+    let frame = captured.recv().unwrap();
+    assert_eq!(frame, vec![0, 0, 0, 3, 0, 1, 1]);
+    handle.join().unwrap();
+
+    // Frozen v2 GetIdentity EVM frame: length=3+body, version=2, kind=1 and
+    // the fixed request envelope JSON body.
+    let socket = TempSocket::new();
+    let get_identity_evm: SignerGetIdentityRequestV2 =
+        serde_json::from_value(fixture["v2"]["requests"]["getIdentityEvm"].clone()).unwrap();
+    let expected_body =
+        br#"{"get_identity":{"protocol_version":2,"slot":"evm_ecdsa","capability":"evm_ecdsa"}}"#;
+    assert_eq!(
+        serde_json::to_value(SignerRequestV2::GetIdentity(get_identity_evm.clone())).unwrap(),
+        fixture["v2"]["requestEnvelopes"]["getIdentityEvm"]
+    );
+    let identity_envelope: SignerResponseV2 =
+        serde_json::from_value(fixture["v2"]["responseEnvelopes"]["identityEvm"].clone()).unwrap();
+    let identity_body = serde_json::to_vec(&identity_envelope).unwrap();
+    let v2_response = encode_frame(2, 1, &identity_body);
+    let (handle, captured) = raw_server(socket.path(), v2_response);
+    let got = SignerClient::new(socket.config())
+        .get_identity_v2(&get_identity_evm)
+        .unwrap();
+    let expected_identity: SignerSlotIdentity = serde_json::from_value(
+        fixture["v2"]["identities"]["singleEvmSlotUnlocked"]["slots"][0].clone(),
+    )
+    .unwrap();
+    assert_eq!(got, expected_identity);
+    let frame = captured.recv().unwrap();
+    assert_eq!(frame, encode_frame(2, 1, expected_body));
+    handle.join().unwrap();
+}
+
+#[test]
+fn v2_evm_ecdsa_sign_roundtrip_uses_fixture_vectors() {
+    let fixture = protocol_fixture();
+    let eth_request = fixture_evm_request("signMessageEvmEthereum");
+    let signed_envelope: SignerResponseV2 =
+        serde_json::from_value(fixture["v2"]["responseEnvelopes"]["signedEvm"].clone()).unwrap();
+    let expected_signed: SignedMessageV2 =
+        serde_json::from_value(fixture["v2"]["signedMessages"]["evmEcdsa"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(SignerResponseV2::Signed(expected_signed.clone())).unwrap(),
+        fixture["v2"]["responseEnvelopes"]["signedEvm"]
+    );
+    let response_body = serde_json::to_vec(&signed_envelope).unwrap();
+    let expected_request_body =
+        serde_json::to_vec(&SignerRequestV2::SignMessage(eth_request.clone())).unwrap();
+    let socket = TempSocket::new();
+    let (handle, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 2);
+            assert_eq!(request.body, expected_request_body);
+            write_frame(stream, 2, 2, &response_body);
+        }),
+    );
+    let signed = SignerClient::new(socket.config())
+        .sign_message_v2(&eth_request)
+        .unwrap();
+    assert_eq!(signed, expected_signed);
+    assert_eq!(signed.validate_against_request(&eth_request), Ok(()));
+    handle.join().unwrap();
+    assert_eq!(captured.recv().unwrap().version, 2);
+
+    // Arbitrum request envelope matches the fixture exactly and returns a
+    // chain-bound Arbitrum signed reply.
+    let arb_request = fixture_evm_request("signMessageEvmArbitrum");
+    assert_eq!(
+        serde_json::to_value(SignerRequestV2::SignMessage(arb_request.clone())).unwrap(),
+        fixture["v2"]["requestEnvelopes"]["signMessageEvmArbitrum"]
+    );
+    let arb_signed = evm_signed(&arb_request, evm_identity());
+    let arb_body = serde_json::to_vec(&SignerResponseV2::Signed(arb_signed.clone())).unwrap();
+    let socket = TempSocket::new();
+    let expected_arb_body =
+        serde_json::to_vec(&SignerRequestV2::SignMessage(arb_request.clone())).unwrap();
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 2);
+            assert_eq!(request.body, expected_arb_body);
+            write_frame(stream, 2, 2, &arb_body);
+        }),
+    );
+    let signed = SignerClient::new(socket.config())
+        .sign_message_v2(&arb_request)
+        .unwrap();
+    assert_eq!(signed, arb_signed);
+    assert_eq!(signed.validate_against_request(&arb_request), Ok(()));
+    handle.join().unwrap();
+}
+
+#[test]
+fn v2_slot_identity_queries_are_explicit_and_not_guessed() {
+    // EVM slot query while locked still returns the public identity and state.
+    let socket = TempSocket::new();
+    let locked_evm =
+        SignerSlotIdentity::evm_ecdsa(evm_public_key(), evm_address(), SignerState::Locked);
+    let body = v2_identity_body(&SignerResponseV2::Identity(locked_evm.clone()));
+    let expected_body = serde_json::to_vec(&SignerRequestV2::GetIdentity(
+        SignerGetIdentityRequestV2::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            SignerKeySlot::EvmEcdsa,
+            SignerCapability::EvmEcdsa,
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 1);
+            assert_eq!(request.body, expected_body);
+            write_frame(stream, 2, 1, &body);
+        }),
+    );
+    let got = SignerClient::new(socket.config())
+        .get_slot_identity(SignerKeySlot::EvmEcdsa)
+        .unwrap();
+    assert_eq!(got, locked_evm);
+    assert_eq!(got.slot(), SignerKeySlot::EvmEcdsa);
+    assert_eq!(got.capability(), SignerCapability::EvmEcdsa);
+    assert_eq!(got.unlock_state(), SignerState::Locked);
+    handle.join().unwrap();
+
+    // Solana slot query returns a Solana-only slot identity.
+    let socket = TempSocket::new();
+    let solana = SignerSlotIdentity::solana_ed25519(
+        SignerPublicKey::from_bytes([0x33u8; 32]),
+        SignerState::Unlocked,
+    );
+    let body = v2_identity_body(&SignerResponseV2::Identity(solana.clone()));
+    let expected_body = serde_json::to_vec(&SignerRequestV2::GetIdentity(
+        SignerGetIdentityRequestV2::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            SignerKeySlot::SolanaEd25519,
+            SignerCapability::SolanaEd25519,
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.body, expected_body);
+            write_frame(stream, 2, 1, &body);
+        }),
+    );
+    let got = SignerClient::new(socket.config())
+        .get_slot_identity(SignerKeySlot::SolanaEd25519)
+        .unwrap();
+    assert_eq!(got, solana);
+    assert_eq!(got.chains(), &[SignerChain::SolanaMainnetBeta]);
+    handle.join().unwrap();
+
+    // Requesting the EVM slot from a Solana-only signer returns the explicit
+    // unsupported-capability protocol error.
+    let socket = TempSocket::new();
+    let error_body = serde_json::to_vec(&SignerResponseV2::Error(
+        SignerProtocolError::UnsupportedCapability,
+    ))
+    .unwrap();
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, _request, stream| {
+            write_frame(stream, 2, 3, &error_body);
+        }),
+    );
+    let error = SignerClient::new(socket.config())
+        .get_slot_identity(SignerKeySlot::EvmEcdsa)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SignerClientError::Protocol(SignerProtocolError::UnsupportedCapability)
+    );
+    assert_eq!(
+        error.protocol(),
+        Some(SignerProtocolError::UnsupportedCapability)
+    );
+    assert_eq!(error.write_code(), None);
+    handle.join().unwrap();
+
+    // A reply identity for the wrong slot is refused, never accepted as the
+    // requested slot or downgraded to another scheme.
+    let socket = TempSocket::new();
+    let wrong_slot = SignerSlotIdentity::solana_ed25519(
+        SignerPublicKey::from_bytes([0x33u8; 32]),
+        SignerState::Unlocked,
+    );
+    let body = v2_identity_body(&SignerResponseV2::Identity(wrong_slot));
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, _request, stream| {
+            write_frame(stream, 2, 1, &body);
+        }),
+    );
+    let error = SignerClient::new(socket.config())
+        .get_slot_identity(SignerKeySlot::EvmEcdsa)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SignerClientError::Protocol(SignerProtocolError::SlotMismatch)
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn v2_rejects_wrong_chain_scheme_identity_digest_and_locked() {
+    let request = evm_request(
+        "req-v2-evm-eth",
+        SignerChain::EthereumMainnet,
+        &[222, 173, 190, 239],
+        [0x0au8; 32],
+    );
+    let cases: Vec<(SignerResponseV2, SignerProtocolError)> = vec![
+        (
+            SignerResponseV2::Signed(
+                SignedMessageV2::new(
+                    2,
+                    request.request_id().clone(),
+                    request.message_digest(),
+                    SignatureScheme::EvmEcdsa,
+                    SignerChain::ArbitrumOne,
+                    SignerKeySlot::EvmEcdsa,
+                    SignerCapability::EvmEcdsa,
+                    evm_identity(),
+                    SignerSignature::EvmEcdsa(evm_signature()),
+                )
+                .unwrap(),
+            ),
+            SignerProtocolError::ChainMismatch,
+        ),
+        (
+            SignerResponseV2::Signed(
+                SignedMessageV2::new(
+                    2,
+                    request.request_id().clone(),
+                    request.message_digest(),
+                    SignatureScheme::Ed25519,
+                    SignerChain::SolanaMainnetBeta,
+                    SignerKeySlot::SolanaEd25519,
+                    SignerCapability::SolanaEd25519,
+                    solana_identity(),
+                    SignerSignature::Ed25519(SignatureBytes::from_bytes([0x44u8; 64])),
+                )
+                .unwrap(),
+            ),
+            SignerProtocolError::SchemeMismatch,
+        ),
+        (
+            SignerResponseV2::Signed(
+                SignedMessageV2::new(
+                    2,
+                    request.request_id().clone(),
+                    request.message_digest(),
+                    SignatureScheme::EvmEcdsa,
+                    SignerChain::EthereumMainnet,
+                    SignerKeySlot::EvmEcdsa,
+                    SignerCapability::EvmEcdsa,
+                    SignerSlotPublicIdentity::evm_ecdsa(
+                        EvmPublicKey::from_bytes([0x55u8; 64]).unwrap(),
+                        EvmAddress::from_bytes([0x66u8; 20]).unwrap(),
+                    ),
+                    SignerSignature::EvmEcdsa(evm_signature()),
+                )
+                .unwrap(),
+            ),
+            SignerProtocolError::ExpectedIdentityMismatch,
+        ),
+        (
+            SignerResponseV2::Signed(
+                SignedMessageV2::new(
+                    2,
+                    RequestId("other-request".to_string()),
+                    request.message_digest(),
+                    SignatureScheme::EvmEcdsa,
+                    SignerChain::EthereumMainnet,
+                    SignerKeySlot::EvmEcdsa,
+                    SignerCapability::EvmEcdsa,
+                    evm_identity(),
+                    SignerSignature::EvmEcdsa(evm_signature()),
+                )
+                .unwrap(),
+            ),
+            SignerProtocolError::InvalidRequest,
+        ),
+        (
+            SignerResponseV2::Signed(
+                SignedMessageV2::new(
+                    2,
+                    request.request_id().clone(),
+                    MessageDigest::from_bytes([0x0bu8; 32]),
+                    SignatureScheme::EvmEcdsa,
+                    SignerChain::EthereumMainnet,
+                    SignerKeySlot::EvmEcdsa,
+                    SignerCapability::EvmEcdsa,
+                    evm_identity(),
+                    SignerSignature::EvmEcdsa(evm_signature()),
+                )
+                .unwrap(),
+            ),
+            SignerProtocolError::InvalidRequest,
+        ),
+        (
+            SignerResponseV2::Error(SignerProtocolError::SignerLocked),
+            SignerProtocolError::SignerLocked,
+        ),
+        (
+            SignerResponseV2::Error(SignerProtocolError::ChainMismatch),
+            SignerProtocolError::ChainMismatch,
+        ),
+        (
+            SignerResponseV2::Error(SignerProtocolError::ExpectedIdentityMismatch),
+            SignerProtocolError::ExpectedIdentityMismatch,
+        ),
+        (
+            SignerResponseV2::Error(SignerProtocolError::SlotMismatch),
+            SignerProtocolError::SlotMismatch,
+        ),
+    ];
+    for (response, expected) in cases {
+        let socket = TempSocket::new();
+        let body = serde_json::to_vec(&response).unwrap();
+        let (handle, _captured) = fake_server(
+            socket.path(),
+            1,
+            Arc::new(move |_index, request_frame, stream| {
+                assert_eq!(request_frame.version, 2);
+                let kind = match serde_json::from_slice::<SignerResponseV2>(&body).unwrap() {
+                    SignerResponseV2::Identity(_) => 1,
+                    SignerResponseV2::Signed(_) => 2,
+                    SignerResponseV2::Error(_) => 3,
+                };
+                write_frame(stream, 2, kind, &body);
+            }),
+        );
+        let result = SignerClient::new(socket.config()).sign_message_v2(&request);
+        match expected {
+            SignerProtocolError::SignerLocked => {
+                assert_eq!(
+                    result.unwrap_err(),
+                    SignerClientError::Protocol(SignerProtocolError::SignerLocked)
+                );
+            }
+            _ => {
+                assert_eq!(
+                    result.unwrap_err(),
+                    SignerClientError::Protocol(expected),
+                    "unexpected result for {expected:?}"
+                );
+            }
+        }
+        handle.join().unwrap();
+    }
+}
+
+#[test]
+fn v2_client_against_v1_only_signer_reports_protocol_version_without_downgrade() {
+    // A v1-only server answers a v2 frame with its frozen version-1 error
+    // frame and ContractViolation code. The v2 client must surface an explicit
+    // protocol-version refusal, not fall back to v1 framing.
+    let socket = TempSocket::new();
+    let (handle, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request, stream| {
+            assert_eq!(request.version, 2);
+            assert_eq!(request.kind, 1);
+            write_frame(stream, 1, 3, &error_body(WriteErrorCode::ContractViolation));
+        }),
+    );
+    let error = SignerClient::new(socket.config())
+        .get_slot_identity(SignerKeySlot::EvmEcdsa)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SignerClientError::Protocol(SignerProtocolError::UnsupportedProtocolVersion)
+    );
+    let captured = captured.recv().unwrap();
+    assert_eq!(captured.version, 2);
+    assert_eq!(
+        serde_json::from_slice::<SignerRequestV2>(&captured.body).unwrap(),
+        SignerRequestV2::GetIdentity(
+            SignerGetIdentityRequestV2::new(
+                SIGNER_PROTOCOL_VERSION_V2,
+                SignerKeySlot::EvmEcdsa,
+                SignerCapability::EvmEcdsa,
+            )
+            .unwrap()
+        )
+    );
+    handle.join().unwrap();
+
+    let socket = TempSocket::new();
+    let request = evm_request(
+        "req-v2-evm-eth",
+        SignerChain::EthereumMainnet,
+        &[222, 173, 190, 239],
+        [0x0au8; 32],
+    );
+    let (handle, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request_frame, stream| {
+            assert_eq!(request_frame.version, 2);
+            assert_eq!(request_frame.kind, 2);
+            write_frame(stream, 1, 3, &error_body(WriteErrorCode::ContractViolation));
+        }),
+    );
+    let error = SignerClient::new(socket.config())
+        .sign_message_v2(&request)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SignerClientError::Protocol(SignerProtocolError::UnsupportedProtocolVersion)
+    );
+    assert_eq!(captured.recv().unwrap().version, 2);
+    handle.join().unwrap();
+
+    // A v2 server's explicit protocol error is forwarded intact.
+    let socket = TempSocket::new();
+    let body = serde_json::to_vec(&SignerResponseV2::Error(
+        SignerProtocolError::UnsupportedProtocolVersion,
+    ))
+    .unwrap();
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, _request, stream| {
+            write_frame(stream, 2, 3, &body);
+        }),
+    );
+    assert_eq!(
+        SignerClient::new(socket.config())
+            .sign_message_v2(&request)
+            .unwrap_err(),
+        SignerClientError::Protocol(SignerProtocolError::UnsupportedProtocolVersion)
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn v2_offline_malformed_and_large_messages_fail_closed() {
+    let request = evm_request(
+        "req-v2-evm-eth",
+        SignerChain::EthereumMainnet,
+        &[222, 173, 190, 239],
+        [0x0au8; 32],
+    );
+    // Offline signer maps to SignerUnavailable without falling back.
+    let missing = TempSocket::new();
+    let client = SignerClient::new(missing.config());
+    assert_eq!(
+        client
+            .get_slot_identity(SignerKeySlot::EvmEcdsa)
+            .unwrap_err(),
+        SignerClientError::Write(WriteErrorCode::SignerUnavailable)
+    );
+    assert_eq!(
+        client.sign_message_v2(&request).unwrap_err(),
+        SignerClientError::Write(WriteErrorCode::SignerUnavailable)
+    );
+
+    // Malformed body, wrong frame kind for the envelope, and unknown frame
+    // version all fail closed.
+    let cases: Vec<(u16, u8, Vec<u8>, SignerClientError)> = vec![
+        (
+            2,
+            2,
+            b"not-json".to_vec(),
+            SignerClientError::Write(WriteErrorCode::ContractViolation),
+        ),
+        (
+            2,
+            1,
+            serde_json::to_vec(&SignerResponseV2::Signed(evm_signed(
+                &request,
+                evm_identity(),
+            )))
+            .unwrap(),
+            SignerClientError::Write(WriteErrorCode::ContractViolation),
+        ),
+        (
+            99,
+            2,
+            b"{}".to_vec(),
+            SignerClientError::Protocol(SignerProtocolError::UnsupportedProtocolVersion),
+        ),
+    ];
+    for (version, kind, body, expected) in cases {
+        let socket = TempSocket::new();
+        let (handle, _captured) = fake_server(
+            socket.path(),
+            1,
+            Arc::new(move |_index, _request, stream| {
+                write_frame(stream, version, kind, &body);
+            }),
+        );
+        let error = SignerClient::new(socket.config())
+            .sign_message_v2(&request)
+            .unwrap_err();
+        assert_eq!(error, expected);
+        handle.join().unwrap();
+    }
+
+    // EVM messages larger than the Solana v1 1,232-byte cap are accepted up to
+    // the v2 signer message limit, and the reply must match the digest.
+    let large_message = vec![0x5au8; 5_000];
+    let large_request = evm_request(
+        "req-v2-evm-large",
+        SignerChain::ArbitrumOne,
+        &large_message,
+        [0x0cu8; 32],
+    );
+    let signed = evm_signed(&large_request, evm_identity());
+    let body = serde_json::to_vec(&SignerResponseV2::Signed(signed.clone())).unwrap();
+    let socket = TempSocket::new();
+    let (handle, captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(move |_index, request_frame, stream| {
+            assert_eq!(request_frame.version, 2);
+            assert_eq!(request_frame.kind, 2);
+            write_frame(stream, 2, 2, &body);
+        }),
+    );
+    let got = SignerClient::new(socket.config())
+        .sign_message_v2(&large_request)
+        .unwrap();
+    assert_eq!(got, signed);
+    assert_eq!(got.validate_against_request(&large_request), Ok(()));
+    let seen = captured.recv().unwrap();
+    let decoded: SignerRequestV2 = serde_json::from_slice(&seen.body).unwrap();
+    match decoded {
+        SignerRequestV2::SignMessage(sent) => {
+            assert_eq!(sent.message_bytes(), large_message.as_slice());
+            assert_eq!(
+                sent.message_digest(),
+                MessageDigest::from_bytes([0x0cu8; 32])
+            );
+        }
+        other => panic!("expected sign_message envelope, got {other:?}"),
+    }
+    handle.join().unwrap();
+
+    // Oversized outgoing v2 frame is rejected locally before sending.
+    let socket = TempSocket::new();
+    let (handle, _captured) = fake_server(
+        socket.path(),
+        1,
+        Arc::new(|_index, _request, stream| {
+            let mut byte = [0u8; 1];
+            while let Ok(count) = stream.read(&mut byte) {
+                if count == 0 {
+                    break;
+                }
+            }
+        }),
+    );
+    let config = SignerConnectionConfig::new(
+        uniclaviger_data::write::SignerSocketPath::parse(socket.path().to_str().unwrap()).unwrap(),
+        128,
+    )
+    .unwrap();
+    let client = SignerClient::new(config);
+    let oversized = evm_request(
+        "req-v2-evm-too-large",
+        SignerChain::EthereumMainnet,
+        &vec![0x5au8; 400],
+        [0x0cu8; 32],
+    );
+    assert_eq!(
+        client.sign_message_v2(&oversized).unwrap_err(),
+        SignerClientError::Write(WriteErrorCode::ContractViolation)
+    );
+    drop(client);
+    handle.join().unwrap();
 }

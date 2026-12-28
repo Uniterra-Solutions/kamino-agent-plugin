@@ -5,6 +5,7 @@
 //! handles key paths, passphrases or control-socket messages and never links
 //! OpenSSL.
 
+use std::fmt;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -16,8 +17,10 @@ use uniclaviger_component_task_contract::contracts::{
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use uniclaviger_data::signer::{
-    SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
-    SignerConnectionConfig, SignerIdentity,
+    MAX_SIGNER_V2_MESSAGE_BYTES, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
+    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage, SignedMessageV2,
+    SignerConnectionConfig, SignerGetIdentityRequestV2, SignerIdentity, SignerKeySlot,
+    SignerProtocolError, SignerResponseV2, SignerSlotIdentity,
 };
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage,
@@ -25,8 +28,10 @@ use uniclaviger_data::write::{
 };
 
 use crate::protocol::{
-    ClientFailure, FRAME_VERSION, Frame, KIND_ERROR, KIND_GET_IDENTITY, KIND_IDENTITY,
-    KIND_SIGN_MESSAGE, KIND_SIGNED, encode_sign_request, read_frame, write_frame,
+    ClientFailure, FRAME_VERSION, FRAME_VERSION_V2, Frame, KIND_ERROR, KIND_GET_IDENTITY,
+    KIND_IDENTITY, KIND_SIGN_MESSAGE, KIND_SIGNED, decode_response_v2,
+    encode_get_identity_request_v2, encode_sign_request, encode_sign_request_v2, read_frame,
+    response_v2_kind, write_frame,
 };
 
 /// Default socket read/write timeout when none is supplied.
@@ -38,6 +43,59 @@ fn map_failure(failure: ClientFailure) -> WriteErrorCode {
         ClientFailure::Protocol => WriteErrorCode::ContractViolation,
     }
 }
+
+/// Failure of a v2 sign-socket operation. Protocol refusals keep the fixed
+/// structured signer protocol error so version, capability, scheme, chain,
+/// slot, identity and lock refusals stay distinguishable; transport and
+/// malformed-wire failures reuse the frozen write/signer error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerClientError {
+    Protocol(SignerProtocolError),
+    Write(WriteErrorCode),
+}
+
+impl SignerClientError {
+    /// Structured signer protocol refusal when the failure came from the v2
+    /// protocol layer.
+    pub fn protocol(self) -> Option<SignerProtocolError> {
+        match self {
+            SignerClientError::Protocol(error) => Some(error),
+            SignerClientError::Write(_) => None,
+        }
+    }
+
+    /// Frozen write/signer error code when the failure came from transport or
+    /// malformed wire data.
+    pub fn write_code(self) -> Option<WriteErrorCode> {
+        match self {
+            SignerClientError::Protocol(_) => None,
+            SignerClientError::Write(code) => Some(code),
+        }
+    }
+}
+
+impl From<SignerProtocolError> for SignerClientError {
+    fn from(error: SignerProtocolError) -> Self {
+        SignerClientError::Protocol(error)
+    }
+}
+
+impl From<WriteErrorCode> for SignerClientError {
+    fn from(code: WriteErrorCode) -> Self {
+        SignerClientError::Write(code)
+    }
+}
+
+impl fmt::Display for SignerClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SignerClientError::Protocol(error) => error.fmt(f),
+            SignerClientError::Write(code) => code.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SignerClientError {}
 
 fn build_sign_request(
     request_id: RequestId,
@@ -269,6 +327,168 @@ impl SignerClient {
             }
             KIND_ERROR => Err(Self::decode_error(&frame.body)?),
             _ => Err(WriteErrorCode::ContractViolation),
+        }
+    }
+
+    fn exchange_v2(&self, kind: u8, body: &[u8]) -> Result<Frame, SignerClientError> {
+        let mut stream = self.connect().map_err(SignerClientError::Write)?;
+        write_frame(
+            &mut stream,
+            self.config.max_frame_bytes(),
+            FRAME_VERSION_V2,
+            kind,
+            body,
+        )
+        .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        let _ = stream.flush();
+        let frame = read_frame(&mut stream, self.config.max_frame_bytes())
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        if frame.version != FRAME_VERSION_V2 {
+            // A v1-only signer answers a v2 frame with a v1 frame (or another
+            // unsupported version); return an explicit protocol-version error
+            // and never retry or downgrade to the v1 wire contract.
+            return Err(SignerClientError::Protocol(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            ));
+        }
+        Ok(frame)
+    }
+
+    fn decode_v2_response(frame: &Frame) -> Result<SignerResponseV2, SignerClientError> {
+        let response = decode_response_v2(&frame.body)
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        if frame.kind != response_v2_kind(&response) {
+            return Err(SignerClientError::Write(WriteErrorCode::ContractViolation));
+        }
+        Ok(response)
+    }
+
+    fn validate_get_identity_v2(
+        request: &SignerGetIdentityRequestV2,
+    ) -> Result<(), SignerProtocolError> {
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if request.capability().slot() != request.slot() {
+            return Err(SignerProtocolError::UnsupportedCapability);
+        }
+        Ok(())
+    }
+
+    fn validate_slot_identity_v2(
+        request: &SignerGetIdentityRequestV2,
+        identity: &SignerSlotIdentity,
+    ) -> Result<(), SignerProtocolError> {
+        if identity.slot() != request.slot() {
+            return Err(SignerProtocolError::SlotMismatch);
+        }
+        if identity.scheme() != request.slot().scheme() {
+            return Err(SignerProtocolError::SchemeMismatch);
+        }
+        if identity.capability() != request.capability() {
+            return Err(SignerProtocolError::UnsupportedCapability);
+        }
+        if !identity
+            .chains()
+            .iter()
+            .all(|chain| request.capability().supports_chain(*chain))
+        {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        Ok(())
+    }
+
+    fn validate_request_v2(request: &SignMessageRequestV2) -> Result<(), SignerProtocolError> {
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if request.request_id().0.is_empty()
+            || request.message_bytes().is_empty()
+            || request.message_bytes().len() > MAX_SIGNER_V2_MESSAGE_BYTES
+            || request.context().is_empty()
+            || request.context().len() > 256
+        {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        let slot = request.slot();
+        let scheme = request.scheme();
+        if slot.scheme() != scheme || request.expected_public_identity().scheme() != scheme {
+            return Err(SignerProtocolError::SchemeMismatch);
+        }
+        if request.capability().slot() != slot || request.capability().scheme() != scheme {
+            return Err(SignerProtocolError::UnsupportedCapability);
+        }
+        if request.chain().key_slot() != slot
+            || request.chain().scheme() != scheme
+            || !request.capability().supports_chain(request.chain())
+        {
+            return Err(SignerProtocolError::ChainMismatch);
+        }
+        if request.expected_public_identity().slot() != slot {
+            return Err(SignerProtocolError::ExpectedIdentityMismatch);
+        }
+        Ok(())
+    }
+
+    /// Query the explicit v2 slot identity and capability. The request names
+    /// its slot and capability; a missing slot is never guessed and the reply
+    /// must match the requested slot, scheme and capability.
+    pub fn get_identity_v2(
+        &self,
+        request: &SignerGetIdentityRequestV2,
+    ) -> Result<SignerSlotIdentity, SignerClientError> {
+        Self::validate_get_identity_v2(request).map_err(SignerClientError::Protocol)?;
+        let body = encode_get_identity_request_v2(request)
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        let frame = self.exchange_v2(KIND_GET_IDENTITY, &body)?;
+        match Self::decode_v2_response(&frame)? {
+            SignerResponseV2::Identity(identity) => {
+                Self::validate_slot_identity_v2(request, &identity)
+                    .map_err(SignerClientError::Protocol)?;
+                Ok(identity)
+            }
+            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+            SignerResponseV2::Signed(_) => {
+                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            }
+        }
+    }
+
+    /// Query the v2 public identity and unlock state of one explicit slot
+    /// using that slot's own capability.
+    pub fn get_slot_identity(
+        &self,
+        slot: SignerKeySlot,
+    ) -> Result<SignerSlotIdentity, SignerClientError> {
+        let request =
+            SignerGetIdentityRequestV2::new(SIGNER_PROTOCOL_VERSION_V2, slot, slot.capability())
+                .map_err(SignerClientError::Protocol)?;
+        self.get_identity_v2(&request)
+    }
+
+    /// Send one exact-message v2 sign request bound to scheme, chain, slot,
+    /// expected public identity, digest and capability. The reply must match
+    /// every binding field and the signer's own public identity; a wrong
+    /// scheme, chain, slot, identity, digest or locked slot is refused.
+    pub fn sign_message_v2(
+        &self,
+        request: &SignMessageRequestV2,
+    ) -> Result<SignedMessageV2, SignerClientError> {
+        Self::validate_request_v2(request).map_err(SignerClientError::Protocol)?;
+        let body = encode_sign_request_v2(request)
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        let frame = self.exchange_v2(KIND_SIGN_MESSAGE, &body)?;
+        match Self::decode_v2_response(&frame)? {
+            SignerResponseV2::Signed(signed) => {
+                signed
+                    .validate_against_request(request)
+                    .map_err(SignerClientError::Protocol)?;
+                Ok(signed)
+            }
+            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+            SignerResponseV2::Identity(_) => {
+                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            }
         }
     }
 }
