@@ -200,11 +200,15 @@ fn cli_and_signer_client_dependency_trees_exclude_openssl_key_parsers_and_contro
         "crates/components/wallet-binding/Cargo.toml",
         "crates/components/positions-query/Cargo.toml",
         "crates/components/position-reconcile/Cargo.toml",
+        "crates/components/bridge-transfer/Cargo.toml",
         "crates/plugins/signer-client/Cargo.toml",
         "crates/plugins/terminal/Cargo.toml",
         "crates/plugins/solana-tx/Cargo.toml",
         "crates/plugins/tx-submit/Cargo.toml",
         "crates/plugins/klend/Cargo.toml",
+        "crates/plugins/cctp/Cargo.toml",
+        "crates/plugins/evm/Cargo.toml",
+        "crates/plugins/solana-cctp/Cargo.toml",
         "crates/host/cli/Cargo.toml",
     ] {
         let manifest = fs::read_to_string(root.join(relative)).unwrap();
@@ -243,11 +247,15 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
         "crates/components/wallet-binding/src",
         "crates/components/positions-query/src",
         "crates/components/position-reconcile/src",
+        "crates/components/bridge-transfer/src",
         "crates/plugins/signer-client/src",
         "crates/plugins/terminal/src",
         "crates/plugins/solana-tx/src",
         "crates/plugins/tx-submit/src",
         "crates/plugins/klend/src",
+        "crates/plugins/cctp/src",
+        "crates/plugins/evm/src",
+        "crates/plugins/solana-cctp/src",
         "crates/host/cli/src",
     ];
     let forbidden = [
@@ -338,11 +346,75 @@ fn cli_binary_symbols_contain_no_key_parsing_control_or_signer_host_symbols() {
         "uniclaviger-signer unlock",
         "uniclaviger-host-signer",
         "uniclaviger-openssl-signer",
+        "--evm-key",
+        "--evm-public-key",
+        "--evm-address",
+        "generate_event_account_key",
+        "unlock_evm_key",
+        "sign_evm_digest",
     ] {
         assert!(
             !contains(forbidden),
             "uniclaviger binary contains forbidden symbol/string {forbidden:?}"
         );
+    }
+}
+
+#[test]
+fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_does_not() {
+    let root = workspace_root();
+    let signer_main = fs::read_to_string(root.join("crates/host/signer/src/main.rs")).unwrap();
+    let signer_engine = fs::read_to_string(root.join("crates/host/signer/src/engine.rs")).unwrap();
+    let signer_server = fs::read_to_string(root.join("crates/host/signer/src/server.rs")).unwrap();
+    for token in [
+        "--evm-key",
+        "--evm-public-key",
+        "--evm-address",
+        "--slot",
+        "evm_ecdsa",
+        "solana_ed25519",
+    ] {
+        assert!(
+            signer_main.contains(token),
+            "Signer Host CLI missing {token}"
+        );
+    }
+    for token in [
+        "with_evm_slot",
+        "unlock_slot",
+        "lock_slot",
+        "slot_identity",
+        "allocate_event_account",
+        "sign_event_account",
+        "retire_event_account",
+        "EventAccount",
+        "event_account_wipe",
+    ] {
+        assert!(
+            signer_engine.contains(token) || signer_server.contains(token),
+            "Signer Host source missing dual-slot/event-account capability {token}"
+        );
+    }
+    let mut files = Vec::new();
+    collect_rs(&root.join("crates/host/cli/src"), &mut files);
+    assert!(!files.is_empty());
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap();
+        let code = strip_comments(&text);
+        for token in [
+            "--evm-key",
+            "--evm-public-key",
+            "--evm-address",
+            "generate_event_account_key",
+            "unlock_evm_key",
+            "sign_evm_digest",
+        ] {
+            assert!(
+                !code.contains(token),
+                "{} CLI must not implement signer key/event capability {token:?}",
+                path.display()
+            );
+        }
     }
 }
 
