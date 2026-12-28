@@ -1717,14 +1717,44 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
 }
 
 #[test]
-fn uncommitted_simulated_step_digest_pointer_may_change_after_failure_but_unknown_is_immutable() {
+fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
     let temp = TempDir::new("record-pointer");
     let store = temp.store();
     let task = BridgeRecordTask::new(&store);
+    let preview_task = BridgePreviewTask::new(&store);
     let id = transfer_id("transfer-pointer");
     let route = eth_to_sol();
     let amount = UsdcAmount::new(100_000_000).unwrap();
-    let record_with = |burn_state: BridgeStepState, status, burn_digest: BridgeDigest, at: i64| {
+    for byte in [0x01u8, 0x02, 0x03] {
+        let preview = preview_record(
+            digest(byte),
+            id.as_str(),
+            BridgeWriteStep::Burn,
+            Revision::INITIAL,
+            BridgePreviewState::Available,
+        );
+        assert_eq!(
+            preview_task.create(&preview, Revision::INITIAL, now(NOW)),
+            ProcessResult::Completed(preview)
+        );
+    }
+    let preview_one_bytes = fs::read(preview_path(&temp.path, digest(0x01))).unwrap();
+    let record_with = |burn_state: BridgeStepState,
+                       status: BridgeTransferStatus,
+                       burn_digest: BridgeDigest,
+                       history: Vec<BridgePreviewReference>,
+                       record_revision: Revision,
+                       at: i64| {
+        let burn = BridgeStepRecord::with_pointer(
+            BridgeWriteStep::Burn,
+            burn_state,
+            None,
+            Some(burn_digest),
+            Revision::INITIAL,
+            record_revision,
+            history,
+        )
+        .unwrap();
         BridgeTransferRecord::new(
             id.clone(),
             route,
@@ -1745,8 +1775,7 @@ fn uncommitted_simulated_step_digest_pointer_may_change_after_failure_but_unknow
                 None,
                 None,
             ),
-            BridgeStepRecord::new(BridgeWriteStep::Burn, burn_state, None, Some(burn_digest))
-                .unwrap(),
+            burn,
             step_record(
                 BridgeWriteStep::Receive,
                 BridgeStepState::NotStarted,
@@ -1762,60 +1791,143 @@ fn uncommitted_simulated_step_digest_pointer_may_change_after_failure_but_unknow
         BridgeStepState::Simulated,
         BridgeTransferStatus::BurnSimulated,
         digest(0x01),
+        Vec::new(),
+        Revision::INITIAL,
         NOW,
     );
     assert!(matches!(
         task.run(simulated, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(_)
     ));
-    // Failed/rejected step may point to a fresh preview digest after explicit
-    // re-simulation; preview files themselves stay immutable.
-    let rejected = record_with(
-        BridgeStepState::Rejected,
-        BridgeTransferStatus::BurnFailed,
-        digest(0x01),
-        NOW + 10,
-    );
-    assert!(matches!(
-        task.run(rejected, Revision(1), now(NOW + 10)),
-        ProcessResult::Completed(_)
-    ));
+    // Re-simulation pointer replacement requires the expected record revision,
+    // a matching new immutable preview, the old pointer in history and the
+    // record revision token stamped into the step.
     let resimulated = record_with(
         BridgeStepState::Simulated,
         BridgeTransferStatus::BurnSimulated,
         digest(0x02),
-        NOW + 20,
+        vec![BridgePreviewReference::new(digest(0x01), Revision::INITIAL)],
+        Revision(2),
+        NOW + 10,
     );
-    assert!(matches!(
-        task.run(resimulated, Revision(2), now(NOW + 20)),
-        ProcessResult::Completed(_)
-    ));
-    let (_, loaded) = match task.load(&id, now(NOW + 20)) {
+    // Wrong expected revision conflicts and leaves both record and previews.
+    let record_before = fs::read(record_path(&temp.path, id.as_str())).unwrap();
+    assert_refused_record(
+        task.run(resimulated.clone(), Revision::INITIAL, now(NOW + 10)),
+        SafeErrorCode::WriteConflict,
+    );
+    assert_eq!(
+        fs::read(record_path(&temp.path, id.as_str())).unwrap(),
+        record_before
+    );
+    // Missing record_revision token or history is rejected fail-closed.
+    let missing_token = record_with(
+        BridgeStepState::Simulated,
+        BridgeTransferStatus::BurnSimulated,
+        digest(0x02),
+        vec![BridgePreviewReference::new(digest(0x01), Revision::INITIAL)],
+        Revision::INITIAL,
+        NOW + 10,
+    );
+    assert_refused_record(
+        task.run(missing_token, Revision(1), now(NOW + 10)),
+        SafeErrorCode::ContractViolation,
+    );
+    let missing_history = record_with(
+        BridgeStepState::Simulated,
+        BridgeTransferStatus::BurnSimulated,
+        digest(0x02),
+        Vec::new(),
+        Revision(2),
+        NOW + 10,
+    );
+    assert_refused_record(
+        task.run(missing_history, Revision(1), now(NOW + 10)),
+        SafeErrorCode::ContractViolation,
+    );
+    assert_eq!(
+        task.run(resimulated, Revision(1), now(NOW + 10)),
+        ProcessResult::Completed(record_with(
+            BridgeStepState::Simulated,
+            BridgeTransferStatus::BurnSimulated,
+            digest(0x02),
+            vec![BridgePreviewReference::new(digest(0x01), Revision::INITIAL)],
+            Revision(2),
+            NOW + 10,
+        ))
+    );
+    let (_, loaded) = match task.load(&id, now(NOW + 10)) {
         ProcessResult::Completed(value) => value,
         other => panic!("load failed: {other:?}"),
     };
-    assert_eq!(loaded.burn().step_digest(), Some(digest(0x02)));
+    assert_eq!(loaded.burn().current_preview_digest(), Some(digest(0x02)));
+    assert_eq!(loaded.burn().preview_history().len(), 1);
+    assert_eq!(loaded.burn().preview_history()[0].digest(), digest(0x01));
+    assert_eq!(loaded.burn().record_revision(), Revision(2));
+    // The pointer record task never rewrites the old preview bytes or state.
+    assert_eq!(
+        fs::read(preview_path(&temp.path, digest(0x01))).unwrap(),
+        preview_one_bytes
+    );
+    assert!(matches!(
+        preview_task.load(digest(0x01), now(NOW + 10)),
+        ProcessResult::Completed(record) if matches!(record.state(), BridgePreviewState::Available)
+    ));
 
-    // Unknown keeps its original digest immutable.
+    // Failed/rejected step may move to a fresh preview pointer with history.
+    let rejected = record_with(
+        BridgeStepState::Rejected,
+        BridgeTransferStatus::BurnFailed,
+        digest(0x02),
+        vec![BridgePreviewReference::new(digest(0x01), Revision::INITIAL)],
+        Revision(0),
+        NOW + 20,
+    );
+    assert!(matches!(
+        task.run(rejected, Revision(2), now(NOW + 20)),
+        ProcessResult::Completed(_)
+    ));
+    let resimulated_again = record_with(
+        BridgeStepState::Simulated,
+        BridgeTransferStatus::BurnSimulated,
+        digest(0x03),
+        vec![
+            BridgePreviewReference::new(digest(0x01), Revision::INITIAL),
+            BridgePreviewReference::new(digest(0x02), Revision::INITIAL),
+        ],
+        Revision(4),
+        NOW + 30,
+    );
+    assert!(matches!(
+        task.run(resimulated_again, Revision(3), now(NOW + 30)),
+        ProcessResult::Completed(_)
+    ));
+    let (_, loaded) = match task.load(&id, now(NOW + 30)) {
+        ProcessResult::Completed(value) => value,
+        other => panic!("load failed: {other:?}"),
+    };
+    assert_eq!(loaded.burn().current_preview_digest(), Some(digest(0x03)));
+    assert_eq!(loaded.burn().preview_history().len(), 2);
+
+    // Unknown keeps its original digest immutable and cannot be replaced.
     let unknown = burn_unknown_record("transfer-pointer-unknown", NOW);
     let unknown_id = transfer_id("transfer-pointer-unknown");
     assert!(matches!(
         task.run(unknown, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(_)
     ));
-    let route = eth_to_sol();
     let changed_unknown = BridgeTransferRecord::new(
         unknown_id.clone(),
-        route,
+        eth_to_sol(),
         RequestId("request-0001".to_string()),
-        payer_for(route),
-        recipient_for(route),
+        payer_for(eth_to_sol()),
+        recipient_for(eth_to_sol()),
         UsdcAmount::new(100_000_000).unwrap(),
         BridgeMode::Standard,
         UsdcFee::ZERO,
         BridgeTransferStatus::BurnUnknown,
         BridgeNextStep::CheckStatus,
-        Some(evm_tx(route.source(), 6)),
+        Some(evm_tx(eth_to_sol().source(), 6)),
         None,
         None,
         step_record(
@@ -1827,7 +1939,7 @@ fn uncommitted_simulated_step_digest_pointer_may_change_after_failure_but_unknow
         step_record(
             BridgeWriteStep::Burn,
             BridgeStepState::SubmitUnknown,
-            Some(evm_tx(route.source(), 6)),
+            Some(evm_tx(eth_to_sol().source(), 6)),
             Some(digest(0x03)),
         ),
         step_record(
@@ -1846,4 +1958,424 @@ fn uncommitted_simulated_step_digest_pointer_may_change_after_failure_but_unknow
         task.run(changed_unknown, Revision(1), now(NOW + 10)),
         SafeErrorCode::ContractViolation,
     );
+}
+
+#[test]
+fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatch() {
+    let temp = TempDir::new("record-pointer-guards");
+    let store = temp.store();
+    let task = BridgeRecordTask::new(&store);
+    let preview_task = BridgePreviewTask::new(&store);
+    let route = eth_to_sol();
+    let amount = UsdcAmount::new(100_000_000).unwrap();
+    let sig = signature_for(route, BridgeWriteStep::Burn, 0x5a);
+    let states = [
+        BridgePreviewState::Claimed {
+            claimed_at: now(NOW + 100),
+        },
+        BridgePreviewState::SignedVerified {
+            signature: sig.clone(),
+            signed_at: now(NOW + 100),
+        },
+        BridgePreviewState::Frozen {
+            signature: sig.clone(),
+            frozen_at: now(NOW + 100),
+        },
+        BridgePreviewState::Submitted {
+            signature: sig.clone(),
+            submitted_at: now(NOW + 100),
+        },
+        BridgePreviewState::Unknown {
+            signature: Some(sig.clone()),
+            observed_at: now(NOW + 100),
+        },
+        BridgePreviewState::Confirmed {
+            signature: sig.clone(),
+            tx: evm_tx(route.source(), 6),
+            confirmed_at: now(NOW + 100),
+        },
+    ];
+    for (index, state) in states.into_iter().enumerate() {
+        let id_text = format!("transfer-guard-{index}");
+        let id = transfer_id(&id_text);
+        let byte_a = 0x40u8 + index as u8 * 2;
+        let byte_b = byte_a + 1;
+        for byte in [byte_a, byte_b] {
+            let preview = preview_record(
+                digest(byte),
+                &id_text,
+                BridgeWriteStep::Burn,
+                Revision::INITIAL,
+                BridgePreviewState::Available,
+            );
+            assert_eq!(
+                preview_task.create(&preview, Revision::INITIAL, now(NOW)),
+                ProcessResult::Completed(preview)
+            );
+        }
+        let preview_digest = digest(byte_a);
+        let target_level = match &state {
+            BridgePreviewState::Claimed { .. } => 1,
+            BridgePreviewState::SignedVerified { .. } => 2,
+            BridgePreviewState::Frozen { .. } => 3,
+            BridgePreviewState::Submitted { .. } => 4,
+            BridgePreviewState::Unknown { .. } | BridgePreviewState::Confirmed { .. } => 5,
+            _ => unreachable!(),
+        };
+        let mut revision = Revision::INITIAL;
+        let mut current = preview_task
+            .load(preview_digest, now(NOW))
+            .completed()
+            .unwrap();
+        if target_level >= 1 {
+            current = preview_task
+                .claim(preview_digest, revision, now(NOW + 100))
+                .completed()
+                .unwrap();
+            revision = current.revision();
+        }
+        for (stage_level, stage, at) in [
+            (2, BridgePreviewSignatureStage::SignedVerified, NOW + 200),
+            (3, BridgePreviewSignatureStage::Frozen, NOW + 300),
+            (4, BridgePreviewSignatureStage::Submitted, NOW + 400),
+        ] {
+            if target_level >= stage_level {
+                current = preview_task
+                    .record_signature(preview_digest, revision, sig.clone(), stage, now(at))
+                    .completed()
+                    .unwrap();
+                revision = current.revision();
+            }
+        }
+        if target_level == 5 {
+            match &state {
+                BridgePreviewState::Unknown { .. } => {
+                    current = preview_task
+                        .outcome(
+                            preview_digest,
+                            revision,
+                            BridgePreviewOutcome::Unknown,
+                            now(NOW + 500),
+                        )
+                        .completed()
+                        .unwrap();
+                }
+                BridgePreviewState::Confirmed { .. } => {
+                    current = preview_task
+                        .outcome(
+                            preview_digest,
+                            revision,
+                            BridgePreviewOutcome::Confirmed {
+                                tx: evm_tx(route.source(), 6),
+                            },
+                            now(NOW + 500),
+                        )
+                        .completed()
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            revision = current.revision();
+        }
+        let _ = revision;
+        let initial = BridgeTransferRecord::new(
+            id.clone(),
+            route,
+            RequestId("request-0001".to_string()),
+            payer_for(route),
+            recipient_for(route),
+            amount,
+            BridgeMode::Standard,
+            UsdcFee::ZERO,
+            BridgeTransferStatus::BurnSimulated,
+            BridgeNextStep::Burn,
+            None,
+            None,
+            None,
+            step_record(
+                BridgeWriteStep::Approve,
+                BridgeStepState::Skipped,
+                None,
+                None,
+            ),
+            BridgeStepRecord::with_pointer(
+                BridgeWriteStep::Burn,
+                BridgeStepState::Simulated,
+                None,
+                Some(preview_digest),
+                Revision::INITIAL,
+                Revision(1),
+                Vec::new(),
+            )
+            .unwrap(),
+            step_record(
+                BridgeWriteStep::Receive,
+                BridgeStepState::NotStarted,
+                None,
+                None,
+            ),
+            Vec::new(),
+            timestamp(NOW),
+        )
+        .unwrap();
+        assert!(matches!(
+            task.run(initial, Revision::INITIAL, now(NOW)),
+            ProcessResult::Completed(_)
+        ));
+        let before_record = fs::read(record_path(&temp.path, id.as_str())).unwrap();
+        let before_preview = fs::read(preview_path(&temp.path, preview_digest)).unwrap();
+        let replacement = BridgeTransferRecord::new(
+            id.clone(),
+            route,
+            RequestId("request-0001".to_string()),
+            payer_for(route),
+            recipient_for(route),
+            amount,
+            BridgeMode::Standard,
+            UsdcFee::ZERO,
+            BridgeTransferStatus::BurnSimulated,
+            BridgeNextStep::Burn,
+            None,
+            None,
+            None,
+            step_record(
+                BridgeWriteStep::Approve,
+                BridgeStepState::Skipped,
+                None,
+                None,
+            ),
+            BridgeStepRecord::with_pointer(
+                BridgeWriteStep::Burn,
+                BridgeStepState::Simulated,
+                None,
+                Some(digest(byte_b)),
+                Revision::INITIAL,
+                Revision(2),
+                vec![BridgePreviewReference::new(
+                    preview_digest,
+                    Revision::INITIAL,
+                )],
+            )
+            .unwrap(),
+            step_record(
+                BridgeWriteStep::Receive,
+                BridgeStepState::NotStarted,
+                None,
+                None,
+            ),
+            Vec::new(),
+            timestamp(NOW + 1_000),
+        )
+        .unwrap();
+        assert_refused_record(
+            task.run(replacement, Revision(1), now(NOW + 1_000)),
+            SafeErrorCode::ContractViolation,
+        );
+        assert_eq!(
+            fs::read(record_path(&temp.path, id.as_str())).unwrap(),
+            before_record
+        );
+        assert_eq!(
+            fs::read(preview_path(&temp.path, preview_digest)).unwrap(),
+            before_preview
+        );
+    }
+
+    // A new preview whose transfer/step/amount facts disagree with the record
+    // cannot become the current pointer.
+    let fact_id = transfer_id("transfer-fact-check");
+    let current = digest(0x70);
+    let wrong = digest(0x71);
+    let good = preview_record(
+        current,
+        fact_id.as_str(),
+        BridgeWriteStep::Burn,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    );
+    let wrong_preview = preview_record(
+        wrong,
+        "transfer-other",
+        BridgeWriteStep::Burn,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    );
+    assert!(matches!(
+        preview_task.create(&good, Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(_)
+    ));
+    assert!(matches!(
+        preview_task.create(&wrong_preview, Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(_)
+    ));
+    let record = BridgeTransferRecord::new(
+        fact_id.clone(),
+        route,
+        RequestId("request-0001".to_string()),
+        payer_for(route),
+        recipient_for(route),
+        amount,
+        BridgeMode::Standard,
+        UsdcFee::ZERO,
+        BridgeTransferStatus::BurnSimulated,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        step_record(
+            BridgeWriteStep::Approve,
+            BridgeStepState::Skipped,
+            None,
+            None,
+        ),
+        BridgeStepRecord::with_pointer(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(current),
+            Revision::INITIAL,
+            Revision(1),
+            Vec::new(),
+        )
+        .unwrap(),
+        step_record(
+            BridgeWriteStep::Receive,
+            BridgeStepState::NotStarted,
+            None,
+            None,
+        ),
+        Vec::new(),
+        timestamp(NOW),
+    )
+    .unwrap();
+    assert!(matches!(
+        task.run(record, Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(_)
+    ));
+    let bad_pointer = BridgeTransferRecord::new(
+        fact_id.clone(),
+        route,
+        RequestId("request-0001".to_string()),
+        payer_for(route),
+        recipient_for(route),
+        amount,
+        BridgeMode::Standard,
+        UsdcFee::ZERO,
+        BridgeTransferStatus::BurnSimulated,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        step_record(
+            BridgeWriteStep::Approve,
+            BridgeStepState::Skipped,
+            None,
+            None,
+        ),
+        BridgeStepRecord::with_pointer(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(wrong),
+            Revision::INITIAL,
+            Revision(2),
+            vec![BridgePreviewReference::new(current, Revision::INITIAL)],
+        )
+        .unwrap(),
+        step_record(
+            BridgeWriteStep::Receive,
+            BridgeStepState::NotStarted,
+            None,
+            None,
+        ),
+        Vec::new(),
+        timestamp(NOW + 100),
+    )
+    .unwrap();
+    assert_refused_record(
+        task.run(bad_pointer, Revision(1), now(NOW + 100)),
+        SafeErrorCode::ContractViolation,
+    );
+}
+
+trait CompletedExt {
+    fn completed(self) -> Option<BridgePreviewRecord>;
+}
+
+impl CompletedExt for ProcessResult<BridgePreviewRecord> {
+    fn completed(self) -> Option<BridgePreviewRecord> {
+        match self {
+            ProcessResult::Completed(record) => Some(record),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn preview_supersede_is_immutable_history_transition_only() {
+    let temp = TempDir::new("preview-superseded");
+    let store = temp.store();
+    let task = BridgePreviewTask::new(&store);
+    let d = digest(0x7a);
+    let available = preview_record(
+        d,
+        "transfer-preview-superseded",
+        BridgeWriteStep::Burn,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    );
+    assert_eq!(
+        task.create(&available, Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(available.clone())
+    );
+    let file = preview_path(&temp.path, d);
+    let before_bytes = fs::read(&file).unwrap();
+    let superseded = available
+        .with_state(
+            Revision(1),
+            BridgePreviewState::Superseded {
+                superseded_at: now(NOW + 100),
+            },
+        )
+        .unwrap();
+    // Stale revision or timestamp conflict never rewrites preview bytes.
+    assert_refused_preview(
+        task.run(superseded.clone(), Revision::INITIAL, now(NOW + 101)),
+        SafeErrorCode::ContractViolation,
+    );
+    assert_refused_preview(
+        task.run(superseded.clone(), Revision(1), now(NOW + 100)),
+        SafeErrorCode::WriteConflict,
+    );
+    assert_eq!(fs::read(&file).unwrap(), before_bytes);
+    let stored = match task.run(superseded, Revision::INITIAL, now(NOW + 100)) {
+        ProcessResult::Completed(record) => record,
+        other => panic!("supersede failed: {other:?}"),
+    };
+    assert_eq!(stored.revision(), Revision(1));
+    assert!(matches!(
+        stored.state(),
+        BridgePreviewState::Superseded { superseded_at } if *superseded_at == now(NOW + 100)
+    ));
+    // Content, digest, facts, expiry and identity are unchanged.
+    assert_eq!(stored.digest(), available.digest());
+    assert_eq!(stored.canonical_payload(), available.canonical_payload());
+    assert_eq!(stored.issued_at(), available.issued_at());
+    assert_eq!(stored.expires_at(), available.expires_at());
+    assert_eq!(stored.nonce(), available.nonce());
+    assert_eq!(stored.transfer_id(), available.transfer_id());
+    assert_eq!(stored.step(), available.step());
+    // Superseded history stays readable beyond expiry but cannot be claimed or
+    // mutated further.
+    assert_eq!(
+        BridgePreviewTask::new(&LocalStore::new(&temp.path)).load(d, now(EXPIRES + 60_000)),
+        ProcessResult::Completed(stored.clone())
+    );
+    assert_not_completed_preview(task.claim(d, Revision(1), now(NOW + 200)));
+    assert_not_completed_preview(task.outcome(
+        d,
+        Revision(1),
+        BridgePreviewOutcome::Failed,
+        now(NOW + 200),
+    ));
 }

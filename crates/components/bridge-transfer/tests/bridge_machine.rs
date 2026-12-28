@@ -2218,3 +2218,137 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
     assert!(plan.restores(BridgeWriteStep::Burn));
     assert!(plan.restores(BridgeWriteStep::Receive));
 }
+
+#[test]
+fn simulation_pointer_replacement_appends_history_and_claim_tracks_preview_revision() {
+    let route = eth_to_sol();
+    let mut first = BridgeTransferTask::new(
+        burn_ready_record(route),
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    first
+        .start_simulation(Timestamp::from_millis(TIME + 10))
+        .unwrap();
+    let preview_one = first
+        .build_preview(
+            Some(message_id(3)),
+            "nonce-one",
+            Timestamp::from_millis(TIME + 10),
+        )
+        .unwrap();
+    let receipt_one = receipt_for(&preview_one, Some(message_id(3)), 42);
+    let stored_one = match first
+        .simulation_ready(
+            preview_one.clone(),
+            receipt_one,
+            Timestamp::from_millis(TIME + 11),
+        )
+        .unwrap()
+    {
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { record }) => record,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(
+        first.record().burn().current_preview_digest(),
+        Some(preview_one.digest())
+    );
+    assert!(first.record().burn().preview_history().is_empty());
+    assert_eq!(first.record().burn().preview_revision(), Revision::INITIAL);
+    first
+        .preview_stored(stored_one, Timestamp::from_millis(TIME + 12))
+        .unwrap();
+
+    // A new simulation for the same step points at a new immutable digest and
+    // keeps the old digest as history rather than rewriting it.
+    let mut second = BridgeTransferTask::new(
+        first.record().clone(),
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Simulate,
+        BridgeExecutionAuthority::Disabled,
+    )
+    .unwrap();
+    second
+        .start_simulation(Timestamp::from_millis(TIME + 20))
+        .unwrap();
+    let preview_two = second
+        .build_preview(
+            Some(message_id(3)),
+            "nonce-two",
+            Timestamp::from_millis(TIME + 20),
+        )
+        .unwrap();
+    assert_ne!(preview_one.digest(), preview_two.digest());
+    let receipt_two = receipt_for(&preview_two, Some(message_id(3)), 43);
+    let stored_two = match second
+        .simulation_ready(
+            preview_two.clone(),
+            receipt_two,
+            Timestamp::from_millis(TIME + 21),
+        )
+        .unwrap()
+    {
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { record }) => record,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(
+        second.record().burn().current_preview_digest(),
+        Some(preview_two.digest())
+    );
+    assert_eq!(second.record().burn().preview_revision(), Revision::INITIAL);
+    assert_eq!(second.record().burn().preview_history().len(), 1);
+    assert_eq!(
+        second.record().burn().preview_history()[0].digest(),
+        preview_one.digest()
+    );
+    second
+        .preview_stored(stored_two, Timestamp::from_millis(TIME + 22))
+        .unwrap();
+
+    // Claiming the current preview advances the step lifecycle revision so a
+    // later simulation can never replace the claimed pointer.
+    let mut execute = BridgeTransferTask::new(
+        second.record().clone(),
+        BridgeWriteStep::Burn,
+        step_account(route, BridgeWriteStep::Burn),
+        BridgeRequestMode::Execute(preview_two.digest()),
+        BridgeExecutionAuthority::ExplicitlyAuthorized,
+    )
+    .unwrap();
+    execute
+        .start_execution(Timestamp::from_millis(TIME + 23))
+        .unwrap();
+    let stored_available = preview_two
+        .record(Revision::INITIAL, BridgePreviewState::Available)
+        .unwrap();
+    execute
+        .load_preview(stored_available, Timestamp::from_millis(TIME + 23))
+        .unwrap();
+    let receipt_exec = receipt_for(&preview_two, Some(message_id(3)), 44);
+    execute
+        .resimulation_ready(receipt_exec, Timestamp::from_millis(TIME + 24))
+        .unwrap();
+    execute
+        .identity_verified(Timestamp::from_millis(TIME + 25))
+        .unwrap();
+    execute
+        .claim_preview(true, Timestamp::from_millis(TIME + 26))
+        .unwrap();
+    assert_eq!(
+        execute.record().burn().preview_revision(),
+        Revision(1),
+        "claiming a preview advances its lifecycle revision"
+    );
+    assert_eq!(
+        execute.record().burn().current_preview_digest(),
+        Some(preview_two.digest())
+    );
+    assert_eq!(
+        execute.record().burn().preview_history()[0].digest(),
+        preview_one.digest()
+    );
+}

@@ -2002,3 +2002,118 @@ fn bridge_report_seals_missing_reasons_submitted_identity_and_roundtrip() {
         .is_err()
     );
 }
+
+#[test]
+fn step_preview_pointer_fields_history_and_backward_compatible_record_loading() {
+    let first = digest();
+    let second = BridgeDigest::from_bytes([0x22; 32]);
+    let pointer = BridgeStepRecord::with_pointer(
+        BridgeWriteStep::Burn,
+        BridgeStepState::Simulated,
+        None,
+        Some(second),
+        Revision(1),
+        Revision(4),
+        vec![BridgePreviewReference::new(first, Revision::INITIAL)],
+    )
+    .unwrap();
+    assert_eq!(pointer.current_preview_digest(), Some(second));
+    assert_eq!(pointer.step_digest(), Some(second));
+    assert_eq!(pointer.preview_revision(), Revision(1));
+    assert_eq!(pointer.record_revision(), Revision(4));
+    assert_eq!(pointer.preview_history().len(), 1);
+    assert_eq!(pointer.preview_history()[0].digest(), first);
+    assert_eq!(
+        pointer.preview_history()[0].preview_revision(),
+        Revision::INITIAL
+    );
+    let json = serde_json::to_string(&pointer).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(value.get("currentPreviewDigest").is_some());
+    assert!(value.get("stepDigest").is_none());
+    assert_eq!(value["previewRevision"], 1);
+    assert_eq!(value["recordRevision"], 4);
+    assert_eq!(
+        serde_json::from_str::<BridgeStepRecord>(&json).unwrap(),
+        pointer
+    );
+    // History cannot repeat the current digest or duplicate an entry.
+    assert!(
+        BridgeStepRecord::with_pointer(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(second),
+            Revision::INITIAL,
+            Revision::INITIAL,
+            vec![BridgePreviewReference::new(second, Revision::INITIAL)],
+        )
+        .is_err()
+    );
+    assert!(
+        BridgeStepRecord::with_pointer(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(second),
+            Revision::INITIAL,
+            Revision::INITIAL,
+            vec![
+                BridgePreviewReference::new(first, Revision::INITIAL),
+                BridgePreviewReference::new(first, Revision::INITIAL),
+            ],
+        )
+        .is_err()
+    );
+    // Legacy stored step records with `stepDigest` and without the new fields
+    // still load with safe initial pointer metadata.
+    let legacy = serde_json::json!({
+        "step": "burn",
+        "state": "simulated",
+        "tx": null,
+        "stepDigest": first.to_hex(),
+    });
+    let loaded: BridgeStepRecord = serde_json::from_value(legacy).unwrap();
+    assert_eq!(loaded.current_preview_digest(), Some(first));
+    assert_eq!(loaded.preview_revision(), Revision::INITIAL);
+    assert_eq!(loaded.record_revision(), Revision::INITIAL);
+    assert!(loaded.preview_history().is_empty());
+
+    // Immutable preview lifecycle history states round-trip and carry no
+    // signature requirements.
+    for state in [
+        BridgePreviewState::Superseded {
+            superseded_at: Timestamp::from_millis(TIME),
+        },
+        BridgePreviewState::Stale {
+            stale_at: Timestamp::from_millis(TIME),
+        },
+    ] {
+        let route = eth_to_sol();
+        let preview = BridgePreviewRecord::new(
+            digest(),
+            BridgeTransferId::parse("transfer-1").unwrap(),
+            RequestId("request-1".to_string()),
+            BridgeWriteStep::Burn,
+            route,
+            UsdcAmount::new(100_000_000).unwrap(),
+            BridgeMode::Standard,
+            UsdcFee::ZERO,
+            recipient_for(route),
+            Some(message_id()),
+            b"payload".to_vec(),
+            "nonce",
+            Timestamp::from_millis(TIME),
+            Timestamp::from_millis(TIME + 300_000),
+            Revision(1),
+            state,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&preview).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BridgePreviewRecord>(&json).unwrap(),
+            preview
+        );
+    }
+    assert_valid_shape::<BridgePreviewReference>();
+}

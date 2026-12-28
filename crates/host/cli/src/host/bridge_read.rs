@@ -2302,11 +2302,15 @@ fn rebuild_with_confirmed_burn(
     last_known: Vec<LastKnownFact>,
     now: Timestamp,
 ) -> Result<BridgeTransferRecord, BridgeError> {
-    let burn = BridgeStepRecord::new(
+    let current_burn = record.burn();
+    let burn = BridgeStepRecord::with_pointer(
         BridgeWriteStep::Burn,
         BridgeStepState::Confirmed,
         Some(tx.clone()),
-        record.burn().step_digest(),
+        current_burn.current_preview_digest(),
+        current_burn.preview_revision(),
+        current_burn.record_revision(),
+        current_burn.preview_history().to_vec(),
     )
     .map_err(|_| {
         bridge_error(
@@ -2390,11 +2394,15 @@ fn rebuild_with_confirmed_receive(
     next_step: BridgeNextStep,
     now: Timestamp,
 ) -> Result<BridgeTransferRecord, BridgeError> {
-    let receive = BridgeStepRecord::new(
+    let current_receive = record.receive();
+    let receive = BridgeStepRecord::with_pointer(
         BridgeWriteStep::Receive,
         BridgeStepState::Confirmed,
         Some(tx),
-        record.receive().step_digest(),
+        current_receive.current_preview_digest(),
+        current_receive.preview_revision(),
+        current_receive.record_revision(),
+        current_receive.preview_history().to_vec(),
     )
     .map_err(|_| {
         bridge_error(
