@@ -1,0 +1,1179 @@
+//! Solana CCTP V2 task machine and public boundary types.
+//!
+//! The plugin validates frozen Solana mainnet-beta profile identities, SPL
+//! native USDC mint/ATA snapshots, CCTP V2 message/event layouts, explicit fee
+//! and rent facts, plans only CCTP V2 burn/receive instructions, encodes
+//! canonical legacy Solana messages, verifies local Ed25519 signatures over
+//! those exact frozen bytes and delivers the chain-neutral
+//! `FrozenSignedBytes` envelope. It never signs, broadcasts, creates an ATA,
+//! pays for another account or calls the network.
+
+use ed25519_dalek::{Signature, VerifyingKey};
+use sha2::{Digest, Sha256};
+use uniclaviger_data::bridge::{
+    BridgeChain, BridgeError, BridgeErrorCode, BridgeMode, BridgeRoute, BridgeStage, CctpDomain,
+    EvmAddress, Fact, FrozenSignedBytes, NativeFee, SolanaRentEstimate, SolanaUsdcRecipient,
+    UsdcAmount, UsdcFee,
+};
+use uniclaviger_data::shapes::{Slot, WalletAddress};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes, UnsignedMessage};
+use uniclaviger_kernel::machine;
+
+use crate::ata;
+use crate::event;
+use crate::fee::{self, FeeAssessmentInternal};
+use crate::instruction::{self, DepositForBurnPlan, InstructionData, ReceiveMessagePlan};
+use crate::message::{self, ParsedMessage};
+use crate::program::{self, bridge_error};
+
+machine! {
+    /// One Solana CCTP planning/compile/verification round. The machine has
+    /// no waiting, retry, network or signing state.
+    pub solana_cctp_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Planning, Compiling, Verifying, Delivering, Finalizing }
+        terminal { Planned, Compiled, Verified, Delivered, Rejected }
+        events {
+            Begin,
+            ValidateOk, ValidateFail,
+            PlanOk, PlanFinal, PlanFail,
+            CompileOk, CompileFinal, CompileFail,
+            VerifyOk, VerifyFinal, VerifyFail,
+            DeliverOk, DeliverFail,
+            ReachPlanned, ReachCompiled, ReachVerified, ReachDelivered, ReachRejected
+        }
+        open { Accepted, Validating, Planning, Compiling, Verifying, Delivering, Finalizing }
+        transitions {
+            Accepted {
+                Begin => Validating,
+            }
+            Validating {
+                ValidateOk => Planning,
+                ValidateFail => Finalizing,
+            }
+            Planning {
+                PlanOk => Compiling,
+                PlanFinal => Finalizing,
+                PlanFail => Finalizing,
+            }
+            Compiling {
+                CompileOk => Verifying,
+                CompileFinal => Finalizing,
+                CompileFail => Finalizing,
+            }
+            Verifying {
+                VerifyOk => Delivering,
+                VerifyFinal => Finalizing,
+                VerifyFail => Finalizing,
+            }
+            Delivering {
+                DeliverOk => Finalizing,
+                DeliverFail => Finalizing,
+            }
+            Finalizing {
+                ReachPlanned => Planned,
+                ReachCompiled => Compiled,
+                ReachVerified => Verified,
+                ReachDelivered => Delivered,
+                ReachRejected => Rejected,
+            }
+        }
+    }
+}
+
+use solana_cctp_flow::{Event, State};
+
+fn step(state: State, event: Event) -> State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("solana_cctp_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn drive(mut state: State, events: &[Event]) -> State {
+    for event in events {
+        state = step(state, *event);
+    }
+    state
+}
+
+const USED_NONCE_ACCOUNT_BYTES: u64 = 9;
+const ATTESTATION_SIGNATURE_LEN: usize = 65;
+
+/// One observed Solana account snapshot supplied by the Host RPC adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedSolanaAccount {
+    pub address: WalletAddress,
+    pub owner_program: Option<WalletAddress>,
+    pub exists: bool,
+    pub data: Option<Vec<u8>>,
+}
+
+/// Explicit Solana fee, rent and payer-balance facts. Unknown values keep their
+/// reason; no field is defaulted to zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolanaFeeQuote {
+    pub network_fee_lamports: Fact<u64>,
+    pub rent_lamports: Fact<u64>,
+    pub available_lamports: Fact<u64>,
+}
+
+/// Explicit fee/rent assessment with typed facts and a blocking error when the
+/// step cannot proceed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolanaFeeAssessment {
+    pub account_bytes: u64,
+    pub network_fee: Fact<NativeFee>,
+    pub rent: Fact<SolanaRentEstimate>,
+    pub total_lamports: Fact<u64>,
+    pub sufficient: bool,
+    pub error: Option<BridgeError>,
+}
+
+/// One account meta in a planned CCTP instruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CctpAccountMeta {
+    pub address: WalletAddress,
+    pub is_signer: bool,
+    pub is_writable: bool,
+}
+
+/// One planned CCTP instruction view (program, account metas and data bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CctpInstructionView {
+    pub program: WalletAddress,
+    pub accounts: Vec<CctpAccountMeta>,
+    pub data: Vec<u8>,
+}
+
+/// Burn planning request for a Solana source transfer to an approved EVM chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurnPlanRequest {
+    pub route: BridgeRoute,
+    pub owner: WalletAddress,
+    pub burn_token_account: ObservedSolanaAccount,
+    pub usdc_mint_account: ObservedSolanaAccount,
+    pub mint_recipient: EvmAddress,
+    pub destination_caller: Option<EvmAddress>,
+    pub amount: UsdcAmount,
+    pub mode: BridgeMode,
+    pub fee_bound: UsdcFee,
+    pub event_account: WalletAddress,
+    pub fee_quote: SolanaFeeQuote,
+}
+
+/// Receive planning request for an approved EVM chain transfer to Solana.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivePlanRequest {
+    pub message: Vec<u8>,
+    pub attestation: Vec<u8>,
+    pub recipient: SolanaUsdcRecipient,
+    pub recipient_token_account: ObservedSolanaAccount,
+    pub usdc_mint_account: ObservedSolanaAccount,
+    pub payer: WalletAddress,
+    pub fee_recipient: WalletAddress,
+    pub current_slot: Slot,
+    pub fee_quote: SolanaFeeQuote,
+}
+
+/// Planned Solana source `deposit_for_burn` instruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurnPlan {
+    owner: WalletAddress,
+    event_account: WalletAddress,
+    burn_token_account: WalletAddress,
+    destination_domain: CctpDomain,
+    amount: UsdcAmount,
+    max_fee: UsdcFee,
+    min_finality_threshold: u32,
+    fee: SolanaFeeAssessment,
+    instruction: InstructionData,
+}
+
+impl BurnPlan {
+    pub fn owner(&self) -> &WalletAddress {
+        &self.owner
+    }
+
+    pub fn event_account(&self) -> &WalletAddress {
+        &self.event_account
+    }
+
+    pub fn burn_token_account(&self) -> &WalletAddress {
+        &self.burn_token_account
+    }
+
+    pub fn destination_domain(&self) -> CctpDomain {
+        self.destination_domain
+    }
+
+    pub fn amount(&self) -> UsdcAmount {
+        self.amount
+    }
+
+    pub fn max_fee(&self) -> UsdcFee {
+        self.max_fee
+    }
+
+    pub fn required_signers(&self) -> Vec<WalletAddress> {
+        vec![self.owner.clone(), self.event_account.clone()]
+    }
+
+    pub fn fee(&self) -> &SolanaFeeAssessment {
+        &self.fee
+    }
+
+    pub fn instruction(&self) -> CctpInstructionView {
+        instruction_view(&self.instruction)
+    }
+}
+
+/// Planned Solana destination `receive_message` instruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivePlan {
+    payer: WalletAddress,
+    recipient_ata: WalletAddress,
+    source_domain: CctpDomain,
+    nonce: [u8; 32],
+    amount_base_units: u64,
+    fee: SolanaFeeAssessment,
+    instruction: InstructionData,
+}
+
+impl ReceivePlan {
+    pub fn payer(&self) -> &WalletAddress {
+        &self.payer
+    }
+
+    pub fn recipient_ata(&self) -> &WalletAddress {
+        &self.recipient_ata
+    }
+
+    pub fn source_domain(&self) -> CctpDomain {
+        self.source_domain
+    }
+
+    pub fn nonce(&self) -> [u8; 32] {
+        self.nonce
+    }
+
+    pub fn amount_base_units(&self) -> u64 {
+        self.amount_base_units
+    }
+
+    pub fn required_signers(&self) -> Vec<WalletAddress> {
+        vec![self.payer.clone()]
+    }
+
+    pub fn fee(&self) -> &SolanaFeeAssessment {
+        &self.fee
+    }
+
+    pub fn instruction(&self) -> CctpInstructionView {
+        instruction_view(&self.instruction)
+    }
+}
+
+/// One planned CCTP instruction ready for `compile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CctpPlan {
+    Burn(BurnPlan),
+    Receive(ReceivePlan),
+}
+
+impl CctpPlan {
+    fn instruction_data(&self) -> (&InstructionData, WalletAddress) {
+        match self {
+            CctpPlan::Burn(plan) => (&plan.instruction, plan.owner.clone()),
+            CctpPlan::Receive(plan) => (&plan.instruction, plan.payer.clone()),
+        }
+    }
+}
+
+/// One compiled canonical legacy Solana message ready for the Signer Host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledCctpTransaction {
+    unsigned_message: UnsignedMessage,
+    message_digest: MessageDigest,
+    required_signers: Vec<WalletAddress>,
+    recent_blockhash: String,
+}
+
+impl CompiledCctpTransaction {
+    pub fn unsigned_message(&self) -> &UnsignedMessage {
+        &self.unsigned_message
+    }
+
+    pub fn message_digest(&self) -> MessageDigest {
+        self.message_digest
+    }
+
+    pub fn required_signers(&self) -> &[WalletAddress] {
+        &self.required_signers
+    }
+
+    pub fn recent_blockhash(&self) -> &str {
+        &self.recent_blockhash
+    }
+}
+
+/// One signer identity plus its 64-byte Ed25519 signature over frozen message
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CctpSignerSignature {
+    pub signer: WalletAddress,
+    pub signature: SignatureBytes,
+}
+
+/// Result of verifying a chain-neutral frozen signed bytes envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedSolanaTransaction {
+    unsigned_message: UnsignedMessage,
+    message_digest: MessageDigest,
+    required_signers: Vec<WalletAddress>,
+    signatures: Vec<CctpSignerSignature>,
+}
+
+impl VerifiedSolanaTransaction {
+    pub fn unsigned_message(&self) -> &UnsignedMessage {
+        &self.unsigned_message
+    }
+
+    pub fn message_digest(&self) -> MessageDigest {
+        self.message_digest
+    }
+
+    pub fn required_signers(&self) -> &[WalletAddress] {
+        &self.required_signers
+    }
+
+    pub fn signatures(&self) -> &[CctpSignerSignature] {
+        &self.signatures
+    }
+}
+
+/// Extracted CCTP V2 message header and native-USDC burn body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedCctpMessage {
+    pub version: u32,
+    pub source_domain: CctpDomain,
+    pub destination_domain: CctpDomain,
+    pub nonce: [u8; 32],
+    pub sender: [u8; 32],
+    pub recipient: [u8; 32],
+    pub destination_caller: [u8; 32],
+    pub min_finality_threshold: u32,
+    pub finality_threshold_executed: u32,
+    pub burn_message_version: u32,
+    pub burn_token: [u8; 32],
+    pub mint_recipient: [u8; 32],
+    pub amount_base_units: u64,
+    pub message_sender: [u8; 32],
+    pub max_fee_base_units: u64,
+    pub fee_executed_base_units: u64,
+    pub expiration_block: u64,
+    pub hook_data: Vec<u8>,
+    pub raw: Vec<u8>,
+}
+
+/// Extracted source-chain `MessageSent` event account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageSentEvent {
+    pub rent_payer: WalletAddress,
+    pub created_at: i64,
+    pub message: Vec<u8>,
+    pub parsed: ExtractedCctpMessage,
+}
+
+/// Extracted destination-chain `MessageReceived` event-CPI payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageReceivedEvent {
+    pub caller: WalletAddress,
+    pub source_domain: CctpDomain,
+    pub nonce: [u8; 32],
+    pub sender: [u8; 32],
+    pub finality_threshold_executed: u32,
+    pub message_body: Vec<u8>,
+}
+
+/// Stateless Solana CCTP V2 task handle.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SolanaCctpTask;
+
+impl SolanaCctpTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn plan_burn(&self, request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {
+        let state = drive(State::Accepted, &[Event::Begin]);
+        match self.plan_burn_inner(request) {
+            Ok(plan) => {
+                let terminal = drive(
+                    state,
+                    &[Event::ValidateOk, Event::PlanFinal, Event::ReachPlanned],
+                );
+                debug_assert_eq!(terminal, State::Planned);
+                Ok(plan)
+            }
+            Err(error) => {
+                let terminal = drive(state, &[Event::ValidateFail, Event::ReachRejected]);
+                debug_assert_eq!(terminal, State::Rejected);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn plan_receive(&self, request: &ReceivePlanRequest) -> Result<ReceivePlan, BridgeError> {
+        let state = drive(State::Accepted, &[Event::Begin]);
+        match self.plan_receive_inner(request) {
+            Ok(plan) => {
+                let terminal = drive(
+                    state,
+                    &[Event::ValidateOk, Event::PlanFinal, Event::ReachPlanned],
+                );
+                debug_assert_eq!(terminal, State::Planned);
+                Ok(plan)
+            }
+            Err(error) => {
+                let terminal = drive(state, &[Event::ValidateFail, Event::ReachRejected]);
+                debug_assert_eq!(terminal, State::Rejected);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn compile(
+        &self,
+        plan: &CctpPlan,
+        recent_blockhash: &str,
+    ) -> Result<CompiledCctpTransaction, BridgeError> {
+        let (instruction_data, fee_payer) = plan.instruction_data();
+        let blockhash = match instruction::parse_blockhash(recent_blockhash) {
+            Ok(blockhash) => blockhash,
+            Err(error) => {
+                let _ = drive(
+                    State::Accepted,
+                    &[Event::Begin, Event::ValidateFail, Event::ReachRejected],
+                );
+                return Err(error);
+            }
+        };
+        let fee_payer_key = program::wallet_to_pubkey(&fee_payer);
+        let message_bytes = instruction::compile_legacy_message(
+            &fee_payer_key,
+            blockhash,
+            std::slice::from_ref(instruction_data),
+        )?;
+        let parsed = instruction::parse_legacy_message(&message_bytes)?;
+        let required_signers = required_signers(&parsed);
+        let digest = sha256_digest(&message_bytes);
+        let unsigned_message = UnsignedMessage::new(message_bytes).map_err(|_| {
+            bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Precheck,
+                false,
+                "compiled Solana message is out of range",
+            )
+        })?;
+        let terminal = drive(
+            State::Accepted,
+            &[
+                Event::Begin,
+                Event::ValidateOk,
+                Event::PlanOk,
+                Event::CompileFinal,
+                Event::ReachCompiled,
+            ],
+        );
+        debug_assert_eq!(terminal, State::Compiled);
+        Ok(CompiledCctpTransaction {
+            unsigned_message,
+            message_digest: digest,
+            required_signers,
+            recent_blockhash: recent_blockhash.to_string(),
+        })
+    }
+
+    /// Verify one Ed25519 signature over the exact frozen message bytes and
+    /// require the expected identity to be one of the message's required
+    /// signers.
+    pub fn verify_signature(
+        &self,
+        unsigned_message: &UnsignedMessage,
+        expected_signer: &WalletAddress,
+        signature: &SignatureBytes,
+    ) -> Result<(), BridgeError> {
+        let state = drive(State::Accepted, &[Event::Begin]);
+        let result = (|| -> Result<(), BridgeError> {
+            let parsed = instruction::parse_legacy_message(unsigned_message.bytes())?;
+            let signers = required_signers(&parsed);
+            if !signers.iter().any(|signer| signer == expected_signer) {
+                return Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Sign,
+                    false,
+                    "signer identity does not match the Solana message signer",
+                ));
+            }
+            verify_ed25519(unsigned_message.bytes(), expected_signer, signature)
+        })();
+        match result {
+            Ok(()) => {
+                let terminal = drive(
+                    state,
+                    &[
+                        Event::ValidateOk,
+                        Event::PlanOk,
+                        Event::CompileOk,
+                        Event::VerifyFinal,
+                        Event::ReachVerified,
+                    ],
+                );
+                debug_assert_eq!(terminal, State::Verified);
+                Ok(())
+            }
+            Err(error) => {
+                let terminal = drive(
+                    State::Accepted,
+                    &[
+                        Event::Begin,
+                        Event::ValidateOk,
+                        Event::PlanOk,
+                        Event::CompileOk,
+                        Event::VerifyFail,
+                        Event::ReachRejected,
+                    ],
+                );
+                debug_assert_eq!(terminal, State::Rejected);
+                Err(error)
+            }
+        }
+    }
+
+    /// Verify every required signature against the exact frozen message bytes
+    /// and deliver the chain-neutral frozen signed bytes envelope.
+    pub fn assemble_frozen_signed_bytes(
+        &self,
+        unsigned_message: &UnsignedMessage,
+        expected_digest: &MessageDigest,
+        signatures: &[CctpSignerSignature],
+    ) -> Result<FrozenSignedBytes, BridgeError> {
+        let state = drive(State::Accepted, &[Event::Begin]);
+        let result = (|| -> Result<FrozenSignedBytes, BridgeError> {
+            let message_bytes = unsigned_message.bytes();
+            let parsed = instruction::parse_legacy_message(message_bytes)?;
+            let signers = required_signers(&parsed);
+            if sha256_digest(message_bytes) != *expected_digest {
+                return Err(bridge_error(
+                    BridgeErrorCode::InvalidSignature,
+                    BridgeStage::Sign,
+                    false,
+                    "frozen message digest does not match the unsigned message",
+                ));
+            }
+            if signatures.len() != signers.len() {
+                return Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Sign,
+                    false,
+                    "signature set does not match the message required signers",
+                ));
+            }
+            let mut by_signer = std::collections::BTreeMap::new();
+            for entry in signatures {
+                if by_signer
+                    .insert(entry.signer.clone(), entry.signature)
+                    .is_some()
+                {
+                    return Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "duplicate signer identity in signature set",
+                    ));
+                }
+            }
+            let mut ordered = Vec::with_capacity(signers.len());
+            for signer in &signers {
+                let signature = by_signer.remove(signer).ok_or_else(|| {
+                    bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "missing signature for a required Solana signer",
+                    )
+                })?;
+                verify_ed25519(message_bytes, signer, &signature)?;
+                ordered.push(signature.bytes());
+            }
+            if !by_signer.is_empty() {
+                return Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Sign,
+                    false,
+                    "unexpected signer identity in signature set",
+                ));
+            }
+            let signed_bytes = instruction::encode_signed_transaction(message_bytes, &ordered)?;
+            FrozenSignedBytes::new(
+                BridgeChain::SolanaMainnetBeta,
+                signed_bytes,
+                *expected_digest,
+            )
+            .map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Sign,
+                    false,
+                    "frozen signed Solana transaction is out of range",
+                )
+            })
+        })();
+        match result {
+            Ok(envelope) => {
+                let terminal = drive(
+                    state,
+                    &[
+                        Event::ValidateOk,
+                        Event::PlanOk,
+                        Event::CompileOk,
+                        Event::VerifyOk,
+                        Event::DeliverOk,
+                        Event::ReachDelivered,
+                    ],
+                );
+                debug_assert_eq!(terminal, State::Delivered);
+                Ok(envelope)
+            }
+            Err(error) => {
+                let terminal = drive(
+                    State::Accepted,
+                    &[
+                        Event::Begin,
+                        Event::ValidateOk,
+                        Event::PlanOk,
+                        Event::CompileOk,
+                        Event::VerifyFail,
+                        Event::ReachRejected,
+                    ],
+                );
+                debug_assert_eq!(terminal, State::Rejected);
+                Err(error)
+            }
+        }
+    }
+
+    /// Re-verify a chain-neutral frozen signed bytes envelope over its exact
+    /// embedded message bytes and expected Ed25519 identities.
+    pub fn verify_frozen_signed_bytes(
+        &self,
+        envelope: &FrozenSignedBytes,
+        expected_signers: &[WalletAddress],
+    ) -> Result<VerifiedSolanaTransaction, BridgeError> {
+        if envelope.chain() != BridgeChain::SolanaMainnetBeta {
+            return Err(bridge_error(
+                BridgeErrorCode::WrongChain,
+                BridgeStage::Sign,
+                false,
+                "bridge frozen bytes are not for Solana mainnet-beta",
+            ));
+        }
+        let decoded = instruction::decode_signed_transaction(envelope.bytes())?;
+        let digest = sha256_digest(&decoded.message_bytes);
+        if digest.bytes() != envelope.unsigned_digest().bytes() {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidSignature,
+                BridgeStage::Sign,
+                false,
+                "frozen envelope digest does not match embedded message bytes",
+            ));
+        }
+        let signers = required_signers(&decoded.message);
+        let expected_set: std::collections::BTreeSet<&WalletAddress> =
+            expected_signers.iter().collect();
+        if expected_set.len() != expected_signers.len()
+            || expected_signers.len() != signers.len()
+            || !signers.iter().all(|signer| expected_set.contains(signer))
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerIdentityMismatch,
+                BridgeStage::Sign,
+                false,
+                "expected signer identities do not match the frozen message signers",
+            ));
+        }
+        let mut verified = Vec::with_capacity(signers.len());
+        for (index, signer) in signers.iter().enumerate() {
+            let signature = SignatureBytes::from_bytes(decoded.signatures[index]);
+            verify_ed25519(&decoded.message_bytes, signer, &signature)?;
+            verified.push(CctpSignerSignature {
+                signer: signer.clone(),
+                signature,
+            });
+        }
+        let unsigned_message = UnsignedMessage::new(decoded.message_bytes).map_err(|_| {
+            bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Sign,
+                false,
+                "frozen Solana message is out of range",
+            )
+        })?;
+        Ok(VerifiedSolanaTransaction {
+            unsigned_message,
+            message_digest: digest,
+            required_signers: signers,
+            signatures: verified,
+        })
+    }
+
+    /// Assess explicit fee, rent and payer balance facts. Unknown quotes keep
+    /// their reason and never become zero.
+    pub fn assess_fees(&self, account_bytes: u64, quote: &SolanaFeeQuote) -> SolanaFeeAssessment {
+        map_fee_assessment(
+            account_bytes,
+            fee::assess_fee_quote(
+                account_bytes,
+                &quote.network_fee_lamports,
+                &quote.rent_lamports,
+                &quote.available_lamports,
+                BridgeStage::Quote,
+            ),
+        )
+    }
+
+    pub fn parse_message(&self, message: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {
+        message::parse_message(message).map(extracted)
+    }
+
+    pub fn extract_message_sent_event(
+        &self,
+        account_owner: &WalletAddress,
+        data: &[u8],
+    ) -> Result<MessageSentEvent, BridgeError> {
+        let parsed = event::parse_message_sent_account(account_owner, data)?;
+        Ok(MessageSentEvent {
+            rent_payer: WalletAddress::from_bytes(parsed.rent_payer),
+            created_at: parsed.created_at,
+            message: parsed.message,
+            parsed: extracted(parsed.parsed),
+        })
+    }
+
+    pub fn extract_message_received_event(
+        &self,
+        event_data: &[u8],
+    ) -> Result<MessageReceivedEvent, BridgeError> {
+        let parsed = event::parse_message_received_event(event_data)?;
+        Ok(MessageReceivedEvent {
+            caller: WalletAddress::from_bytes(parsed.caller),
+            source_domain: parsed.source_domain,
+            nonce: parsed.nonce,
+            sender: parsed.sender,
+            finality_threshold_executed: parsed.finality_threshold_executed,
+            message_body: parsed.message_body,
+        })
+    }
+
+    fn plan_burn_inner(&self, request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {
+        if request.route.source() != BridgeChain::SolanaMainnetBeta {
+            return Err(bridge_error(
+                BridgeErrorCode::UnsupportedRoute,
+                BridgeStage::Burn,
+                false,
+                "Solana burn requires a Solana mainnet-beta source route",
+            ));
+        }
+        match request.route.destination() {
+            BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {}
+            BridgeChain::SolanaMainnetBeta => {
+                return Err(bridge_error(
+                    BridgeErrorCode::UnsupportedRoute,
+                    BridgeStage::Burn,
+                    false,
+                    "Solana source burn requires an approved EVM destination",
+                ));
+            }
+        }
+        let destination_domain = request.route.destination_domain();
+        let usdc_mint_pubkey = program::native_usdc_mint();
+        let usdc_mint_wallet = program::pubkey_to_wallet(usdc_mint_pubkey);
+        ata::validate_native_usdc_mint_account(&usdc_mint_wallet, &request.usdc_mint_account)?;
+
+        let expected_ata = program::pubkey_to_wallet(ata::derive_associated_token_address(
+            &request.owner,
+            &usdc_mint_wallet,
+        ));
+        ata::validate_usdc_ata_account(
+            &expected_ata,
+            &request.owner,
+            &usdc_mint_wallet,
+            &request.burn_token_account,
+        )?;
+
+        let event_bytes = request.event_account.bytes();
+        if event_bytes.iter().all(|byte| *byte == 0)
+            || request.event_account == request.owner
+            || request.event_account == expected_ata
+            || request.event_account == usdc_mint_wallet
+            || event_bytes == program::token_messenger_minter_v2_program().to_bytes()
+            || event_bytes == program::message_transmitter_v2_program().to_bytes()
+            || event_bytes == program::spl_token_program().to_bytes()
+            || event_bytes == program::system_program().to_bytes()
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidAddress,
+                BridgeStage::Burn,
+                false,
+                "message sent event account must be a fresh signer address",
+            ));
+        }
+        let mint_recipient = pad_evm_address(&request.mint_recipient);
+        if mint_recipient.iter().all(|byte| *byte == 0) {
+            return Err(bridge_error(
+                BridgeErrorCode::ZeroAddress,
+                BridgeStage::Burn,
+                false,
+                "destination mint recipient must be non-zero",
+            ));
+        }
+        let destination_caller = match &request.destination_caller {
+            Some(address) => pad_evm_address(address),
+            None => [0u8; 32],
+        };
+        if request.fee_bound.base_units() >= request.amount.base_units() {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidFeeBound,
+                BridgeStage::Burn,
+                false,
+                "fee bound must be less than the burn amount",
+            ));
+        }
+
+        let burn_message_len =
+            message::burn_message_len(request.amount.base_units(), request.fee_bound.base_units());
+        let event_account_bytes = event::message_sent_account_size(burn_message_len) as u64;
+        let assessment = map_fee_assessment(
+            event_account_bytes,
+            fee::assess_fee_quote(
+                event_account_bytes,
+                &request.fee_quote.network_fee_lamports,
+                &request.fee_quote.rent_lamports,
+                &request.fee_quote.available_lamports,
+                BridgeStage::Burn,
+            ),
+        );
+        if let Some(error) = &assessment.error {
+            return Err(error.clone());
+        }
+
+        let min_finality_threshold = program::finality_threshold_for_mode(request.mode);
+        if min_finality_threshold < program::TOKEN_MESSENGER_MIN_FINALITY_THRESHOLD {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Burn,
+                false,
+                "finality threshold is below the CCTP token messenger minimum",
+            ));
+        }
+        let plan = DepositForBurnPlan {
+            owner: program::wallet_to_pubkey(&request.owner),
+            burn_token_account: program::wallet_to_pubkey(&expected_ata),
+            event_account: program::wallet_to_pubkey(&request.event_account),
+            destination_domain: destination_domain.get(),
+            mint_recipient,
+            destination_caller,
+            amount: request.amount.base_units(),
+            max_fee: request.fee_bound.base_units(),
+            min_finality_threshold,
+        };
+        let instruction = instruction::build_deposit_for_burn_instruction(&plan);
+        Ok(BurnPlan {
+            owner: request.owner.clone(),
+            event_account: request.event_account.clone(),
+            burn_token_account: expected_ata,
+            destination_domain,
+            amount: request.amount,
+            max_fee: request.fee_bound,
+            min_finality_threshold,
+            fee: assessment,
+            instruction,
+        })
+    }
+
+    fn plan_receive_inner(&self, request: &ReceivePlanRequest) -> Result<ReceivePlan, BridgeError> {
+        let parsed = message::parse_message(&request.message)?;
+        if parsed.destination_domain != CctpDomain::for_chain(BridgeChain::SolanaMainnetBeta) {
+            return Err(bridge_error(
+                BridgeErrorCode::WrongChain,
+                BridgeStage::Receive,
+                false,
+                "incoming CCTP message destination domain is not Solana",
+            ));
+        }
+        let source_usdc = program::evm_usdc_bytes(parsed.source_domain).ok_or_else(|| {
+            bridge_error(
+                BridgeErrorCode::UnsupportedRoute,
+                BridgeStage::Receive,
+                false,
+                "Solana receive requires an approved EVM source domain",
+            )
+        })?;
+        let source_messenger = program::evm_token_messenger_bytes(parsed.source_domain)
+            .ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::UnsupportedRoute,
+                    BridgeStage::Receive,
+                    false,
+                    "Solana receive requires an approved EVM source domain",
+                )
+            })?;
+        if parsed.sender != source_messenger
+            || parsed.burn_token != source_usdc
+            || parsed.message_sender.iter().all(|byte| *byte == 0)
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::MessageMismatch,
+                BridgeStage::Receive,
+                false,
+                "incoming message sender or asset does not match the approved native USDC route",
+            ));
+        }
+        if parsed.recipient != program::token_messenger_minter_v2_program().to_bytes() {
+            return Err(bridge_error(
+                BridgeErrorCode::MessageMismatch,
+                BridgeStage::Receive,
+                false,
+                "incoming message recipient is not TokenMessengerMinterV2",
+            ));
+        }
+        if !parsed.hook_data.is_empty() {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Receive,
+                false,
+                "hook data is unsupported for native USDC bridge transfers",
+            ));
+        }
+        if parsed.expiration_block != 0 && parsed.expiration_block <= request.current_slot.get() {
+            return Err(bridge_error(
+                BridgeErrorCode::MessageExpired,
+                BridgeStage::Receive,
+                false,
+                "incoming CCTP message has expired",
+            ));
+        }
+        if parsed.destination_caller != [0u8; 32]
+            && parsed.destination_caller != request.payer.bytes()
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidAddress,
+                BridgeStage::Receive,
+                false,
+                "incoming message destination caller does not match the Solana payer",
+            ));
+        }
+        if let Err(error) = UsdcAmount::new(parsed.amount_base_units) {
+            let _ = error;
+            return Err(bridge_error(
+                BridgeErrorCode::AmountOutOfBounds,
+                BridgeStage::Receive,
+                false,
+                "incoming burn amount is outside the approved native USDC bounds",
+            ));
+        }
+        if request.attestation.is_empty()
+            || request.attestation.len() > uniclaviger_data::bridge::MAX_BRIDGE_ATTESTATION_BYTES
+            || request.attestation.len() % ATTESTATION_SIGNATURE_LEN != 0
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidAttestation,
+                BridgeStage::Receive,
+                false,
+                "provide a non-empty canonical attestation signature set",
+            ));
+        }
+
+        let usdc_mint_pubkey = program::native_usdc_mint();
+        let usdc_mint_wallet = program::pubkey_to_wallet(usdc_mint_pubkey);
+        ata::validate_native_usdc_mint_account(&usdc_mint_wallet, &request.usdc_mint_account)?;
+        if request.recipient.usdc_mint().0 != program::NATIVE_USDC_MINT
+            || request.recipient.ata_mint().0 != program::NATIVE_USDC_MINT
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::WrongMint,
+                BridgeStage::Receive,
+                false,
+                "recipient must use the canonical native USDC mint",
+            ));
+        }
+        let derived = program::pubkey_to_wallet(ata::derive_associated_token_address(
+            request.recipient.owner(),
+            &usdc_mint_wallet,
+        ));
+        if derived != *request.recipient.ata() {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Receive,
+                false,
+                "recipient token account is not the canonical associated token account",
+            ));
+        }
+        ata::validate_usdc_ata_account(
+            &derived,
+            request.recipient.owner(),
+            &usdc_mint_wallet,
+            &request.recipient_token_account,
+        )?;
+        if parsed.mint_recipient != derived.bytes() {
+            return Err(bridge_error(
+                BridgeErrorCode::MessageMismatch,
+                BridgeStage::Receive,
+                false,
+                "message mint recipient does not match the recipient USDC ATA",
+            ));
+        }
+        if request.payer.bytes().iter().all(|byte| *byte == 0)
+            || request.fee_recipient.bytes().iter().all(|byte| *byte == 0)
+        {
+            return Err(bridge_error(
+                BridgeErrorCode::ZeroAddress,
+                BridgeStage::Receive,
+                false,
+                "payer and fee recipient must be non-zero",
+            ));
+        }
+
+        let assessment = map_fee_assessment(
+            USED_NONCE_ACCOUNT_BYTES,
+            fee::assess_fee_quote(
+                USED_NONCE_ACCOUNT_BYTES,
+                &request.fee_quote.network_fee_lamports,
+                &request.fee_quote.rent_lamports,
+                &request.fee_quote.available_lamports,
+                BridgeStage::Receive,
+            ),
+        );
+        if let Some(error) = &assessment.error {
+            return Err(error.clone());
+        }
+
+        let plan = ReceiveMessagePlan {
+            payer: program::wallet_to_pubkey(&request.payer),
+            message: parsed.clone(),
+            attestation: request.attestation.clone(),
+            recipient_token_account: program::wallet_to_pubkey(&derived),
+            fee_recipient: program::wallet_to_pubkey(&request.fee_recipient),
+        };
+        let instruction = instruction::build_receive_message_instruction(&plan);
+        Ok(ReceivePlan {
+            payer: request.payer.clone(),
+            recipient_ata: derived,
+            source_domain: parsed.source_domain,
+            nonce: parsed.nonce,
+            amount_base_units: parsed.amount_base_units,
+            fee: assessment,
+            instruction,
+        })
+    }
+}
+
+fn pad_evm_address(address: &EvmAddress) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out[12..].copy_from_slice(&address.bytes());
+    out
+}
+
+fn instruction_view(instruction: &InstructionData) -> CctpInstructionView {
+    CctpInstructionView {
+        program: program::pubkey_to_wallet(instruction.program_id),
+        accounts: instruction
+            .accounts
+            .iter()
+            .map(|account| CctpAccountMeta {
+                address: program::pubkey_to_wallet(account.pubkey),
+                is_signer: account.is_signer,
+                is_writable: account.is_writable,
+            })
+            .collect(),
+        data: instruction.data.clone(),
+    }
+}
+
+fn map_fee_assessment(account_bytes: u64, internal: FeeAssessmentInternal) -> SolanaFeeAssessment {
+    SolanaFeeAssessment {
+        account_bytes,
+        network_fee: internal.network_fee,
+        rent: internal.rent,
+        total_lamports: internal.total_lamports,
+        sufficient: internal.sufficient,
+        error: internal.error,
+    }
+}
+
+fn extracted(parsed: ParsedMessage) -> ExtractedCctpMessage {
+    ExtractedCctpMessage {
+        version: parsed.version,
+        source_domain: parsed.source_domain,
+        destination_domain: parsed.destination_domain,
+        nonce: parsed.nonce,
+        sender: parsed.sender,
+        recipient: parsed.recipient,
+        destination_caller: parsed.destination_caller,
+        min_finality_threshold: parsed.min_finality_threshold,
+        finality_threshold_executed: parsed.finality_threshold_executed,
+        burn_message_version: parsed.burn_message_version,
+        burn_token: parsed.burn_token,
+        mint_recipient: parsed.mint_recipient,
+        amount_base_units: parsed.amount_base_units,
+        message_sender: parsed.message_sender,
+        max_fee_base_units: parsed.max_fee_base_units,
+        fee_executed_base_units: parsed.fee_executed_base_units,
+        expiration_block: parsed.expiration_block,
+        hook_data: parsed.hook_data,
+        raw: parsed.raw,
+    }
+}
+
+fn required_signers(parsed: &instruction::ParsedLegacyMessage) -> Vec<WalletAddress> {
+    let count = usize::from(parsed.num_required_signatures);
+    parsed
+        .account_keys
+        .iter()
+        .take(count)
+        .map(|key| WalletAddress::from_bytes(*key))
+        .collect()
+}
+
+fn sha256_digest(bytes: &[u8]) -> MessageDigest {
+    let hash = Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&hash);
+    MessageDigest::from_bytes(out)
+}
+
+fn verify_ed25519(
+    message_bytes: &[u8],
+    expected_signer: &WalletAddress,
+    signature: &SignatureBytes,
+) -> Result<(), BridgeError> {
+    let verifying_key = VerifyingKey::from_bytes(&expected_signer.bytes()).map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::SignerIdentityMismatch,
+            BridgeStage::Sign,
+            false,
+            "expected signer is not a valid Ed25519 public key",
+        )
+    })?;
+    let dalek_signature = Signature::from_bytes(&signature.bytes());
+    verifying_key
+        .verify_strict(message_bytes, &dalek_signature)
+        .map_err(|_| {
+            bridge_error(
+                BridgeErrorCode::InvalidSignature,
+                BridgeStage::Sign,
+                false,
+                "local Ed25519 verification failed for the frozen bytes",
+            )
+        })
+}
