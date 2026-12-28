@@ -71,294 +71,38 @@
 | `B89` | Failed arm | value matches `ProcessResult::Refused(error) \| ProcessResult::Unavailable(error) \| ProcessResult::Failed…`; arm yields `Some(error)` | `ProcessResult::Refused(error)         \| ProcessResult::Unavailable(error)         \| ProcessResult::Failed(error)` | `crates/components/wallet-binding/src/results.rs:77` | a value like `ProcessResult::Refused(error) \| ProcessResult::Unavailable(…` | pure |
 | `B90` | Completed arm | value matches `ProcessResult::Completed(_)`; arm yields `None, } }` | `ProcessResult::Completed(_)` | `crates/components/wallet-binding/src/results.rs:80` | a value like `ProcessResult::Completed(_)` | pure |
 
-## Selection paths
+## Tests
 
-```mermaid
-flowchart TD
-  E0(["wallet-binding::advance"])
-  P1{"BindingTaskInput::Start(start)<br/>crates/components/wallet-binding/src/binding_task.rs:119"}
-  B35["B35 Start arm"]
-  E0 --> P1
-  P1 -- "yes" --> B35
-  P2{"BindingTaskInput::AddressInput(result)<br/>crates/components/wallet-binding/src/binding_task.rs:120"}
-  B36["B36 AddressInput arm"]
-  E0 --> P2
-  P2 -- "yes" --> B36
-  P3{"BindingTaskInput::Validation(result)<br/>crates/components/wallet-binding/src/binding_task.rs:121"}
-  B37["B37 Validation arm"]
-  E0 --> P3
-  P3 -- "yes" --> B37
-  P4{"BindingTaskInput::Read(result)<br/>crates/components/wallet-binding/src/binding_task.rs:122"}
-  B38["B38 Read arm"]
-  E0 --> P4
-  P4 -- "yes" --> B38
-  P5{"BindingTaskInput::Confirmation(result)<br/>crates/components/wallet-binding/src/binding_task.rs:123"}
-  B39["B39 Confirmation arm"]
-  E0 --> P5
-  P5 -- "yes" --> B39
-  P6{"BindingTaskInput::Store(result)<br/>crates/components/wallet-binding/src/binding_task.rs:124"}
-  B40["B40 Store arm"]
-  E0 --> P6
-  P6 -- "yes" --> B40
-  P7{"BindingTaskInput::Reread(result)<br/>crates/components/wallet-binding/src/binding_task.rs:125"}
-  B41["B41 Reread arm"]
-  E0 --> P7
-  P7 -- "yes" --> B41
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::start"])
-  P1{"BindingTaskRequest::Bind<br/>crates/components/wallet-binding/src/binding_task.rs:143"}
-  B42["B42 Bind arm"]
-  E0 --> P1
-  P1 -- "yes" --> B42
-  P2{"BindingTaskRequest::View<br/>crates/components/wallet-binding/src/binding_task.rs:144"}
-  B43["B43 View arm"]
-  E0 --> P2
-  P2 -- "yes" --> B43
-  P3{"BindingTaskRequest::Unbind<br/>crates/components/wallet-binding/src/binding_task.rs:145"}
-  B44["B44 Unbind arm"]
-  E0 --> P3
-  P3 -- "yes" --> B44
-  P4{"BindingTaskRequest::Bind<br/>crates/components/wallet-binding/src/binding_task.rs:148"}
-  B45["B45 Bind arm"]
-  E0 --> P4
-  P4 -- "yes" --> B45
-  P5{"BindingTaskRequest::View &#124; BindingTaskRequest::Unbind<br/>crates/components/wallet-binding/src/binding_task.rs:149"}
-  B46["B46 Unbind arm"]
-  E0 --> P5
-  P5 -- "yes" --> B46
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::on_address_input"])
-  P1{"ProcessResult::Completed(candidate)<br/>crates/components/wallet-binding/src/binding_task.rs:157"}
-  B47["B47 Completed arm"]
-  E0 --> P1
-  P1 -- "yes" --> B47
-  P2{"other<br/>crates/components/wallet-binding/src/binding_task.rs:160"}
-  B48["B48 other arm"]
-  E0 --> P2
-  P2 -- "yes" --> B48
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::on_validation"])
-  P1{"ProcessResult::Completed(wallet)<br/>crates/components/wallet-binding/src/binding_task.rs:179"}
-  B49["B49 Completed arm"]
-  E0 --> P1
-  P1 -- "yes" --> B49
-  P2{"other<br/>crates/components/wallet-binding/src/binding_task.rs:183"}
-  B50["B50 other arm"]
-  E0 --> P2
-  P2 -- "yes" --> B50
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::on_read"])
-  P1{"let ProcessResult::Completed(binding) = &amp;result<br/>crates/components/wallet-binding/src/binding_task.rs:198"}
-  B51["B51 ProcessResult Completed guard"]
-  E0 --> P1
-  P1 -- "yes" --> B51
-  P2{"BindingTaskRequest::Bind<br/>crates/components/wallet-binding/src/binding_task.rs:202"}
-  B52["B52 Bind arm"]
-  E0 --> P2
-  P2 -- "yes" --> B52
-  P3{"Some(intent)<br/>crates/components/wallet-binding/src/binding_task.rs:203"}
-  B53["B53 Some arm"]
-  E0 --> P3
-  P3 -- "yes" --> B53
-  P4{"None<br/>crates/components/wallet-binding/src/binding_task.rs:204"}
-  B54["B54 None arm"]
-  E0 --> P4
-  P4 -- "yes" --> B54
-  P5{"BindingTaskRequest::View<br/>crates/components/wallet-binding/src/binding_task.rs:218"}
-  B55["B55 View arm"]
-  E0 --> P5
-  P5 -- "yes" --> B55
-  P6{"BindingTaskRequest::Unbind<br/>crates/components/wallet-binding/src/binding_task.rs:219"}
-  B56["B56 Unbind arm"]
-  E0 --> P6
-  P6 -- "yes" --> B56
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::on_confirmation"])
-  P1{"let Some(pending) = self.pending.clone() else<br/>crates/components/wallet-binding/src/binding_task.rs:229"}
-  B57["B57 missing value"]
-  E0 --> P1
-  P1 -- "yes" --> B57
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::continue_decision"])
-  P1{"BindingDecision::Rejected(error) &#124; BindingDecision::SettingError(error)<br/>crates/components/wallet-binding/src/binding_task.rs:246"}
-  B58["B58 SettingError arm"]
-  E0 --> P1
-  P1 -- "yes" --> B58
-  P2{"BindingDecision::Current(binding)<br/>crates/components/wallet-binding/src/binding_task.rs:255"}
-  B59["B59 Current arm"]
-  E0 --> P2
-  P2 -- "yes" --> B59
-  P3{"BindingDecision::AwaitConfirmation(pending)<br/>crates/components/wallet-binding/src/binding_task.rs:259"}
-  B60["B60 AwaitConfirmation arm"]
-  E0 --> P3
-  P3 -- "yes" --> B60
-  P4{"pending.confirmation.scope != self.scope<br/>crates/components/wallet-binding/src/binding_task.rs:260"}
-  B61["B61 pending confirmation guard"]
-  E0 --> P4
-  P4 -- "yes" --> B61
-  P5{"BindingDecision::SubmitProposal(proposal)<br/>crates/components/wallet-binding/src/binding_task.rs:277"}
-  B62["B62 SubmitProposal arm"]
-  E0 --> P5
-  P5 -- "yes" --> B62
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::submit_proposal"])
-  P1{"!contract_ok<br/>crates/components/wallet-binding/src/binding_task.rs:287"}
-  B63["B63 contract_ok guard"]
-  E0 --> P1
-  P1 -- "yes" --> B63
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::on_store"])
-  P1{"let Some(proposal) = self.proposals.clone() else<br/>crates/components/wallet-binding/src/binding_task.rs:310"}
-  B64["B64 missing value"]
-  E0 --> P1
-  P1 -- "yes" --> B64
-  P2{"BindingChange::Set(wallet)<br/>crates/components/wallet-binding/src/binding_task.rs:325"}
-  B65["B65 Set arm"]
-  E0 --> P2
-  P2 -- "yes" --> B65
-  P3{"BindingChange::Clear<br/>crates/components/wallet-binding/src/binding_task.rs:326"}
-  B66["B66 Clear arm"]
-  E0 --> P3
-  P3 -- "yes" --> B66
-  P4{"StoreWriteResult::Applied(revision)<br/>crates/components/wallet-binding/src/binding_task.rs:335"}
-  B67["B67 Applied arm"]
-  E0 --> P4
-  P4 -- "yes" --> B67
-  P5{"BindingChange::Set(wallet)<br/>crates/components/wallet-binding/src/binding_task.rs:337"}
-  B68["B68 Set arm"]
-  E0 --> P5
-  P5 -- "yes" --> B68
-  P6{"BindingChange::Clear<br/>crates/components/wallet-binding/src/binding_task.rs:338"}
-  B69["B69 Clear arm"]
-  E0 --> P6
-  P6 -- "yes" --> B69
-  P7{"StoreWriteResult::Conflict(conflict)<br/>crates/components/wallet-binding/src/binding_task.rs:343"}
-  B70["B70 Conflict arm"]
-  E0 --> P7
-  P7 -- "yes" --> B70
-  P8{"StoreWriteResult::NotSubmitted(error)<br/>crates/components/wallet-binding/src/binding_task.rs:358"}
-  B71["B71 NotSubmitted arm"]
-  E0 --> P8
-  P8 -- "yes" --> B71
-  P9{"StoreWriteResult::Uncertain(error)<br/>crates/components/wallet-binding/src/binding_task.rs:364"}
-  B72["B72 Uncertain arm"]
-  E0 --> P9
-  P9 -- "yes" --> B72
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::on_reread"])
-  P1{"let Some(context) = self.reread.take() else<br/>crates/components/wallet-binding/src/binding_task.rs:376"}
-  B73["B73 missing value"]
-  E0 --> P1
-  P1 -- "yes" --> B73
-  P2{"ProcessResult::Completed(binding)<br/>crates/components/wallet-binding/src/binding_task.rs:388"}
-  B74["B74 Completed arm"]
-  E0 --> P2
-  P2 -- "yes" --> B74
-  P3{"ProcessResult::Refused(_) &#124; ProcessResult::Unavailable(_) &#124; ProcessResult::Failed(_)<br/>crates/components/wallet-binding/src/binding_task.rs:392"}
-  B75["B75 Failed arm"]
-  E0 --> P3
-  P3 -- "yes" --> B75
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::issue_from_safe_error"])
-  P1{"SafeErrorCode::InvalidInput &#124; SafeErrorCode::SensitiveInput &#124; SafeErrorCode::NotConfirmed<br/>crates/components/wallet-binding/src/results.rs:9"}
-  B76["B76 NotConfirmed arm"]
-  E0 --> P1
-  P1 -- "yes" --> B76
-  P2{"SafeErrorCode::SettingUnreadable<br/>crates/components/wallet-binding/src/results.rs:16"}
-  B77["B77 SettingUnreadable arm"]
-  E0 --> P2
-  P2 -- "yes" --> B77
-  P3{"SafeErrorCode::SettingInvalidVersion<br/>crates/components/wallet-binding/src/results.rs:21"}
-  B78["B78 SettingInvalidVersion arm"]
-  E0 --> P3
-  P3 -- "yes" --> B78
-  P4{"SafeErrorCode::SettingCorrupt<br/>crates/components/wallet-binding/src/results.rs:26"}
-  B79["B79 SettingCorrupt arm"]
-  E0 --> P4
-  P4 -- "yes" --> B79
-  P5{"SafeErrorCode::Unbound<br/>crates/components/wallet-binding/src/results.rs:31"}
-  B80["B80 Unbound arm"]
-  E0 --> P5
-  P5 -- "yes" --> B80
-  P6{"SafeErrorCode::WriteConflict<br/>crates/components/wallet-binding/src/results.rs:32"}
-  B81["B81 WriteConflict arm"]
-  E0 --> P6
-  P6 -- "yes" --> B81
-  P7{"SafeErrorCode::WriteNotSubmitted<br/>crates/components/wallet-binding/src/results.rs:37"}
-  B82["B82 WriteNotSubmitted arm"]
-  E0 --> P7
-  P7 -- "yes" --> B82
-  P8{"SafeErrorCode::WriteUncertain<br/>crates/components/wallet-binding/src/results.rs:42"}
-  B83["B83 WriteUncertain arm"]
-  E0 --> P8
-  P8 -- "yes" --> B83
-  P9{"SafeErrorCode::UnsupportedSource<br/>crates/components/wallet-binding/src/results.rs:47"}
-  B84["B84 UnsupportedSource arm"]
-  E0 --> P9
-  P9 -- "yes" --> B84
-  P10{"SafeErrorCode::SourceFailed<br/>crates/components/wallet-binding/src/results.rs:52"}
-  B85["B85 SourceFailed arm"]
-  E0 --> P10
-  P10 -- "yes" --> B85
-  P11{"SafeErrorCode::TimedOut<br/>crates/components/wallet-binding/src/results.rs:53"}
-  B86["B86 TimedOut arm"]
-  E0 --> P11
-  P11 -- "yes" --> B86
-  P12{"SafeErrorCode::PendingVerification<br/>crates/components/wallet-binding/src/results.rs:54"}
-  B87["B87 PendingVerification arm"]
-  E0 --> P12
-  P12 -- "yes" --> B87
-  P13{"SafeErrorCode::ContractViolation &#124; SafeErrorCode::OutputFailed<br/>crates/components/wallet-binding/src/results.rs:59"}
-  B88["B88 OutputFailed arm"]
-  E0 --> P13
-  P13 -- "yes" --> B88
-```
-
-```mermaid
-flowchart TD
-  E0(["wallet-binding::process_result_error"])
-  P1{"ProcessResult::Refused(error) &#124; ProcessResult::Unavailable(error) &#124; ProcessResult::Failed(error)<br/>crates/components/wallet-binding/src/results.rs:77"}
-  B89["B89 Failed arm"]
-  E0 --> P1
-  P1 -- "yes" --> B89
-  P2{"ProcessResult::Completed(_)<br/>crates/components/wallet-binding/src/results.rs:80"}
-  B90["B90 Completed arm"]
-  E0 --> P2
-  P2 -- "yes" --> B90
-```
+| id | test | kind | site | what it tests | why it is needed | test strategy |
+| --- | --- | --- | --- | --- | --- | --- |
+| `T01` | tests::valid_candidate_is_accepted_and_secret_like_input_is_rejected_safely | unit | `crates/components/wallet-binding/src/address.rs:21` | Verifies that tests::valid candidate is accepted and secret like input is rejected safely. | Protects the signing/key boundary and ensures sensitive material never leaks. | unit assertion |
+| `T02` | tests::bound_unbound_and_cleared_are_distinguished | unit | `crates/components/wallet-binding/src/binding.rs:343` | Verifies that tests::bound unbound and cleared are distinguished. | Protects exact boundary, limit, and canonical-encoding behaviour from off-by-one or drift regressions. | unit assertion |
+| `T03` | tests::public_address_validation_maps_success_and_rejection_classes | unit | `crates/components/wallet-binding/src/binding.rs:357` | Verifies that tests::public address validation maps success and rejection classes. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | unit assertion |
+| `T04` | doctest: address #1 | doc | `crates/components/wallet-binding/src/lib.rs:13` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T05` | doctest: address #2 | doc | `crates/components/wallet-binding/src/lib.rs:17` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T06` | doctest: address #3 | doc | `crates/components/wallet-binding/src/lib.rs:21` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T07` | doctest: address #4 | doc | `crates/components/wallet-binding/src/lib.rs:25` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T08` | doctest: address #5 | doc | `crates/components/wallet-binding/src/lib.rs:29` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T09` | doctest: address #6 | doc | `crates/components/wallet-binding/src/lib.rs:33` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T10` | doctest: address #7 | doc | `crates/components/wallet-binding/src/lib.rs:37` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T11` | doctest: address #8 | doc | `crates/components/wallet-binding/src/lib.rs:41` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T12` | doctest: address #9 | doc | `crates/components/wallet-binding/src/lib.rs:45` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T13` | doctest: address #10 | doc | `crates/components/wallet-binding/src/lib.rs:49` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T14` | doctest: address #11 | doc | `crates/components/wallet-binding/src/lib.rs:53` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T15` | doctest: address #12 | doc | `crates/components/wallet-binding/src/lib.rs:57` | Compiles and verifies the documented `address` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T16` | tests::non_completed_result_carries_its_safe_error | unit | `crates/components/wallet-binding/src/results.rs:89` | Verifies that tests::non completed result carries its safe error. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | unit assertion |
+| `T17` | scripted_read_answers_advance_in_arbitrary_order_without_losing_outcomes | unit | `crates/components/wallet-binding/src/tests/binding_flow.rs:53` | Verifies that scripted read answers advance in arbitrary order without losing outcomes. | Protects the documented behaviour named by this test against regression. | unit assertion |
+| `T18` | scripted_confirmation_answers_in_arbitrary_order_including_delayed | unit | `crates/components/wallet-binding/src/tests/binding_flow.rs:180` | Verifies that scripted confirmation answers in arbitrary order including delayed. | Protects the documented behaviour named by this test against regression. | unit assertion |
+| `T19` | binding_flow_is_bounded_exhaustively_reachable | integration | `crates/components/wallet-binding/tests/binding_flow.rs:183` | Verifies that binding flow is bounded exhaustively reachable. | Protects the declared state-machine transition table, terminal closure, and reachable paths. | integration test asserting the named behaviour across the public boundary |
+| `T20` | binding_flow_golden_paths_cover_every_answer_class | integration | `crates/components/wallet-binding/tests/binding_flow.rs:225` | Verifies that binding flow golden paths cover every answer class. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | integration test over frozen offline fixtures |
+| `T21` | bind_view_unbind_proposals_and_reports_preserve_rules | integration | `crates/components/wallet-binding/tests/binding_task.rs:65` | Verifies that bind view unbind proposals and reports preserve rules. | Protects the documented behaviour named by this test against regression. | integration test asserting the named behaviour across the public boundary |
+| `T22` | rebind_confirmation_and_stale_confirmation_rules_are_exhaustive | integration | `crates/components/wallet-binding/tests/binding_task.rs:199` | Verifies that rebind confirmation and stale confirmation rules are exhaustive. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T23` | store_not_submitted_uncertain_and_input_failure_report_mapping | integration | `crates/components/wallet-binding/tests/binding_task.rs:376` | Verifies that store not submitted uncertain and input failure report mapping. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T24` | address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_without_echo | integration | `crates/components/wallet-binding/tests/binding_task.rs:480` | Verifies that address validation task accepts valid wallet and rejects secret or invalid without echo. | Protects the signing/key boundary and ensures sensitive material never leaks. | integration test asserting the named behaviour across the public boundary |
+| `T25` | public_surface_and_layer_dependencies_are_allowlisted | integration | `crates/components/wallet-binding/tests/public_surface.rs:76` | Verifies that public surface and layer dependencies are allowlisted. | Protects the crate public API surface, dependency direction, and private-boundary contract. | source-scan and compile-boundary integration test |
 
 <!-- retired: B01, B02, B03, B04, B05, B06, B07, B08, B09, B10, B11, B12, B13, B14, B15, B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, B26, B27, B28, B29, B30, B31, B32, B33, B34 -->
 
-<!-- branch-map: {"version":1,"mode":"d282e1581f0f7e8104f96025","ignored":["01c739b35f56211c5b3d2e91","031988e6478a93137c0d17a3","03e7f09272a4fa696e3c0a04","048c1f2933c65fd13be2472a","0b29f02851814b6376566f3c","273fba21a869e730387871bd","2ed669c31d21bf9eacecf5e6","32cbee6a48853f57b9e35d08","3e799cbd8d5d299e34823203","534ead9cf11a527e72b4d811","582405f1cf5b978a12b8a0c3","58ad240e05489a88e21a58ab","5b9ceb8854293fc2665d84b0","5df76b5562e2676608328cd1","60cef372c6ac79df301ac6c5","7a8260e3229a4c35fedd0c7b","7ed248739bc1d604327e3719","895ea8f409f463464b0d8408","8ee9362782657095136ed116","90595bb8bac8832421bb5315","9698b3d9ccbc99d8ff4b398f","97dd1b76bbe7c10deafd0e8b","a846822979c26f4848be12c3","b695e2183fa61b375e93de45","be755583dd94fea620a2a9b5","c2f3d0c910d502cea7680a31","cd81eb6a6b7459b15c6eccfb","cfc47dcd70ebfb0cfc682aa5","d177d53cd0b23fa61007f449","dd5bc9afbe0a89f30d9d8791","e4828648202a13d904e25f70","eb09195c8330030ba1933aad","efb0c24f59334bada420cfaa","f573f83a78597c8010cdf566"],"rows":{"B35":["c50ee586bd5dd15914852838","35ad9849fbdb44f70e8e1084"],"B36":["c50ee586bd5dd15914852838","5698ae9c160d762f239dba2d"],"B37":["c50ee586bd5dd15914852838","14e3a3a9aa7dd883714064a2"],"B38":["c50ee586bd5dd15914852838","7cb93505ed58bea1045360a4"],"B39":["c50ee586bd5dd15914852838","4fd0dc77f41064c39f77ad4e"],"B40":["c50ee586bd5dd15914852838","0971816de7c5cec6475b0157"],"B41":["c50ee586bd5dd15914852838","ea42ea639348437930a211ed"],"B42":["7c96e33d411016831d7388ac","0ad63d02767ff2dad8a62780"],"B43":["7c96e33d411016831d7388ac","5d78b8a69601e1ce76b5d58b"],"B44":["7c96e33d411016831d7388ac","1da6a304bc1461a3f3fe387e"],"B45":["7c96e33d411016831d7388ac","b00e003eb75be737f9a8e61b"],"B46":["7c96e33d411016831d7388ac","322ca4223c683a335b66de0f"],"B47":["af0ed41312faaa160f2bae0a","0c207d7f5a7877b5a4919720"],"B48":["af0ed41312faaa160f2bae0a","a24a35b0af726cd67f8b3dfb"],"B49":["8a3d7e30f406515846d931a4","5c87d323870e64ab6b36e996"],"B50":["8a3d7e30f406515846d931a4","f09939ce934f3f9464739820"],"B51":["d95f466047acd6a3b342cc07","7c030dcb0de6933eb5cf99ac"],"B52":["d1665a94bc7e4c0e4c69db36","a56267850a897f775117fa7a"],"B53":["d1665a94bc7e4c0e4c69db36","bd58d23ceba07b1581c7a48e"],"B54":["d1665a94bc7e4c0e4c69db36","4f60374b7a09e9092f8464b3"],"B55":["d1665a94bc7e4c0e4c69db36","6096a77bce981851fd54ae7a"],"B56":["d1665a94bc7e4c0e4c69db36","e5918f707457359ecce0e811"],"B57":["16814dcf22bf952996f0aa00","e5cedc8bf3e547f38c54ea16"],"B58":["ec107967bca80b528a35019b","46b2abce5c4f0492f4108ef1"],"B59":["ec107967bca80b528a35019b","1aa10bce01c2c596408f6d76"],"B60":["ec107967bca80b528a35019b","6beeedcf2de3696ca8f8fd99"],"B61":["f424cfdc0c4db01fb34afbf6","72115f4d08ba598d424c565b"],"B62":["ec107967bca80b528a35019b","55b5e4536d127551e0fb4d05"],"B63":["adb90c9a484be48f55016589","56099240fbef2d3d04cfdd4b"],"B64":["7b74b0f69126ffe740255a09","fbe2e4188ea0202bcfc3b611"],"B65":["f7f5d7e61ec0305b904f581e","b9459a1d84607b227d1f3263"],"B66":["f7f5d7e61ec0305b904f581e","97122e4a0663d41e8db8b56a"],"B67":["f7f5d7e61ec0305b904f581e","1fee88f3b0cc287b8c1428ef"],"B68":["f7f5d7e61ec0305b904f581e","20b4d91a26dcbf2027df05aa"],"B69":["f7f5d7e61ec0305b904f581e","093016a99f9af3ea98d6b19c"],"B70":["f7f5d7e61ec0305b904f581e","77d4f257049c397f5ffba3b0"],"B71":["f7f5d7e61ec0305b904f581e","0a24b422864cd40e21e6261d"],"B72":["f7f5d7e61ec0305b904f581e","546785fdb14a226df2bcf11c"],"B73":["62db72bb4ecc367214c24568","bcd18c7d877904f611fbe021"],"B74":["71c07019366562cd381cec76","84fbc8aa1f267c7c15429744"],"B75":["71c07019366562cd381cec76","f464a6ce42078a37b3de4b1a"],"B76":["8987cb6bfdcc9174789c5fbb","c7600f1608e964015fc5def9"],"B77":["8987cb6bfdcc9174789c5fbb","857a208484b3f805c25f2553"],"B78":["8987cb6bfdcc9174789c5fbb","1823b5cb8f5eba1139e65cbe"],"B79":["8987cb6bfdcc9174789c5fbb","b961da92456cd926eadc592e"],"B80":["8987cb6bfdcc9174789c5fbb","79c0356d6d0ca37ea48b18f5"],"B81":["8987cb6bfdcc9174789c5fbb","1fee31a2038cd4df89db6e0b"],"B82":["8987cb6bfdcc9174789c5fbb","baa8c39b1d3afdd17b1f596d"],"B83":["8987cb6bfdcc9174789c5fbb","5aeed8f8f1140d192cc7dde6"],"B84":["8987cb6bfdcc9174789c5fbb","255b51c4997a8f377c3bf8b0"],"B85":["8987cb6bfdcc9174789c5fbb","d46ec6e603fa4178ed434001"],"B86":["8987cb6bfdcc9174789c5fbb","3821cf3ab464ca31c212254e"],"B87":["8987cb6bfdcc9174789c5fbb","9324a7058515573d881efe3e"],"B88":["8987cb6bfdcc9174789c5fbb","b863313fc2d3e5c8103733e9"],"B89":["1f7ad2dd222729030b629412","81b63c40be40aef1680a2842"],"B90":["1f7ad2dd222729030b629412","5ce17507d645d642f45e65ce"]}} -->
-<!-- generated: 3cbaca444ece0ea7c6f96d0691fc12ff3de83b0b @ 2026-12-26 -->
+<!-- branch-map: {"version":2,"mode":"d282e1581f0f7e8104f96025","ignored":["01c739b35f56211c5b3d2e91","031988e6478a93137c0d17a3","03e7f09272a4fa696e3c0a04","048c1f2933c65fd13be2472a","0b29f02851814b6376566f3c","273fba21a869e730387871bd","2ed669c31d21bf9eacecf5e6","32cbee6a48853f57b9e35d08","3e799cbd8d5d299e34823203","534ead9cf11a527e72b4d811","582405f1cf5b978a12b8a0c3","58ad240e05489a88e21a58ab","5b9ceb8854293fc2665d84b0","5df76b5562e2676608328cd1","60cef372c6ac79df301ac6c5","7a8260e3229a4c35fedd0c7b","7ed248739bc1d604327e3719","895ea8f409f463464b0d8408","8ee9362782657095136ed116","90595bb8bac8832421bb5315","9698b3d9ccbc99d8ff4b398f","97dd1b76bbe7c10deafd0e8b","a846822979c26f4848be12c3","b695e2183fa61b375e93de45","be755583dd94fea620a2a9b5","c2f3d0c910d502cea7680a31","cd81eb6a6b7459b15c6eccfb","cfc47dcd70ebfb0cfc682aa5","d177d53cd0b23fa61007f449","dd5bc9afbe0a89f30d9d8791","e4828648202a13d904e25f70","eb09195c8330030ba1933aad","efb0c24f59334bada420cfaa","f573f83a78597c8010cdf566"],"rows":{"B35":["c50ee586bd5dd15914852838","35ad9849fbdb44f70e8e1084"],"B36":["c50ee586bd5dd15914852838","5698ae9c160d762f239dba2d"],"B37":["c50ee586bd5dd15914852838","14e3a3a9aa7dd883714064a2"],"B38":["c50ee586bd5dd15914852838","7cb93505ed58bea1045360a4"],"B39":["c50ee586bd5dd15914852838","4fd0dc77f41064c39f77ad4e"],"B40":["c50ee586bd5dd15914852838","0971816de7c5cec6475b0157"],"B41":["c50ee586bd5dd15914852838","ea42ea639348437930a211ed"],"B42":["7c96e33d411016831d7388ac","0ad63d02767ff2dad8a62780"],"B43":["7c96e33d411016831d7388ac","5d78b8a69601e1ce76b5d58b"],"B44":["7c96e33d411016831d7388ac","1da6a304bc1461a3f3fe387e"],"B45":["7c96e33d411016831d7388ac","b00e003eb75be737f9a8e61b"],"B46":["7c96e33d411016831d7388ac","322ca4223c683a335b66de0f"],"B47":["af0ed41312faaa160f2bae0a","0c207d7f5a7877b5a4919720"],"B48":["af0ed41312faaa160f2bae0a","a24a35b0af726cd67f8b3dfb"],"B49":["8a3d7e30f406515846d931a4","5c87d323870e64ab6b36e996"],"B50":["8a3d7e30f406515846d931a4","f09939ce934f3f9464739820"],"B51":["d95f466047acd6a3b342cc07","7c030dcb0de6933eb5cf99ac"],"B52":["d1665a94bc7e4c0e4c69db36","a56267850a897f775117fa7a"],"B53":["d1665a94bc7e4c0e4c69db36","bd58d23ceba07b1581c7a48e"],"B54":["d1665a94bc7e4c0e4c69db36","4f60374b7a09e9092f8464b3"],"B55":["d1665a94bc7e4c0e4c69db36","6096a77bce981851fd54ae7a"],"B56":["d1665a94bc7e4c0e4c69db36","e5918f707457359ecce0e811"],"B57":["16814dcf22bf952996f0aa00","e5cedc8bf3e547f38c54ea16"],"B58":["ec107967bca80b528a35019b","46b2abce5c4f0492f4108ef1"],"B59":["ec107967bca80b528a35019b","1aa10bce01c2c596408f6d76"],"B60":["ec107967bca80b528a35019b","6beeedcf2de3696ca8f8fd99"],"B61":["f424cfdc0c4db01fb34afbf6","72115f4d08ba598d424c565b"],"B62":["ec107967bca80b528a35019b","55b5e4536d127551e0fb4d05"],"B63":["adb90c9a484be48f55016589","56099240fbef2d3d04cfdd4b"],"B64":["7b74b0f69126ffe740255a09","fbe2e4188ea0202bcfc3b611"],"B65":["f7f5d7e61ec0305b904f581e","b9459a1d84607b227d1f3263"],"B66":["f7f5d7e61ec0305b904f581e","97122e4a0663d41e8db8b56a"],"B67":["f7f5d7e61ec0305b904f581e","1fee88f3b0cc287b8c1428ef"],"B68":["f7f5d7e61ec0305b904f581e","20b4d91a26dcbf2027df05aa"],"B69":["f7f5d7e61ec0305b904f581e","093016a99f9af3ea98d6b19c"],"B70":["f7f5d7e61ec0305b904f581e","77d4f257049c397f5ffba3b0"],"B71":["f7f5d7e61ec0305b904f581e","0a24b422864cd40e21e6261d"],"B72":["f7f5d7e61ec0305b904f581e","546785fdb14a226df2bcf11c"],"B73":["62db72bb4ecc367214c24568","bcd18c7d877904f611fbe021"],"B74":["71c07019366562cd381cec76","84fbc8aa1f267c7c15429744"],"B75":["71c07019366562cd381cec76","f464a6ce42078a37b3de4b1a"],"B76":["8987cb6bfdcc9174789c5fbb","c7600f1608e964015fc5def9"],"B77":["8987cb6bfdcc9174789c5fbb","857a208484b3f805c25f2553"],"B78":["8987cb6bfdcc9174789c5fbb","1823b5cb8f5eba1139e65cbe"],"B79":["8987cb6bfdcc9174789c5fbb","b961da92456cd926eadc592e"],"B80":["8987cb6bfdcc9174789c5fbb","79c0356d6d0ca37ea48b18f5"],"B81":["8987cb6bfdcc9174789c5fbb","1fee31a2038cd4df89db6e0b"],"B82":["8987cb6bfdcc9174789c5fbb","baa8c39b1d3afdd17b1f596d"],"B83":["8987cb6bfdcc9174789c5fbb","5aeed8f8f1140d192cc7dde6"],"B84":["8987cb6bfdcc9174789c5fbb","255b51c4997a8f377c3bf8b0"],"B85":["8987cb6bfdcc9174789c5fbb","d46ec6e603fa4178ed434001"],"B86":["8987cb6bfdcc9174789c5fbb","3821cf3ab464ca31c212254e"],"B87":["8987cb6bfdcc9174789c5fbb","9324a7058515573d881efe3e"],"B88":["8987cb6bfdcc9174789c5fbb","b863313fc2d3e5c8103733e9"],"B89":["1f7ad2dd222729030b629412","81b63c40be40aef1680a2842"],"B90":["1f7ad2dd222729030b629412","5ce17507d645d642f45e65ce"]},"tests":{"T01":["fec084081129327b722a7268","crates/components/wallet-binding/src/address.rs:21"],"T02":["47ff8f1347a1a121a9d71428","crates/components/wallet-binding/src/binding.rs:343"],"T03":["685190ee5462db8384508271","crates/components/wallet-binding/src/binding.rs:357"],"T04":["742b35a2c0d605f05e666267","crates/components/wallet-binding/src/lib.rs:13"],"T05":["408ec9a342f5ba95c985650a","crates/components/wallet-binding/src/lib.rs:17"],"T06":["898d233eb69c6885080dfadf","crates/components/wallet-binding/src/lib.rs:21"],"T07":["048523c04904d8abe3940191","crates/components/wallet-binding/src/lib.rs:25"],"T08":["e3e55eb6df2cc81fa929dd36","crates/components/wallet-binding/src/lib.rs:29"],"T09":["df290c9150eb18e2fadd8e32","crates/components/wallet-binding/src/lib.rs:33"],"T10":["378b8ce00a9cfe4732ade274","crates/components/wallet-binding/src/lib.rs:37"],"T11":["b214ad7f46440814f6f9951a","crates/components/wallet-binding/src/lib.rs:41"],"T12":["fbc8618a3094e58dd2d2939e","crates/components/wallet-binding/src/lib.rs:45"],"T13":["5f8c3cfb6d7843467336a8c1","crates/components/wallet-binding/src/lib.rs:49"],"T14":["0e78bcfa3cf5d908440166e7","crates/components/wallet-binding/src/lib.rs:53"],"T15":["cb3485946eb5cfd0022252cc","crates/components/wallet-binding/src/lib.rs:57"],"T16":["4c50d530540818e60c3f5c90","crates/components/wallet-binding/src/results.rs:89"],"T17":["81ef237bcae8280215d385f1","crates/components/wallet-binding/src/tests/binding_flow.rs:53"],"T18":["94b25ceb450ae4b2131ea561","crates/components/wallet-binding/src/tests/binding_flow.rs:180"],"T19":["a94f3a7c0a0958f160382fc7","crates/components/wallet-binding/tests/binding_flow.rs:183"],"T20":["9aa278fe3fe9cbf95acb4a7e","crates/components/wallet-binding/tests/binding_flow.rs:225"],"T21":["a4c98efcb5cf5d1b1314022d","crates/components/wallet-binding/tests/binding_task.rs:65"],"T22":["3ce8ed7bd4ea7dc0a475fbd2","crates/components/wallet-binding/tests/binding_task.rs:199"],"T23":["d7ee60fe472bee0148c212db","crates/components/wallet-binding/tests/binding_task.rs:376"],"T24":["57491a37057a3e0b6a18d2f8","crates/components/wallet-binding/tests/binding_task.rs:480"],"T25":["0df13591a599caf3047218de","crates/components/wallet-binding/tests/public_surface.rs:76"]}} -->
+<!-- generated: fa6946f9e55cb7a15fa3b1b2291b3a1187d7bf7b @ 2026-12-29 -->
 <!-- study:end -->
