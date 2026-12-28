@@ -1,0 +1,148 @@
+{
+  "category": "quotes",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "iris.fees.ethereum-mainnet->solana-mainnet-beta",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/iris-fees-0-5.json",
+        "captureSha256": "9e17a4a685d66fd02959bdaf6084ad574a73deb7b879ef8119cae21912756b72",
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-mainnet-capture",
+        "note": "Exact public Iris mainnet fee response captured read-only; no authentication or API key used.",
+        "sha256": "8143f84cc2f68d47117d7f0af864c7f4f1091c34aec27cd3bf956c3be1ce731a",
+        "source": "https://iris-api.circle.com/v2/burn/USDC/fees/0/5"
+      },
+      "value": {
+        "destinationDomain": 5,
+        "feeSchedule": [
+          {
+            "finalityThreshold": 1000,
+            "minimumFeeBps": "1"
+          },
+          {
+            "finalityThreshold": 2000,
+            "minimumFeeBps": "0"
+          }
+        ],
+        "httpStatus": 200,
+        "responseText": "[{\"finalityThreshold\":1000,\"minimumFee\":1},{\"finalityThreshold\":2000,\"minimumFee\":0}]",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0
+      }
+    },
+    {
+      "id": "iris.fees.solana-mainnet-beta->ethereum-mainnet",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/iris-fees-5-0.json",
+        "captureSha256": "9e17a4a685d66fd02959bdaf6084ad574a73deb7b879ef8119cae21912756b72",
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-mainnet-capture",
+        "note": "Exact public Iris mainnet fee response captured read-only; no authentication or API key used.",
+        "sha256": "9dc226e70d3bb0b9cdcb3a247919212bf40097e7d7689ce0557c94185829383e",
+        "source": "https://iris-api.circle.com/v2/burn/USDC/fees/5/0"
+      },
+      "value": {
+        "destinationDomain": 0,
+        "feeSchedule": [
+          {
+            "finalityThreshold": 1000,
+            "minimumFeeBps": "1"
+          },
+          {
+            "finalityThreshold": 2000,
+            "minimumFeeBps": "0"
+          }
+        ],
+        "httpStatus": 200,
+        "responseText": "[{\"finalityThreshold\":1000,\"minimumFee\":1},{\"finalityThreshold\":2000,\"minimumFee\":0}]",
+        "routeId": "solana-mainnet-beta->ethereum-mainnet",
+        "sourceDomain": 5
+      }
+    },
+    {
+      "id": "iris.fees.arbitrum-one->solana-mainnet-beta",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/iris-fees-3-5.json",
+        "captureSha256": "f66fad9426f7d4a9027e3243a7d6add176050aa778c0c526f81bfaffcaa02862",
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-mainnet-capture",
+        "note": "Exact public Iris mainnet fee response captured read-only; no authentication or API key used.",
+        "sha256": "692cc6f94bc5d1f7604946b4f79bcd35fdfea098f8cc83a52bf8c2defbde05d1",
+        "source": "https://iris-api.circle.com/v2/burn/USDC/fees/3/5"
+      },
+      "value": {
+        "destinationDomain": 5,
+        "feeSchedule": [
+          {
+            "finalityThreshold": 1000,
+            "minimumFeeBps": "1.4"
+          },
+          {
+            "finalityThreshold": 2000,
+            "minimumFeeBps": "0"
+          }
+        ],
+        "httpStatus": 200,
+        "responseText": "[{\"finalityThreshold\":1000,\"minimumFee\":1.4},{\"finalityThreshold\":2000,\"minimumFee\":0}]",
+        "routeId": "arbitrum-one->solana-mainnet-beta",
+        "sourceDomain": 3
+      }
+    },
+    {
+      "id": "iris.fees.solana-mainnet-beta->arbitrum-one",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/iris-fees-5-3.json",
+        "captureSha256": "9e17a4a685d66fd02959bdaf6084ad574a73deb7b879ef8119cae21912756b72",
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-mainnet-capture",
+        "note": "Exact public Iris mainnet fee response captured read-only; no authentication or API key used.",
+        "sha256": "30cb0e3f88ace90debed6b496d398ceb209de6ce5a7118c4d77d456ee9bc8ebd",
+        "source": "https://iris-api.circle.com/v2/burn/USDC/fees/5/3"
+      },
+      "value": {
+        "destinationDomain": 3,
+        "feeSchedule": [
+          {
+            "finalityThreshold": 1000,
+            "minimumFeeBps": "1"
+          },
+          {
+            "finalityThreshold": 2000,
+            "minimumFeeBps": "0"
+          }
+        ],
+        "httpStatus": 200,
+        "responseText": "[{\"finalityThreshold\":1000,\"minimumFee\":1},{\"finalityThreshold\":2000,\"minimumFee\":0}]",
+        "routeId": "solana-mainnet-beta->arbitrum-one",
+        "sourceDomain": 5
+      }
+    },
+    {
+      "id": "iris.allowance.mainnet",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/iris-allowance.json",
+        "captureSha256": "756c1f3e4483234231088737706a86a68a4dc48c5eab58a96923d9e7259e85f7",
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-mainnet-capture",
+        "note": "Exact public Iris mainnet allowance response captured read-only; API returns a JSON number, decimal text preserved here.",
+        "sha256": "8feb9f1ab2ef91567f82ad12078511f5dfada0aace7b3ae8ca55962e4fa32290",
+        "source": "https://iris-api.circle.com/v2/fastBurn/USDC/allowance"
+      },
+      "value": {
+        "allowanceUsdcDecimal": "54741326.542098",
+        "decimals": 6,
+        "httpStatus": 200,
+        "lastUpdated": "2026-12-28T13:16:20.706Z",
+        "responseText": "{\"allowance\":54741326.542098,\"lastUpdated\":\"2026-12-28T13:16:20.706Z\"}",
+        "unit": "USDC"
+      }
+    }
+  ]
+}

@@ -1,0 +1,418 @@
+{
+  "category": "profiles",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "binding.route.ethereum-mainnet->solana-mainnet-beta",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Route identity is frozen from profile constants; not a mainnet capture.",
+        "sha256": "299306e1596735c753a5ab1e16875de199713bd3e6d7cc48346253001d64d2bd",
+        "source": "synthetic route binding derived from the three frozen public profiles"
+      },
+      "value": {
+        "allowed": true,
+        "asset": "USDC",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "nativeAssetOnly": true,
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.route.solana-mainnet-beta->ethereum-mainnet",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Route identity is frozen from profile constants; not a mainnet capture.",
+        "sha256": "878c1a49163d3a4b44a0aac50206fbfbf583f08a103de4d06237daac1bde1f60",
+        "source": "synthetic route binding derived from the three frozen public profiles"
+      },
+      "value": {
+        "allowed": true,
+        "asset": "USDC",
+        "destinationDomain": 0,
+        "destinationProfileId": "ethereum-mainnet",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "nativeAssetOnly": true,
+        "routeId": "solana-mainnet-beta->ethereum-mainnet",
+        "sourceDomain": 5,
+        "sourceProfileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "binding.route.arbitrum-one->solana-mainnet-beta",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Route identity is frozen from profile constants; not a mainnet capture.",
+        "sha256": "acf89728636e10b1c6833dca12331be52174d280aeefcb46684b7e9010b59033",
+        "source": "synthetic route binding derived from the three frozen public profiles"
+      },
+      "value": {
+        "allowed": true,
+        "asset": "USDC",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "nativeAssetOnly": true,
+        "routeId": "arbitrum-one->solana-mainnet-beta",
+        "sourceDomain": 3,
+        "sourceProfileId": "arbitrum-one"
+      }
+    },
+    {
+      "id": "binding.route.solana-mainnet-beta->arbitrum-one",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Route identity is frozen from profile constants; not a mainnet capture.",
+        "sha256": "d51042ea2c45d81b7f31f5329e7ac6aa6d76c502a08ca5968309391ca1a181f4",
+        "source": "synthetic route binding derived from the three frozen public profiles"
+      },
+      "value": {
+        "allowed": true,
+        "asset": "USDC",
+        "destinationDomain": 3,
+        "destinationProfileId": "arbitrum-one",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "nativeAssetOnly": true,
+        "routeId": "solana-mainnet-beta->arbitrum-one",
+        "sourceDomain": 5,
+        "sourceProfileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "binding.reject.evm-to-evm",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "2b77da0b3d22f1559c5b9b010b3913c34755309ff8bdfd43ea972cbaa212cea8",
+        "source": "synthetic unsupported route sample"
+      },
+      "value": {
+        "destinationProfileId": "arbitrum-one",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "UnsupportedRoute"
+        },
+        "routeId": "ethereum-mainnet->arbitrum-one",
+        "sourceProfileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.reject.same-chain-ethereum",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "3d9f82fe4a554e38e4825f70e8c5e4738cb29022391de0b985c1d948880033c5",
+        "source": "synthetic unsupported same-chain route sample"
+      },
+      "value": {
+        "destinationProfileId": "ethereum-mainnet",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "UnsupportedRoute"
+        },
+        "routeId": "ethereum-mainnet->ethereum-mainnet",
+        "sourceProfileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.reject.same-chain-solana",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "0b0de92f5ad22be944e96ef32592c1d5c64093bc7376d0a656e0f84ae638c4f0",
+        "source": "synthetic unsupported same-chain route sample"
+      },
+      "value": {
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "UnsupportedRoute"
+        },
+        "routeId": "solana-mainnet-beta->solana-mainnet-beta",
+        "sourceProfileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "binding.reject.unknown-profile",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "a5665cb75ed8d25a19f4c78f7ee8f7c065ba7c514913c4b9c6535d2f7ecaa762",
+        "source": "synthetic unsupported route sample"
+      },
+      "value": {
+        "destinationProfileId": "unknown-network",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "UnsupportedRoute"
+        },
+        "routeId": "ethereum-mainnet->unknown-network",
+        "sourceProfileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.reject.ethereum-profile-with-arbitrum-chain-id",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "50ffa171095d63cde51c21026b407846f8b333503af1f2d7fbf30393bb35b6c8",
+        "source": "synthetic cross-wired profile binding sample"
+      },
+      "value": {
+        "cctpDomain": 0,
+        "chainId": 42161,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "ProfileMismatch"
+        },
+        "family": "evm",
+        "mutation": {
+          "actual": 42161,
+          "expected": 1,
+          "field": "chainId"
+        },
+        "profileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.reject.ethereum-profile-with-arbitrum-domain",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "bc702136a138f895d8fd554dd92122e33c212ff44a63a1e741b74acc638bf864",
+        "source": "synthetic cross-wired profile binding sample"
+      },
+      "value": {
+        "cctpDomain": 3,
+        "chainId": 1,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "ProfileMismatch"
+        },
+        "family": "evm",
+        "mutation": {
+          "actual": 3,
+          "expected": 0,
+          "field": "cctpDomain"
+        },
+        "profileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.reject.arbitrum-profile-with-ethereum-chain-id",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "9f88e8963d45889d33fe080b83eca01589c25e7f0f8bd1ae7f4cf75f40a02cf4",
+        "source": "synthetic cross-wired profile binding sample"
+      },
+      "value": {
+        "cctpDomain": 3,
+        "chainId": 1,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "ProfileMismatch"
+        },
+        "family": "evm",
+        "mutation": {
+          "actual": 1,
+          "expected": 42161,
+          "field": "chainId"
+        },
+        "profileId": "arbitrum-one"
+      }
+    },
+    {
+      "id": "binding.reject.arbitrum-profile-with-ethereum-domain",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "5a9e64cdb563f79b118a8c582cd1b95efcce436bfe4c9edc4e13e65ba9a6d700",
+        "source": "synthetic cross-wired profile binding sample"
+      },
+      "value": {
+        "cctpDomain": 0,
+        "chainId": 42161,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "ProfileMismatch"
+        },
+        "family": "evm",
+        "mutation": {
+          "actual": 0,
+          "expected": 3,
+          "field": "cctpDomain"
+        },
+        "profileId": "arbitrum-one"
+      }
+    },
+    {
+      "id": "binding.reject.ethereum-profile-with-arbitrum-usdc",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "62529ac183d22b1837f8034c3f13dbce033c35fbdcfec09e9c37ae7d31b0e395",
+        "source": "synthetic cross-wired profile native USDC sample"
+      },
+      "value": {
+        "cctpDomain": 0,
+        "chainId": 1,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "WrongAsset"
+        },
+        "family": "evm",
+        "mutation": {
+          "actual": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "expected": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "field": "nativeUsdc.address"
+        },
+        "nativeUsdcAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "profileId": "ethereum-mainnet"
+      }
+    },
+    {
+      "id": "binding.reject.arbitrum-profile-with-ethereum-usdc",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c0ad6b5ca86482d1d873d4061840d66cb5e1e426168af9ad32025315fb31a8a1",
+        "source": "synthetic cross-wired profile native USDC sample"
+      },
+      "value": {
+        "cctpDomain": 3,
+        "chainId": 42161,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "WrongAsset"
+        },
+        "family": "evm",
+        "mutation": {
+          "actual": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "expected": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "field": "nativeUsdc.address"
+        },
+        "nativeUsdcAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        "profileId": "arbitrum-one"
+      }
+    },
+    {
+      "id": "binding.reject.solana-profile-with-evm-domain",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "067cce0aa734cb73601feb4f34c4289e17cad7a9e4e979486209b5b19d4d3269",
+        "source": "synthetic cross-wired Solana domain sample"
+      },
+      "value": {
+        "cctpDomain": 0,
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "WrongDomain"
+        },
+        "family": "solana",
+        "mutation": {
+          "actual": 0,
+          "expected": 5,
+          "field": "cctpDomain"
+        },
+        "profileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "binding.reject.endpoint-cross-wire",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "106efb2bb421f5ff31abe2e98908d3203868162ab6f3edc218f7556c03a14430",
+        "source": "synthetic cross-wired EVM endpoint sample (Arbitrum endpoint on Ethereum profile)"
+      },
+      "value": {
+        "endpointEnv": "UNICLAVIGER_ARBITRUM_RPC_URL",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "EndpointProfileMismatch"
+        },
+        "family": "evm",
+        "profileId": "ethereum-mainnet",
+        "publicRpcDefault": "https://arb1.arbitrum.io/rpc"
+      }
+    },
+    {
+      "id": "binding.reject.solana-settings-used-for-evm",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "ea25e2f9ec4071703d8d8f505bdcd5ddeadeff02505164dd58f21d8980c3e220",
+        "source": "synthetic forbidden endpoint fallback from Solana settings to EVM profile"
+      },
+      "value": {
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "EndpointSourceNotAllowed"
+        },
+        "family": "evm",
+        "profileId": "ethereum-mainnet",
+        "requestedResolution": {
+          "flag": null,
+          "profileEnv": null,
+          "solanaEnv": "UNICLAVIGER_RPC_URL",
+          "solanaFlag": "--rpc-url"
+        }
+      }
+    },
+    {
+      "id": "binding.reject.unsupported-network-devnet",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "4c995bdb4ac6b6575765100bed9aa1d7a3b1c8c179087e044783e0d7a2d0bf6d",
+        "source": "synthetic unsupported devnet network sample"
+      },
+      "value": {
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "UnsupportedNetwork"
+        },
+        "network": "devnet"
+      }
+    },
+    {
+      "id": "binding.reject.unsupported-network-testnet",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "3364d696c542e415d69f9e120ed9ea79322afcbe316bcffff5dd4438581c7ff8",
+        "source": "synthetic unsupported testnet network sample"
+      },
+      "value": {
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "UnsupportedNetwork"
+        },
+        "network": "testnet"
+      }
+    }
+  ]
+}

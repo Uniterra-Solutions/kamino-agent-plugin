@@ -1,0 +1,302 @@
+{
+  "category": "profiles",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "profile.solana-mainnet-beta",
+      "label": "real",
+      "origin": {
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-documentation",
+        "sha256": "8369221f734bfd530a331fcf9a4bfbfa3418732004be0d9a6828389e126aff20",
+        "source": "https://developers.circle.com/cctp/references/solana-programs.md; https://developers.circle.com/stablecoins/usdc-contract-addresses.md; https://developers.circle.com/crosschain-transfers/supported-blockchains.md; https://developers.circle.com/cctp/concepts/finality-and-block-confirmations.md"
+      },
+      "value": {
+        "associatedTokenProgram": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+        "cctpDomain": 5,
+        "cluster": "mainnet-beta",
+        "displayName": "Solana Mainnet Beta",
+        "endpointPolicy": {
+          "configFileEndpointKeysAllowed": false,
+          "env": "UNICLAVIGER_RPC_URL",
+          "flag": "--rpc-url",
+          "network": "mainnet-beta",
+          "participatesInEvmResolution": false
+        },
+        "family": "solana",
+        "finality": {
+          "expirationBlockChain": "ethereum-l1",
+          "fastAttestationEstimateSeconds": 1,
+          "fastBlockConfirmationsMax": 3,
+          "fastBlockConfirmationsMin": 2,
+          "fastThreshold": 1000,
+          "standardAttestationEstimateSeconds": 17,
+          "standardBlockConfirmations": 32,
+          "standardBlockReference": "native-solana-finalized",
+          "standardThreshold": 2000
+        },
+        "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "labelSource": "circle-public-documentation",
+        "nativeGasSymbol": "SOL",
+        "nativeUsdc": {
+          "decimals": 6,
+          "isNative": true,
+          "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "symbol": "USDC"
+        },
+        "profileId": "solana-mainnet-beta",
+        "programs": {
+          "messageTransmitterV2": "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC",
+          "tokenMessengerMinterV2": "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe"
+        },
+        "publicRpcDefault": "https://api.mainnet-beta.solana.com",
+        "tokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.usdc-mint",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic account response bytes; address and program owner use public mainnet constants.",
+        "sha256": "61423315bd580404b954a9ec4e582817844c4c3ee740690571f9e14d7fdc4f11",
+        "source": "synthetic SPL Mint account snapshot using the real mainnet USDC mint address; not a mainnet capture"
+      },
+      "value": {
+        "accountAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "accountExists": true,
+        "dataBase64": "AQAAAGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhABCl1OgAAAAGAQEAAABiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYg==",
+        "dataLength": 82,
+        "decoded": {
+          "decimals": 6,
+          "freezeAuthority": "7d3y2WdzxE7CfsWjkGy3WndkvZcj1EHMkzKJiFPiDecH",
+          "isInitialized": true,
+          "mintAuthority": "7Z8ftDAzMvoyXnGEJye8DurzgQQXLAbYCaeeesM7UKHa",
+          "supply": "1000000000000"
+        },
+        "isNativeUsdcMint": true,
+        "ownerProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "profileId": "solana-mainnet-beta",
+        "slot": 300000000
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.usdc-mint-fake",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "aebecdfad345e79998fe7e5b442879609fe354cafec3d749da10055cea790cac",
+        "source": "synthetic SPL Mint account snapshot with a fake USDC mint address and symbol; must be rejected"
+      },
+      "value": {
+        "accountAddress": "HtitnHRYqZFdsdXt3gYhjqwi2hbKNtdzh1d3a2CmnHdj",
+        "accountExists": true,
+        "dataBase64": "AQAAAGNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjABCl1OgAAAAGAQEAAABkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZA==",
+        "dataLength": 82,
+        "decoded": {
+          "decimals": 6,
+          "freezeAuthority": "7ktZK7a28phex41kcsct6YBHQt38MMezsoecq1UuiKFh",
+          "isInitialized": true,
+          "mintAuthority": "7gyGAp71YXQRoxmFBaHxofQXAipvgHyBKPyxmdSJxyvz",
+          "supply": "1000000000000"
+        },
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "NonNativeUsdc"
+        },
+        "isNativeUsdcMint": false,
+        "ownerProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "profileId": "solana-mainnet-beta",
+        "slot": 300000000,
+        "symbolClaim": "USDC"
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.ata-valid",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "11336751d4888d03ae13f2fddddfdefd56f1dc0777216ca92a27cf59977b611b",
+        "source": "synthetic SPL associated token account sample; address derived offline from public owner, USDC mint and ATA program"
+      },
+      "value": {
+        "accountAddress": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+        "accountExists": true,
+        "accountOwnerProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "dataBase64": "xvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWGxCFkrZEqW+WtS7k+afaTj82auStw39knaEZyQTfGhoQDh9QUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "dataLength": 165,
+        "decoded": {
+          "amountBaseUnits": "100000000",
+          "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "state": "initialized"
+        },
+        "derivation": {
+          "bump": 255,
+          "program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "seeds": [
+            "owner",
+            "tokenProgram",
+            "mint"
+          ]
+        },
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+        "profileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.ata-missing",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "7b4fb3cc180cf4a6c6822e032aed8a8619091cfeb0f1bc34f2409c24033b4f01",
+        "source": "synthetic missing ATA sample; derived address does not exist on chain and must stop before burn"
+      },
+      "value": {
+        "accountAddress": "BPDK5gCzy8Hwad2axp3xnwQpVQ6hhea7fCH4JjgKcQVu",
+        "accountExists": false,
+        "accountOwnerProgram": null,
+        "dataBase64": null,
+        "dataLength": null,
+        "decoded": null,
+        "derivation": {
+          "bump": 255,
+          "program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "seeds": [
+            "owner",
+            "tokenProgram",
+            "mint"
+          ]
+        },
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "AtaMissing"
+        },
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "owner": "5XZobBCgcyuBM4m1E1rZVei7Me6V8FzwSLexuU194KcN",
+        "profileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.ata-wrong-mint",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "cebc5aa981e57749f2d01e736184f70ba01da3a6f6b5a7f47b62b17c623be248",
+        "source": "synthetic ATA account snapshot whose token mint field is a fake mint; must be rejected"
+      },
+      "value": {
+        "accountAddress": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+        "accountExists": true,
+        "accountOwnerProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "dataBase64": "+vr6+vr6+vr6+vr6+vr6+vr6+vr6+vr6+vr6+vr6+vqxCFkrZEqW+WtS7k+afaTj82auStw39knaEZyQTfGhoQDh9QUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "dataLength": 165,
+        "decoded": {
+          "amountBaseUnits": "100000000",
+          "mint": "HtitnHRYqZFdsdXt3gYhjqwi2hbKNtdzh1d3a2CmnHdj",
+          "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "state": "initialized"
+        },
+        "derivation": {
+          "bump": 255,
+          "program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "seeds": [
+            "owner",
+            "tokenProgram",
+            "mint"
+          ]
+        },
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "WrongMint"
+        },
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+        "profileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.ata-wrong-owner",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "98e9ed2e602806d3a7643e71fe6a5791d2ad0408676b94890f79fa21505abc30",
+        "source": "synthetic ATA account snapshot at the expected ATA address whose owner field is another wallet; must be rejected"
+      },
+      "value": {
+        "accountAddress": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+        "accountExists": true,
+        "accountOwnerProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "dataBase64": "xvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWFCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgDh9QUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "dataLength": 165,
+        "decoded": {
+          "amountBaseUnits": "100000000",
+          "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "owner": "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf",
+          "state": "initialized"
+        },
+        "derivation": {
+          "bump": 255,
+          "program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "seeds": [
+            "owner",
+            "tokenProgram",
+            "mint"
+          ]
+        },
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "WrongOwner"
+        },
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+        "profileId": "solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "sample.solana-mainnet-beta.ata-wrong-derivation",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "3150a6b76186c03119c7b2fcc46b0868ef368707ec2c549d0858b7777737b6ae",
+        "source": "synthetic token account at a non-ATA address for the owner and mint; must be rejected"
+      },
+      "value": {
+        "accountAddress": "4pw5VSwn2Sec4SjMhbUSBcVjS51rG34Ho1WuHQgxqVd2",
+        "accountExists": true,
+        "accountOwnerProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "dataBase64": "xvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWGxCFkrZEqW+WtS7k+afaTj82auStw39knaEZyQTfGhoQDh9QUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "dataLength": 165,
+        "decoded": {
+          "amountBaseUnits": "100000000",
+          "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "state": "initialized"
+        },
+        "derivation": {
+          "bump": 250,
+          "derivedForOwner": "5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf",
+          "program": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "seeds": [
+            "owner",
+            "tokenProgram",
+            "mint"
+          ]
+        },
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "AddressMismatch"
+        },
+        "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+        "profileId": "solana-mainnet-beta"
+      }
+    }
+  ]
+}

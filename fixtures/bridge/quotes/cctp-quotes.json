@@ -1,0 +1,911 @@
+{
+  "category": "quotes",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "quote.ethereum-mainnet->solana-mainnet-beta.standard.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "f8dc18dc5c5e242233e2c2479d22cadb4b9dd97add594c78870bd1e03337e041",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": "0",
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": "100000000",
+        "missingReasons": [],
+        "mode": "standard",
+        "netReceivedBaseUnits": "100000000",
+        "protocolFeeBaseUnits": "0",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.ethereum-mainnet->solana-mainnet-beta.fast.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "4e9faf01cb6df3f6352a69d152b217445d3433cea26affe2e03bc0317b00d99a",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "1",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1",
+          "sourceVectorId": "iris.fees.ethereum-mainnet->solana-mainnet-beta"
+        },
+        "maxFeeBaseUnits": "10000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "99990000",
+        "missingReasons": [],
+        "mode": "fast",
+        "netReceivedBaseUnits": "99990000",
+        "protocolFeeBaseUnits": "10000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.solana-mainnet-beta->ethereum-mainnet.standard.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "757d2b0de2e409bceea00b54a09868003b75eec1fcec46bbb456bfc841cab16e",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 0,
+        "destinationProfileId": "ethereum-mainnet",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": "0",
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": "100000000",
+        "missingReasons": [],
+        "mode": "standard",
+        "netReceivedBaseUnits": "100000000",
+        "protocolFeeBaseUnits": "0",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "solana-mainnet-beta->ethereum-mainnet",
+        "sourceDomain": 5,
+        "sourceProfileId": "solana-mainnet-beta",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.solana-mainnet-beta->ethereum-mainnet.fast.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "488620fe18271c1a3fbade789bb12b367977e232281dc198de763f2e33a5e442",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 0,
+        "destinationProfileId": "ethereum-mainnet",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "1",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1",
+          "sourceVectorId": "iris.fees.solana-mainnet-beta->ethereum-mainnet"
+        },
+        "maxFeeBaseUnits": "10000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "99990000",
+        "missingReasons": [],
+        "mode": "fast",
+        "netReceivedBaseUnits": "99990000",
+        "protocolFeeBaseUnits": "10000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "solana-mainnet-beta->ethereum-mainnet",
+        "sourceDomain": 5,
+        "sourceProfileId": "solana-mainnet-beta",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.arbitrum-one->solana-mainnet-beta.standard.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "6f1beceb5911168f2dbbeb952c77938a56044cc7037895e05dddf1367ad1d375",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": "0",
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": "100000000",
+        "missingReasons": [],
+        "mode": "standard",
+        "netReceivedBaseUnits": "100000000",
+        "protocolFeeBaseUnits": "0",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "arbitrum-one->solana-mainnet-beta",
+        "sourceDomain": 3,
+        "sourceProfileId": "arbitrum-one",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.arbitrum-one->solana-mainnet-beta.fast.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "8c7ded9ba64742cac6d3351a30000f5f6f5254c0e3f58f721f4ed56d8d0514b0",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "1.4",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1.4",
+          "sourceVectorId": "iris.fees.arbitrum-one->solana-mainnet-beta"
+        },
+        "maxFeeBaseUnits": "14000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "99986000",
+        "missingReasons": [],
+        "mode": "fast",
+        "netReceivedBaseUnits": "99986000",
+        "protocolFeeBaseUnits": "14000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "arbitrum-one->solana-mainnet-beta",
+        "sourceDomain": 3,
+        "sourceProfileId": "arbitrum-one",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.solana-mainnet-beta->arbitrum-one.standard.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "ed076d7e84bccb8d8217f524b9d09e945e99b0cec7bd77c1ec96996a8547d8bd",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 3,
+        "destinationProfileId": "arbitrum-one",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": "0",
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": "100000000",
+        "missingReasons": [],
+        "mode": "standard",
+        "netReceivedBaseUnits": "100000000",
+        "protocolFeeBaseUnits": "0",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "solana-mainnet-beta->arbitrum-one",
+        "sourceDomain": 5,
+        "sourceProfileId": "solana-mainnet-beta",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.solana-mainnet-beta->arbitrum-one.fast.amount-100",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "a0921dc0a6519ca8ef1ce8bb19a8321834d3855ec57529139f8b6f94be9bbc1e",
+        "source": "synthetic exact quote calculation using frozen real fee-source schedule where applicable"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 3,
+        "destinationProfileId": "arbitrum-one",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "1",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1",
+          "sourceVectorId": "iris.fees.solana-mainnet-beta->arbitrum-one"
+        },
+        "maxFeeBaseUnits": "10000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "99990000",
+        "missingReasons": [],
+        "mode": "fast",
+        "netReceivedBaseUnits": "99990000",
+        "protocolFeeBaseUnits": "10000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "solana-mainnet-beta->arbitrum-one",
+        "sourceDomain": 5,
+        "sourceProfileId": "solana-mainnet-beta",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.accept.max-amount-standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "bd98c224b1833eeed8220935d2df2058953f372cb64b4b2f49d4f2cfa985698b",
+        "source": "synthetic boundary amount at 10,000,000 USDC (Standard)"
+      },
+      "value": {
+        "amountBaseUnits": "10000000000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": "0",
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": "10000000000000",
+        "missingReasons": [],
+        "mode": "standard",
+        "netReceivedBaseUnits": "10000000000000",
+        "protocolFeeBaseUnits": "0",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.accept.max-amount-fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "70acf8e9c4cfb3f10abfc8c27c7cad5de738c4c06c0fbe40c7d2de891d9dec1b",
+        "source": "synthetic boundary amount at 10,000,000 USDC (Fast)"
+      },
+      "value": {
+        "amountBaseUnits": "10000000000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "accept",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "accept",
+          "reasonCode": null
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "1",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1",
+          "sourceVectorId": "iris.fees.ethereum-mainnet->solana-mainnet-beta"
+        },
+        "maxFeeBaseUnits": "1000000000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "9999000000000",
+        "missingReasons": [],
+        "mode": "fast",
+        "netReceivedBaseUnits": "9999000000000",
+        "protocolFeeBaseUnits": "1000000000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.amount-zero",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "b0d88953dbebeaacf3c7cc68cba96b2d06ffc5d6c053c217ae4f7617fac9ada7",
+        "source": "synthetic zero amount rejection sample"
+      },
+      "value": {
+        "amountBaseUnits": "0",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "AmountZero"
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": null,
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": null,
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": null,
+        "missingReasons": [
+          {
+            "field": "amountBaseUnits",
+            "reason": "amount must be greater than zero"
+          }
+        ],
+        "mode": "standard",
+        "netReceivedBaseUnits": null,
+        "protocolFeeBaseUnits": null,
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.amount-negative",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "3d33ffabaf9cc2c0c63593d870681a842d6f5c4ac26520bf2cfe2d97f3f35e58",
+        "source": "synthetic negative amount rejection sample"
+      },
+      "value": {
+        "amountBaseUnits": "-1",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "AmountNegative"
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": null,
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": null,
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": null,
+        "missingReasons": [
+          {
+            "field": "amountBaseUnits",
+            "reason": "amount must be canonical positive decimal"
+          }
+        ],
+        "mode": "standard",
+        "netReceivedBaseUnits": null,
+        "protocolFeeBaseUnits": null,
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.amount-overprecision",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "ec1401b23f6a5a459842af6a77f3f7f7dcbc89b9c2b7ec1ba08595d35ad84e7b",
+        "source": "synthetic over-precision amount rejection sample"
+      },
+      "value": {
+        "amountBaseUnits": "1.0000001",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "AmountOverPrecision"
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": null,
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": null,
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": null,
+        "missingReasons": [
+          {
+            "field": "amountBaseUnits",
+            "reason": "more than 6 decimal places"
+          }
+        ],
+        "mode": "standard",
+        "netReceivedBaseUnits": null,
+        "protocolFeeBaseUnits": null,
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.amount-above-limit",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "28f1fde30af287f0b25893e0df74f9ddd4ce807909ad849c2251b8f18dc4657e",
+        "source": "synthetic amount above 10,000,000 USDC limit"
+      },
+      "value": {
+        "amountBaseUnits": "10000000000001",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "AmountAboveLimit"
+        },
+        "expectedFinalityThresholdExecuted": 2000,
+        "feeBoundConfirmation": null,
+        "feeBps": "0",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 2000,
+          "minimumFeeBps": "0",
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": null,
+        "minFinalityThreshold": 2000,
+        "minReceivedBaseUnits": null,
+        "missingReasons": [
+          {
+            "field": "amountBaseUnits",
+            "reason": "exceeds 10,000,000 USDC per-transfer limit"
+          }
+        ],
+        "mode": "standard",
+        "netReceivedBaseUnits": null,
+        "protocolFeeBaseUnits": null,
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "standard",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.net-not-positive",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "e5249d4d46d0e376498c2c66d43c26ade15c22df6b56bf7a84167aa6c328139b",
+        "source": "synthetic Fast fee that consumes entire amount; net not positive"
+      },
+      "value": {
+        "amountBaseUnits": "1000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "NetNotPositive"
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "10000",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "10000",
+          "sourceVectorId": null,
+          "syntheticOverride": true
+        },
+        "maxFeeBaseUnits": "1000000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "0",
+        "missingReasons": [
+          {
+            "field": "netReceivedBaseUnits",
+            "reason": "net received must be greater than zero"
+          }
+        ],
+        "mode": "fast",
+        "netReceivedBaseUnits": "0",
+        "protocolFeeBaseUnits": "1000000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.fee-bound-below-quote",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "ef7c9066d6db2049363eed09e7223cdb7c02d228a620886a28d702451f66cb94",
+        "source": "synthetic requested fee bound below quoted Fast fee"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "FeeBoundBelowQuotedFee"
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "-1",
+          "equalsQuotedFee": false
+        },
+        "feeBps": "1",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1",
+          "sourceVectorId": "iris.fees.ethereum-mainnet->solana-mainnet-beta"
+        },
+        "maxFeeBaseUnits": "9999",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "99990000",
+        "missingReasons": [
+          {
+            "field": "maxFeeBaseUnits",
+            "reason": "fee bound is below quoted protocol fee"
+          }
+        ],
+        "mode": "fast",
+        "netReceivedBaseUnits": "99990000",
+        "protocolFeeBaseUnits": "10000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.fast-allowance-insufficient",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "4905aa5eff2d8cfb2277853095bbeca2348c8cdbee69e547fef7ca7514f04797",
+        "source": "synthetic Fast allowance insufficient rejection sample"
+      },
+      "value": {
+        "alternatives": [
+          "wait_for_replenishment",
+          "use_standard"
+        ],
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "FastAllowanceInsufficient"
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "fastAllowance": {
+          "allowanceBaseUnits": "50000000",
+          "allowanceUsdcDecimal": "50",
+          "requiredBaseUnits": "100000000",
+          "source": "synthetic"
+        },
+        "feeBoundConfirmation": {
+          "bufferBaseUnits": "0",
+          "equalsQuotedFee": true
+        },
+        "feeBps": "1",
+        "feeSchedule": {
+          "available": true,
+          "finalityThreshold": 1000,
+          "minimumFeeBps": "1",
+          "sourceVectorId": "iris.fees.ethereum-mainnet->solana-mainnet-beta"
+        },
+        "maxFeeBaseUnits": "10000",
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": "99990000",
+        "missingReasons": [
+          {
+            "field": "fastAllowance",
+            "reason": "Fast Transfer allowance is below requested amount"
+          }
+        ],
+        "mode": "fast",
+        "netReceivedBaseUnits": "99990000",
+        "protocolFeeBaseUnits": "10000",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.reject.fee-unknown",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c161b8d621e7f077cb91058a40e0428a02b0aab32544ac0655cafc188e09fa08",
+        "source": "synthetic unknown protocol fee sample; fields must stay null with reasons, never zero"
+      },
+      "value": {
+        "amountBaseUnits": "100000000",
+        "amountDecimals": 6,
+        "asset": "USDC",
+        "caseKind": "reject",
+        "destinationDomain": 5,
+        "destinationProfileId": "solana-mainnet-beta",
+        "expected": {
+          "disposition": "reject",
+          "reasonCode": "ProtocolFeeUnknown"
+        },
+        "expectedFinalityThresholdExecuted": 1000,
+        "feeBoundConfirmation": null,
+        "feeBps": null,
+        "feeSchedule": {
+          "available": false,
+          "failureReason": "Iris fee endpoint unavailable",
+          "finalityThreshold": 1000,
+          "minimumFeeBps": null,
+          "sourceVectorId": null
+        },
+        "maxFeeBaseUnits": null,
+        "minFinalityThreshold": 1000,
+        "minReceivedBaseUnits": null,
+        "missingReasons": [
+          {
+            "field": "protocolFeeBaseUnits",
+            "reason": "protocol fee unknown; Iris fee endpoint unavailable"
+          },
+          {
+            "field": "minReceivedBaseUnits",
+            "reason": "cannot compute minimum received without protocol fee"
+          }
+        ],
+        "mode": "fast",
+        "netReceivedBaseUnits": null,
+        "protocolFeeBaseUnits": null,
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "sourceProfileId": "ethereum-mainnet",
+        "unit": "USDC"
+      }
+    },
+    {
+      "id": "quote.postsubmit.requested-fast-actual-standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c28dde782f58d74e9f97ab9aab49856f5cd319c96d954001d7005d8930d6fd28",
+        "source": "synthetic post-submit mode result where protocol executed Standard for a Fast request"
+      },
+      "value": {
+        "actualFinalityThresholdExecuted": 2000,
+        "actualMode": "standard",
+        "amountBaseUnits": "100000000",
+        "asset": "USDC",
+        "caseKind": "standard_fallback",
+        "destinationDomain": 5,
+        "expected": {
+          "disposition": "report_mode_mismatch",
+          "extraFeeCharged": false,
+          "reBurnAllowed": false,
+          "reasonCode": "RequestedFastActualStandard"
+        },
+        "extraFeeCharged": false,
+        "feeExecutedBaseUnits": "0",
+        "minReceivedBaseUnits": "100000000",
+        "mustReportBothModes": true,
+        "protocolFeeBaseUnits": "0",
+        "quotedAt": "2026-12-28T13:16:42Z",
+        "reBurnAllowed": false,
+        "requestedFinalityThreshold": 1000,
+        "requestedMode": "fast",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta",
+        "sourceDomain": 0,
+        "unit": "USDC"
+      }
+    }
+  ]
+}
