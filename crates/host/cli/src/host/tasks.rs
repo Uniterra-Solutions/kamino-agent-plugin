@@ -19,15 +19,11 @@ use kamino_agent_data::shapes::*;
 
 use kamino_agent_data::signer::{SignedMessage, SignerIdentity};
 use kamino_agent_data::write::{
-    ConfirmationDigest, MessageDigest, ObligationResolution, ObligationSnapshot, Preview,
-    RentEstimate, ReserveSnapshot, SignatureBytes, SignedTransaction, SignerPublicKey,
-    SignerSocketPath, SimulationOutcome, TransactionPlan, UnsignedMessage, WriteErrorCode,
-    WriteReport,
+    ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
+    UnsignedMessage, WriteErrorCode,
 };
 use kamino_agent_plugin_klend::{
-    AccountResponse, AccountScanQuery, DepositPlanRequest, KlendAccountSource, KlendCollateralTask,
-    KlendTask, ObligationDiscoveryRequest, ObligationTargetRequest, ReserveTargetRequest, ScanPage,
-    WithdrawPlanRequest,
+    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
 };
 use kamino_agent_plugin_metrics::{
     HttpTransport as MetricsHttpTransport, MetricLookup, MetricTable, MetricsConfig,
@@ -37,16 +33,12 @@ use kamino_agent_plugin_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
 use kamino_agent_plugin_rpc::{PositionReadEndpoint, RpcTransport};
-use kamino_agent_plugin_solana_tx::{AssembleRequest, CompileRequest, TransactionCompiler};
+use kamino_agent_plugin_solana_tx::AssembleRequest;
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use kamino_agent_plugin_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
 };
-use kamino_agent_plugin_terminal::{WritePreviewProjectionTask, WriteReportProjectionTask};
-use kamino_agent_plugin_tx_submit::{
-    Blockhash, Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig,
-    TxSubmitTask,
-};
+use kamino_agent_plugin_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
 
 use super::http;
 use super::rpc::{self, HostKlendSource};
@@ -246,15 +238,6 @@ impl RealTaskRunner {
         self.signer_socket = Some(signer_socket);
         self
     }
-
-    fn write_tx_config(&self) -> Result<TxSubmitConfig, WriteErrorCode> {
-        let url = self
-            .write_rpc_url
-            .clone()
-            .ok_or(WriteErrorCode::ContractViolation)?;
-        TxSubmitConfig::new(Network::MainnetBeta, url, Commitment::Confirmed)
-            .map_err(|_| WriteErrorCode::ContractViolation)
-    }
 }
 
 impl HostTasks for RealTaskRunner {
@@ -379,131 +362,6 @@ impl HostTasks for RealTaskRunner {
     ) -> Result<SignerIdentity, WriteErrorCode> {
         Err(WriteErrorCode::UnsupportedOperation)
     }
-
-    fn discover_klend_obligations(
-        &mut self,
-        _task: TaskDescriptor,
-        request: ObligationDiscoveryRequest,
-    ) -> Result<ObligationResolution, WriteErrorCode> {
-        KlendCollateralTask::new(self.klend_source.as_mut()).discover_obligations(&request)
-    }
-
-    fn read_reserve_target(
-        &mut self,
-        _task: TaskDescriptor,
-        request: ReserveTargetRequest,
-    ) -> Result<ReserveSnapshot, WriteErrorCode> {
-        KlendCollateralTask::new(self.klend_source.as_mut()).read_reserve_target(&request)
-    }
-
-    fn read_obligation_target(
-        &mut self,
-        _task: TaskDescriptor,
-        request: ObligationTargetRequest,
-    ) -> Result<ObligationSnapshot, WriteErrorCode> {
-        KlendCollateralTask::new(self.klend_source.as_mut()).read_obligation_target(&request)
-    }
-
-    fn read_rent_exemption(
-        &mut self,
-        bytes: u32,
-        slot: Slot,
-    ) -> Result<RentEstimate, WriteErrorCode> {
-        let config = self.write_tx_config()?;
-        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        let outcome = task
-            .get_minimum_balance_for_rent_exemption(bytes)
-            .into_result()
-            .map_err(|error| match error.write_error_code() {
-                WriteErrorCode::UnsupportedNetwork => WriteErrorCode::UnsupportedNetwork,
-                _ => WriteErrorCode::RentEstimateUnavailable,
-            })?;
-        RentEstimate::new(outcome.lamports, outcome.bytes, slot)
-            .map_err(|_| WriteErrorCode::RentEstimateUnavailable)
-    }
-
-    fn read_wallet_balance(&mut self, wallet: &WalletAddress) -> Option<u64> {
-        let url = self.write_rpc_url.clone()?;
-        let body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "getBalance",
-            "params": [wallet.as_str(), { "commitment": "confirmed" }],
-        })
-        .to_string();
-        let response = self
-            .write_transport
-            .post(&kamino_agent_plugin_tx_submit::RpcHttpRequest { url, body })
-            .ok()?;
-        if !(200..=299).contains(&response.status) {
-            return None;
-        }
-        let root: serde_json::Value = serde_json::from_str(&response.body).ok()?;
-        root.get("result")?.get("value")?.as_u64()
-    }
-
-    fn plan_klend_deposit(
-        &mut self,
-        _task: TaskDescriptor,
-        request: DepositPlanRequest,
-    ) -> Result<TransactionPlan, WriteErrorCode> {
-        KlendCollateralTask::new(self.klend_source.as_mut()).plan_deposit(&request)
-    }
-
-    fn plan_klend_withdraw(
-        &mut self,
-        _task: TaskDescriptor,
-        request: WithdrawPlanRequest,
-    ) -> Result<TransactionPlan, WriteErrorCode> {
-        KlendCollateralTask::new(self.klend_source.as_mut()).plan_withdraw(&request)
-    }
-
-    fn latest_blockhash(&mut self) -> Result<Blockhash, WriteErrorCode> {
-        let config = self.write_tx_config()?;
-        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        task.get_latest_blockhash()
-            .into_result()
-            .map_err(|error| error.write_error_code())
-    }
-
-    fn compile_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        request: CompileRequest,
-    ) -> Result<(UnsignedMessage, MessageDigest), WriteErrorCode> {
-        let outcome = TransactionCompiler::new().compile(&request);
-        match (outcome.message, outcome.message_digest, outcome.error) {
-            (Some(message), Some(digest), _) => Ok((message, digest)),
-            (_, _, Some(error)) => Err(error.write_error_code()),
-            _ => Err(WriteErrorCode::ContractViolation),
-        }
-    }
-
-    fn simulate_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        message: &UnsignedMessage,
-    ) -> Result<SimulationOutcome, WriteErrorCode> {
-        let config = self.write_tx_config()?;
-        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        task.simulate_transaction(message)
-            .into_result()
-            .map_err(|error| match error.write_error_code() {
-                WriteErrorCode::UnsupportedNetwork => WriteErrorCode::UnsupportedNetwork,
-                WriteErrorCode::BlockhashExpired => WriteErrorCode::BlockhashExpired,
-                _ => WriteErrorCode::SimulationFailed,
-            })
-    }
-
-    fn fee_for_message(&mut self, message: &UnsignedMessage) -> Option<u64> {
-        let config = self.write_tx_config().ok()?;
-        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        task.get_fee_for_message(message)
-            .into_result()
-            .ok()
-            .map(|quote| quote.lamports)
-    }
-
     fn sign_message(
         &mut self,
         _task: TaskDescriptor,
@@ -544,15 +402,6 @@ impl HostTasks for RealTaskRunner {
     ) -> Result<SignatureStatus, WriteErrorCode> {
         Err(WriteErrorCode::UnsupportedOperation)
     }
-
-    fn block_height(&mut self) -> Result<u64, WriteErrorCode> {
-        let config = self.write_tx_config()?;
-        let task = TxSubmitTask::new(self.write_transport.as_ref(), &config);
-        task.get_block_height()
-            .into_result()
-            .map_err(|error| error.write_error_code())
-    }
-
     fn position_execution_authority(&mut self) -> PositionExecutionAuthority {
         self.execution_wiring.authority()
     }
@@ -721,24 +570,6 @@ impl HostTasks for RealTaskRunner {
             self.write_transport.as_ref(),
             self.write_rpc_url.as_deref(),
         )
-    }
-
-    fn project_write_preview(
-        &mut self,
-        _task: TaskDescriptor,
-        preview: Preview,
-        mode: OutputMode,
-    ) -> ProcessResult<RenderedOutput> {
-        WritePreviewProjectionTask::run(&preview, mode)
-    }
-
-    fn project_write_report(
-        &mut self,
-        _task: TaskDescriptor,
-        report: WriteReport,
-        mode: OutputMode,
-    ) -> ProcessResult<RenderedOutput> {
-        WriteReportProjectionTask::run(&report, mode)
     }
 }
 

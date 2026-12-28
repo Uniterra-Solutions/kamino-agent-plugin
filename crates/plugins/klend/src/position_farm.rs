@@ -28,38 +28,11 @@ use kamino_agent_data::write::WriteErrorCode;
 
 #[path = "position_farm/layout.rs"]
 pub(crate) mod layout;
-#[path = "position_farm/metas.rs"]
-pub(crate) mod metas;
+
+pub(crate) use layout::FarmSide;
 
 /// Side of a KLend reserve whose Farm configuration participates in V2.
-///
-/// The mapping is exhaustive over the full action shape. Callers must not
-/// derive it from old boolean guesses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum FarmSide {
-    Collateral,
-    Debt,
-}
-
-impl FarmSide {
-    pub(crate) const ALL: [Self; 2] = [Self::Collateral, Self::Debt];
-
-    /// Side rule (`architecture §15.2`): deposit/withdraw = Collateral(0),
-    /// repay/borrow = Debt(1). Complete action only.
-    pub(crate) fn for_action(action: PositionAction) -> Self {
-        match action {
-            PositionAction::Deposit(_) | PositionAction::Withdraw(_) => Self::Collateral,
-            PositionAction::Repay(_) | PositionAction::Borrow(_) => Self::Debt,
-        }
-    }
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Collateral => "collateral",
-            Self::Debt => "debt",
-        }
-    }
-}
+/// Reuses the shared Farms layout side type so the action mapping has one owner.
 
 /// Whether a reserve carries a configured Farm on each side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

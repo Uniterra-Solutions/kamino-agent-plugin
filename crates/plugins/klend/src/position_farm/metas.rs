@@ -21,26 +21,8 @@ use kamino_agent_data::shapes::AccountId;
 use kamino_agent_data::write::{AccountMetaPlan, WriteErrorCode};
 use solana_pubkey::Pubkey;
 
-/// Fixed Farms program id (`FarmsPZp...`).
-pub(crate) const FARMS_PROGRAM_BYTES: [u8; 32] = [
-    216, 176, 16, 23, 99, 211, 229, 31, 18, 110, 97, 86, 222, 133, 222, 140, 97, 48, 89, 184, 68,
-    104, 208, 218, 63, 232, 162, 162, 37, 28, 199, 1,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FarmSide {
-    Collateral,
-    Debt,
-}
-
-impl FarmSide {
-    pub(crate) fn for_action(action: PositionAction) -> Self {
-        match action {
-            PositionAction::Deposit(_) | PositionAction::Withdraw(_) => Self::Collateral,
-            PositionAction::Repay(_) | PositionAction::Borrow(_) => Self::Debt,
-        }
-    }
-}
+pub(crate) use crate::layout::farm_layout::FarmSide;
+use crate::layout::farm_layout::{derive_user_state as derive_farm_user_state, farms_program_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FarmMetaError {
@@ -77,22 +59,6 @@ impl FarmMetaError {
             }
         }
     }
-}
-
-pub(crate) fn farms_program_key() -> Pubkey {
-    Pubkey::new_from_array(FARMS_PROGRAM_BYTES)
-}
-
-pub(crate) fn derive_user_state(
-    farms_program: &Pubkey,
-    farm_state: &Pubkey,
-    obligation: &Pubkey,
-) -> Pubkey {
-    Pubkey::find_program_address(
-        &[b"user", farm_state.as_ref(), obligation.as_ref()],
-        farms_program,
-    )
-    .0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +138,7 @@ pub(crate) fn derive_v2_farm_metas(
                 if aliases_sensitive(&farm_state) {
                     return Err(FarmMetaError::FoldedOrAliasedFarm);
                 }
-                let user_state = derive_user_state(&farms_program, &farm_state, obligation);
+                let user_state = derive_farm_user_state(&farms_program, &farm_state, obligation).0;
                 if user_state == farm_state || aliases_sensitive(&user_state) {
                     return Err(FarmMetaError::FoldedOrAliasedFarm);
                 }
@@ -245,7 +211,7 @@ pub(crate) fn validate_v2_farm_accounts(
         Pubkey::from_str(farm_state.as_str()).map_err(|_| FarmMetaError::InvalidFarmState)?;
     let user_key =
         Pubkey::from_str(user_state.as_str()).map_err(|_| FarmMetaError::InvalidFarmPair)?;
-    let expected_user = derive_user_state(&expected_farms, &farm_key, obligation);
+    let expected_user = derive_farm_user_state(&expected_farms, &farm_key, obligation).0;
     if user_key != expected_user {
         return Err(FarmMetaError::InvalidFarmPair);
     }

@@ -20,14 +20,11 @@
 //! ever added. This module performs no signing, simulation or submission.
 
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
 use kamino_agent_data::position::PositionError;
-use kamino_agent_data::shapes::AccountId;
 use kamino_agent_data::write::*;
 use solana_pubkey::Pubkey;
 
-use super::collateral::derive_lending_market_authority;
 use super::collateral::position_risk::{
     AccrualDuration, HealthMetrics, OracleObservation, PositionRefresh, RiskError,
     approximate_compounded_interest, borrow_factor_sf, check_post_repay_invariants,
@@ -36,37 +33,21 @@ use super::collateral::position_risk::{
 };
 use super::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use super::collateral::snapshot::VerifiedPosition;
+use super::collateral::{
+    ATA_ACCOUNT_BYTES, KLEND_PROGRAM_BYTES, SYSVAR_INSTRUCTIONS_BYTES, account_of,
+    derive_ata as shared_derive_ata, derive_lending_market_authority,
+    instruction as shared_instruction, meta as shared_meta, parse_pubkey_text as shared_parse_text,
+    placeholder as shared_placeholder, validated_token_program_text,
+};
 use super::fixed::{
     SCALE_EXPONENT, SCALE_SF, WideUint, bps_to_sf, percent_to_sf, sf_mul, sf_to_ceil_u64,
 };
-use super::layout::{DecodedBorrow, DecodedObligation, DecodedObligationOrder, DecodedReserve};
+use super::layout::{
+    DecodedBorrow, DecodedObligation, DecodedObligationOrder, DecodedReserve,
+    farm_layout::FARMS_PROGRAM_BYTES,
+};
 use super::rpc::{AccountResponse, KlendAccountSource};
 
-const KLEND_PROGRAM_BYTES: [u8; 32] = [
-    4, 178, 172, 177, 18, 88, 204, 227, 104, 44, 65, 139, 168, 114, 255, 61, 249, 17, 2, 113, 47,
-    21, 175, 18, 182, 190, 105, 179, 67, 91, 0, 8,
-];
-const FARMS_PROGRAM_BYTES: [u8; 32] = [
-    216, 176, 16, 23, 99, 211, 229, 31, 18, 110, 97, 86, 222, 133, 222, 140, 97, 48, 89, 184, 68,
-    104, 208, 218, 63, 232, 162, 162, 37, 28, 199, 1,
-];
-const SYSVAR_INSTRUCTIONS_BYTES: [u8; 32] = [
-    6, 167, 213, 23, 24, 123, 209, 102, 53, 218, 212, 4, 85, 253, 194, 192, 193, 36, 198, 143, 33,
-    86, 117, 165, 219, 186, 203, 95, 8, 0, 0, 0,
-];
-const ATA_PROGRAM_BYTES: [u8; 32] = [
-    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
-    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
-];
-const TOKEN_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
-];
-const TOKEN_2022_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252, 77,
-    131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
-];
-const TOKEN_ACCOUNT_BYTES: usize = 165;
 const REPAY_V2_DISCRIMINATOR: [u8; 8] = [116, 174, 213, 76, 180, 53, 210, 144];
 
 fn write_code(code: WriteErrorCode) -> PositionError {
@@ -78,11 +59,7 @@ fn contract() -> PositionError {
 }
 
 fn parse_pubkey_text(text: &str) -> Result<Pubkey, PositionError> {
-    Pubkey::from_str(text).map_err(|_| contract())
-}
-
-fn account_of(pubkey: &Pubkey) -> AccountId {
-    AccountId::new(pubkey.to_string())
+    shared_parse_text(text).map_err(|_| contract())
 }
 
 fn meta(
@@ -90,11 +67,11 @@ fn meta(
     is_signer: bool,
     is_writable: bool,
 ) -> Result<AccountMetaPlan, PositionError> {
-    AccountMetaPlan::new(account_of(address), is_signer, is_writable).map_err(|_| contract())
+    shared_meta(address, is_signer, is_writable).map_err(|_| contract())
 }
 
 fn placeholder(program_id: &Pubkey) -> Result<AccountMetaPlan, PositionError> {
-    meta(program_id, false, false)
+    shared_placeholder(program_id).map_err(|_| contract())
 }
 
 fn instruction(
@@ -103,7 +80,7 @@ fn instruction(
     accounts: Vec<AccountMetaPlan>,
     data: Vec<u8>,
 ) -> Result<InstructionPlan, PositionError> {
-    InstructionPlan::new(kind, account_of(program_id), accounts, data).map_err(|_| contract())
+    shared_instruction(kind, program_id, accounts, data).map_err(|_| contract())
 }
 
 fn map_risk(error: RiskError) -> PositionError {
@@ -250,7 +227,7 @@ pub(crate) fn calculate_early_repay_penalty(
 }
 
 fn token_account_fields(data: &[u8]) -> Option<(Pubkey, Pubkey, u64, u8)> {
-    if data.len() < TOKEN_ACCOUNT_BYTES {
+    if data.len() < ATA_ACCOUNT_BYTES as usize {
         return None;
     }
     let mint = Pubkey::try_from(&data[..32]).ok()?;
@@ -265,24 +242,11 @@ fn derive_ata(
     token_program: &Pubkey,
     mint: &Pubkey,
 ) -> Result<Pubkey, PositionError> {
-    let ata_program = Pubkey::new_from_array(ATA_PROGRAM_BYTES);
-    Ok(Pubkey::find_program_address(
-        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &ata_program,
-    )
-    .0)
+    shared_derive_ata(owner, token_program, mint).map_err(|_| contract())
 }
 
 fn validated_token_program(reserve: &DecodedReserve) -> Result<Pubkey, PositionError> {
-    let text = reserve.token_program.as_deref().ok_or_else(contract)?;
-    let key = parse_pubkey_text(text)?;
-    if key == Pubkey::new_from_array(TOKEN_PROGRAM_BYTES)
-        || key == Pubkey::new_from_array(TOKEN_2022_PROGRAM_BYTES)
-    {
-        Ok(key)
-    } else {
-        Err(contract())
-    }
+    validated_token_program_text(reserve.token_program.as_deref()).map_err(|_| contract())
 }
 
 struct LoadedSource {
@@ -460,6 +424,7 @@ fn repay_v2_instruction(
 /// `cap` is the explicit liquidity base-unit cap `N`. The resulting plan is
 /// always a single transaction skeleton with the shared refresh prefix and one
 /// RepayV2 instruction whose data is the discriminator plus `N` little-endian.
+#[allow(dead_code)]
 pub(crate) fn plan_repay(
     source: &mut dyn KlendAccountSource,
     verified: &VerifiedPosition,

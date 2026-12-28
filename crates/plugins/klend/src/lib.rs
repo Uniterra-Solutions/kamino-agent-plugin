@@ -73,15 +73,6 @@
 //! use kamino_agent_plugin_klend::fixed_error_gap;
 //! ```
 //!
-//! ```compile_fail
-//! use kamino_agent_plugin_klend::collateral::plan_deposit_impl;
-//! ```
-//!
-//! ```compile_fail
-//! use kamino_agent_plugin_klend::KlendCollateralTask;
-//! let _ = KlendCollateralTask { source: unreachable!() };
-//! ```
-//!
 //! [`ExternalEvidence`]: kamino_agent_data::contracts::ExternalEvidence
 
 mod collateral;
@@ -109,11 +100,6 @@ mod tests;
 /// KLend read task state machine and result classes.
 pub mod task;
 
-pub use collateral::{
-    CollateralPlanContext, DepositPlanRequest, KlendCollateralTask, KlendSimulationClassifier,
-    ObligationDiscoveryRequest, ObligationTargetRequest, ReserveTargetRequest, SimulationFailure,
-    WithdrawPlanRequest,
-};
 pub use position::PositionPlannerTask;
 pub use read::KlendTask;
 pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};

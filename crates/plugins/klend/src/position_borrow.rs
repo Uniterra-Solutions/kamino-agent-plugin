@@ -33,34 +33,27 @@ use crate::collateral::position_risk::{
 };
 use crate::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use crate::collateral::snapshot::VerifiedPosition;
-use crate::collateral::{ReservePdaScheme, derive_lending_market_authority, derive_reserve_pdas};
+use crate::collateral::{
+    ATA_ACCOUNT_BYTES, COMPUTE_UNIT_LIMIT, FARMS_PROGRAM_ID, KLEND_PROGRAM_ID, ReservePdaScheme,
+    SYSVAR_INSTRUCTIONS_ID, TOKEN_PROGRAM_BYTES, account_of,
+    create_ata_instruction as shared_create_ata_instruction, derive_ata as shared_derive_ata,
+    derive_lending_market_authority, derive_reserve_pdas, instruction as shared_instruction,
+    meta as shared_meta, parse_pubkey_text as shared_parse_text,
+    shortvec_len as shared_shortvec_len, token_2022_program_pubkey as shared_token_2022_program,
+    token_account_fields as shared_token_account_fields,
+};
+use crate::fixed::{SCALE_EXPONENT, SCALE_SF};
 use crate::layout::{DecodedObligation, DecodedReserve};
 use crate::rpc::{AccountResponse, KlendAccountSource};
 
-const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
-const COMPUTE_UNIT_LIMIT: u32 = 1_000_000;
-const ATA_ACCOUNT_BYTES: u32 = 165;
 const BORROW_SLOTS: usize = 5;
 const BORROW_PERMISSION_BIT: u64 = 1 << 1;
-
-const ASSOCIATED_TOKEN_PROGRAM_ID: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
-const SYSTEM_PROGRAM_ID: &str = "11111111111111111111111111111111";
-const SYSVAR_INSTRUCTIONS_ID: &str = "Sysvar1nstructions1111111111111111111111111";
-const FARMS_PROGRAM_ID: &str = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";
-
-const TOKEN_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
-];
+const MAX_POSITION_AMOUNT: u64 = 18_446_744_073_709_551_614;
 
 /// Anchor discriminator for `global:borrow_obligation_liquidity_v2`
 /// (`sha256("global:borrow_obligation_liquidity_v2")[..8]`).
 pub(crate) const BORROW_V2_DISCRIMINATOR: [u8; 8] =
     [0xa1, 0x80, 0x8f, 0xf5, 0xab, 0xc7, 0xc2, 0x06];
-
-const SCALE_EXPONENT: u32 = 60;
-const SCALE_SF: u128 = 1u128 << SCALE_EXPONENT;
-const MAX_POSITION_AMOUNT: u64 = 18_446_744_073_709_551_614;
 
 fn contract() -> WriteErrorCode {
     WriteErrorCode::ContractViolation
@@ -148,23 +141,18 @@ fn map_risk(error: RiskError) -> PositionError {
 }
 
 fn parse_pubkey_text(text: &str) -> Result<Pubkey, PositionError> {
-    text.parse::<Pubkey>().map_err(|_| map_safe_safe())
+    shared_parse_text(text).map_err(PositionError::from_write)
 }
 
 fn map_safe_safe() -> PositionError {
     PositionError::from_write(contract())
 }
-
-fn account_of(pubkey: &Pubkey) -> AccountId {
-    AccountId::new(pubkey.to_string())
-}
-
 fn meta(
     address: &Pubkey,
     is_signer: bool,
     is_writable: bool,
 ) -> Result<AccountMetaPlan, PositionError> {
-    AccountMetaPlan::new(account_of(address), is_signer, is_writable).map_err(map_safe)
+    shared_meta(address, is_signer, is_writable).map_err(PositionError::from_write)
 }
 
 fn instruction(
@@ -173,24 +161,15 @@ fn instruction(
     accounts: Vec<AccountMetaPlan>,
     data: Vec<u8>,
 ) -> Result<InstructionPlan, PositionError> {
-    InstructionPlan::new(kind, account_of(program_id), accounts, data).map_err(map_safe)
+    shared_instruction(kind, program_id, accounts, data).map_err(PositionError::from_write)
 }
 
 fn token_account_fields(data: &[u8]) -> Option<(Pubkey, Pubkey, u64)> {
-    if data.len() < 72 {
-        return None;
-    }
-    let mint = Pubkey::try_from(&data[..32]).ok()?;
-    let owner = Pubkey::try_from(&data[32..64]).ok()?;
-    let amount = u64::from_le_bytes(data[64..72].try_into().ok()?);
-    Some((mint, owner, amount))
+    shared_token_account_fields(data)
 }
 
 fn token_2022_program_pubkey() -> Pubkey {
-    // SPL Token-2022 program id bytes (TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb).
-    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        .parse()
-        .expect("token-2022 program id")
+    shared_token_2022_program()
 }
 
 /// Compute the exclusive origination fee split for an exact net borrow.
@@ -202,7 +181,7 @@ fn compute_borrow_fees(
     has_referrer: bool,
 ) -> Result<(u64, u64, u64, u64), PositionError> {
     let amount_sf = u128::from(net)
-        .checked_shl(SCALE_EXPONENT)
+        .checked_shl(u32::from(SCALE_EXPONENT))
         .ok_or_else(|| PositionError::from_write(WriteErrorCode::AmountOutOfBounds))?;
     let rate_sf = u128::from(origination_fee_sf);
     if rate_sf == 0 || net == 0 {
@@ -259,45 +238,11 @@ fn sf_to_round_u64(bits: u128) -> Result<u64, PositionError> {
 }
 
 fn exact_decimal_sf(sf: u128) -> Result<ExactDecimal, PositionError> {
-    // Exact decimal expansion of sf / 2^60. The binary denominator 2^60 has a
-    // terminating decimal expansion of at most 60 fractional digits.
-    const DENOMINATOR: u128 = 1u128 << 60;
-    let mut integer = String::new();
-    let mut remainder: u128 = 0;
-    for ch in sf.to_string().bytes() {
-        let digit = u128::from(ch - b'0');
-        let current = remainder * 10 + digit;
-        let q = current / DENOMINATOR;
-        remainder = current % DENOMINATOR;
-        if !integer.is_empty() || q != 0 {
-            integer.push(char::from(b'0' + u8::try_from(q).unwrap_or(0)));
-        }
-    }
-    if integer.is_empty() {
-        integer.push('0');
-    }
-    let mut fraction = String::new();
-    let mut rem = remainder;
-    while rem != 0 && fraction.len() < 60 {
-        rem *= 10;
-        let digit = u8::try_from(rem / DENOMINATOR).unwrap_or(0);
-        fraction.push(char::from(b'0' + digit));
-        rem %= DENOMINATOR;
-    }
-    while fraction.ends_with('0') {
-        fraction.pop();
-    }
-    let text = if fraction.is_empty() {
-        integer
-    } else {
-        format!("{integer}.{fraction}")
-    };
-    ExactDecimal::parse(text).map_err(map_safe)
+    Ok(crate::fixed::exact_decimal_sf(sf))
 }
 
 fn render_atoms(atoms: u128, decimals: u8) -> Result<ExactDecimal, PositionError> {
-    use crate::fixed::render_atoms;
-    Ok(render_atoms(atoms, decimals))
+    Ok(crate::fixed::render_atoms(atoms, decimals))
 }
 
 fn risk_values(health: &HealthMetrics) -> Result<PositionRiskValues, PositionError> {
@@ -338,21 +283,8 @@ fn create_ata_instruction(
     mint: &Pubkey,
     token_program: &Pubkey,
 ) -> Result<InstructionPlan, PositionError> {
-    let ata_program = parse_pubkey_text(ASSOCIATED_TOKEN_PROGRAM_ID)?;
-    let system_program = parse_pubkey_text(SYSTEM_PROGRAM_ID)?;
-    instruction(
-        InstructionKind::CreateAssociatedTokenAccount,
-        &ata_program,
-        vec![
-            meta(wallet, true, true)?,
-            meta(ata, false, true)?,
-            meta(wallet, false, false)?,
-            meta(mint, false, false)?,
-            meta(&system_program, false, false)?,
-            meta(token_program, false, false)?,
-        ],
-        vec![1u8],
-    )
+    shared_create_ata_instruction(wallet, ata, mint, token_program)
+        .map_err(PositionError::from_write)
 }
 
 fn derive_ata(
@@ -360,12 +292,7 @@ fn derive_ata(
     token_program: &Pubkey,
     mint: &Pubkey,
 ) -> Result<Pubkey, PositionError> {
-    let ata_program = parse_pubkey_text(ASSOCIATED_TOKEN_PROGRAM_ID)?;
-    Ok(Pubkey::find_program_address(
-        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &ata_program,
-    )
-    .0)
+    shared_derive_ata(owner, token_program, mint).map_err(PositionError::from_write)
 }
 
 fn borrow_v2_instruction(
@@ -528,13 +455,7 @@ fn check_orders_supported_after_borrow(
 }
 
 fn shortvec_len(value: usize) -> usize {
-    let mut remaining = value;
-    let mut length = 1usize;
-    while remaining >= 0x80 {
-        remaining >>= 7;
-        length += 1;
-    }
-    length
+    shared_shortvec_len(value)
 }
 
 fn ensure_plan_size(
@@ -700,7 +621,7 @@ pub(crate) fn plan_borrow_refreshed(
     )?;
 
     let borrow_amount_sf = u128::from(gross)
-        .checked_shl(SCALE_EXPONENT)
+        .checked_shl(u32::from(SCALE_EXPONENT))
         .ok_or_else(|| PositionError::from_write(WE::AmountOutOfBounds))?;
 
     // Vendor remaining borrow value and reserve limits.

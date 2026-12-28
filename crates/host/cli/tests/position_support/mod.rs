@@ -26,7 +26,7 @@ use kamino_agent_component_task_contract::contracts::TaskKind;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::write::{Preview, WriteErrorCode, WriteStatus};
-use kamino_agent_host::{HostIo, HostStatus, WriteHostOutcome};
+use kamino_agent_host::{HostIo, HostStatus};
 use kamino_agent_plugin_klend::ScanPage;
 use kamino_agent_plugin_terminal::{TerminalIo, WriteConfirmationAnswer};
 use solana_pubkey::Pubkey;
@@ -454,36 +454,4 @@ impl CliHarness {
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
         }
     }
-}
-
-/// Shared legacy-refusal assertions consolidated from `write_wiring.rs` and
-/// `write_acceptance.rs`.
-pub fn assert_legacy_write_refused(outcome: &WriteHostOutcome) {
-    assert_eq!(outcome.status, HostStatus::Reported);
-    assert!(
-        outcome.preview.is_none(),
-        "legacy refusal must not fabricate a preview or simulation"
-    );
-    assert!(outcome.output_written, "refused report must be written");
-    let report = outcome.report.as_ref().expect("refused legacy report");
-    assert_eq!(report.status(), WriteStatus::Refused);
-    assert_eq!(
-        report.error_code(),
-        Some(WriteErrorCode::UnsupportedOperation)
-    );
-    assert!(report.signature().is_none(), "zero signature");
-    assert!(report.slot().is_none(), "zero confirmed slot");
-    assert!(
-        report.confirmed_at().is_none(),
-        "legacy refusal must not claim confirmation"
-    );
-    assert!(
-        report.preview_digest().is_none(),
-        "legacy refusal must not issue a preview digest"
-    );
-    assert_eq!(
-        outcome.task_order,
-        vec![TaskKind::ProjectWriteOutput],
-        "only local report projection may run"
-    );
 }

@@ -216,7 +216,6 @@ fn host_read_retries_bounded_same_endpoint_and_never_falls_back() {
 
 #[test]
 fn transaction_transport_is_fully_injected_on_the_same_selected_endpoint() {
-    let root = TempRoot::new("position-tx-endpoint");
     let rpc = ScriptedRpc::from_fixture();
     let endpoint = rpc.endpoint().to_string();
     rpc.push_http_json(
@@ -224,35 +223,11 @@ fn transaction_transport_is_fully_injected_on_the_same_selected_endpoint() {
         200,
         json!({"context": {"slot": FIXED_SLOT}, "value": [null]}),
     );
-    let config = HostConfig::standard().with_rpc_url(&endpoint);
-    let mut tasks = RealTaskRunner::live_with_sources(
-        root.store(),
-        &config,
-        Box::new(rpc.read_transport()),
-        Box::new(ForbiddenPortfolioTransport::new()),
-        Box::new(ForbiddenMetricsTransport::new()),
-        Box::new(RecordingSleeper::new()),
-    )
-    .with_write_transport(Box::new(rpc.tx_transport()));
-
-    assert_eq!(tasks.latest_blockhash().unwrap().blockhash, FIXED_BLOCKHASH);
-    assert_eq!(
-        tasks
-            .read_rent_exemption(1_032, Slot(FIXED_SLOT))
-            .unwrap()
-            .lamports(),
-        1_000_000
-    );
-    assert_eq!(tasks.block_height().unwrap(), FIXED_BLOCK_HEIGHT);
-
     let read = rpc.read_transport();
     let outcome = PositionReadTask::new(&read).run(&position_request(&endpoint));
     assert_eq!(outcome.result_class, PositionReadResultClass::Complete);
 
     rpc.assert_methods(&[
-        "getLatestBlockhash",
-        "getMinimumBalanceForRentExemption",
-        "getBlockHeight",
         "getGenesisHash",
         "getProgramAccounts",
         "getMultipleAccounts",
@@ -262,12 +237,7 @@ fn transaction_transport_is_fully_injected_on_the_same_selected_endpoint() {
     assert!(
         trace
             .iter()
-            .any(|entry| entry.transport == TransportKind::Tx)
-    );
-    assert!(
-        trace
-            .iter()
-            .any(|entry| entry.transport == TransportKind::Read)
+            .all(|entry| entry.transport == TransportKind::Read)
     );
     assert!(trace.iter().all(|entry| entry.url == endpoint));
     assert!(rpc.sent_transaction_bytes().is_empty());

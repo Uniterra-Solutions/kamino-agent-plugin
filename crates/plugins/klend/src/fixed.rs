@@ -551,6 +551,43 @@ pub(crate) const fn min_net_value_sf() -> u128 {
     SCALE_SF / 1_000_000
 }
 
+/// Render an exact scaled fraction (`sf / 2^60`) as an exact decimal with
+/// up to 60 fractional digits, trimming trailing zeros.
+pub(crate) fn exact_decimal_sf(sf: u128) -> ExactDecimal {
+    const DENOMINATOR: u128 = 1u128 << 60;
+    let mut integer = String::new();
+    let mut remainder: u128 = 0;
+    for ch in sf.to_string().bytes() {
+        let digit = u128::from(ch - b'0');
+        let current = remainder * 10 + digit;
+        let q = current / DENOMINATOR;
+        remainder = current % DENOMINATOR;
+        if !integer.is_empty() || q != 0 {
+            integer.push(char::from(b'0' + u8::try_from(q).unwrap_or(0)));
+        }
+    }
+    if integer.is_empty() {
+        integer.push('0');
+    }
+    let mut fraction = String::new();
+    let mut rem = remainder;
+    while rem != 0 && fraction.len() < 60 {
+        rem *= 10;
+        let digit = u8::try_from(rem / DENOMINATOR).unwrap_or(0);
+        fraction.push(char::from(b'0' + digit));
+        rem %= DENOMINATOR;
+    }
+    while fraction.ends_with('0') {
+        fraction.pop();
+    }
+    let text = if fraction.is_empty() {
+        integer
+    } else {
+        format!("{integer}.{fraction}")
+    };
+    ExactDecimal::parse(text).expect("exact_decimal_sf produces an exact decimal")
+}
+
 /// Render an exact non-negative ratio (numerator / denominator) as a decimal
 /// with up to six fractional digits, floored. Returns `None` when undefined.
 pub(crate) fn ratio_decimal(numerator: u128, denominator: u128) -> Option<ExactDecimal> {
