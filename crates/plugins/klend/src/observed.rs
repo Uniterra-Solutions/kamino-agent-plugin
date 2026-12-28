@@ -46,10 +46,12 @@ impl SlotBounds {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn min(&self) -> Option<Slot> {
         self.min
     }
 
+    #[allow(dead_code)]
     pub(crate) fn max(&self) -> Option<Slot> {
         self.max
     }

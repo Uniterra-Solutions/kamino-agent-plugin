@@ -16,6 +16,7 @@ mod collateral;
 mod fixed;
 #[path = "../src/layout.rs"]
 mod layout;
+#[allow(clippy::duplicate_mod)]
 #[path = "../src/observed.rs"]
 mod observed;
 #[path = "../src/position.rs"]

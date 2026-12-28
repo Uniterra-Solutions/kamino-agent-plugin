@@ -62,6 +62,7 @@ pub(crate) const SYSVAR_INSTRUCTIONS_BYTES: [u8; 32] = [
 pub(crate) const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 
 pub(crate) const COMPUTE_UNIT_LIMIT: u32 = 1_000_000;
+#[allow(unused_imports)]
 pub(crate) use super::observed::MAX_SCAN_PAGES;
 pub(crate) const ATA_ACCOUNT_BYTES: u32 = 165;
 pub(crate) const COLLATERAL_MINT_DECIMALS: u8 = 6;
