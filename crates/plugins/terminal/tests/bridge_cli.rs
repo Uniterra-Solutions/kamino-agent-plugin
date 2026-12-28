@@ -2316,6 +2316,29 @@ fn optional_diagnostics_projection_is_bounded_schema_valid_and_sensitive_scanned
     assert_eq!(value["diagnostics"]["category"], "rpc_request_error");
     assert_eq!(value["diagnostics"]["rpcErrorCode"], -32602);
     assert_eq!(value["diagnostics"]["unitsConsumed"], 41763);
+    let iris_diagnostics = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::IrisHttpError,
+        None,
+        Some("Iris HTTP 403 error code: 1010".to_string()),
+        Vec::new(),
+        None,
+    )
+    .unwrap()
+    .with_http_status(403);
+    let iris_report = golden_report().with_diagnostics(Some(iris_diagnostics));
+    let iris_json = rendered(&iris_report, OutputMode::Json);
+    let iris_value: Value = serde_json::from_str(&iris_json).unwrap();
+    validate_against_schema(&iris_value, &schema, &schema).unwrap();
+    assert_eq!(iris_value["diagnostics"]["category"], "iris_http_error");
+    assert_eq!(iris_value["diagnostics"]["httpStatus"], 403);
+    assert_eq!(
+        iris_value["diagnostics"]["message"],
+        "Iris HTTP 403 error code: 1010"
+    );
+    assert_sensitive_scan_free(&iris_json);
+    let iris_text = rendered(&iris_report, OutputMode::Text);
+    assert!(iris_text.contains("Diagnostics: category=iris_http_error httpStatus=403"));
+    assert_sensitive_scan_free(&iris_text);
     assert_eq!(
         value["diagnostics"]["message"],
         "invalid transaction: sanitize failed"

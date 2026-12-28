@@ -6,6 +6,9 @@
 //! prompts for authorization, and only resolves the signer socket when an
 //! explicit execute command is selected.
 
+#[path = "signer_socket.rs"]
+mod signer_socket;
+
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -73,13 +76,39 @@ enum ParsedCli {
         parsed: ParsedBridgeCommand,
         endpoints: BridgeEndpoints,
         solana_rpc_url: String,
+        signer_socket: Option<SignerSocketPath>,
     },
 }
 
 fn help_output() -> String {
     let mut text = bridge_help_text().trim_end().to_string();
     text.push('\n');
+    text.push_str(signer_socket::SIGNER_SOCKET_HELP);
+    text.push('\n');
     text
+}
+
+fn option_takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--source"
+            | "--destination"
+            | "--mode"
+            | "--amount"
+            | "--fee-bound"
+            | "--payer"
+            | "--recipient"
+            | "--token"
+            | "--spender"
+            | "--transfer-id"
+            | "--message-id"
+            | "--tx-hash"
+            | "--tx-signature"
+            | "--confirm-digest"
+            | "--ethereum-rpc-url"
+            | "--arbitrum-rpc-url"
+            | "--iris-url"
+    )
 }
 
 fn parse_invocation(
@@ -88,8 +117,19 @@ fn parse_invocation(
     env_arb: Option<&str>,
     env_iris: Option<&str>,
     env_solana: Option<&str>,
+    env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    let outcome = parse_bridge_argv(argv, env_eth, env_arb, env_iris);
+    if argv.first().is_some_and(|arg| arg == "help")
+        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
+    {
+        return ParsedCli::Help;
+    }
+    let (residual, flag_socket) =
+        match signer_socket::extract_signer_socket(argv, option_takes_value) {
+            Ok(value) => value,
+            Err(message) => return ParsedCli::Syntax(message),
+        };
+    let outcome = parse_bridge_argv(&residual, env_eth, env_arb, env_iris);
     let parsed = match outcome {
         uniclaviger_terminal::BridgeParseOutcome::Help => return ParsedCli::Help,
         uniclaviger_terminal::BridgeParseOutcome::Syntax(error) => {
@@ -111,11 +151,42 @@ fn parse_invocation(
         Ok(endpoints) => endpoints,
         Err(_) => return ParsedCli::Syntax("invalid bridge endpoint"),
     };
+    let execute = matches!(
+        parsed.execution(),
+        uniclaviger_terminal::BridgeExecutionMode::Execute(_)
+    );
+    let signer_socket =
+        match signer_socket::resolve_signer_socket(flag_socket, env_signer_socket, execute) {
+            Ok(socket) => socket,
+            Err(message) => return ParsedCli::Syntax(message),
+        };
     ParsedCli::Ready {
         parsed,
         endpoints,
         solana_rpc_url,
+        signer_socket,
     }
+}
+
+/// Shared test/support helper exposing only the parsed execute-only signer
+/// socket resolution contract for parity tests.
+pub(super) fn resolved_signer_socket(
+    argv: &[String],
+    env_signer_socket: Option<&str>,
+) -> Result<Option<SignerSocketPath>, &'static str> {
+    let (residual, flag_socket) = signer_socket::extract_signer_socket(argv, option_takes_value)?;
+    let parsed = match parse_bridge_argv(&residual, None, None, None) {
+        uniclaviger_terminal::BridgeParseOutcome::Parsed(parsed) => parsed,
+        uniclaviger_terminal::BridgeParseOutcome::Help
+        | uniclaviger_terminal::BridgeParseOutcome::Syntax(_) => {
+            return Err("invalid bridge command");
+        }
+    };
+    let execute = matches!(
+        parsed.execution(),
+        uniclaviger_terminal::BridgeExecutionMode::Execute(_)
+    );
+    signer_socket::resolve_signer_socket(flag_socket, env_signer_socket, execute)
 }
 
 fn run_ready(
@@ -158,8 +229,26 @@ pub(super) fn run_with_env(
     env_iris: Option<&str>,
     deps: HostDependencies<'_>,
 ) -> BridgeCliTerminal {
+    run_with_env_signer(argv, env_eth, env_arb, env_iris, None, deps)
+}
+
+pub(super) fn run_with_env_signer(
+    argv: &[String],
+    env_eth: Option<&str>,
+    env_arb: Option<&str>,
+    env_iris: Option<&str>,
+    env_signer_socket: Option<&str>,
+    deps: HostDependencies<'_>,
+) -> BridgeCliTerminal {
     let env_solana = deps.solana_rpc_url.clone();
-    match parse_invocation(argv, env_eth, env_arb, env_iris, env_solana.as_deref()) {
+    match parse_invocation(
+        argv,
+        env_eth,
+        env_arb,
+        env_iris,
+        env_solana.as_deref(),
+        env_signer_socket,
+    ) {
         ParsedCli::Help => BridgeCliTerminal::Exit {
             code: 0,
             stdout: help_output(),
@@ -174,6 +263,7 @@ pub(super) fn run_with_env(
             parsed,
             endpoints,
             solana_rpc_url,
+            ..
         } => run_ready(parsed, endpoints, solana_rpc_url, deps),
     }
 }
@@ -258,31 +348,45 @@ impl SolanaRpcTransport for UreqTransport {
 
 impl IrisHttpTransport for UreqTransport {
     fn get(&self, request: &IrisHttpRequest) -> Result<IrisHttpResponse, IrisTransportError> {
-        match self.agent.get(&request.url).call() {
-            Ok(response) => Ok(IrisHttpResponse::new(
-                response.status(),
-                response.into_string().unwrap_or_default(),
-            )),
-            Err(ureq::Error::Status(status, response)) => Ok(IrisHttpResponse::new(
-                status,
-                response.into_string().unwrap_or_default(),
-            )),
+        let mut pending = self.agent.get(&request.url);
+        for (name, value) in &request.headers {
+            pending = pending.set(name, value);
+        }
+        match pending.call() {
+            Ok(response) => {
+                let status = response.status();
+                let content_type = response.header("Content-Type").map(str::to_string);
+                let body = response.into_string().unwrap_or_default();
+                let mut result = IrisHttpResponse::new(status, body);
+                if let Some(content_type) = content_type {
+                    result = result.with_content_type(content_type);
+                }
+                Ok(result)
+            }
+            Err(ureq::Error::Status(status, response)) => {
+                let content_type = response.header("Content-Type").map(str::to_string);
+                let body = response.into_string().unwrap_or_default();
+                let mut result = IrisHttpResponse::new(status, body);
+                if let Some(content_type) = content_type {
+                    result = result.with_content_type(content_type);
+                }
+                Ok(result)
+            }
             Err(_) => Err(IrisTransportError::ConnectionFailed),
         }
     }
 }
 
-fn signer_port_from_env(
+fn signer_port_from_socket(
     execution: BridgeExecutionMode,
-    env_socket: Option<&str>,
+    signer_socket: Option<SignerSocketPath>,
 ) -> Result<SignerClientPort, &'static str> {
     match execution {
         BridgeExecutionMode::Simulate => Ok(SignerClientPort::unavailable()),
         BridgeExecutionMode::Execute(_) => {
-            let Some(text) = env_socket.map(str::trim).filter(|value| !value.is_empty()) else {
+            let Some(socket) = signer_socket else {
                 return Ok(SignerClientPort::unavailable());
             };
-            let socket = SignerSocketPath::parse(text).map_err(|_| "invalid signer socket path")?;
             let config = SignerConnectionConfig::new(
                 socket,
                 u32::try_from(MAX_SIGNER_FRAME_BYTES).unwrap_or(u32::MAX),
@@ -306,6 +410,7 @@ pub(super) fn run_from_env() -> ExitCode {
         env_arb.as_deref(),
         env_iris.as_deref(),
         env_solana.as_deref(),
+        env_socket.as_deref(),
     ) {
         ParsedCli::Help => {
             print!("{}", help_output());
@@ -319,10 +424,11 @@ pub(super) fn run_from_env() -> ExitCode {
             parsed,
             endpoints,
             solana_rpc_url,
-        } => (parsed, endpoints, solana_rpc_url),
+            signer_socket,
+        } => (parsed, endpoints, solana_rpc_url, signer_socket),
     };
-    let (parsed, endpoints, solana_rpc_url) = parsed;
-    let mut signer = match signer_port_from_env(parsed.execution(), env_socket.as_deref()) {
+    let (parsed, _endpoints, solana_rpc_url, signer_socket) = parsed;
+    let mut signer = match signer_port_from_socket(parsed.execution(), signer_socket) {
         Ok(port) => port,
         Err(message) => {
             eprintln!("{message}");
@@ -356,11 +462,12 @@ pub(super) fn run_from_env() -> ExitCode {
         solana_rpc_url: Some(solana_rpc_url),
         config: BridgeRunConfig::default(),
     };
-    match run_with_env(
+    match run_with_env_signer(
         &argv,
         env_eth.as_deref(),
         env_arb.as_deref(),
         env_iris.as_deref(),
+        env_socket.as_deref(),
         deps,
     ) {
         BridgeCliTerminal::Exit {
@@ -390,4 +497,51 @@ fn _unused(
     _: Option<TxSubmitConfig>,
     _: Option<Commitment>,
 ) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn production_iris_transport_applies_request_headers_and_preserves_status_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test listener");
+        let address = listener.local_addr().expect("listener address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut bytes = Vec::new();
+            let mut buffer = [0u8; 512];
+            loop {
+                let read = stream.read(&mut buffer).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..read]);
+                if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            assert!(request.contains("user-agent: uniclaviger/"));
+            assert!(request.contains("accept: application/json"));
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Length: 17\r\nConnection: close\r\n\r\nerror code: 1010\n",
+                )
+                .expect("write response");
+        });
+        let transport = UreqTransport::new(Duration::from_secs(5));
+        let request =
+            IrisHttpRequest::get(format!("http://{address}/v2/messages/5?transactionHash=x"));
+        let response = transport.get(&request).expect("transport response");
+        server.join().expect("server thread");
+        assert_eq!(response.status, 403);
+        assert_eq!(response.body, "error code: 1010\n");
+        assert_eq!(
+            response.content_type.as_deref(),
+            Some("text/plain; charset=UTF-8")
+        );
+    }
 }

@@ -11,6 +11,7 @@ use std::fmt;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use uniclaviger_cctp::{IrisDiagnostic, IrisFailureCategory};
 use uniclaviger_component_bridge_transfer::{BridgeTaskStep, BridgeTransferTask};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
@@ -454,6 +455,31 @@ fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
+pub(crate) fn bridge_iris_diagnostics(
+    diagnostic: &IrisDiagnostic,
+) -> Option<BridgeSimulationDiagnostics> {
+    let category = match diagnostic.category {
+        IrisFailureCategory::TransportTimeout | IrisFailureCategory::TransportUnavailable => {
+            BridgeSimulationDiagnosticCategory::IrisTransportError
+        }
+        IrisFailureCategory::HttpError => BridgeSimulationDiagnosticCategory::IrisHttpError,
+        IrisFailureCategory::NonJsonResponse => {
+            BridgeSimulationDiagnosticCategory::IrisNonJsonResponse
+        }
+        IrisFailureCategory::ShapeMismatch => BridgeSimulationDiagnosticCategory::IrisShapeMismatch,
+    };
+    let message = diagnostic
+        .message
+        .as_deref()
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
+    let diagnostics =
+        BridgeSimulationDiagnostics::new(category, None, message, Vec::new(), None).ok()?;
+    Some(match diagnostic.http_status {
+        Some(status) => diagnostics.with_http_status(status),
+        None => diagnostics,
+    })
+}
+
 fn classify_simulation_diagnostic(
     raw: &SimulationDiagnostic,
 ) -> BridgeSimulationDiagnosticCategory {
@@ -862,6 +888,7 @@ pub(crate) struct ReportParts {
     pub error: Option<BridgeError>,
     pub warnings: Vec<String>,
     pub missing: Vec<(&'static str, &'static str)>,
+    pub(crate) diagnostics: Option<BridgeSimulationDiagnostics>,
     pub observed_at: Timestamp,
 }
 
@@ -893,6 +920,7 @@ impl ReportParts {
             error: None,
             warnings: Vec::new(),
             missing: Vec::new(),
+            diagnostics: None,
             observed_at,
         }
     }
@@ -934,6 +962,7 @@ pub(crate) fn seal_report(parts: ReportParts) -> Result<BridgeReport, BridgeErro
             })?);
         }
     }
+    let diagnostics = parts.diagnostics;
     BridgeReport::new(
         parts.command,
         parts.step_result,
@@ -956,12 +985,88 @@ pub(crate) fn seal_report(parts: ReportParts) -> Result<BridgeReport, BridgeErro
         missing_reasons,
         parts.observed_at,
     )
+    .map(|report| report.with_diagnostics(diagnostics))
     .map_err(|_| {
         bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Project,
             false,
             "rebuild the bridge report with consistent fields",
+        )
+    })
+}
+
+/// Solana's on-chain MessageSent event account can store the CCTP message
+/// template with placeholder zero nonce and zero finalityThresholdExecuted;
+/// the Circle attestation service supplies the canonical attested values for
+/// those two header fields. Compare every other byte exactly and only relax
+/// those two fields when the event account carries the zero placeholder.
+pub(crate) fn solana_event_message_matches_template(canonical: &[u8], event: &[u8]) -> bool {
+    if canonical.len() != event.len() || canonical.len() < 148 {
+        return false;
+    }
+    if canonical[..12] != event[..12] || canonical[44..144] != event[44..144] {
+        return false;
+    }
+    let nonce_zero = event[12..44].iter().all(|byte| *byte == 0);
+    if !nonce_zero && canonical[12..44] != event[12..44] {
+        return false;
+    }
+    let finality_zero = event[144..148].iter().all(|byte| *byte == 0);
+    if !finality_zero && canonical[144..148] != event[144..148] {
+        return false;
+    }
+    canonical[148..] == event[148..]
+}
+
+pub(crate) fn record_with_attested_message_fact(
+    record: &BridgeTransferRecord,
+    message_id: MessageId,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let fact = LastKnownFact::new("attestedMessageId", message_id.to_hex(), now).map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "record the canonical attested message identity",
+        )
+    })?;
+    let mut facts = record.last_known().to_vec();
+    if let Some(existing) = facts
+        .iter_mut()
+        .find(|entry| entry.key() == "attestedMessageId")
+    {
+        *existing = fact;
+    } else {
+        facts.push(fact);
+    }
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        record.status(),
+        record.next_step(),
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        record.approve().clone(),
+        record.burn().clone(),
+        record.receive().clone(),
+        facts,
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record with the attested message fact",
         )
     })
 }

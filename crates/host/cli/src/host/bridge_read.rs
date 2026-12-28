@@ -27,9 +27,11 @@ use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SignatureStatuses, TxSubmitConfig, TxSubmitTask,
 };
 
+use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, ReportParts, bridge_error, cctp_error, evm_error,
-    from_safe_result, parts_from_record, seal_report, tx_error,
+    BridgeDependencies, BridgeRunConfig, ReportParts, bridge_error, bridge_iris_diagnostics,
+    cctp_error, evm_error, from_safe_result, parts_from_record, record_with_attested_message_fact,
+    seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -901,6 +903,12 @@ pub(crate) fn fact_value<'a>(record: &'a BridgeTransferRecord, key: &str) -> Opt
         .map(LastKnownFact::value)
 }
 
+pub(crate) fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
+    fact_value(record, "attestedMessageId")
+        .and_then(|text| MessageId::parse_hex(text).ok())
+        .or_else(|| record.message_id())
+}
+
 pub(crate) fn tx_lookup_string(tx: &BridgeTransactionIdentity) -> Option<String> {
     match tx.kind() {
         BridgeTransactionKind::EvmHash(hash) => Some(hash.as_str().to_string()),
@@ -1591,20 +1599,23 @@ fn candidates_ids_from_selected(selected: MessageId) -> Vec<MessageId> {
 struct AttestationQuery {
     outcome: uniclaviger_cctp::IrisAttestationOutcome,
     observed_at: Timestamp,
+    rebound_message_id: Option<MessageId>,
 }
 
 fn query_attestation_with_wait(
     deps: &BridgeDependencies<'_>,
-    source_chain: BridgeChain,
+    record: &BridgeTransferRecord,
     transaction: &BridgeTransactionIdentity,
     message_id: MessageId,
     observed_block: Option<u64>,
     start: Timestamp,
 ) -> AttestationQuery {
+    let source_chain = record.route().source();
     let Some(tx_text) = tx_lookup_string(transaction) else {
         return AttestationQuery {
             outcome: IrisAttestationOutcomeUnavailable::build(message_id, start),
             observed_at: start,
+            rebound_message_id: None,
         };
     };
     let config = deps.endpoints.iris().clone();
@@ -1616,6 +1627,7 @@ fn query_attestation_with_wait(
     let mut last = AttestationQuery {
         outcome: IrisAttestationOutcomeUnavailable::build(message_id, start),
         observed_at: start,
+        rebound_message_id: None,
     };
     loop {
         let now = deps.clock.now();
@@ -1625,10 +1637,43 @@ fn query_attestation_with_wait(
             start
         };
         let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
-        let outcome = task.query_attestation(&request, effective_now, observed_block);
+        let mut outcome = task.query_attestation(&request, effective_now, observed_block);
+        let mut rebound_message_id = None;
+        if outcome.result_class == IrisAttestationResultClass::Refused
+            && outcome.error_code == Some(CctpErrorCode::MessageMismatch)
+            && source_chain == BridgeChain::SolanaMainnetBeta
+        {
+            let fallback = IrisAttestationRequest {
+                source_domain: request.source_domain,
+                transaction_hash: request.transaction_hash.clone(),
+                expected_message_id: None,
+            };
+            let candidate = task.query_attestation(&fallback, effective_now, observed_block);
+            let accepted = match candidate.result_class {
+                IrisAttestationResultClass::Pending => true,
+                IrisAttestationResultClass::Ready
+                | IrisAttestationResultClass::Expired
+                | IrisAttestationResultClass::FastExpired => {
+                    match (candidate.message_id, candidate.raw_message.as_deref()) {
+                        (Some(canonical_id), Some(raw)) => {
+                            verify_solana_attested_template(deps, record, canonical_id, raw).is_ok()
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if accepted {
+                if candidate.result_class != IrisAttestationResultClass::Pending {
+                    rebound_message_id = candidate.message_id;
+                }
+                outcome = candidate;
+            }
+        }
         last = AttestationQuery {
             outcome,
             observed_at: effective_now,
+            rebound_message_id,
         };
         let class = last.outcome.result_class;
         let pending = matches!(
@@ -1676,6 +1721,7 @@ impl IrisAttestationOutcomeUnavailable {
             no_reburn: false,
             preserve_progress: false,
             next_action: None,
+            diagnostic: None,
         }
     }
 }
@@ -1742,8 +1788,8 @@ fn build_status_report(
 ) -> Result<BridgeReport, BridgeError> {
     let (revision, record, candidates) = resolve_lookup(deps, lookup, requested_message_id, now)?;
     if let Some(selected) = requested_message_id {
-        if let Some(recorded) = record.message_id() {
-            if recorded != selected {
+        if let Some(recorded) = effective_message_id(&record) {
+            if recorded != selected && record.message_id() != Some(selected) {
                 return Err(bridge_error(
                     BridgeErrorCode::MessageMismatch,
                     BridgeStage::Status,
@@ -1778,6 +1824,7 @@ fn build_status_report(
         .or_else(|| record.approve().tx().cloned());
     let mut destination_tx = record.receive().tx().cloned();
     let mut attestation_field: Option<IrisAttestation> = None;
+    let mut attestation_diagnostics = None;
     let mut next_step = record.next_step();
     let mut step_result = BridgeStepResult::Pending;
     let mut submitted = SubmittedState::False;
@@ -1955,7 +2002,7 @@ fn build_status_report(
                 Some(SourceQueryState::Confirmed)
             ))
     {
-        if let (Some(tx), Some(message_id)) = (source_tx.clone(), record.message_id()) {
+        if let (Some(tx), Some(message_id)) = (source_tx.clone(), effective_message_id(&record)) {
             if record.burn().state() == BridgeStepState::Confirmed
                 || matches!(
                     source_observation_state(&source_observation),
@@ -1965,13 +2012,35 @@ fn build_status_report(
                 let block = source_observation.as_ref().and_then(|obs| obs.block_number);
                 let query = query_attestation_with_wait(
                     deps,
-                    record.route().source(),
+                    &record,
                     &tx,
                     message_id,
                     Some(block.unwrap_or(1)),
                     now,
                 );
+                if let Some(canonical_id) = query.rebound_message_id {
+                    if let Ok(rebound) =
+                        record_with_attested_message_fact(&record, canonical_id, query.observed_at)
+                    {
+                        if let Some(rev) = current_revision {
+                            match persist_record(deps, rev, rebound.clone(), query.observed_at) {
+                                Ok((new_rev, stored)) => {
+                                    current_revision = Some(new_rev);
+                                    record = stored;
+                                }
+                                Err(_) => record = rebound,
+                            }
+                        } else {
+                            record = rebound;
+                        }
+                    }
+                }
                 attestation_field = query.outcome.attestation.clone();
+                attestation_diagnostics = query
+                    .outcome
+                    .diagnostic
+                    .as_ref()
+                    .and_then(bridge_iris_diagnostics);
                 let (status, step_next, query_error) =
                     attestation_status_from_outcome(&query.outcome);
                 report_status = status;
@@ -2181,6 +2250,7 @@ fn build_status_report(
     }
 
     let mut parts = parts_from_record(command, &record, step_result, submitted, now);
+    parts.message_id = effective_message_id(&record);
     parts.transfer_status = report_status;
     parts.source_tx = source_tx.take();
     parts.destination_tx = destination_tx;
@@ -2188,6 +2258,7 @@ fn build_status_report(
     parts.next_step = Some(next_step);
     parts.error = error;
     parts.warnings = warnings;
+    parts.diagnostics = attestation_diagnostics;
     parts
         .missing
         .push(("quote", "quote is not retained for a status query"));

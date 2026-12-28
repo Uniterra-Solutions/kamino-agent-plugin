@@ -326,11 +326,23 @@ impl BridgeHarness {
         arb_env: Option<&str>,
         iris_env: Option<&str>,
     ) -> crate::bridge_cli::BridgeCliTerminal {
-        crate::bridge_cli::run_with_env(
+        self.run_env_signer(argv, eth_env, arb_env, iris_env, None)
+    }
+
+    pub fn run_env_signer(
+        &mut self,
+        argv: &[&str],
+        eth_env: Option<&str>,
+        arb_env: Option<&str>,
+        iris_env: Option<&str>,
+        signer_env: Option<&str>,
+    ) -> crate::bridge_cli::BridgeCliTerminal {
+        crate::bridge_cli::run_with_env_signer(
             &argv.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
             Some(eth_env.unwrap_or(&self.eth_url)),
             Some(arb_env.unwrap_or(&self.arb_url)),
             Some(iris_env.unwrap_or(&self.iris_url)),
+            signer_env,
             crate::bridge_cli::HostDependencies {
                 clock: &self.clock,
                 sleeper: &self.sleeper,

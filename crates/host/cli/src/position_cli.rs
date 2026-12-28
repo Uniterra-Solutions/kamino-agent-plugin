@@ -8,6 +8,9 @@
 //! never opens a signer socket outside the reviewed execution port.
 #![allow(dead_code)]
 
+#[path = "signer_socket.rs"]
+mod signer_socket;
+
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -116,12 +119,10 @@ enum ParsedCli {
     },
 }
 
-const SIGNER_SOCKET_HELP: &str = "  --signer-socket <path>          execute-only Unix signer socket (overrides UNICLAVIGER_SIGNER_SOCKET)";
-
 fn position_help_output() -> String {
     let mut text = position_help_text().trim_end().to_string();
     text.push('\n');
-    text.push_str(SIGNER_SOCKET_HELP);
+    text.push_str(signer_socket::SIGNER_SOCKET_HELP);
     text.push('\n');
     text
 }
@@ -153,32 +154,11 @@ fn parse_invocation(
         return ParsedCli::Help;
     }
 
-    let mut residual = Vec::with_capacity(argv.len());
-    let mut flag_socket: Option<SignerSocketPath> = None;
-    let mut index = 0usize;
-    while index < argv.len() {
-        let arg = &argv[index];
-        if arg == "--signer-socket" {
-            if flag_socket.is_some() {
-                return ParsedCli::Syntax("duplicate option");
-            }
-            let Some(value) = argv.get(index + 1) else {
-                return ParsedCli::Syntax("missing signer socket path");
-            };
-            match SignerSocketPath::parse(value) {
-                Ok(socket) => flag_socket = Some(socket),
-                Err(_) => return ParsedCli::Syntax("invalid signer socket path"),
-            }
-            index += 2;
-            continue;
-        }
-        residual.push(arg.clone());
-        index += 1;
-        if option_takes_value(arg) && index < argv.len() {
-            residual.push(argv[index].clone());
-            index += 1;
-        }
-    }
+    let (residual, flag_socket) =
+        match signer_socket::extract_signer_socket(argv, option_takes_value) {
+            Ok(value) => value,
+            Err(message) => return ParsedCli::Syntax(message),
+        };
 
     let parsed = match parse_position_argv(&residual, env_rpc_url) {
         PositionParseOutcome::Help => return ParsedCli::Help,
@@ -189,24 +169,13 @@ fn parse_invocation(
         Ok(endpoint) => endpoint,
         Err(_) => return ParsedCli::Syntax("invalid mainnet RPC endpoint"),
     };
-    let signer_socket = if parsed.request().mode().is_execute() {
-        match flag_socket {
-            Some(socket) => Some(socket),
-            None => match env_signer_socket
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                Some(text) => match SignerSocketPath::parse(text) {
-                    Ok(socket) => Some(socket),
-                    Err(_) => return ParsedCli::Syntax("invalid signer socket path"),
-                },
-                None => None,
-            },
-        }
-    } else {
-        // Simulate/default never resolves or opens a signer socket, even when
-        // the flag or UNICLAVIGER_SIGNER_SOCKET is set.
-        None
+    let signer_socket = match signer_socket::resolve_signer_socket(
+        flag_socket,
+        env_signer_socket,
+        parsed.request().mode().is_execute(),
+    ) {
+        Ok(socket) => socket,
+        Err(message) => return ParsedCli::Syntax(message),
     };
     ParsedCli::Ready {
         parsed,
