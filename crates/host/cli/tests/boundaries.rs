@@ -296,7 +296,6 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
                 "OutputProjectionTask",
                 "ConfirmationInputTask",
                 "PortfolioResultClass",
-                "KlendResultClass",
                 "MetricsResultClass",
             ],
         );
@@ -844,8 +843,6 @@ fn position_management_machines_keep_no_new_scheduling_words() {
     let expected: Vec<String> = [
         "crates/components/write-transaction/src/execute.rs:AwaitingSignature",
         "crates/components/write-transaction/src/execute.rs:PollTimeout",
-        "crates/plugins/klend/src/task.rs:ReachTimeout",
-        "crates/plugins/klend/src/task.rs:UnavailableTimeout",
         "crates/plugins/rpc/src/task.rs:ReachTimeout",
         "crates/plugins/rpc/src/task.rs:TransportTimedOut",
         "crates/plugins/rpc/src/task.rs:UnavailableTimeout",

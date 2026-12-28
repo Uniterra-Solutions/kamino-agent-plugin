@@ -137,16 +137,11 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         "scanner must include lib.rs"
     );
     assert!(
-        files.iter().any(|file| file.ends_with("src/task.rs")),
-        "scanner must include task.rs"
-    );
-    assert!(
         files.iter().any(|file| file.ends_with("src/rpc.rs")),
         "scanner must include rpc.rs"
     );
 
     let expected: Vec<(String, String)> = [
-        ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use position::PositionPlannerTask;"),
         ("lib.rs", "pub fn build_simulation_evidence("),
         (
@@ -169,10 +164,6 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "lib.rs",
             "pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};",
         ),
-        (
-            "lib.rs",
-            "pub use task::{KlendResultClass, KlendTaskOutcome, klend_read_flow};",
-        ),
         ("position.rs", "pub fn plan("),
         ("position.rs", "pub struct PositionPlannerTask;"),
         (
@@ -181,7 +172,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         (
             "read.rs",
-            "pub fn run(&mut self, request: &KlendReadRequest) -> KlendTaskOutcome {",
+            "pub fn run(&mut self, request: &KlendReadRequest) -> ExternalEvidence {",
         ),
         ("read.rs", "pub struct KlendTask<'a> {"),
         ("rpc.rs", "pub cursor: Option<String>,"),
@@ -192,24 +183,6 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("rpc.rs", "pub struct AccountScanQuery {"),
         ("rpc.rs", "pub trait KlendAccountSource {"),
         ("rpc.rs", "pub trait KlendBatchSource {"),
-        ("task.rs", "pub enum KlendResultClass {"),
-        ("task.rs", "pub evidence: ExternalEvidence,"),
-        (
-            "task.rs",
-            "pub fn from_terminal(state: klend_read_flow::State) -> Option<Self> {",
-        ),
-        (
-            "task.rs",
-            "pub fn new(terminal: klend_read_flow::State, evidence: ExternalEvidence) -> Self {",
-        ),
-        (
-            "task.rs",
-            "pub fn terminal_state(self) -> klend_read_flow::State {",
-        ),
-        ("task.rs", "pub klend_read_flow {"),
-        ("task.rs", "pub result_class: KlendResultClass,"),
-        ("task.rs", "pub struct KlendTaskOutcome {"),
-        ("task.rs", "pub terminal: klend_read_flow::State,"),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))

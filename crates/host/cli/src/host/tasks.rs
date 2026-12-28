@@ -327,10 +327,10 @@ impl HostTasks for RealTaskRunner {
     ) -> ExternalEvidence {
         if input.target.scope.network != Network::MainnetBeta {
             let mut source = UnsupportedKlendSource;
-            return KlendTask::new(&mut source).run(&input).evidence;
+            return KlendTask::new(&mut source).run(&input);
         }
         let mut task = KlendTask::new(self.klend_source.as_mut());
-        task.run(&input).evidence
+        task.run(&input)
     }
 
     fn collect_metrics(

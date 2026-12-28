@@ -7,7 +7,6 @@ use crate::layout::{
 };
 use crate::read::KlendTask;
 use crate::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
-use crate::task::klend_read_flow;
 use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
@@ -182,11 +181,8 @@ fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
     };
     let mut first_source = RecordedKlend::new();
     let first = KlendTask::new(&mut first_source).run(&request);
-    assert_eq!(first.terminal, klend_read_flow::State::EvidenceComplete);
-    assert_eq!(first.result_class.terminal_state(), first.terminal);
-    assert_eq!(first.evidence.outcome, EvidenceOutcome::Complete);
+    assert_eq!(first.outcome, EvidenceOutcome::Complete);
     let quantity = first
-        .evidence
         .observations
         .iter()
         .find(|observation| observation.field.as_str() == "borrowing.deposit_quantity")
@@ -198,6 +194,5 @@ fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
 
     let mut second_source = RecordedKlend::new();
     let replay = KlendTask::new(&mut second_source).run(&request);
-    assert_eq!(replay.terminal, first.terminal);
-    assert_eq!(replay.evidence, first.evidence);
+    assert_eq!(replay, first);
 }

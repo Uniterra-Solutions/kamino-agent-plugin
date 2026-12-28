@@ -6,7 +6,7 @@ use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_klend::{
-    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage, klend_read_flow,
+    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -56,7 +56,7 @@ fn klend_request() -> KlendReadRequest {
     }
 }
 
-fn run_klend(page: ScanPage) -> kamino_agent_plugin_klend::KlendTaskOutcome {
+fn run_klend(page: ScanPage) -> ExternalEvidence {
     let mut source = ScriptedSource {
         pages: VecDeque::from([page]),
     };
@@ -69,16 +69,13 @@ fn klend_timeout_refusal_error_format_and_partial_success() {
         reason: StopReason::Timeout,
         context_slot: None,
     });
-    assert_eq!(timeout.terminal, klend_read_flow::State::UnavailableTimeout);
-    assert_eq!(timeout.result_class.terminal_state(), timeout.terminal);
-    assert_eq!(timeout.evidence.outcome, EvidenceOutcome::TimedOut);
+    assert_eq!(timeout.outcome, EvidenceOutcome::TimedOut);
 
     let refusal = run_klend(ScanPage::Failed {
         reason: StopReason::Rejected,
         context_slot: None,
     });
-    assert_eq!(refusal.terminal, klend_read_flow::State::Refused);
-    assert_eq!(refusal.evidence.outcome, EvidenceOutcome::Rejected);
+    assert_eq!(refusal.outcome, EvidenceOutcome::Rejected);
 
     let malformed = ChainAccount {
         address: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT".to_string()),
@@ -91,11 +88,9 @@ fn klend_timeout_refusal_error_format_and_partial_success() {
         next_cursor: None,
         context_slot: Some(Slot(1000)),
     });
-    assert_eq!(error_format.terminal, klend_read_flow::State::Undecidable);
-    assert_eq!(error_format.evidence.outcome, EvidenceOutcome::Failed);
+    assert_eq!(error_format.outcome, EvidenceOutcome::Failed);
     assert!(
         error_format
-            .evidence
             .issues
             .iter()
             .any(|issue| issue.code == IssueCode::DecodeFailure)
@@ -107,12 +102,8 @@ fn klend_timeout_refusal_error_format_and_partial_success() {
         context_slot: None,
     });
     assert_eq!(
-        partial.terminal,
-        klend_read_flow::State::EvidenceWithDifferences
-    );
-    assert_eq!(
-        partial.evidence.outcome,
+        partial.outcome,
         EvidenceOutcome::Partial(StopReason::PaginationInterrupted)
     );
-    assert!(!partial.evidence.unexamined.is_empty());
+    assert!(!partial.unexamined.is_empty());
 }
