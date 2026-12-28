@@ -35,7 +35,7 @@ python3 scripts/validate-agent-plugin.py
 ```
 
 - Default tests are fully offline: they use fake signer servers, scripted RPC transports, and synthetic or captured public fixtures. They do not read real keys, do not connect to the network, and do not touch an OS keychain.
-- The three mainnet smoke tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and run only with explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation tools only and are not part of CI; before release run the read-only Solana bridge burn simulate-only smoke once and record the observation. See [docs/cli.md](docs/cli.md#tests-and-manual-mainnet-smoke).
+- The three mainnet smoke tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and run only with explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation tools only and not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation. See [docs/cli.md](docs/cli.md#tests-and-manual-mainnet-smoke).
 - Plugin and skill validation checks the Agent Plugins 1.0.0 manifest, runtime marketplaces, skill frontmatter/content, and installer scripts. See [docs/agent-plugin.md](docs/agent-plugin.md).
 
 ## Documentation changes

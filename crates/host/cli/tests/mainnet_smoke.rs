@@ -795,8 +795,8 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
 // executes and never broadcasts. It drives the formal bridge CLI simulate-only
 // path over the public Solana mainnet RPC and forbids sendTransaction,
 // getSignatureStatuses and EVM write methods on the recording transport.
-// It is observation-only and is not a CI or release gate; release review may
-// run it once manually and record the observation.
+// It is observation-only and not CI; release checklist requires running the
+// read-only bridge simulation smoke once manually and recording observation.
 // ---------------------------------------------------------------------------
 
 struct BridgeSmokeTransportInner {
@@ -931,7 +931,7 @@ fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only() {
         .or_else(|| env_text("UNICLAVIGER_SMOKE_WALLET"))
         .unwrap_or_else(|| DEFAULT_SMOKE_WALLET.to_string());
     let recipient = env_text("UNICLAVIGER_SMOKE_RECIPIENT")
-        .unwrap_or_else(|| "0x8d35ec74150cede525ef32f98a8476148d170f53".to_string());
+        .unwrap_or_else(|| "0x1111111111111111111111111111111111111111".to_string());
     let amount = env_text("UNICLAVIGER_SMOKE_AMOUNT").unwrap_or_else(|| "0.000001".to_string());
     let fee_bound =
         env_text("UNICLAVIGER_SMOKE_FEE_BOUND").unwrap_or_else(|| "0.000000".to_string());

@@ -959,11 +959,11 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
         "exactly one success line is allowed"
     );
 
-    // Documentation states the smoke is manual-only, not CI/release gate, and
-    // defines the observation labels.
+    // Documentation states the smoke is manual-only, not CI, with the release
+    // checklist manual-run requirement, and defines the observation labels.
     for required in [
         "UNICLAVIGER_RUN_MAINNET_SMOKE=1",
-        "must not be included in CI or a release gate",
+        "not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation",
         "status=incomplete_simulation",
         "status=simulation_failed",
         "only `SimulationOutcome::Passed`",
@@ -1315,7 +1315,7 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS=1000",
         "UNICLAVIGER_SMOKE_OPERATION=deposit",
         "UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS=100",
-        "must not be included in CI or a release gate",
+        "not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation",
         "exit0",
         "cargo test",
     ] {
