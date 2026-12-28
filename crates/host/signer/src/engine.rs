@@ -3,21 +3,30 @@
 //! The engine is independent of sockets and wall-clock APIs: callers inject a
 //! monotonic millisecond timestamp so idle timeout, cooldown and key-change
 //! behavior can be tested deterministically without sleeping.
+//!
+//! The legacy single-key startup is represented as one Solana Ed25519 slot.
+//! An optional EVM ECDSA slot has its own key file, unlock state, idle
+//! timeout, failure counter, cooldown and audit events. Unlocking one slot
+//! never authorizes the other slot.
 
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use uniclaviger_data::shapes::Network;
 use uniclaviger_data::signer::{
-    SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage, SignerIdentity,
-    SignerProvider, SignerResponse, SignerState,
+    EvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
+    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage, SignedMessageV2,
+    SignerCapability, SignerChain, SignerIdentity, SignerIdentityV2, SignerKeySlot,
+    SignerProtocolError, SignerProvider, SignerResponse, SignerResponseV2, SignerSignature,
+    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, SignerPublicKey, SignerSocketPath, WriteErrorCode,
 };
 use uniclaviger_openssl_signer::{
-    ControlResponse, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes, UnlockedKey,
-    key_file_snapshot, probe_openssl, sign_message, unlock_key,
+    ControlResponse, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes, UnlockedEvmKey,
+    UnlockedKey, key_file_snapshot, probe_openssl, sign_evm_digest, sign_message, unlock_evm_key,
+    unlock_key,
 };
 
 use crate::signer_unlock_flow;
@@ -59,17 +68,26 @@ impl LockReason {
 }
 
 /// Audit record that never carries a passphrase, private key or key bytes.
+/// Every event names the slot it belongs to so Solana and EVM audit trails
+/// stay distinct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEvent {
     time_ms: u64,
+    slot: SignerKeySlot,
     event: &'static str,
     detail: String,
 }
 
 impl AuditEvent {
-    fn new(time_ms: u64, event: &'static str, detail: impl Into<String>) -> Self {
+    fn new(
+        time_ms: u64,
+        slot: SignerKeySlot,
+        event: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             time_ms,
+            slot,
             event,
             detail: detail.into(),
         }
@@ -77,6 +95,10 @@ impl AuditEvent {
 
     pub fn time_ms(&self) -> u64 {
         self.time_ms
+    }
+
+    pub fn slot(&self) -> SignerKeySlot {
+        self.slot
     }
 
     pub fn event(&self) -> &'static str {
@@ -95,6 +117,9 @@ pub struct SignerHostConfig {
     control_socket: SignerSocketPath,
     key_path: PathBuf,
     public_key: SignerPublicKey,
+    evm_key_path: Option<PathBuf>,
+    evm_public_key: Option<EvmPublicKey>,
+    evm_address: Option<EvmAddress>,
     idle_timeout_secs: u64,
     provider: SignerProvider,
     openssl_path: Option<PathBuf>,
@@ -116,6 +141,9 @@ impl SignerHostConfig {
             control_socket,
             key_path,
             public_key,
+            evm_key_path: None,
+            evm_public_key: None,
+            evm_address: None,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
             provider: SignerProvider::OpenSsl,
             openssl_path: None,
@@ -124,6 +152,27 @@ impl SignerHostConfig {
             cooldown_secs: DEFAULT_COOLDOWN_SECS,
             socket_timeout_secs: DEFAULT_SOCKET_TIMEOUT_SECS,
         }
+    }
+
+    /// Add the independent EVM ECDSA slot. The key file must be a separate,
+    /// absolute path distinct from the Solana slot's key file.
+    pub fn with_evm_slot(
+        mut self,
+        key_path: PathBuf,
+        public_key: EvmPublicKey,
+        address: EvmAddress,
+    ) -> Result<Self, WriteErrorCode> {
+        if key_path.as_os_str().is_empty()
+            || !key_path.is_absolute()
+            || key_path.to_string_lossy().contains('\0')
+            || key_path == self.key_path
+        {
+            return Err(WriteErrorCode::ContractViolation);
+        }
+        self.evm_key_path = Some(key_path);
+        self.evm_public_key = Some(public_key);
+        self.evm_address = Some(address);
+        Ok(self)
     }
 
     pub fn with_idle_timeout_secs(mut self, seconds: u64) -> Result<Self, WriteErrorCode> {
@@ -191,6 +240,18 @@ impl SignerHostConfig {
         if !self.key_path.is_absolute() || self.key_path.to_string_lossy().contains('\0') {
             return Err(WriteErrorCode::ContractViolation);
         }
+        match (&self.evm_key_path, &self.evm_public_key, &self.evm_address) {
+            (Some(key_path), Some(_), Some(_)) => {
+                if !key_path.is_absolute()
+                    || key_path.to_string_lossy().contains('\0')
+                    || key_path == &self.key_path
+                {
+                    return Err(WriteErrorCode::ContractViolation);
+                }
+            }
+            (None, None, None) => {}
+            _ => return Err(WriteErrorCode::ContractViolation),
+        }
         if self.provider != SignerProvider::OpenSsl {
             return Err(WriteErrorCode::HardwareSignerUnavailable);
         }
@@ -221,6 +282,18 @@ impl SignerHostConfig {
 
     pub fn public_key(&self) -> &SignerPublicKey {
         &self.public_key
+    }
+
+    pub fn evm_key_path(&self) -> Option<&PathBuf> {
+        self.evm_key_path.as_ref()
+    }
+
+    pub fn evm_public_key(&self) -> Option<&EvmPublicKey> {
+        self.evm_public_key.as_ref()
+    }
+
+    pub fn evm_address(&self) -> Option<&EvmAddress> {
+        self.evm_address.as_ref()
     }
 
     pub fn idle_timeout_secs(&self) -> u64 {
@@ -260,18 +333,152 @@ impl SignerHostConfig {
     }
 }
 
-/// Signer Host state machine, cached unlocked key and policy enforcement.
-pub struct SignerEngine {
-    config: SignerHostConfig,
-    capabilities: OpenSslCapabilities,
+/// Per-slot cached unlock state. Generic over the opaque unlocked key type so
+/// Solana and EVM keys cannot be interchanged.
+struct SlotRuntime<K> {
+    key_snapshot: KeyFileSnapshot,
     state: signer_unlock_flow::State,
-    unlocked: Option<UnlockedKey>,
+    unlocked: Option<K>,
     unlocked_at_ms: Option<u64>,
     last_successful_sign_ms: Option<u64>,
     idle_deadline_ms: Option<u64>,
-    key_snapshot: KeyFileSnapshot,
     failed_unlock_attempts: u32,
     cooldown_until_ms: Option<u64>,
+}
+
+impl<K> SlotRuntime<K> {
+    fn new(key_snapshot: KeyFileSnapshot) -> Self {
+        Self {
+            key_snapshot,
+            state: signer_unlock_flow::State::Locked,
+            unlocked: None,
+            unlocked_at_ms: None,
+            last_successful_sign_ms: None,
+            idle_deadline_ms: None,
+            failed_unlock_attempts: 0,
+            cooldown_until_ms: None,
+        }
+    }
+
+    fn signer_state(&self) -> SignerState {
+        if self.state == signer_unlock_flow::State::Unlocked {
+            SignerState::Unlocked
+        } else {
+            SignerState::Locked
+        }
+    }
+}
+
+fn lock_runtime<K>(
+    runtime: &mut SlotRuntime<K>,
+    now_ms: u64,
+    reason: LockReason,
+    slot: SignerKeySlot,
+    audit: &mut Vec<AuditEvent>,
+) {
+    let was_unlocked = runtime.state == signer_unlock_flow::State::Unlocked;
+    // Dropping the cached key calls EVP_PKEY_free / clears all references.
+    runtime.unlocked = None;
+    runtime.unlocked_at_ms = None;
+    runtime.last_successful_sign_ms = None;
+    runtime.idle_deadline_ms = None;
+    runtime.state = signer_unlock_flow::State::Locked;
+    if was_unlocked || reason == LockReason::Explicit {
+        audit.push(AuditEvent::new(now_ms, slot, "locked", reason.as_str()));
+    }
+}
+
+fn tick_runtime<K>(
+    runtime: &mut SlotRuntime<K>,
+    key_path: &std::path::Path,
+    now_ms: u64,
+    slot: SignerKeySlot,
+    audit: &mut Vec<AuditEvent>,
+) -> bool {
+    if runtime.state != signer_unlock_flow::State::Unlocked {
+        return false;
+    }
+    match key_file_snapshot(key_path) {
+        Ok(current) if current == runtime.key_snapshot => {}
+        _ => {
+            lock_runtime(runtime, now_ms, LockReason::KeyFileChanged, slot, audit);
+            return true;
+        }
+    }
+    if runtime
+        .idle_deadline_ms
+        .is_some_and(|deadline| now_ms >= deadline)
+    {
+        lock_runtime(runtime, now_ms, LockReason::IdleTimeout, slot, audit);
+        return true;
+    }
+    false
+}
+
+fn unlock_runtime<K>(
+    runtime: &mut SlotRuntime<K>,
+    slot: SignerKeySlot,
+    config: &SignerHostConfig,
+    audit: &mut Vec<AuditEvent>,
+    mut passphrase: PassphraseBytes,
+    now_ms: u64,
+    unlock: impl FnOnce(&mut PassphraseBytes) -> Result<(K, KeyFileSnapshot), WriteErrorCode>,
+) -> ControlResponse {
+    if let Some(cooldown_until) = runtime.cooldown_until_ms {
+        if now_ms < cooldown_until {
+            passphrase.zeroize_now();
+            audit.push(AuditEvent::new(
+                now_ms,
+                slot,
+                "unlock_failed",
+                WriteErrorCode::TooManyUnlockAttempts.as_str(),
+            ));
+            return ControlResponse::Error(WriteErrorCode::TooManyUnlockAttempts);
+        }
+        runtime.cooldown_until_ms = None;
+        runtime.failed_unlock_attempts = 0;
+    }
+    if runtime.state == signer_unlock_flow::State::Unlocked {
+        // No re-unlock or key replacement bypass while already unlocked.
+        passphrase.zeroize_now();
+        return ControlResponse::Unlocked;
+    }
+    match unlock(&mut passphrase) {
+        Ok((key, snapshot)) => {
+            runtime.key_snapshot = snapshot;
+            runtime.unlocked = Some(key);
+            runtime.state = signer_unlock_flow::State::Unlocked;
+            runtime.unlocked_at_ms = Some(now_ms);
+            runtime.last_successful_sign_ms = None;
+            runtime.idle_deadline_ms = Some(now_ms.saturating_add(config.idle_timeout_ms()));
+            runtime.failed_unlock_attempts = 0;
+            runtime.cooldown_until_ms = None;
+            audit.push(AuditEvent::new(now_ms, slot, "unlocked", "openssl"));
+            ControlResponse::Unlocked
+        }
+        Err(code) => {
+            passphrase.zeroize_now();
+            runtime.failed_unlock_attempts = runtime.failed_unlock_attempts.saturating_add(1);
+            audit.push(AuditEvent::new(
+                now_ms,
+                slot,
+                "unlock_failed",
+                code.as_str(),
+            ));
+            if runtime.failed_unlock_attempts >= config.max_unlock_attempts() {
+                runtime.cooldown_until_ms = Some(now_ms.saturating_add(config.cooldown_ms()));
+            }
+            ControlResponse::Error(code)
+        }
+    }
+}
+
+/// Signer Host state machine, cached unlocked keys and policy enforcement.
+pub struct SignerEngine {
+    config: SignerHostConfig,
+    capabilities: OpenSslCapabilities,
+    solana: SlotRuntime<UnlockedKey>,
+    evm: Option<SlotRuntime<UnlockedEvmKey>>,
     audit: Vec<AuditEvent>,
 }
 
@@ -293,18 +500,25 @@ impl SignerEngine {
         if capabilities.provider() != SignerProvider::OpenSsl {
             return Err(WriteErrorCode::SignerProviderUnsupported);
         }
+        if config.evm_key_path().is_some() && !capabilities.secp256k1_supported() {
+            return Err(WriteErrorCode::OpenSslUnsupported);
+        }
         let key_snapshot = key_file_snapshot(config.key_path())?;
+        let evm = match (
+            config.evm_key_path(),
+            config.evm_public_key(),
+            config.evm_address(),
+        ) {
+            (Some(key_path), Some(_), Some(_)) => {
+                Some(SlotRuntime::new(key_file_snapshot(key_path)?))
+            }
+            _ => None,
+        };
         Ok(Self {
             config,
             capabilities,
-            state: signer_unlock_flow::State::Locked,
-            unlocked: None,
-            unlocked_at_ms: None,
-            last_successful_sign_ms: None,
-            idle_deadline_ms: None,
-            key_snapshot,
-            failed_unlock_attempts: 0,
-            cooldown_until_ms: None,
+            solana: SlotRuntime::new(key_snapshot),
+            evm,
             audit: Vec::new(),
         })
     }
@@ -318,163 +532,436 @@ impl SignerEngine {
     }
 
     pub fn state(&self) -> signer_unlock_flow::State {
-        self.state
+        self.solana.state
     }
 
     pub fn is_locked(&self) -> bool {
-        self.state == signer_unlock_flow::State::Locked
+        self.solana.state == signer_unlock_flow::State::Locked
     }
 
     pub fn unlocked_at_ms(&self) -> Option<u64> {
-        self.unlocked_at_ms
+        self.solana.unlocked_at_ms
     }
 
     pub fn last_successful_sign_ms(&self) -> Option<u64> {
-        self.last_successful_sign_ms
+        self.solana.last_successful_sign_ms
     }
 
     pub fn idle_deadline_ms(&self) -> Option<u64> {
-        self.idle_deadline_ms
+        self.solana.idle_deadline_ms
     }
 
     pub fn failed_unlock_attempts(&self) -> u32 {
-        self.failed_unlock_attempts
+        self.solana.failed_unlock_attempts
     }
 
     pub fn cooldown_until_ms(&self) -> Option<u64> {
-        self.cooldown_until_ms
+        self.solana.cooldown_until_ms
+    }
+
+    pub fn has_slot(&self, slot: SignerKeySlot) -> bool {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => true,
+            SignerKeySlot::EvmEcdsa => self.evm.is_some(),
+        }
+    }
+
+    pub fn slot_state(&self, slot: SignerKeySlot) -> Option<signer_unlock_flow::State> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => Some(self.solana.state),
+            SignerKeySlot::EvmEcdsa => self.evm.as_ref().map(|runtime| runtime.state),
+        }
+    }
+
+    pub fn slot_unlocked_at_ms(&self, slot: SignerKeySlot) -> Option<u64> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => self.solana.unlocked_at_ms,
+            SignerKeySlot::EvmEcdsa => self.evm.as_ref().and_then(|runtime| runtime.unlocked_at_ms),
+        }
+    }
+
+    pub fn slot_last_successful_sign_ms(&self, slot: SignerKeySlot) -> Option<u64> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => self.solana.last_successful_sign_ms,
+            SignerKeySlot::EvmEcdsa => self
+                .evm
+                .as_ref()
+                .and_then(|runtime| runtime.last_successful_sign_ms),
+        }
+    }
+
+    pub fn slot_idle_deadline_ms(&self, slot: SignerKeySlot) -> Option<u64> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => self.solana.idle_deadline_ms,
+            SignerKeySlot::EvmEcdsa => self
+                .evm
+                .as_ref()
+                .and_then(|runtime| runtime.idle_deadline_ms),
+        }
+    }
+
+    pub fn slot_failed_unlock_attempts(&self, slot: SignerKeySlot) -> Option<u32> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => Some(self.solana.failed_unlock_attempts),
+            SignerKeySlot::EvmEcdsa => self
+                .evm
+                .as_ref()
+                .map(|runtime| runtime.failed_unlock_attempts),
+        }
+    }
+
+    pub fn slot_cooldown_until_ms(&self, slot: SignerKeySlot) -> Option<u64> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => self.solana.cooldown_until_ms,
+            SignerKeySlot::EvmEcdsa => self
+                .evm
+                .as_ref()
+                .and_then(|runtime| runtime.cooldown_until_ms),
+        }
+    }
+
+    pub fn all_locked(&self) -> bool {
+        self.solana.state == signer_unlock_flow::State::Locked
+            && self
+                .evm
+                .as_ref()
+                .is_none_or(|runtime| runtime.state == signer_unlock_flow::State::Locked)
+    }
+
+    pub fn any_unlocked(&self) -> bool {
+        !self.all_locked()
+    }
+
+    pub fn earliest_idle_deadline_ms(&self) -> Option<u64> {
+        let solana = self.solana.idle_deadline_ms;
+        let evm = self
+            .evm
+            .as_ref()
+            .and_then(|runtime| runtime.idle_deadline_ms);
+        match (solana, evm) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     pub fn audit_events(&self) -> &[AuditEvent] {
         &self.audit
     }
 
-    /// Public identity response available in both `Locked` and `Unlocked`.
+    /// Public v1 Solana-only identity response available in both `Locked` and
+    /// `Unlocked`.
     pub fn identity(&self) -> Result<SignerIdentity, WriteErrorCode> {
-        let state = if self.state == signer_unlock_flow::State::Unlocked {
-            SignerState::Unlocked
-        } else {
-            SignerState::Locked
-        };
         SignerIdentity::new(
             SIGNER_PROTOCOL_VERSION,
             SignatureScheme::Ed25519,
             self.config.public_key.clone(),
             vec![Network::MainnetBeta],
             self.config.provider,
-            state,
+            self.solana.signer_state(),
         )
         .map_err(|_| WriteErrorCode::ContractViolation)
     }
 
-    fn audit(&mut self, time_ms: u64, event: &'static str, detail: impl Into<String>) {
-        self.audit.push(AuditEvent::new(time_ms, event, detail));
+    /// Complete v2 identity for every configured slot. Legacy single-key
+    /// startup yields exactly one Solana Ed25519 slot.
+    pub fn identity_v2(&self) -> Result<SignerIdentityV2, SignerProtocolError> {
+        let mut slots = vec![SignerSlotIdentity::solana_ed25519(
+            self.config.public_key.clone(),
+            self.solana.signer_state(),
+        )];
+        if self.evm.is_some()
+            && let (Some(public_key), Some(address)) =
+                (self.config.evm_public_key(), self.config.evm_address())
+        {
+            let state = self
+                .evm
+                .as_ref()
+                .map(SlotRuntime::signer_state)
+                .unwrap_or(SignerState::Locked);
+            slots.push(SignerSlotIdentity::evm_ecdsa(
+                public_key.clone(),
+                address.clone(),
+                state,
+            ));
+        }
+        SignerIdentityV2::new(SIGNER_PROTOCOL_VERSION_V2, self.config.provider, slots)
     }
 
-    fn lock_internal(&mut self, now_ms: u64, reason: LockReason) {
-        let was_unlocked = self.state == signer_unlock_flow::State::Unlocked;
-        // Dropping the cached key calls EVP_PKEY_free and clears all references.
-        self.unlocked = None;
-        self.unlocked_at_ms = None;
-        self.last_successful_sign_ms = None;
-        self.idle_deadline_ms = None;
-        self.state = signer_unlock_flow::State::Locked;
-        if was_unlocked || reason == LockReason::Explicit {
-            self.audit(now_ms, "locked", reason.as_str());
+    /// Public identity/status of one explicit slot. A slot that is not
+    /// configured is rejected and never guessed.
+    pub fn slot_identity(
+        &self,
+        slot: SignerKeySlot,
+    ) -> Result<SignerSlotIdentity, SignerProtocolError> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => Ok(SignerSlotIdentity::solana_ed25519(
+                self.config.public_key.clone(),
+                self.solana.signer_state(),
+            )),
+            SignerKeySlot::EvmEcdsa => {
+                let runtime = self
+                    .evm
+                    .as_ref()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                let public_key = self
+                    .config
+                    .evm_public_key()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                let address = self
+                    .config
+                    .evm_address()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                Ok(SignerSlotIdentity::evm_ecdsa(
+                    public_key.clone(),
+                    address.clone(),
+                    runtime.signer_state(),
+                ))
+            }
         }
     }
 
-    /// Explicit lock request; always clears the cache and returns `Locked`.
+    pub fn identity_for_request(
+        &self,
+        request: &SignMessageRequestV2,
+    ) -> Result<SignerSlotIdentity, SignerProtocolError> {
+        self.slot_identity(request.slot())
+    }
+
+    fn unlock_solana_internal(
+        &mut self,
+        passphrase: PassphraseBytes,
+        now_ms: u64,
+    ) -> ControlResponse {
+        let key_path = self.config.key_path().clone();
+        let public_key = self.config.public_key().clone();
+        unlock_runtime(
+            &mut self.solana,
+            SignerKeySlot::SolanaEd25519,
+            &self.config,
+            &mut self.audit,
+            passphrase,
+            now_ms,
+            |passphrase| {
+                let key = unlock_key(&key_path, &public_key, passphrase)?;
+                let snapshot = key.snapshot().clone();
+                Ok((key, snapshot))
+            },
+        )
+    }
+
+    /// Explicit lock request; always clears the legacy Solana slot cache and
+    /// returns `Locked`.
     pub fn lock(&mut self, now_ms: u64, reason: LockReason) -> ControlResponse {
-        self.lock_internal(now_ms, reason);
+        lock_runtime(
+            &mut self.solana,
+            now_ms,
+            reason,
+            SignerKeySlot::SolanaEd25519,
+            &mut self.audit,
+        );
         ControlResponse::Locked
     }
 
-    /// External timer and key-file watcher tick. Returns true if this tick
-    /// locked an unlocked cache.
-    pub fn tick(&mut self, now_ms: u64) -> bool {
-        if self.state != signer_unlock_flow::State::Unlocked {
-            return false;
-        }
-        match key_file_snapshot(self.config.key_path()) {
-            Ok(current) if current == self.key_snapshot => {}
-            _ => {
-                self.lock_internal(now_ms, LockReason::KeyFileChanged);
-                return true;
-            }
-        }
-        if self
-            .idle_deadline_ms
-            .is_some_and(|deadline| now_ms >= deadline)
-        {
-            self.lock_internal(now_ms, LockReason::IdleTimeout);
-            return true;
-        }
-        false
-    }
-
-    /// Attempt to decrypt the key and cache the unlocked `EVP_PKEY`.
-    pub fn unlock(&mut self, mut passphrase: PassphraseBytes, now_ms: u64) -> ControlResponse {
-        if let Some(cooldown_until) = self.cooldown_until_ms {
-            if now_ms < cooldown_until {
-                passphrase.zeroize_now();
-                self.audit(
+    /// Explicit lock request for one configured slot. The other slot keeps its
+    /// own unlock state.
+    pub fn lock_slot(
+        &mut self,
+        slot: SignerKeySlot,
+        now_ms: u64,
+        reason: LockReason,
+    ) -> Result<ControlResponse, SignerProtocolError> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => {
+                lock_runtime(
+                    &mut self.solana,
                     now_ms,
-                    "unlock_failed",
-                    WriteErrorCode::TooManyUnlockAttempts.as_str(),
+                    reason,
+                    SignerKeySlot::SolanaEd25519,
+                    &mut self.audit,
                 );
-                return ControlResponse::Error(WriteErrorCode::TooManyUnlockAttempts);
+                Ok(ControlResponse::Locked)
             }
-            self.cooldown_until_ms = None;
-            self.failed_unlock_attempts = 0;
-        }
-        if self.state == signer_unlock_flow::State::Unlocked {
-            // No re-unlock or key replacement bypass while already unlocked.
-            passphrase.zeroize_now();
-            return ControlResponse::Unlocked;
-        }
-        // Tick while locked still refreshes nothing; unlock always inspects the
-        // key file through unlock_key's permission checks.
-        match unlock_key(
-            self.config.key_path(),
-            &self.config.public_key,
-            &mut passphrase,
-        ) {
-            Ok(key) => {
-                self.key_snapshot = key.snapshot().clone();
-                self.unlocked = Some(key);
-                self.state = signer_unlock_flow::State::Unlocked;
-                self.unlocked_at_ms = Some(now_ms);
-                self.last_successful_sign_ms = None;
-                self.idle_deadline_ms = Some(now_ms.saturating_add(self.config.idle_timeout_ms()));
-                self.failed_unlock_attempts = 0;
-                self.cooldown_until_ms = None;
-                self.audit(now_ms, "unlocked", "openssl");
-                ControlResponse::Unlocked
-            }
-            Err(code) => {
-                passphrase.zeroize_now();
-                self.failed_unlock_attempts = self.failed_unlock_attempts.saturating_add(1);
-                self.audit(now_ms, "unlock_failed", code.as_str());
-                if self.failed_unlock_attempts >= self.config.max_unlock_attempts {
-                    self.cooldown_until_ms = Some(now_ms.saturating_add(self.config.cooldown_ms()));
-                }
-                ControlResponse::Error(code)
+            SignerKeySlot::EvmEcdsa => {
+                let runtime = self
+                    .evm
+                    .as_mut()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                lock_runtime(
+                    runtime,
+                    now_ms,
+                    reason,
+                    SignerKeySlot::EvmEcdsa,
+                    &mut self.audit,
+                );
+                Ok(ControlResponse::Locked)
             }
         }
     }
 
-    /// Validate and sign one exact unsigned message. Only successful signing
-    /// refreshes the idle deadline.
+    /// Lock every configured slot (used at process end).
+    pub fn lock_all(&mut self, now_ms: u64, reason: LockReason) {
+        lock_runtime(
+            &mut self.solana,
+            now_ms,
+            reason,
+            SignerKeySlot::SolanaEd25519,
+            &mut self.audit,
+        );
+        if let Some(runtime) = self.evm.as_mut() {
+            lock_runtime(
+                runtime,
+                now_ms,
+                reason,
+                SignerKeySlot::EvmEcdsa,
+                &mut self.audit,
+            );
+        }
+    }
+
+    /// External timer and key-file watcher tick. Each slot is ticked
+    /// independently. Returns true if this tick locked any unlocked cache.
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        let solana_path = self.config.key_path().clone();
+        let mut locked = tick_runtime(
+            &mut self.solana,
+            &solana_path,
+            now_ms,
+            SignerKeySlot::SolanaEd25519,
+            &mut self.audit,
+        );
+        if let Some(evm_path) = self.config.evm_key_path().cloned()
+            && let Some(runtime) = self.evm.as_mut()
+        {
+            locked = tick_runtime(
+                runtime,
+                &evm_path,
+                now_ms,
+                SignerKeySlot::EvmEcdsa,
+                &mut self.audit,
+            ) || locked;
+        }
+        locked
+    }
+
+    /// Attempt to decrypt the legacy Solana key and cache it.
+    pub fn unlock(&mut self, passphrase: PassphraseBytes, now_ms: u64) -> ControlResponse {
+        self.unlock_solana_internal(passphrase, now_ms)
+    }
+
+    /// Attempt to unlock one explicit configured slot. Missing slots return a
+    /// protocol error without touching any other slot; the passphrase is
+    /// zeroized on every path.
+    pub fn unlock_slot(
+        &mut self,
+        slot: SignerKeySlot,
+        passphrase: PassphraseBytes,
+        now_ms: u64,
+    ) -> Result<ControlResponse, SignerProtocolError> {
+        match slot {
+            SignerKeySlot::SolanaEd25519 => Ok(self.unlock_solana_internal(passphrase, now_ms)),
+            SignerKeySlot::EvmEcdsa => {
+                if self.evm.is_none() {
+                    let mut passphrase = passphrase;
+                    passphrase.zeroize_now();
+                    return Err(SignerProtocolError::UnsupportedCapability);
+                }
+                let key_path = self
+                    .config
+                    .evm_key_path()
+                    .cloned()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                let public_key = self
+                    .config
+                    .evm_public_key()
+                    .cloned()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                let address = self
+                    .config
+                    .evm_address()
+                    .cloned()
+                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
+                let response = unlock_runtime(
+                    self.evm
+                        .as_mut()
+                        .ok_or(SignerProtocolError::UnsupportedCapability)?,
+                    SignerKeySlot::EvmEcdsa,
+                    &self.config,
+                    &mut self.audit,
+                    passphrase,
+                    now_ms,
+                    |passphrase| {
+                        let key = unlock_evm_key(&key_path, &public_key, &address, passphrase)?;
+                        let snapshot = key.snapshot().clone();
+                        Ok((key, snapshot))
+                    },
+                );
+                Ok(response)
+            }
+        }
+    }
+
+    fn audit_sign_failed(
+        &mut self,
+        now_ms: u64,
+        slot: SignerKeySlot,
+        request_id: &str,
+        digest_hex: &str,
+        result: &str,
+    ) {
+        self.audit.push(AuditEvent::new(
+            now_ms,
+            slot,
+            "sign_failed",
+            format!("request_id={request_id} digest={digest_hex} result={result}"),
+        ));
+    }
+
+    fn audit_sign_ok(
+        &mut self,
+        now_ms: u64,
+        slot: SignerKeySlot,
+        request_id: &str,
+        digest_hex: &str,
+    ) {
+        self.audit.push(AuditEvent::new(
+            now_ms,
+            slot,
+            "sign_ok",
+            format!("request_id={request_id} digest={digest_hex} result=signed"),
+        ));
+    }
+
+    fn touch_slot_after_sign(&mut self, slot: SignerKeySlot, now_ms: u64) {
+        let deadline = now_ms.saturating_add(self.config.idle_timeout_ms());
+        match slot {
+            SignerKeySlot::SolanaEd25519 => {
+                self.solana.last_successful_sign_ms = Some(now_ms);
+                self.solana.idle_deadline_ms = Some(deadline);
+            }
+            SignerKeySlot::EvmEcdsa => {
+                if let Some(runtime) = self.evm.as_mut() {
+                    runtime.last_successful_sign_ms = Some(now_ms);
+                    runtime.idle_deadline_ms = Some(deadline);
+                }
+            }
+        }
+    }
+
+    /// Validate and sign one exact unsigned v1 message with the Solana slot.
+    /// Only successful signing refreshes the Solana idle deadline.
     pub fn sign(&mut self, request: &SignMessageRequest, now_ms: u64) -> SignerResponse {
         let request_id = request.request_id().0.clone();
         let digest_hex = request.message_digest().to_hex();
         self.tick(now_ms);
-        if self.state != signer_unlock_flow::State::Unlocked {
-            self.audit(
+        if self.solana.state != signer_unlock_flow::State::Unlocked {
+            self.audit_sign_failed(
                 now_ms,
-                "sign_failed",
-                format!("request_id={request_id} digest={digest_hex} result=SignerLocked"),
+                SignerKeySlot::SolanaEd25519,
+                &request_id,
+                &digest_hex,
+                WriteErrorCode::SignerLocked.as_str(),
             );
             return SignerResponse::Error(WriteErrorCode::SignerLocked);
         }
@@ -484,21 +971,22 @@ impl SignerEngine {
             } else {
                 WriteErrorCode::SignerProviderUnsupported
             };
-            self.audit(
+            self.audit_sign_failed(
                 now_ms,
-                "sign_failed",
-                format!(
-                    "request_id={request_id} digest={digest_hex} result={}",
-                    code.as_str()
-                ),
+                SignerKeySlot::SolanaEd25519,
+                &request_id,
+                &digest_hex,
+                code.as_str(),
             );
             return SignerResponse::Error(code);
         }
         if request.network() != Network::MainnetBeta {
-            self.audit(
+            self.audit_sign_failed(
                 now_ms,
-                "sign_failed",
-                format!("request_id={request_id} digest={digest_hex} result=UnsupportedNetwork"),
+                SignerKeySlot::SolanaEd25519,
+                &request_id,
+                &digest_hex,
+                WriteErrorCode::UnsupportedNetwork.as_str(),
             );
             return SignerResponse::Error(WriteErrorCode::UnsupportedNetwork);
         }
@@ -507,10 +995,12 @@ impl SignerEngine {
             || request.request_id().0.is_empty()
             || request.context().is_empty()
         {
-            self.audit(
+            self.audit_sign_failed(
                 now_ms,
-                "sign_failed",
-                format!("request_id={request_id} digest={digest_hex} result=ContractViolation"),
+                SignerKeySlot::SolanaEd25519,
+                &request_id,
+                &digest_hex,
+                WriteErrorCode::ContractViolation.as_str(),
             );
             return SignerResponse::Error(WriteErrorCode::ContractViolation);
         }
@@ -518,32 +1008,35 @@ impl SignerEngine {
         let mut expected = [0u8; 32];
         expected.copy_from_slice(&digest);
         if request.message_digest().bytes() != expected {
-            self.audit(
+            self.audit_sign_failed(
                 now_ms,
-                "sign_failed",
-                format!("request_id={request_id} digest={digest_hex} result=ContractViolation"),
+                SignerKeySlot::SolanaEd25519,
+                &request_id,
+                &digest_hex,
+                WriteErrorCode::ContractViolation.as_str(),
             );
             return SignerResponse::Error(WriteErrorCode::ContractViolation);
         }
-        let Some(key) = self.unlocked.as_ref() else {
-            self.state = signer_unlock_flow::State::Locked;
-            self.audit(
+        let Some(key) = self.solana.unlocked.as_ref() else {
+            self.solana.state = signer_unlock_flow::State::Locked;
+            self.audit_sign_failed(
                 now_ms,
-                "sign_failed",
-                format!("request_id={request_id} digest={digest_hex} result=SignerLocked"),
+                SignerKeySlot::SolanaEd25519,
+                &request_id,
+                &digest_hex,
+                WriteErrorCode::SignerLocked.as_str(),
             );
             return SignerResponse::Error(WriteErrorCode::SignerLocked);
         };
         let signature = match sign_message(key, request.message_bytes()) {
             Ok(signature) => signature,
             Err(code) => {
-                self.audit(
+                self.audit_sign_failed(
                     now_ms,
-                    "sign_failed",
-                    format!(
-                        "request_id={request_id} digest={digest_hex} result={}",
-                        code.as_str()
-                    ),
+                    SignerKeySlot::SolanaEd25519,
+                    &request_id,
+                    &digest_hex,
+                    code.as_str(),
                 );
                 return SignerResponse::Error(code);
             }
@@ -555,21 +1048,134 @@ impl SignerEngine {
         ) {
             Ok(signed) => signed,
             Err(_) => {
-                self.audit(
+                self.audit_sign_failed(
                     now_ms,
-                    "sign_failed",
-                    format!("request_id={request_id} digest={digest_hex} result=ContractViolation"),
+                    SignerKeySlot::SolanaEd25519,
+                    &request_id,
+                    &digest_hex,
+                    WriteErrorCode::ContractViolation.as_str(),
                 );
                 return SignerResponse::Error(WriteErrorCode::ContractViolation);
             }
         };
-        self.last_successful_sign_ms = Some(now_ms);
-        self.idle_deadline_ms = Some(now_ms.saturating_add(self.config.idle_timeout_ms()));
-        self.audit(
+        self.touch_slot_after_sign(SignerKeySlot::SolanaEd25519, now_ms);
+        self.audit_sign_ok(
             now_ms,
-            "sign_ok",
-            format!("request_id={request_id} digest={digest_hex} result=signed"),
+            SignerKeySlot::SolanaEd25519,
+            &request_id,
+            &digest_hex,
         );
         SignerResponse::Signed(signed)
+    }
+
+    /// Validate and sign one exact v2 message bound to scheme, chain, slot,
+    /// expected public identity, digest and capability. The requested slot
+    /// must itself be unlocked; unlocking the other slot grants no capability.
+    pub fn sign_v2(&mut self, request: &SignMessageRequestV2, now_ms: u64) -> SignerResponseV2 {
+        let request_id = request.request_id().0.clone();
+        let digest_hex = request.message_digest().to_hex();
+        let slot = request.slot();
+        self.tick(now_ms);
+
+        let identity = match self.identity_v2() {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+                return SignerResponseV2::Error(error);
+            }
+        };
+        if let Err(error) = identity.validate_request(request) {
+            self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+            return SignerResponseV2::Error(error);
+        }
+
+        if request.scheme() == SignatureScheme::Ed25519 {
+            let digest = Sha256::digest(request.message_bytes());
+            let mut expected = [0u8; 32];
+            expected.copy_from_slice(&digest);
+            if request.message_digest().bytes() != expected {
+                let error = SignerProtocolError::InvalidRequest;
+                self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+                return SignerResponseV2::Error(error);
+            }
+        }
+
+        let signed = match slot {
+            SignerKeySlot::SolanaEd25519 => {
+                let outcome = match self.solana.unlocked.as_ref() {
+                    Some(key) => sign_message(key, request.message_bytes())
+                        .map(|signature| (signature, key.public_key().clone())),
+                    None => {
+                        self.solana.state = signer_unlock_flow::State::Locked;
+                        Err(WriteErrorCode::SignerLocked)
+                    }
+                };
+                match outcome {
+                    Ok((signature, public_key)) => SignedMessageV2::new(
+                        SIGNER_PROTOCOL_VERSION_V2,
+                        request.request_id().clone(),
+                        request.message_digest(),
+                        SignatureScheme::Ed25519,
+                        SignerChain::SolanaMainnetBeta,
+                        SignerKeySlot::SolanaEd25519,
+                        SignerCapability::SolanaEd25519,
+                        SignerSlotPublicIdentity::solana_ed25519(public_key),
+                        SignerSignature::Ed25519(signature),
+                    )
+                    .map_err(|_| SignerProtocolError::InvalidRequest),
+                    Err(code) if code == WriteErrorCode::SignerLocked => {
+                        Err(SignerProtocolError::SignerLocked)
+                    }
+                    Err(_) => Err(SignerProtocolError::InvalidRequest),
+                }
+            }
+            SignerKeySlot::EvmEcdsa => {
+                let outcome = match self
+                    .evm
+                    .as_ref()
+                    .and_then(|runtime| runtime.unlocked.as_ref())
+                {
+                    Some(key) => sign_evm_digest(key, &request.message_digest()).map(|signature| {
+                        (signature, key.public_key().clone(), key.address().clone())
+                    }),
+                    None => {
+                        if let Some(runtime) = self.evm.as_mut() {
+                            runtime.state = signer_unlock_flow::State::Locked;
+                        }
+                        Err(WriteErrorCode::SignerLocked)
+                    }
+                };
+                match outcome {
+                    Ok((signature, public_key, address)) => SignedMessageV2::new(
+                        SIGNER_PROTOCOL_VERSION_V2,
+                        request.request_id().clone(),
+                        request.message_digest(),
+                        SignatureScheme::EvmEcdsa,
+                        request.chain(),
+                        SignerKeySlot::EvmEcdsa,
+                        SignerCapability::EvmEcdsa,
+                        SignerSlotPublicIdentity::evm_ecdsa(public_key, address),
+                        SignerSignature::EvmEcdsa(signature),
+                    )
+                    .map_err(|_| SignerProtocolError::InvalidRequest),
+                    Err(code) if code == WriteErrorCode::SignerLocked => {
+                        Err(SignerProtocolError::SignerLocked)
+                    }
+                    Err(_) => Err(SignerProtocolError::InvalidRequest),
+                }
+            }
+        };
+
+        match signed {
+            Ok(signed) => {
+                self.touch_slot_after_sign(slot, now_ms);
+                self.audit_sign_ok(now_ms, slot, &request_id, &digest_hex);
+                SignerResponseV2::Signed(signed)
+            }
+            Err(error) => {
+                self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+                SignerResponseV2::Error(error)
+            }
+        }
     }
 }

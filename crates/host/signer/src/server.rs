@@ -3,6 +3,11 @@
 //! The sign socket accepts only `GetIdentity` and `SignMessage`; the control
 //! socket accepts only `Unlock`, `Lock` and `Status`. Both use Unix domain
 //! sockets in 0700 directories with 0600 socket files and peer UID checks.
+//!
+//! Frame version 1 remains the frozen single-key Solana wire contract. Frame
+//! version 2 carries the versioned `SignerRequestV2`/`SignerResponseV2` JSON
+//! envelopes on the sign socket and explicit slot-tagged control frames on
+//! the control socket.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -12,7 +17,11 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
-use uniclaviger_data::signer::{SignMessageRequest, SignerProvider, SignerResponse};
+use uniclaviger_data::signer::{
+    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignerCapability, SignerChain,
+    SignerGetIdentityRequestV2, SignerKeySlot, SignerProtocolError, SignerProvider, SignerResponse,
+    SignerResponseV2, SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
+};
 use uniclaviger_data::write::{MessageDigest, SignerSocketPath, WriteErrorCode};
 use uniclaviger_openssl_signer::{ControlResponse, PassphraseBytes, harden_process};
 use zeroize::Zeroizing;
@@ -23,8 +32,10 @@ use crate::host_internal::{
     peer_uid, read_passphrase_from_fd, read_passphrase_from_tty, remove_socket, signal_received,
 };
 
-/// Sign-socket frame version implemented by P0.
+/// Sign-socket frame version implemented by the frozen v1 wire contract.
 pub const SIGN_FRAME_VERSION: u16 = 1;
+/// Sign-socket frame version for the explicit-slot v2 envelope protocol.
+pub const SIGN_FRAME_VERSION_V2: u16 = 2;
 /// Sign-socket request kinds.
 pub const SIGN_KIND_GET_IDENTITY: u8 = 1;
 pub const SIGN_KIND_SIGN_MESSAGE: u8 = 2;
@@ -35,6 +46,8 @@ pub const SIGN_KIND_ERROR: u8 = 3;
 /// Control-socket request/response kinds use a distinct namespace so a control
 /// frame can never be accepted by the sign socket and vice versa.
 pub const CONTROL_FRAME_VERSION: u16 = 1;
+/// Slot-tagged control frame version (explicit slot unlock/lock/status).
+pub const CONTROL_FRAME_VERSION_V2: u16 = 2;
 pub const CONTROL_KIND_UNLOCK: u8 = 0x81;
 pub const CONTROL_KIND_LOCK: u8 = 0x82;
 pub const CONTROL_KIND_STATUS: u8 = 0x83;
@@ -45,6 +58,41 @@ pub const CONTROL_KIND_ERROR: u8 = 0x84;
 /// Fixed frame cap for control messages.
 pub const CONTROL_MAX_FRAME_BYTES: u32 = 4_096;
 const DEFAULT_CONTROL_TIMEOUT_SECS: u64 = 5;
+const SLOT_TAG_SOLANA_ED25519: u8 = 1;
+const SLOT_TAG_EVM_ECDSA: u8 = 2;
+
+/// Slot-aware control protocol error. Write errors keep the frozen codes;
+/// protocol errors keep the structured signer protocol codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "code", rename_all = "snake_case")]
+pub enum SlotControlError {
+    Write(WriteErrorCode),
+    Protocol(SignerProtocolError),
+}
+
+impl SlotControlError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SlotControlError::Write(code) => code.as_str(),
+            SlotControlError::Protocol(error) => error.as_str(),
+        }
+    }
+}
+
+impl std::fmt::Display for SlotControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Slot-aware control response carrying only public slot identity and state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotControlResponse {
+    Unlocked(SignerSlotIdentity),
+    Locked(SignerSlotIdentity),
+    Status(SignerSlotIdentity),
+    Error(SlotControlError),
+}
 
 #[derive(Debug)]
 enum FrameError {
@@ -140,6 +188,20 @@ fn write_sign_error(
     )
 }
 
+fn write_sign_response_v2(
+    stream: &mut UnixStream,
+    max_frame_bytes: u32,
+    response: &SignerResponseV2,
+) -> Result<(), FrameError> {
+    let kind = match response {
+        SignerResponseV2::Identity(_) => SIGN_KIND_IDENTITY,
+        SignerResponseV2::Signed(_) => SIGN_KIND_SIGNED,
+        SignerResponseV2::Error(_) => SIGN_KIND_ERROR,
+    };
+    let body = serde_json::to_vec(response).map_err(|_| FrameError::Protocol)?;
+    write_frame(stream, max_frame_bytes, SIGN_FRAME_VERSION_V2, kind, &body)
+}
+
 fn write_control_error(stream: &mut UnixStream, code: WriteErrorCode) -> Result<(), FrameError> {
     write_frame(
         stream,
@@ -150,35 +212,107 @@ fn write_control_error(stream: &mut UnixStream, code: WriteErrorCode) -> Result<
     )
 }
 
-fn handle_sign_connection(
-    mut stream: UnixStream,
+fn write_control_error_v2(
+    stream: &mut UnixStream,
+    error: SlotControlError,
+) -> Result<(), FrameError> {
+    let body = serde_json::to_vec(&error)
+        .unwrap_or_else(|_| b"{\"kind\":\"write\",\"code\":\"ContractViolation\"}".to_vec());
+    write_frame(
+        stream,
+        CONTROL_MAX_FRAME_BYTES,
+        CONTROL_FRAME_VERSION_V2,
+        CONTROL_KIND_ERROR,
+        &body,
+    )
+}
+
+fn write_control_identity_v2(
+    stream: &mut UnixStream,
+    kind: u8,
+    identity: &SignerSlotIdentity,
+) -> Result<(), FrameError> {
+    let body = serde_json::to_vec(identity).map_err(|_| FrameError::Protocol)?;
+    write_frame(
+        stream,
+        CONTROL_MAX_FRAME_BYTES,
+        CONTROL_FRAME_VERSION_V2,
+        kind,
+        &body,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SignerRequestV2Wire {
+    GetIdentity(SignerGetIdentityRequestV2Wire),
+    SignMessage(SignMessageRequestV2Wire),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerGetIdentityRequestV2Wire {
+    protocol_version: u16,
+    slot: SignerKeySlot,
+    capability: SignerCapability,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignMessageRequestV2Wire {
+    protocol_version: u16,
+    request_id: RequestId,
+    message_bytes: Vec<u8>,
+    message_digest: MessageDigest,
+    chain: SignerChain,
+    slot: SignerKeySlot,
+    scheme: SignatureScheme,
+    capability: SignerCapability,
+    expected_public_identity: SignerSlotPublicIdentity,
+    context: String,
+}
+
+enum DecodedRequestV2 {
+    GetIdentity(SignerGetIdentityRequestV2),
+    SignMessage(SignMessageRequestV2),
+}
+
+fn decode_request_v2(kind: u8, body: &[u8]) -> Result<DecodedRequestV2, SignerProtocolError> {
+    let wire: SignerRequestV2Wire =
+        serde_json::from_slice(body).map_err(|_| SignerProtocolError::InvalidRequest)?;
+    match (kind, wire) {
+        (SIGN_KIND_GET_IDENTITY, SignerRequestV2Wire::GetIdentity(wire)) => {
+            let request =
+                SignerGetIdentityRequestV2::new(wire.protocol_version, wire.slot, wire.capability)?;
+            Ok(DecodedRequestV2::GetIdentity(request))
+        }
+        (SIGN_KIND_SIGN_MESSAGE, SignerRequestV2Wire::SignMessage(wire)) => {
+            let request = SignMessageRequestV2::new(
+                wire.protocol_version,
+                wire.request_id,
+                wire.message_bytes,
+                wire.message_digest,
+                wire.chain,
+                wire.slot,
+                wire.scheme,
+                wire.capability,
+                wire.expected_public_identity,
+                wire.context,
+            )?;
+            Ok(DecodedRequestV2::SignMessage(request))
+        }
+        _ => Err(SignerProtocolError::InvalidRequest),
+    }
+}
+
+fn handle_sign_connection_v1(
+    mut stream: &mut UnixStream,
     engine: &mut SignerEngine,
     now_ms: u64,
-    timeout: Duration,
+    max_frame_bytes: u32,
+    kind: u8,
+    body: &Zeroizing<Vec<u8>>,
 ) {
-    let max_frame_bytes = engine.config().max_frame_bytes();
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    let (version, kind, body) = match read_frame(&mut stream, max_frame_bytes) {
-        Ok(frame) => frame,
-        Err(FrameError::Protocol) => {
-            let _ = write_sign_error(
-                &mut stream,
-                max_frame_bytes,
-                WriteErrorCode::ContractViolation,
-            );
-            return;
-        }
-        Err(FrameError::Io) => return,
-    };
-    if version != SIGN_FRAME_VERSION {
-        let _ = write_sign_error(
-            &mut stream,
-            max_frame_bytes,
-            WriteErrorCode::ContractViolation,
-        );
-        return;
-    }
     match kind {
         SIGN_KIND_GET_IDENTITY => {
             if !body.is_empty() {
@@ -207,7 +341,7 @@ fn handle_sign_connection(
             }
         }
         SIGN_KIND_SIGN_MESSAGE => {
-            let request = match decode_sign_request(&body) {
+            let request = match decode_sign_request(body) {
                 Ok(request) => request,
                 Err(code) => {
                     let _ = write_sign_error(&mut stream, max_frame_bytes, code);
@@ -248,29 +382,88 @@ fn handle_sign_connection(
     }
 }
 
-fn handle_control_connection(
+fn handle_sign_connection_v2(
+    mut stream: &mut UnixStream,
+    engine: &mut SignerEngine,
+    now_ms: u64,
+    max_frame_bytes: u32,
+    kind: u8,
+    body: &Zeroizing<Vec<u8>>,
+) {
+    let response = match decode_request_v2(kind, body) {
+        Ok(DecodedRequestV2::GetIdentity(request)) => match engine.slot_identity(request.slot()) {
+            Ok(identity) => SignerResponseV2::Identity(identity),
+            Err(error) => SignerResponseV2::Error(error),
+        },
+        Ok(DecodedRequestV2::SignMessage(request)) => engine.sign_v2(&request, now_ms),
+        Err(error) => SignerResponseV2::Error(error),
+    };
+    let _ = write_sign_response_v2(&mut stream, max_frame_bytes, &response);
+}
+
+fn handle_sign_connection(
     mut stream: UnixStream,
     engine: &mut SignerEngine,
     now_ms: u64,
     timeout: Duration,
 ) {
+    let max_frame_bytes = engine.config().max_frame_bytes();
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
-    let (version, kind, body) = match read_frame(&mut stream, CONTROL_MAX_FRAME_BYTES) {
+    let (version, kind, body) = match read_frame(&mut stream, max_frame_bytes) {
         Ok(frame) => frame,
         Err(FrameError::Protocol) => {
-            let _ = write_control_error(&mut stream, WriteErrorCode::ContractViolation);
+            let _ = write_sign_error(
+                &mut stream,
+                max_frame_bytes,
+                WriteErrorCode::ContractViolation,
+            );
             return;
         }
         Err(FrameError::Io) => return,
     };
-    if version != CONTROL_FRAME_VERSION {
-        let _ = write_control_error(&mut stream, WriteErrorCode::ContractViolation);
-        return;
+    match version {
+        SIGN_FRAME_VERSION => {
+            handle_sign_connection_v1(&mut stream, engine, now_ms, max_frame_bytes, kind, &body);
+        }
+        SIGN_FRAME_VERSION_V2 => {
+            handle_sign_connection_v2(&mut stream, engine, now_ms, max_frame_bytes, kind, &body);
+        }
+        _ => {
+            let _ = write_sign_error(
+                &mut stream,
+                max_frame_bytes,
+                WriteErrorCode::ContractViolation,
+            );
+        }
     }
+}
+
+fn decode_slot_tag(tag: u8) -> Option<SignerKeySlot> {
+    match tag {
+        SLOT_TAG_SOLANA_ED25519 => Some(SignerKeySlot::SolanaEd25519),
+        SLOT_TAG_EVM_ECDSA => Some(SignerKeySlot::EvmEcdsa),
+        _ => None,
+    }
+}
+
+fn slot_tag(slot: SignerKeySlot) -> u8 {
+    match slot {
+        SignerKeySlot::SolanaEd25519 => SLOT_TAG_SOLANA_ED25519,
+        SignerKeySlot::EvmEcdsa => SLOT_TAG_EVM_ECDSA,
+    }
+}
+
+fn handle_control_connection_v1(
+    mut stream: &mut UnixStream,
+    engine: &mut SignerEngine,
+    now_ms: u64,
+    kind: u8,
+    body: &Zeroizing<Vec<u8>>,
+) {
     let response = match kind {
         CONTROL_KIND_UNLOCK => {
-            let passphrase = match PassphraseBytes::from_bytes(&body) {
+            let passphrase = match PassphraseBytes::from_bytes(body) {
                 Ok(value) => value,
                 Err(_) => {
                     let _ = write_control_error(&mut stream, WriteErrorCode::UnlockFailed);
@@ -336,6 +529,170 @@ fn handle_control_connection(
     }
 }
 
+fn handle_control_connection_v2(
+    mut stream: &mut UnixStream,
+    engine: &mut SignerEngine,
+    now_ms: u64,
+    kind: u8,
+    body: &Zeroizing<Vec<u8>>,
+) {
+    match kind {
+        CONTROL_KIND_UNLOCK => {
+            let Some(&tag) = body.first() else {
+                let _ = write_control_error_v2(
+                    &mut stream,
+                    SlotControlError::Write(WriteErrorCode::ContractViolation),
+                );
+                return;
+            };
+            let Some(slot) = decode_slot_tag(tag) else {
+                let _ = write_control_error_v2(
+                    &mut stream,
+                    SlotControlError::Write(WriteErrorCode::ContractViolation),
+                );
+                return;
+            };
+            let passphrase = match PassphraseBytes::from_bytes(&body[1..]) {
+                Ok(value) => value,
+                Err(_) => {
+                    let _ = write_control_error_v2(
+                        &mut stream,
+                        SlotControlError::Write(WriteErrorCode::UnlockFailed),
+                    );
+                    return;
+                }
+            };
+            match engine.unlock_slot(slot, passphrase, now_ms) {
+                Ok(ControlResponse::Unlocked) => match engine.slot_identity(slot) {
+                    Ok(identity) => {
+                        let _ = write_control_identity_v2(
+                            &mut stream,
+                            CONTROL_KIND_UNLOCKED,
+                            &identity,
+                        );
+                    }
+                    Err(error) => {
+                        let _ =
+                            write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
+                    }
+                },
+                Ok(ControlResponse::Error(code)) => {
+                    let _ = write_control_error_v2(&mut stream, SlotControlError::Write(code));
+                }
+                Ok(ControlResponse::Locked | ControlResponse::Status { .. }) => {
+                    let _ = write_control_error_v2(
+                        &mut stream,
+                        SlotControlError::Write(WriteErrorCode::ContractViolation),
+                    );
+                }
+                Err(error) => {
+                    let _ = write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
+                }
+            }
+        }
+        CONTROL_KIND_LOCK => {
+            if body.len() != 1 {
+                let _ = write_control_error_v2(
+                    &mut stream,
+                    SlotControlError::Write(WriteErrorCode::ContractViolation),
+                );
+                return;
+            }
+            let Some(slot) = decode_slot_tag(body[0]) else {
+                let _ = write_control_error_v2(
+                    &mut stream,
+                    SlotControlError::Write(WriteErrorCode::ContractViolation),
+                );
+                return;
+            };
+            match engine.lock_slot(slot, now_ms, LockReason::Explicit) {
+                Ok(ControlResponse::Locked) => match engine.slot_identity(slot) {
+                    Ok(identity) => {
+                        let _ =
+                            write_control_identity_v2(&mut stream, CONTROL_KIND_LOCKED, &identity);
+                    }
+                    Err(error) => {
+                        let _ =
+                            write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
+                    }
+                },
+                Ok(_) => {
+                    let _ = write_control_error_v2(
+                        &mut stream,
+                        SlotControlError::Write(WriteErrorCode::ContractViolation),
+                    );
+                }
+                Err(error) => {
+                    let _ = write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
+                }
+            }
+        }
+        CONTROL_KIND_STATUS => {
+            if body.len() != 1 {
+                let _ = write_control_error_v2(
+                    &mut stream,
+                    SlotControlError::Write(WriteErrorCode::ContractViolation),
+                );
+                return;
+            }
+            let Some(slot) = decode_slot_tag(body[0]) else {
+                let _ = write_control_error_v2(
+                    &mut stream,
+                    SlotControlError::Write(WriteErrorCode::ContractViolation),
+                );
+                return;
+            };
+            match engine.slot_identity(slot) {
+                Ok(identity) => {
+                    let _ = write_control_identity_v2(
+                        &mut stream,
+                        CONTROL_KIND_STATUS_RESPONSE,
+                        &identity,
+                    );
+                }
+                Err(error) => {
+                    let _ = write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
+                }
+            }
+        }
+        _ => {
+            let _ = write_control_error_v2(
+                &mut stream,
+                SlotControlError::Write(WriteErrorCode::ContractViolation),
+            );
+        }
+    }
+}
+
+fn handle_control_connection(
+    mut stream: UnixStream,
+    engine: &mut SignerEngine,
+    now_ms: u64,
+    timeout: Duration,
+) {
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let (version, kind, body) = match read_frame(&mut stream, CONTROL_MAX_FRAME_BYTES) {
+        Ok(frame) => frame,
+        Err(FrameError::Protocol) => {
+            let _ = write_control_error(&mut stream, WriteErrorCode::ContractViolation);
+            return;
+        }
+        Err(FrameError::Io) => return,
+    };
+    match version {
+        CONTROL_FRAME_VERSION => {
+            handle_control_connection_v1(&mut stream, engine, now_ms, kind, &body);
+        }
+        CONTROL_FRAME_VERSION_V2 => {
+            handle_control_connection_v2(&mut stream, engine, now_ms, kind, &body);
+        }
+        _ => {
+            let _ = write_control_error(&mut stream, WriteErrorCode::ContractViolation);
+        }
+    }
+}
+
 struct SocketCleanup {
     sign: String,
     control: String,
@@ -353,17 +710,18 @@ fn flush_audit(engine: &SignerEngine, printed: &mut usize) {
     while *printed < events.len() {
         let event = &events[*printed];
         eprintln!(
-            "audit event={} time_ms={} detail={}",
+            "audit event={} time_ms={} detail={} slot={}",
             event.event(),
             event.time_ms(),
-            event.detail()
+            event.detail(),
+            event.slot().as_str()
         );
         *printed += 1;
     }
 }
 
 /// Run the independent Signer Host `serve` loop. Returns after a SIGTERM or
-/// SIGINT has locked the cache and removed both sockets.
+/// SIGINT has locked every configured slot and removed both sockets.
 pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
     config.validate()?;
     if config.provider() != SignerProvider::OpenSsl {
@@ -404,12 +762,12 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
         engine.tick(now_ms);
         flush_audit(&engine, &mut printed_audit);
         if signal_received() {
-            engine.lock(now_ms, LockReason::ProcessEnd);
+            engine.lock_all(now_ms, LockReason::ProcessEnd);
             flush_audit(&engine, &mut printed_audit);
             break;
         }
-        let timeout_ms = match engine.idle_deadline_ms() {
-            Some(deadline) if !engine.is_locked() => {
+        let timeout_ms = match engine.earliest_idle_deadline_ms() {
+            Some(deadline) if engine.any_unlocked() => {
                 let remaining = deadline.saturating_sub(now_ms);
                 remaining.min(100) as i32
             }
@@ -515,9 +873,10 @@ fn decode_control_response(
     }
 }
 
-/// Send one `Unlock` frame to the control socket. Passphrase entry is either
-/// an inherited numeric fd or `/dev/tty` with echo disabled; the passphrase is
-/// never accepted as a CLI argument, environment variable or file argument.
+/// Send one legacy v1 `Unlock` frame to the control socket (Solana slot only).
+/// Passphrase entry is either an inherited numeric fd or `/dev/tty` with echo
+/// disabled; the passphrase is never accepted as a CLI argument, environment
+/// variable or file argument.
 pub fn unlock_command(
     control_socket: &SignerSocketPath,
     passphrase_fd: Option<i32>,
@@ -544,16 +903,138 @@ fn send_unlock(
     decode_control_response(kind, &body)
 }
 
-/// Send one `Lock` frame to the control socket.
+/// Send one legacy v1 `Lock` frame to the control socket (Solana slot only).
 pub fn lock_command(control_socket: &SignerSocketPath) -> Result<ControlResponse, WriteErrorCode> {
     let (kind, body) = control_roundtrip(control_socket, CONTROL_KIND_LOCK, &[])?;
     decode_control_response(kind, &body)
 }
 
-/// Send one `Status` frame to the control socket.
+/// Send one legacy v1 `Status` frame to the control socket (Solana slot only).
 pub fn status_command(
     control_socket: &SignerSocketPath,
 ) -> Result<ControlResponse, WriteErrorCode> {
     let (kind, body) = control_roundtrip(control_socket, CONTROL_KIND_STATUS, &[])?;
     decode_control_response(kind, &body)
+}
+
+enum V2ControlReply {
+    Reply(u8, Zeroizing<Vec<u8>>),
+    Error(SlotControlError),
+}
+
+fn control_roundtrip_v2(
+    socket: &SignerSocketPath,
+    kind: u8,
+    body: &[u8],
+) -> Result<V2ControlReply, WriteErrorCode> {
+    let timeout = Duration::from_secs(DEFAULT_CONTROL_TIMEOUT_SECS);
+    let mut stream =
+        UnixStream::connect(socket.as_str()).map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|_| stream.set_write_timeout(Some(timeout)))
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    write_frame(
+        &mut stream,
+        CONTROL_MAX_FRAME_BYTES,
+        CONTROL_FRAME_VERSION_V2,
+        kind,
+        body,
+    )
+    .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let (version, response_kind, response_body) = read_frame(&mut stream, CONTROL_MAX_FRAME_BYTES)
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    if version != CONTROL_FRAME_VERSION_V2 {
+        return Err(WriteErrorCode::ContractViolation);
+    }
+    if response_kind == CONTROL_KIND_ERROR {
+        let error: SlotControlError = serde_json::from_slice(&response_body)
+            .map_err(|_| WriteErrorCode::ContractViolation)?;
+        return Ok(V2ControlReply::Error(error));
+    }
+    Ok(V2ControlReply::Reply(response_kind, response_body))
+}
+
+fn decode_slot_identity(body: &Zeroizing<Vec<u8>>) -> Result<SignerSlotIdentity, WriteErrorCode> {
+    serde_json::from_slice(body).map_err(|_| WriteErrorCode::ContractViolation)
+}
+
+/// Send one v2 slot-tagged `Unlock` frame for the explicit `slot`. A missing
+/// slot fails with `UnsupportedCapability`; unlocking one slot never grants
+/// the other slot's capability.
+pub fn unlock_slot_command(
+    control_socket: &SignerSocketPath,
+    slot: SignerKeySlot,
+    passphrase_fd: Option<i32>,
+) -> Result<SlotControlResponse, WriteErrorCode> {
+    let mut raw = match passphrase_fd {
+        Some(fd) => read_passphrase_from_fd(fd)?,
+        None => read_passphrase_from_tty()?,
+    };
+    let passphrase = PassphraseBytes::from_bytes(&raw).map_err(|_| WriteErrorCode::UnlockFailed)?;
+    raw.clear();
+    drop(raw);
+    let mut body = Zeroizing::new(Vec::with_capacity(1 + passphrase.len()));
+    body.push(slot_tag(slot));
+    body.extend_from_slice(passphrase.as_bytes());
+    let result = control_roundtrip_v2(control_socket, CONTROL_KIND_UNLOCK, &body);
+    drop(passphrase);
+    drop(body);
+    match result? {
+        V2ControlReply::Error(error) => Ok(SlotControlResponse::Error(error)),
+        V2ControlReply::Reply(kind, response_body) => {
+            if kind != CONTROL_KIND_UNLOCKED {
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            let identity = decode_slot_identity(&response_body)?;
+            if identity.slot() != slot || identity.unlock_state() != SignerState::Unlocked {
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            Ok(SlotControlResponse::Unlocked(identity))
+        }
+    }
+}
+
+/// Send one v2 slot-tagged `Lock` frame for the explicit `slot`.
+pub fn lock_slot_command(
+    control_socket: &SignerSocketPath,
+    slot: SignerKeySlot,
+) -> Result<SlotControlResponse, WriteErrorCode> {
+    let body = [slot_tag(slot)];
+    match control_roundtrip_v2(control_socket, CONTROL_KIND_LOCK, &body)? {
+        V2ControlReply::Error(error) => Ok(SlotControlResponse::Error(error)),
+        V2ControlReply::Reply(kind, response_body) => {
+            if kind != CONTROL_KIND_LOCKED {
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            let identity = decode_slot_identity(&response_body)?;
+            if identity.slot() != slot || identity.unlock_state() != SignerState::Locked {
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            Ok(SlotControlResponse::Locked(identity))
+        }
+    }
+}
+
+/// Send one v2 slot-tagged `Status` frame for the explicit `slot`. The reply
+/// carries only public slot identity, scheme, chains, capability summary and
+/// locked/unlocked state.
+pub fn status_slot_command(
+    control_socket: &SignerSocketPath,
+    slot: SignerKeySlot,
+) -> Result<SlotControlResponse, WriteErrorCode> {
+    let body = [slot_tag(slot)];
+    match control_roundtrip_v2(control_socket, CONTROL_KIND_STATUS, &body)? {
+        V2ControlReply::Error(error) => Ok(SlotControlResponse::Error(error)),
+        V2ControlReply::Reply(kind, response_body) => {
+            if kind != CONTROL_KIND_STATUS_RESPONSE {
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            let identity = decode_slot_identity(&response_body)?;
+            if identity.slot() != slot {
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            Ok(SlotControlResponse::Status(identity))
+        }
+    }
 }

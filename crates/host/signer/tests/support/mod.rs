@@ -6,11 +6,15 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use openssl::bn::BigNumContext;
+use openssl::ec::{EcGroup, EcKey, PointConversionForm};
+use openssl::nid::Nid;
 use openssl::pkey::{PKey, Private};
 use openssl::symm::Cipher;
-use uniclaviger_data::signer::SignerProvider;
+use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, SignerProvider};
 use uniclaviger_data::write::{SignerPublicKey, SignerSocketPath};
 use uniclaviger_host_signer::SignerHostConfig;
+use uniclaviger_openssl_signer::evm_address_from_public_key;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -65,6 +69,40 @@ impl DynamicKey {
     }
 }
 
+pub struct DynamicEvmKey {
+    key: EcKey<Private>,
+    pub public_key: EvmPublicKey,
+    pub address: EvmAddress,
+}
+
+impl DynamicEvmKey {
+    pub fn generate() -> Self {
+        let group = EcGroup::from_curve_name(Nid::SECP256K1).unwrap();
+        let key = EcKey::generate(&group).unwrap();
+        let mut ctx = BigNumContext::new().unwrap();
+        let raw = key
+            .public_key()
+            .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut ctx)
+            .unwrap();
+        assert_eq!(raw.len(), 65);
+        assert_eq!(raw[0], 0x04);
+        let public_key: EvmPublicKey =
+            EvmPublicKey::from_bytes(raw[1..].try_into().unwrap()).unwrap();
+        let address = evm_address_from_public_key(&public_key).unwrap();
+        Self {
+            key,
+            public_key,
+            address,
+        }
+    }
+
+    pub fn pem(&self, passphrase: &[u8]) -> Vec<u8> {
+        let pkey = PKey::from_ec_key(self.key.clone()).unwrap();
+        pkey.private_key_to_pem_pkcs8_passphrase(Cipher::aes_256_cbc(), passphrase)
+            .unwrap()
+    }
+}
+
 pub fn write_key_file(path: &Path, pem: &[u8], mode: u32) {
     let mut file = fs::File::create(path).unwrap();
     file.write_all(pem).unwrap();
@@ -85,5 +123,22 @@ pub fn config(
         .with_provider(SignerProvider::OpenSsl)
         .unwrap()
         .with_idle_timeout_secs(idle_timeout_secs)
+        .unwrap()
+}
+
+pub fn config_with_evm(
+    dir: &Path,
+    key_path: &Path,
+    public_key: SignerPublicKey,
+    evm_key_path: &Path,
+    evm: &DynamicEvmKey,
+    idle_timeout_secs: u64,
+) -> SignerHostConfig {
+    config(dir, key_path, public_key, idle_timeout_secs)
+        .with_evm_slot(
+            evm_key_path.to_path_buf(),
+            evm.public_key.clone(),
+            evm.address.clone(),
+        )
         .unwrap()
 }
