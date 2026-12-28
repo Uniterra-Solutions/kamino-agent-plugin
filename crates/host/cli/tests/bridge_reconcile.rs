@@ -17,7 +17,7 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_evm::{EvmProfile, extract_burn_message, parse_receipt};
-use uniclaviger_store::BridgeRecordTask;
+use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 
 const RECONCILE_DIR: &str = "fixtures/rpc/evm-bridge-reconcile";
 const ARB_TOKEN: &str = "0xaf88d065e77c8cc2239327c5edb3a432268e5831";
@@ -61,6 +61,32 @@ fn copy_fixture_record(h: &mut BridgeHarness, relative: &str) -> BridgeTransferI
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     h.clock.set(updated_at + 1_000);
     transfer_id
+}
+
+fn write_record_document(h: &mut BridgeHarness, document: &Value) -> BridgeTransferId {
+    let transfer_id = BridgeTransferId::parse(
+        document["record"]["transferId"]
+            .as_str()
+            .expect("fixture transferId"),
+    )
+    .unwrap();
+    let updated_at = document["record"]["updatedAt"].as_i64().unwrap();
+    let store_root = h.root.path().join("store");
+    let transfers = store_root.join("bridge-transfers");
+    let v1 = transfers.join("v1");
+    fs::create_dir_all(&v1).unwrap();
+    for directory in [&store_root, &transfers, &v1] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = v1.join(format!("{transfer_id}.json"));
+    fs::write(&path, serde_json::to_vec_pretty(document).unwrap()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    h.clock.set(updated_at + 1_000);
+    transfer_id
+}
+
+fn fixture_record_document(relative: &str) -> Value {
+    fixture_json(relative)
 }
 
 fn record_path(h: &BridgeHarness, id: &BridgeTransferId) -> std::path::PathBuf {
@@ -191,7 +217,7 @@ fn real_reconcile_fixture_hashes_provenance_and_secret_policy() {
     assert_eq!(manifest["capture"]["network"], "arbitrum-one");
     assert_eq!(manifest["capture"]["chainId"], 42161);
     let files = manifest["files"].as_array().unwrap();
-    assert_eq!(files.len(), 6);
+    assert_eq!(files.len(), 7);
     for entry in files {
         let relative = entry["path"].as_str().unwrap();
         let bytes = fs::read(workspace_root().join(RECONCILE_DIR).join(relative)).unwrap();
@@ -813,4 +839,366 @@ fn seed_recipient_for_wallet(h: &BridgeHarness, wallet: &WalletAddress) {
         &derive_ata(wallet),
         Some(ata_account_value(wallet, 1_000_000_000)),
     );
+}
+
+const REAL_TEMPLATE_MESSAGE_ID: &str =
+    "da7968b5107c1afc6389f904fe036fe4815dfcc6f0287db96c196742358e054c";
+const REAL_CANONICAL_MESSAGE_ID: &str =
+    "ae3f85fc9b30e5c8fb03d320af0c6e2b2191d6728a0de3961fb870a8bb0afbc7";
+const REAL_RECEIVE_PAYER: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+
+fn real_ready_body_with_mutation(index: usize) -> String {
+    let mut ready: Value =
+        serde_json::from_str(&fixture_text("raw/iris-messages-3-burn-ready.json")).unwrap();
+    let hex = ready["messages"][0]["message"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("0x")
+        .unwrap();
+    let mut raw = wire::hex_decode(hex);
+    raw[index] ^= 0xff;
+    ready["messages"][0]["message"] = Value::String(format!("0x{}", hex_string(&raw)));
+    ready.to_string()
+}
+
+fn receive_argv(transfer_id: &BridgeTransferId, message_id: Option<&str>) -> Vec<String> {
+    let mut argv = vec![
+        "receive".to_string(),
+        "--transfer-id".to_string(),
+        transfer_id.as_str().to_string(),
+        "--destination".to_string(),
+        "solana-mainnet-beta".to_string(),
+        "--payer".to_string(),
+        REAL_RECEIVE_PAYER.to_string(),
+    ];
+    if let Some(message_id) = message_id {
+        argv.push("--message-id".to_string());
+        argv.push(message_id.to_string());
+    }
+    argv.push("--json".to_string());
+    argv
+}
+
+fn prepare_real_receive_fixture(
+    label: &str,
+    relative: &str,
+    mutate: impl FnOnce(&mut Value),
+) -> (BridgeHarness, BridgeTransferId, BridgeTransferRecord) {
+    let mut h = BridgeHarness::new(label);
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    let mut document = fixture_record_document(relative);
+    mutate(&mut document);
+    let transfer_id = write_record_document(&mut h, &document);
+    let record = load_record(&h, &transfer_id);
+    seed_recipient(&h, &record);
+    (h, transfer_id, record)
+}
+
+fn push_receive_script(h: &mut BridgeHarness, ready_body: &str) {
+    push_receipt(h, real_receipt_result("raw/arbitrum-receipt-burn.json"));
+    h.iris
+        .push_message(iris::IrisReply::ok(ready_body.to_string()));
+}
+
+fn preview_count(h: &BridgeHarness) -> usize {
+    let dir = h
+        .root
+        .path()
+        .join("store")
+        .join("bridge-previews")
+        .join("v1");
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|x| x == "json"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn real_reconciled_record_receive_simulation_uses_canonical_attested_message() {
+    let ready_body = fixture_text("raw/iris-messages-3-burn-ready.json");
+    for requested in [
+        None,
+        Some(REAL_CANONICAL_MESSAGE_ID),
+        Some(REAL_TEMPLATE_MESSAGE_ID),
+    ] {
+        let (mut h, transfer_id, original) = prepare_real_receive_fixture(
+            &format!("receive-canonical-{requested:?}"),
+            "records/receive-failed-attested.json",
+            |_| {},
+        );
+        assert_eq!(
+            original.message_id(),
+            Some(MessageId::parse_hex(REAL_TEMPLATE_MESSAGE_ID).unwrap())
+        );
+        push_receive_script(&mut h, &ready_body);
+        let (code, output) = run_argv(&mut h, &receive_argv(&transfer_id, requested));
+        assert_eq!(code, 0, "{requested:?}: {output}");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["command"], "receive");
+        assert_eq!(value["stepResult"], "simulated");
+        assert_eq!(value["transferStatus"], "receive_simulated");
+        assert_eq!(value["submitted"], "false");
+        assert_eq!(value["messageId"], REAL_CANONICAL_MESSAGE_ID);
+        let digest = value["confirmationDigest"].as_str().expect("digest");
+        assert_eq!(digest.len(), 64);
+        assert!(value["expiresAt"].is_number(), "{output}");
+        assert!(value["error"].is_null(), "{output}");
+        assert_zero_signer_and_broadcast(&h);
+        assert_eq!(h.solana.count_method("simulateTransaction"), 1);
+        assert_eq!(h.solana.count_method("getSignatureStatuses"), 0);
+        assert_eq!(h.iris.count_messages(), 1);
+        let stored = load_record(&h, &transfer_id);
+        assert_eq!(
+            stored.message_id(),
+            Some(MessageId::parse_hex(REAL_TEMPLATE_MESSAGE_ID).unwrap())
+        );
+        assert_eq!(
+            stored
+                .last_known()
+                .iter()
+                .find(|fact| fact.key() == "attestedMessageId")
+                .and_then(|fact| MessageId::parse_hex(fact.value()).ok()),
+            Some(MessageId::parse_hex(REAL_CANONICAL_MESSAGE_ID).unwrap())
+        );
+        assert_eq!(stored.burn().state(), BridgeStepState::Confirmed);
+        assert_eq!(stored.receive().state(), BridgeStepState::Simulated);
+        let stored_digest = BridgeDigest::parse_hex(digest).unwrap();
+        assert_eq!(stored.receive().step_digest(), Some(stored_digest));
+        let now = h.clock.now();
+        let preview = match BridgePreviewTask::new(&h.root.store()).load(stored_digest, now) {
+            ProcessResult::Completed(preview) => preview,
+            other => panic!("preview load failed: {other:?}"),
+        };
+        assert_eq!(preview.step(), BridgeWriteStep::Receive);
+        assert_eq!(
+            preview.message_id(),
+            Some(MessageId::parse_hex(REAL_CANONICAL_MESSAGE_ID).unwrap())
+        );
+        assert_eq!(preview_count(&h), 1);
+    }
+}
+
+#[test]
+fn real_reconciled_legacy_record_null_top_level_burn_tx_receives_with_canonical_message() {
+    let ready_body = fixture_text("raw/iris-messages-3-burn-ready.json");
+    let (mut h, transfer_id, _) = prepare_real_receive_fixture(
+        "receive-legacy-burn-tx-null",
+        "records/receive-failed-attested.json",
+        |document| {
+            document["record"]["burnTx"] = Value::Null;
+        },
+    );
+    push_receive_script(&mut h, &ready_body);
+    let (code, output) = run_argv(&mut h, &receive_argv(&transfer_id, None));
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulated");
+    assert_eq!(value["messageId"], REAL_CANONICAL_MESSAGE_ID);
+    assert!(value["confirmationDigest"].is_string());
+    assert_zero_signer_and_broadcast(&h);
+    let stored = load_record(&h, &transfer_id);
+    assert!(
+        stored.burn_tx().is_none(),
+        "legacy top-level burnTx must remain null"
+    );
+    assert_eq!(
+        stored.burn().tx().and_then(|tx| match tx.kind() {
+            BridgeTransactionKind::EvmHash(hash) => Some(hash.as_str().to_string()),
+            _ => None,
+        }),
+        Some(burn_tx_hash())
+    );
+    assert_eq!(stored.burn().state(), BridgeStepState::Confirmed);
+    assert_eq!(
+        stored.message_id(),
+        Some(MessageId::parse_hex(REAL_TEMPLATE_MESSAGE_ID).unwrap())
+    );
+    assert_eq!(stored.receive().state(), BridgeStepState::Simulated);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn reconciled_ready_attestation_receive_simulation_keeps_record_identity_and_legacy_lookup() {
+    let receipt = real_receipt_result("raw/arbitrum-receipt-burn.json");
+    let ready_body = fixture_text("raw/iris-messages-3-burn-ready.json");
+    let (mut h, transfer_id, _) = prepare_real_receive_fixture(
+        "reconcile-then-receive",
+        "records/burn-unknown.json",
+        |_| {},
+    );
+    push_receipt(&mut h, receipt.clone());
+    h.iris.push_message(iris::IrisReply::ok(ready_body.clone()));
+    h.iris.push_message(iris::IrisReply::ok(ready_body.clone()));
+    let (code, output) = run_argv(&mut h, &burn_status_argv("status", &transfer_id));
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["messageId"], REAL_CANONICAL_MESSAGE_ID);
+    assert_eq!(value["transferStatus"], "attestation_ready");
+    assert_eq!(value["nextStep"], "receive");
+    assert_zero_signer_and_broadcast(&h);
+    let reconciled = load_record(&h, &transfer_id);
+    assert_eq!(
+        reconciled.message_id(),
+        Some(MessageId::parse_hex(REAL_TEMPLATE_MESSAGE_ID).unwrap())
+    );
+    assert_eq!(reconciled.burn_tx().is_some(), true);
+    assert_eq!(
+        reconciled
+            .last_known()
+            .iter()
+            .find(|fact| fact.key() == "attestedMessageId")
+            .and_then(|fact| MessageId::parse_hex(fact.value()).ok()),
+        Some(MessageId::parse_hex(REAL_CANONICAL_MESSAGE_ID).unwrap())
+    );
+    h.evm.clear_trace();
+    h.iris.clear_trace();
+    h.solana.clear_trace();
+    push_receive_script(&mut h, &ready_body);
+    let (code, output) = run_argv(&mut h, &receive_argv(&transfer_id, None));
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulated");
+    assert_eq!(value["messageId"], REAL_CANONICAL_MESSAGE_ID);
+    assert!(value["confirmationDigest"].is_string());
+    assert_zero_signer_and_broadcast(&h);
+    let stored = load_record(&h, &transfer_id);
+    assert_eq!(
+        stored.message_id(),
+        Some(MessageId::parse_hex(REAL_TEMPLATE_MESSAGE_ID).unwrap())
+    );
+    assert_eq!(stored.receive().state(), BridgeStepState::Simulated);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn tampered_record_message_id_or_attestation_stays_invalid_attestation_fail_closed() {
+    let ready_body = fixture_text("raw/iris-messages-3-burn-ready.json");
+    let mut wrong_fact = fixture_record_document("records/receive-failed-attested.json");
+    for fact in wrong_fact["record"]["lastKnown"].as_array_mut().unwrap() {
+        if fact["key"] == "attestedMessageId" {
+            fact["value"] = Value::String("11".repeat(32));
+        }
+    }
+    let cases: Vec<(&str, Value, Option<String>)> = vec![
+        ("tampered-fact", wrong_fact, Some(ready_body.clone())),
+        (
+            "tampered-iris-message",
+            fixture_record_document("records/receive-failed-attested.json"),
+            Some(real_ready_body_with_mutation(12)),
+        ),
+        (
+            "legacy-no-fact-mutated-ready-body",
+            {
+                let mut doc = fixture_record_document("records/receive-failed-attested.json");
+                let facts = doc["record"]["lastKnown"].as_array_mut().unwrap();
+                facts.retain(|fact| fact["key"] != "attestedMessageId");
+                doc
+            },
+            Some(real_ready_body_with_mutation(375)),
+        ),
+    ];
+    for (label, document, ready) in cases {
+        let mut h = BridgeHarness::new(&format!("receive-mismatch-{label}"));
+        h.signer.set_mode(signer::FakeSignerMode::Locked);
+        let transfer_id = write_record_document(&mut h, &document);
+        let record = load_record(&h, &transfer_id);
+        seed_recipient(&h, &record);
+        push_receipt(
+            &mut h,
+            real_receipt_result("raw/arbitrum-receipt-burn.json"),
+        );
+        let ready = ready.unwrap_or_else(|| ready_body.clone());
+        // A record without the attested fact first binds the template id and
+        // falls back to a second unbounded Iris query; push the same reply for
+        // both queries so the malicious substitution is tested deterministically.
+        h.iris.push_message(iris::IrisReply::ok(ready.clone()));
+        h.iris.push_message(iris::IrisReply::ok(ready));
+        let before_preview_count = preview_count(&h);
+        let (code, output) = run_argv(&mut h, &receive_argv(&transfer_id, None));
+        assert_eq!(code, 1, "{label}: {output}");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["stepResult"], "simulation_failed", "{label}");
+        assert_eq!(value["transferStatus"], "receive_failed", "{label}");
+        assert_eq!(value["submitted"], "false", "{label}");
+        assert_eq!(
+            value["error"]["code"], "invalid_attestation",
+            "{label}: {output}"
+        );
+        assert_eq!(value["error"]["stage"], "receive", "{label}");
+        assert_eq!(value["error"]["retryable"], false, "{label}");
+        assert!(value["confirmationDigest"].is_null(), "{label}");
+        assert!(value["expiresAt"].is_null(), "{label}");
+        assert_eq!(preview_count(&h), before_preview_count, "{label}");
+        assert_zero_signer_and_broadcast(&h);
+        assert_eq!(h.solana.count_method("simulateTransaction"), 0, "{label}");
+        let stored = load_record(&h, &transfer_id);
+        assert_eq!(
+            stored.message_id(),
+            Some(MessageId::parse_hex(REAL_TEMPLATE_MESSAGE_ID).unwrap()),
+            "{label}: top-level messageId must stay immutable"
+        );
+        assert_eq!(stored.receive().state(), BridgeStepState::Failed, "{label}");
+    }
+}
+
+#[test]
+fn status_resume_reattest_and_canonical_source_lookup_agree_on_canonical_message_id() {
+    let receipt = real_receipt_result("raw/arbitrum-receipt-burn.json");
+    let ready_body = fixture_text("raw/iris-messages-3-burn-ready.json");
+    let make_ready = |document: &mut Value| {
+        document["record"]["status"] = Value::String("attestation_ready".to_string());
+        document["record"]["nextStep"] = Value::String("receive".to_string());
+        document["record"]["receive"]["state"] = Value::String("not_started".to_string());
+    };
+    for command in ["status", "resume", "reattest"] {
+        let (mut h, transfer_id, _) = prepare_real_receive_fixture(
+            &format!("receive-around-{command}"),
+            "records/receive-failed-attested.json",
+            make_ready,
+        );
+        push_receipt(&mut h, receipt.clone());
+        h.iris.push_message(iris::IrisReply::ok(ready_body.clone()));
+        let (code, output) = run_argv(&mut h, &burn_status_argv(command, &transfer_id));
+        assert_eq!(code, 0, "{command}: {output}");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["messageId"], REAL_CANONICAL_MESSAGE_ID, "{command}");
+        assert_eq!(
+            value["sourceTx"]["kind"]["value"],
+            burn_tx_hash(),
+            "{command}"
+        );
+        assert_eq!(value["nextStep"], "receive", "{command}");
+        assert_zero_signer_and_broadcast(&h);
+    }
+
+    let mut h = BridgeHarness::new("status-canonical-source-lookup");
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    let mut document = fixture_record_document("records/receive-failed-attested.json");
+    make_ready(&mut document);
+    let transfer_id = write_record_document(&mut h, &document);
+    seed_recipient(&h, &load_record(&h, &transfer_id));
+    // One receipt in resolve_lookup plus one in the shared source observation.
+    push_real_receipts(&h, &receipt, 2);
+    h.iris.push_message(iris::IrisReply::ok(ready_body));
+    let argv = vec![
+        "status".to_string(),
+        "--source".to_string(),
+        "arbitrum-one".to_string(),
+        "--tx-hash".to_string(),
+        burn_tx_hash(),
+        "--message-id".to_string(),
+        REAL_CANONICAL_MESSAGE_ID.to_string(),
+        "--json".to_string(),
+    ];
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["messageId"], REAL_CANONICAL_MESSAGE_ID);
+    assert_eq!(value["sourceTx"]["kind"]["value"], burn_tx_hash());
+    assert_zero_signer_and_broadcast(&h);
 }

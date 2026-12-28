@@ -191,6 +191,7 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[(&str, &str)] = &[
     ("task.rs", "pub fn event_account(&self) -> &WalletAddress {"),
     ("task.rs", "pub fn extract_message_received_event("),
     ("task.rs", "pub fn extract_message_sent_event("),
+    ("task.rs", "pub fn fee_recipient(&self) -> WalletAddress {"),
     ("task.rs", "pub fn fee(&self) -> &SolanaFeeAssessment {"),
     ("task.rs", "pub fn fee(&self) -> &SolanaFeeAssessment {"),
     (

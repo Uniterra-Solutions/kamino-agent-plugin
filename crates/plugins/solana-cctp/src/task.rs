@@ -438,6 +438,13 @@ impl SolanaCctpTask {
         }
     }
 
+    /// Fee-recipient wallet configured on the deployed Solana CCTP V2
+    /// TokenMessenger. Receive planning must pass its associated token account
+    /// because the on-chain handler enforces this owner even when fees are zero.
+    pub fn fee_recipient(&self) -> WalletAddress {
+        program::pubkey_to_wallet(program::token_messenger_fee_recipient())
+    }
+
     pub fn plan_receive(&self, request: &ReceivePlanRequest) -> Result<ReceivePlan, BridgeError> {
         let state = drive(State::Accepted, &[Event::Begin]);
         match self.plan_receive_inner(request) {

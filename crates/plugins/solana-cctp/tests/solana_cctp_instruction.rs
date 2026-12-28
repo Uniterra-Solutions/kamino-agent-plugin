@@ -280,6 +280,26 @@ fn receive_instruction_layout_matches_independent_vector() {
 }
 
 #[test]
+fn receive_fee_recipient_matches_current_mainnet_token_messenger_configuration() {
+    let task = SolanaCctpTask::new();
+    let fee_recipient = task.fee_recipient();
+    assert_eq!(
+        fee_recipient.as_str(),
+        "4BPnUzFDibVcWQ5zzixGodRUHwqDxHYpUPdPYus3Bn56"
+    );
+    let message = independent_cctp_message(0, wallet(RECIPIENT_ATA).bytes(), 100_000_000);
+    let mut request = receive_request(message, vec![0xABu8; 65], 24_000_000);
+    request.fee_recipient = fee_recipient;
+    let plan = task.plan_receive(&request).expect("valid receive plan");
+    let instruction = plan.instruction();
+    assert_eq!(
+        instruction.accounts[14].address.as_str(),
+        "6zNSMmZGMhNyqZMHkx2L63DLuqh5qoqBhaQJPJD7Fvt3"
+    );
+    assert!(instruction.accounts[14].is_writable);
+}
+
+#[test]
 fn receive_plan_rejects_expired_wrong_asset_bad_attestation_and_missing_ata() {
     let task = SolanaCctpTask::new();
     let message = independent_cctp_message(0, wallet(RECIPIENT_ATA).bytes(), 100_000_000);
