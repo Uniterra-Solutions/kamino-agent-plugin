@@ -1,0 +1,1 @@
+//! Solana CCTP plugin skeleton.

@@ -1,0 +1,1 @@
+//! EVM chain plugin skeleton.
