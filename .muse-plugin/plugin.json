@@ -3,7 +3,7 @@
   "name": "uniclaviger",
   "displayName": "Uniclaviger",
   "version": "0.1.0",
-  "description": "Uniclaviger is an agent crypto wallet and protocol interaction toolkit. Agent skills for installing and operating the uniclaviger CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent uniclaviger-signer host, with simulate-first defaults and explicit confirmation.",
+  "description": "Uniclaviger is an agent crypto wallet and protocol interaction toolkit. Agent skills for installing and operating the uniclaviger CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent uniclaviger-signer host, with simulate-first defaults and explicit confirmation. Also covers Circle CCTP V2 native-USDC cross-chain bridge skills for Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta: precheck/quote, approve, burn, status, resume/reattest, and receive.",
   "author": {
     "name": "Uniterra Solutions"
   },
@@ -41,6 +41,36 @@
       {
         "id": "uniclaviger-signer",
         "path": "skills/uniclaviger-signer/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "uniclaviger-bridge-precheck",
+        "path": "skills/uniclaviger-bridge-precheck/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "uniclaviger-bridge-approve",
+        "path": "skills/uniclaviger-bridge-approve/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "uniclaviger-bridge-burn",
+        "path": "skills/uniclaviger-bridge-burn/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "uniclaviger-bridge-status",
+        "path": "skills/uniclaviger-bridge-status/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "uniclaviger-bridge-resume",
+        "path": "skills/uniclaviger-bridge-resume/SKILL.md",
+        "enabledDefault": true
+      },
+      {
+        "id": "uniclaviger-bridge-receive",
+        "path": "skills/uniclaviger-bridge-receive/SKILL.md",
         "enabledDefault": true
       }
     ],

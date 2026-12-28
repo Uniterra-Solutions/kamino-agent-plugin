@@ -10,7 +10,7 @@ Checks:
 - package.json is a valid pi package manifest with version/license/author
   metadata, the pi-package keyword, pi.skills: ["./skills"], and repository URL.
 - .muse-plugin/plugin.json is a Muse schemaVersion 1 native manifest listing all
-  six skills with matching paths.
+  twelve skills with matching paths.
 - .codebuddy-plugin/plugin.json and .codebuddy-plugin/marketplace.json are valid
   WorkBuddy Code / CodeBuddy Code manifests with matching name/version/license
   metadata and skills from the repository-root skills/ directory.
@@ -70,6 +70,12 @@ EXPECTED_SKILLS = {
     "uniclaviger-debt",
     "uniclaviger-portfolio",
     "uniclaviger-signer",
+    "uniclaviger-bridge-precheck",
+    "uniclaviger-bridge-approve",
+    "uniclaviger-bridge-burn",
+    "uniclaviger-bridge-status",
+    "uniclaviger-bridge-resume",
+    "uniclaviger-bridge-receive",
 }
 ALLOWED_MUSE_FIELDS = {
     "schemaVersion",
@@ -741,7 +747,7 @@ def main() -> int:
         return 1
     print(
         "ok: plugin.json, pi package.json, Muse manifest, CodeBuddy/WorkBuddy manifests, "
-        "Claude/Codex marketplaces, 6 skills, and install scripts pass checks"
+        "Claude/Codex marketplaces, 12 skills, and install scripts pass checks"
     )
     return 0
 
