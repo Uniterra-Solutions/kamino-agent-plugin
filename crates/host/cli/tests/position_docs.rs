@@ -882,15 +882,15 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
     let source = read_repo("crates/host/cli/tests/mainnet_smoke.rs");
     let docs = docs_bundle();
 
-    // Both tests are ignored and gated by the manual env opt-in.
+    // All smoke tests are ignored and gated by the manual env opt-in.
     assert_eq!(
         source
             .matches(
                 "#[ignore = \"requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1\"]"
             )
             .count(),
-        2,
-        "read-only and simulation smoke must both be #[ignore]"
+        3,
+        "read-only, position simulation and Solana bridge simulation smoke must all be #[ignore]"
     );
     assert!(
         source.contains("fn mainnet_smoke_query_returns_parsed_report_without_stub_failures()")
@@ -900,12 +900,13 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
             "fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing()"
         )
     );
+    assert!(source.contains("fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only()"));
     assert_eq!(
         source
             .matches("std::env::var(\"UNICLAVIGER_RUN_MAINNET_SMOKE\")")
             .count(),
-        2,
-        "both ignored tests must gate on UNICLAVIGER_RUN_MAINNET_SMOKE=1"
+        3,
+        "all ignored smoke tests must gate on UNICLAVIGER_RUN_MAINNET_SMOKE=1"
     );
     assert!(source.contains(".as_deref()"));
     assert!(source.contains("!= Some(\"1\")"));
@@ -958,11 +959,11 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
         "exactly one success line is allowed"
     );
 
-    // Documentation states the smoke is manual-only, not CI/release gate, and
-    // defines the observation labels.
+    // Documentation states the smoke is manual-only, not CI, with the release
+    // checklist manual-run requirement, and defines the observation labels.
     for required in [
         "UNICLAVIGER_RUN_MAINNET_SMOKE=1",
-        "must not be included in CI or a release gate",
+        "not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation",
         "status=incomplete_simulation",
         "status=simulation_failed",
         "only `SimulationOutcome::Passed`",
@@ -1314,7 +1315,7 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS=1000",
         "UNICLAVIGER_SMOKE_OPERATION=deposit",
         "UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS=100",
-        "must not be included in CI or a release gate",
+        "not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation",
         "exit0",
         "cargo test",
     ] {

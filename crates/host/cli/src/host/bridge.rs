@@ -24,7 +24,7 @@ use uniclaviger_data::signer::{
 use uniclaviger_evm::{EvmError, ResolvedEndpoint};
 use uniclaviger_signer_client::SignerClientError;
 use uniclaviger_store::LocalStore;
-use uniclaviger_tx_submit::TxSubmitError;
+use uniclaviger_tx_submit::{SimulationDiagnostic, TxSubmitError};
 
 #[path = "bridge_read.rs"]
 mod bridge_read;
@@ -413,6 +413,190 @@ pub(crate) fn evm_error(error: EvmError, stage: BridgeStage) -> BridgeError {
         ),
     };
     bridge_error(code, stage, retryable, action)
+}
+
+fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for token in raw.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let sensitive = token.contains("://")
+            || token.contains('@')
+            || token.contains('?')
+            || token.contains('&')
+            || token.contains('=')
+            || lower.contains("authorization")
+            || lower.contains("bearer");
+        let token = if sensitive { "[redacted]" } else { token };
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        if out.chars().count() >= max_chars {
+            break;
+        }
+        let remaining = max_chars - out.chars().count();
+        let piece: String = token
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(remaining)
+            .collect();
+        if !piece.is_empty() {
+            out.push_str(&piece);
+            pending_space = true;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn classify_simulation_diagnostic(
+    raw: &SimulationDiagnostic,
+) -> BridgeSimulationDiagnosticCategory {
+    if raw.rpc_error_code.is_some() || raw.rpc_error_message.is_some() {
+        return BridgeSimulationDiagnosticCategory::RpcRequestError;
+    }
+    let text = format!(
+        "{}\n{}",
+        raw.simulation_err.as_deref().unwrap_or(""),
+        raw.logs.join("\n")
+    )
+    .to_ascii_lowercase();
+    let has = |needle: &str| text.contains(needle);
+    if has("accountnotfound")
+        || has("account not found")
+        || has("insufficient funds")
+        || has("insufficient lamports")
+        || has("insufficient rent")
+        || has("rent exempt")
+        || has("blockhash not found")
+        || has("blockhash expired")
+    {
+        BridgeSimulationDiagnosticCategory::Precondition
+    } else if raw.simulation_err.is_some() || !raw.logs.is_empty() {
+        BridgeSimulationDiagnosticCategory::ProgramRejected
+    } else {
+        BridgeSimulationDiagnosticCategory::Other
+    }
+}
+
+pub(crate) fn bridge_simulation_diagnostics(
+    raw: &SimulationDiagnostic,
+) -> Option<BridgeSimulationDiagnostics> {
+    if raw.is_empty() {
+        return None;
+    }
+    let category = classify_simulation_diagnostic(raw);
+    let raw_message = raw
+        .rpc_error_message
+        .as_deref()
+        .or(raw.simulation_err.as_deref());
+    let message = raw_message
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
+    let mut logs = Vec::new();
+    let mut total = 0usize;
+    for line in raw.logs.iter().take(BRIDGE_DIAGNOSTIC_MAX_LOGS) {
+        let Some(clean) = sanitize_diagnostic_text(line, BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS) else {
+            continue;
+        };
+        let chars = clean.chars().count();
+        if total.saturating_add(chars) > BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS {
+            break;
+        }
+        total += chars;
+        logs.push(clean);
+    }
+    BridgeSimulationDiagnostics::new(
+        category,
+        raw.rpc_error_code,
+        message,
+        logs,
+        raw.units_consumed,
+    )
+    .ok()
+}
+
+pub(crate) fn bridge_simulation_diagnostics_from_tx_error(
+    error: TxSubmitError,
+    raw: Option<&SimulationDiagnostic>,
+) -> Option<BridgeSimulationDiagnostics> {
+    if let Some(raw) = raw
+        && let Some(diagnostics) = bridge_simulation_diagnostics(raw)
+    {
+        return Some(diagnostics);
+    }
+    let (category, message) = match error {
+        TxSubmitError::JsonRpcError { .. } => (
+            BridgeSimulationDiagnosticCategory::RpcRequestError,
+            "Solana RPC rejected the simulation request",
+        ),
+        TxSubmitError::InvalidRequest => (
+            BridgeSimulationDiagnosticCategory::RpcRequestError,
+            "local simulate transaction request was invalid",
+        ),
+        TxSubmitError::MalformedResponse => (
+            BridgeSimulationDiagnosticCategory::RpcRequestError,
+            "Solana RPC returned a malformed simulateTransaction response",
+        ),
+        TxSubmitError::Timeout
+        | TxSubmitError::ConnectionFailed
+        | TxSubmitError::ConnectionReset
+        | TxSubmitError::ServerError
+        | TxSubmitError::RateLimited
+        | TxSubmitError::HttpRejected { .. } => (
+            BridgeSimulationDiagnosticCategory::RpcUnavailable,
+            "Solana RPC transport failed during simulation",
+        ),
+        _ => (
+            BridgeSimulationDiagnosticCategory::Other,
+            "simulation failed before a structured RPC response was available",
+        ),
+    };
+    let code = match error {
+        TxSubmitError::JsonRpcError { code } => Some(code),
+        _ => None,
+    };
+    BridgeSimulationDiagnostics::new(category, code, Some(message.to_string()), Vec::new(), None)
+        .ok()
+}
+
+pub(crate) fn bridge_simulation_diagnostics_from_write_error(
+    error: uniclaviger_data::write::WriteErrorCode,
+    units_consumed: Option<u64>,
+    raw: Option<&SimulationDiagnostic>,
+) -> Option<BridgeSimulationDiagnostics> {
+    if let Some(raw) = raw
+        && let Some(diagnostics) = bridge_simulation_diagnostics(raw)
+    {
+        let units = diagnostics.units_consumed().or(units_consumed);
+        return BridgeSimulationDiagnostics::new(
+            diagnostics.category(),
+            diagnostics.rpc_error_code(),
+            diagnostics.message().map(str::to_string),
+            diagnostics.logs().to_vec(),
+            units,
+        )
+        .ok();
+    }
+    let category = match error {
+        uniclaviger_data::write::WriteErrorCode::BlockhashExpired
+        | uniclaviger_data::write::WriteErrorCode::InsufficientRentBalance => {
+            BridgeSimulationDiagnosticCategory::Precondition
+        }
+        _ => BridgeSimulationDiagnosticCategory::ProgramRejected,
+    };
+    BridgeSimulationDiagnostics::new(
+        category,
+        None,
+        Some(error.as_str().to_string()),
+        Vec::new(),
+        units_consumed,
+    )
+    .ok()
 }
 
 pub(crate) fn tx_error(error: TxSubmitError, stage: BridgeStage) -> BridgeError {

@@ -4022,6 +4022,147 @@ const BRIDGE_REPORT_REASON_FIELDS: &[&str] = &[
     "nextStep",
 ];
 
+pub const BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS: usize = 256;
+pub const BRIDGE_DIAGNOSTIC_MAX_LOGS: usize = 8;
+pub const BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS: usize = 256;
+pub const BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS: usize = 1_024;
+
+data! {
+    /// Coarse fail-closed category for structured simulation diagnostics.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum BridgeSimulationDiagnosticCategory {
+        RpcRequestError,
+        Precondition,
+        ProgramRejected,
+        RpcUnavailable,
+        Other,
+    }
+}
+
+impl BridgeSimulationDiagnosticCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RpcRequestError => "rpc_request_error",
+            Self::Precondition => "precondition",
+            Self::ProgramRejected => "program_rejected",
+            Self::RpcUnavailable => "rpc_unavailable",
+            Self::Other => "other",
+        }
+    }
+}
+
+data! {
+    /// Bounded, de-identified simulation diagnostic attached to an otherwise
+    /// unchanged fixed error. It never carries an RPC URL, credentials or raw
+    /// key material.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawBridgeSimulationDiagnostics")]
+    pub struct BridgeSimulationDiagnostics {
+        category: BridgeSimulationDiagnosticCategory,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rpc_error_code: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units_consumed: Option<u64>,
+    }
+}
+
+impl BridgeSimulationDiagnostics {
+    pub fn new(
+        category: BridgeSimulationDiagnosticCategory,
+        rpc_error_code: Option<i64>,
+        message: Option<String>,
+        logs: Vec<String>,
+        units_consumed: Option<u64>,
+    ) -> Result<Self, SafeError> {
+        if let Some(message) = &message {
+            if message.is_empty()
+                || message.chars().count() > BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS
+                || message.chars().any(char::is_control)
+            {
+                return Err(invalid("bridge diagnostic message is invalid"));
+            }
+        }
+        if logs.len() > BRIDGE_DIAGNOSTIC_MAX_LOGS {
+            return Err(invalid("bridge diagnostic logs exceed the line limit"));
+        }
+        let mut total = 0usize;
+        for line in &logs {
+            if line.is_empty()
+                || line.chars().count() > BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS
+                || line.chars().any(char::is_control)
+            {
+                return Err(invalid("bridge diagnostic log line is invalid"));
+            }
+            total = total
+                .checked_add(line.chars().count())
+                .ok_or_else(|| invalid("bridge diagnostic logs overflow"))?;
+        }
+        if total > BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS {
+            return Err(invalid("bridge diagnostic logs exceed the total limit"));
+        }
+        Ok(Self {
+            category,
+            rpc_error_code,
+            message,
+            logs,
+            units_consumed,
+        })
+    }
+
+    pub fn category(&self) -> BridgeSimulationDiagnosticCategory {
+        self.category
+    }
+
+    pub fn rpc_error_code(&self) -> Option<i64> {
+        self.rpc_error_code
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    pub fn logs(&self) -> &[String] {
+        &self.logs
+    }
+
+    pub fn units_consumed(&self) -> Option<u64> {
+        self.units_consumed
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawBridgeSimulationDiagnostics {
+    category: BridgeSimulationDiagnosticCategory,
+    #[serde(default)]
+    rpc_error_code: Option<i64>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    logs: Vec<String>,
+    #[serde(default)]
+    units_consumed: Option<u64>,
+}
+
+impl TryFrom<RawBridgeSimulationDiagnostics> for BridgeSimulationDiagnostics {
+    type Error = SafeError;
+
+    fn try_from(raw: RawBridgeSimulationDiagnostics) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.category,
+            raw.rpc_error_code,
+            raw.message,
+            raw.logs,
+            raw.units_consumed,
+        )
+    }
+}
+
 data! {
     /// Single sealed bridge report shared by text and JSON projections.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4047,6 +4188,8 @@ data! {
         error: Option<BridgeError>,
         warnings: Vec<String>,
         missing_reasons: Vec<BridgeFieldReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diagnostics: Option<BridgeSimulationDiagnostics>,
         observed_at: Timestamp,
     }
 }
@@ -4169,8 +4312,20 @@ impl BridgeReport {
             error,
             warnings,
             missing_reasons,
+            diagnostics: None,
             observed_at,
         })
+    }
+
+    /// Attach optional structured diagnostics without changing the fixed
+    /// error fields, decision path or report invariants.
+    pub fn with_diagnostics(mut self, diagnostics: Option<BridgeSimulationDiagnostics>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn diagnostics(&self) -> Option<&BridgeSimulationDiagnostics> {
+        self.diagnostics.as_ref()
     }
 
     pub fn schema_version(&self) -> &FormatVersion {
@@ -4281,6 +4436,8 @@ struct RawBridgeReport {
     error: NullableField<BridgeError>,
     warnings: Vec<String>,
     missing_reasons: Vec<BridgeFieldReason>,
+    #[serde(default)]
+    diagnostics: Option<BridgeSimulationDiagnostics>,
     observed_at: Timestamp,
 }
 
@@ -4313,5 +4470,6 @@ impl TryFrom<RawBridgeReport> for BridgeReport {
             raw.missing_reasons,
             raw.observed_at,
         )
+        .map(|report| report.with_diagnostics(raw.diagnostics))
     }
 }

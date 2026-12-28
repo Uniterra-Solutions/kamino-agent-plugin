@@ -221,7 +221,7 @@ fn render_bridge_json(report: &BridgeReport) -> Result<String, SafeError> {
     };
     let missing_reasons =
         serde_json::to_value(report.missing_reasons()).map_err(|_| json_render_error())?;
-    let value = json!({
+    let mut value = json!({
         "schemaVersion": report.schema_version().as_str(),
         "command": report.command().as_str(),
         "stepResult": report.step_result().as_str(),
@@ -247,6 +247,13 @@ fn render_bridge_json(report: &BridgeReport) -> Result<String, SafeError> {
         "missingReasons": missing_reasons,
         "observedAt": report.observed_at().as_millis(),
     });
+    if let Some(diagnostics) = report.diagnostics() {
+        let diagnostics = serde_json::to_value(diagnostics).map_err(|_| json_render_error())?;
+        value
+            .as_object_mut()
+            .ok_or_else(json_render_error)?
+            .insert("diagnostics".to_string(), diagnostics);
+    }
     serde_json::to_string(&value).map_err(|_| {
         SafeError::new(
             SafeErrorCode::ContractViolation,
@@ -532,6 +539,22 @@ fn render_bridge_text(report: &BridgeReport) -> String {
             .map(error_text)
             .unwrap_or_else(|| "null".to_string())
     ));
+    if let Some(diagnostics) = report.diagnostics() {
+        let mut line = format!("Diagnostics: category={}", diagnostics.category().as_str());
+        if let Some(code) = diagnostics.rpc_error_code() {
+            line.push_str(&format!(" rpcErrorCode={code}"));
+        }
+        if let Some(message) = diagnostics.message() {
+            line.push_str(&format!(" message={message}"));
+        }
+        if let Some(units) = diagnostics.units_consumed() {
+            line.push_str(&format!(" unitsConsumed={units}"));
+        }
+        if !diagnostics.logs().is_empty() {
+            line.push_str(&format!(" logs={}", diagnostics.logs().join(" | ")));
+        }
+        push(line);
+    }
     if report.warnings().is_empty() {
         push("Warnings: none".to_string());
     } else {

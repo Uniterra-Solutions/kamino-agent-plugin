@@ -15,7 +15,7 @@ use uniclaviger_data::write::{
     WriteErrorCode,
 };
 
-use crate::task::{TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
+use crate::task::{SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
 use crate::{
     Blockhash, Commitment, FeeQuote, RentExemption, RpcHttpRequest, RpcHttpResponse,
     RpcTransportError, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport,
@@ -118,8 +118,33 @@ pub(crate) fn call<T>(
     build: impl FnOnce() -> Result<(&'static str, Value), TxSubmitError>,
     parse: impl FnOnce(&Value) -> Result<T, TxSubmitError>,
 ) -> TxSubmitOutcome<T> {
+    call_with_diagnostic(transport, config, build, parse, |_| None).0
+}
+
+/// Detailed simulate call: same transition table and result classes as
+/// `call`, additionally preserving the raw RPC error/log fields when present.
+pub(crate) fn call_simulation(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    build: impl FnOnce() -> Result<(&'static str, Value), TxSubmitError>,
+) -> (
+    TxSubmitOutcome<SimulationOutcome>,
+    Option<SimulationDiagnostic>,
+) {
+    call_with_diagnostic(transport, config, build, parse_simulation, |root| {
+        extract_simulation_diagnostic(root)
+    })
+}
+
+fn call_with_diagnostic<T>(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    build: impl FnOnce() -> Result<(&'static str, Value), TxSubmitError>,
+    parse: impl FnOnce(&Value) -> Result<T, TxSubmitError>,
+    observe: impl FnOnce(&Value) -> Option<SimulationDiagnostic>,
+) -> (TxSubmitOutcome<T>, Option<SimulationDiagnostic>) {
     if config.network() != Network::MainnetBeta {
-        return unsupported_outcome();
+        return (unsupported_outcome(), None);
     }
     let mut state = step(
         tx_submit_flow::State::Accepted,
@@ -130,7 +155,7 @@ pub(crate) fn call<T>(
         Err(error) => {
             state = step(state, tx_submit_flow::Event::Refuse);
             let class = class_for_error(error);
-            return finish(state, class, None, Some(error));
+            return (finish(state, class, None, Some(error)), None);
         }
     };
     let body = encode_request(method, params);
@@ -141,59 +166,75 @@ pub(crate) fn call<T>(
     match transport.post(&request) {
         Err(RpcTransportError::Timeout) => {
             state = step(state, tx_submit_flow::Event::TransportTimeout);
-            finish(
-                state,
-                TxSubmitResultClass::TimedOut,
+            (
+                finish(
+                    state,
+                    TxSubmitResultClass::TimedOut,
+                    None,
+                    Some(TxSubmitError::Timeout),
+                ),
                 None,
-                Some(TxSubmitError::Timeout),
             )
         }
         Err(RpcTransportError::ConnectionFailed) => {
             state = step(state, tx_submit_flow::Event::TransportFailed);
-            finish(
-                state,
-                TxSubmitResultClass::ConnectionFailed,
+            (
+                finish(
+                    state,
+                    TxSubmitResultClass::ConnectionFailed,
+                    None,
+                    Some(TxSubmitError::ConnectionFailed),
+                ),
                 None,
-                Some(TxSubmitError::ConnectionFailed),
             )
         }
         Err(RpcTransportError::ConnectionReset) => {
             state = step(state, tx_submit_flow::Event::TransportReset);
-            finish(
-                state,
-                TxSubmitResultClass::ConnectionReset,
+            (
+                finish(
+                    state,
+                    TxSubmitResultClass::ConnectionReset,
+                    None,
+                    Some(TxSubmitError::ConnectionReset),
+                ),
                 None,
-                Some(TxSubmitError::ConnectionReset),
             )
         }
         Ok(response) => {
             state = step(state, tx_submit_flow::Event::Dispatch);
             if let Some((event, class, error)) = classify_http_status(&response) {
                 state = step(state, event);
-                return finish(state, class, None, Some(error));
+                return (finish(state, class, None, Some(error)), None);
             }
             state = step(state, tx_submit_flow::Event::Receive);
             let root: Value = match serde_json::from_str(&response.body) {
                 Ok(root) => root,
                 Err(_) => {
                     state = step(state, tx_submit_flow::Event::DecodeFailed);
-                    return finish(
-                        state,
-                        TxSubmitResultClass::Malformed,
+                    return (
+                        finish(
+                            state,
+                            TxSubmitResultClass::Malformed,
+                            None,
+                            Some(TxSubmitError::MalformedResponse),
+                        ),
                         None,
-                        Some(TxSubmitError::MalformedResponse),
                     );
                 }
             };
+            let diagnostic = observe(&root);
             match parse(&root) {
                 Ok(result) => {
                     state = step(state, tx_submit_flow::Event::DecodeOk);
-                    finish(state, TxSubmitResultClass::Complete, Some(result), None)
+                    (
+                        finish(state, TxSubmitResultClass::Complete, Some(result), None),
+                        diagnostic,
+                    )
                 }
                 Err(error) => {
                     state = step(state, tx_submit_flow::Event::DecodeFailed);
                     let class = class_for_error(error);
-                    finish(state, class, None, Some(error))
+                    (finish(state, class, None, Some(error)), diagnostic)
                 }
             }
         }
@@ -248,26 +289,80 @@ pub(crate) fn latest_blockhash_params_with_floor(
     json!([config])
 }
 
-/// Build the complete one-signature placeholder transaction envelope for an
-/// unsigned v0 message: compact-u16 signature count `1`, 64 zero signature
-/// bytes, then the exact message bytes. Simulation must never receive a bare
-/// message.
+/// Read the required signer count from a serialized Solana message header.
+/// Legacy messages start with `num_required_signatures`; v0 messages start
+/// with the `0x80` version prefix followed by the same header byte.
+fn message_required_signatures(message: &UnsignedMessage) -> Result<usize, TxSubmitError> {
+    let bytes = message.bytes();
+    let first = *bytes.first().ok_or(TxSubmitError::InvalidRequest)?;
+    let required = if first & 0x80 == 0 {
+        first
+    } else {
+        if first & 0x7f != 0 {
+            return Err(TxSubmitError::InvalidRequest);
+        }
+        *bytes.get(1).ok_or(TxSubmitError::InvalidRequest)?
+    };
+    if required == 0 {
+        return Err(TxSubmitError::InvalidRequest);
+    }
+    Ok(usize::from(required))
+}
+
+fn compact_u16_len(value: usize) -> usize {
+    if value < 0x80 {
+        1
+    } else if value < 0x4000 {
+        2
+    } else {
+        3
+    }
+}
+
+fn encode_compact_u16(value: usize) -> Result<Vec<u8>, TxSubmitError> {
+    let mut remaining = u16::try_from(value).map_err(|_| TxSubmitError::InvalidRequest)?;
+    let mut out = Vec::with_capacity(3);
+    loop {
+        let mut byte = (remaining & 0x7f) as u8;
+        remaining >>= 7;
+        if remaining != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if remaining == 0 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Build the complete placeholder transaction envelope for an unsigned legacy
+/// or v0 message: compact-u16 signature count equal to the message header's
+/// required signer count, that many all-zero 64-byte placeholder signatures,
+/// then the exact message bytes. Simulation must never receive a bare message.
 pub(crate) fn unsigned_transaction_bytes(
     message: &UnsignedMessage,
 ) -> Result<Vec<u8>, TxSubmitError> {
     if message.is_empty() {
         return Err(TxSubmitError::InvalidRequest);
     }
-    let total = 1usize
-        .checked_add(ZERO_SIGNATURE.len())
+    let required = message_required_signatures(message)?;
+    let signature_bytes = required
+        .checked_mul(ZERO_SIGNATURE.len())
+        .ok_or(TxSubmitError::InvalidRequest)?;
+    let total = compact_u16_len(required)
+        .checked_add(signature_bytes)
         .and_then(|size| size.checked_add(message.len()))
         .ok_or(TxSubmitError::InvalidRequest)?;
     if total > MAX_TRANSACTION_BYTES {
         return Err(TxSubmitError::InvalidRequest);
     }
+    let prefix = encode_compact_u16(required)?;
     let mut bytes = Vec::with_capacity(total);
-    bytes.push(1);
-    bytes.extend_from_slice(&ZERO_SIGNATURE);
+    bytes.extend_from_slice(&prefix);
+    for _ in 0..required {
+        bytes.extend_from_slice(&ZERO_SIGNATURE);
+    }
     bytes.extend_from_slice(message.bytes());
     Ok(bytes)
 }
@@ -443,6 +538,54 @@ pub(crate) struct ParsedSimulation {
     pub(crate) context_slot: Slot,
     pub(crate) outcome: SimulationOutcome,
     pub(crate) post_accounts: Vec<SimulationPostAccount>,
+}
+
+fn extract_simulation_diagnostic(root: &Value) -> Option<SimulationDiagnostic> {
+    let object = root.as_object()?;
+    if let Some(error) = object.get("error").filter(|value| !value.is_null()) {
+        let rpc_error_code = error.get("code").and_then(Value::as_i64);
+        let rpc_error_message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if rpc_error_code.is_none() && rpc_error_message.is_none() {
+            return None;
+        }
+        return Some(SimulationDiagnostic {
+            rpc_error_code,
+            rpc_error_message,
+            simulation_err: None,
+            logs: Vec::new(),
+            units_consumed: None,
+        });
+    }
+    let value = object.get("result")?.get("value")?.as_object()?;
+    let simulation_err = value
+        .get("err")
+        .filter(|err| !err.is_null())
+        .map(Value::to_string);
+    let units_consumed = value.get("unitsConsumed").and_then(Value::as_u64);
+    let logs: Vec<String> = value
+        .get("logs")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if simulation_err.is_none() && !log_indicates_error(&logs) {
+        return None;
+    }
+    Some(SimulationDiagnostic {
+        rpc_error_code: None,
+        rpc_error_message: None,
+        simulation_err,
+        logs,
+        units_consumed,
+    })
 }
 
 pub(crate) fn parse_simulation(root: &Value) -> Result<SimulationOutcome, TxSubmitError> {

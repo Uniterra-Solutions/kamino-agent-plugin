@@ -1,0 +1,56 @@
+{
+  "capture": {
+    "amountBaseUnits": "1",
+    "capturedAt": "2026-12-28T17:36:56Z",
+    "deidentified": [
+      "Token balance owner public wallet address replaced with placeholder 5TeWSsjg2gbxCyWVniXeCmwM7UtHTCK7svzJr5xYJzHf",
+      "only the method/params shape and RPC response are stored; no endpoint URL credentials or query strings are included"
+    ],
+    "destinationDomain": 3,
+    "feeBoundBaseUnits": "0",
+    "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "method": "simulateTransaction",
+    "mode": "standard",
+    "network": "mainnet-beta",
+    "program": "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe",
+    "requestEnvelope": {
+      "fixedSignatureCount": 1,
+      "fixedSignatureCount2Result": "success (both public mainnet RPCs observed, logs show DepositForBurn -> Token -> SendMessage -> success)",
+      "fixedSignatureCountResult": "top-level JSON-RPC error -32602 sanitize failure",
+      "legacyMessageHeader": [
+        2,
+        0,
+        10
+      ]
+    },
+    "sources": [
+      {
+        "node": "api.mainnet-beta.solana.com",
+        "role": "raw captures for success and result.value.err program error (public read-only RPC)"
+      },
+      {
+        "node": "rpc.publicnode.com",
+        "role": "top-level JSON-RPC sanitize error capture (public read-only RPC pass-through)"
+      }
+    ]
+  },
+  "files": [
+    {
+      "path": "raw/simulate-program-error.json",
+      "sha256": "d204139623ae07f55c1995b97ddeff5c0462bc1aec519e0b023ae8b3612ded31"
+    },
+    {
+      "path": "raw/simulate-success.json",
+      "sha256": "51a0eccd52fb1ee2fabc812252c16955399637b2055a43c262cbac883dc80fb5"
+    },
+    {
+      "path": "raw/simulate-top-level-error.json",
+      "sha256": "e74abdc0718405e2345c073891d6d6f6d10be98e4639163d9cf03eedd7a4fabe"
+    }
+  ],
+  "fixtureSet": "solana-bridge-simulate",
+  "notes": "Captured via read-only simulateTransaction only; no signing and no sendTransaction. Wallet owner addresses were replaced with a placeholder before hashing. No private keys, seeds, passphrases, signed transactions or RPC credentials are present.",
+  "schemaVersion": 1,
+  "secretMaterial": false,
+  "source": "real read-only Solana mainnet-beta simulateTransaction captures (de-identified, no credentials)"
+}

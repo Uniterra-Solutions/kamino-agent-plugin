@@ -6,6 +6,7 @@
 //! never turns into an empty success.
 
 use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::write::SimulationOutcome;
 use uniclaviger_kernel::machine;
 
 use crate::TxSubmitError;
@@ -113,6 +114,36 @@ impl TxSubmitResultClass {
             _ => None,
         }
     }
+}
+
+/// Bounded raw diagnostic extracted from one Solana simulateTransaction
+/// response. Carries only what the RPC returned for this call; Host layers
+/// sanitize, bound and classify it before projecting any outward diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SimulationDiagnostic {
+    pub rpc_error_code: Option<i64>,
+    pub rpc_error_message: Option<String>,
+    pub simulation_err: Option<String>,
+    pub logs: Vec<String>,
+    pub units_consumed: Option<u64>,
+}
+
+impl SimulationDiagnostic {
+    pub fn is_empty(&self) -> bool {
+        self.rpc_error_code.is_none()
+            && self.rpc_error_message.is_none()
+            && self.simulation_err.is_none()
+            && self.logs.is_empty()
+            && self.units_consumed.is_none()
+    }
+}
+
+/// Result of one detailed simulation call: the unchanged fixed outcome plus an
+/// optional diagnostic when the RPC returned structured error/log details.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulationCallOutcome {
+    pub outcome: TxSubmitOutcome<SimulationOutcome>,
+    pub diagnostic: Option<SimulationDiagnostic>,
 }
 
 /// Outcome of one tx-submit RPC call. A success carries `result`; every failure

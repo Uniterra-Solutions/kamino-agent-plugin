@@ -348,6 +348,139 @@ fn simulate_transaction_sends_unsigned_flags_and_classifies_passed_failed_logs()
 }
 
 #[test]
+fn simulate_envelope_derives_signature_count_from_legacy_and_v0_headers() {
+    let cfg = mainnet();
+    let rpc_ok = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"context": {"slot": 7}, "value": {"err": null, "logs": [], "unitsConsumed": 5}}
+    });
+    let cases: [(&str, Vec<u8>, usize, Vec<u8>); 4] = [
+        ("legacy-1", vec![1, 0, 0, 0xaa], 1, vec![1, 0, 0, 0xaa]),
+        (
+            "legacy-2",
+            vec![2, 0, 0, 0xaa, 0xbb],
+            2,
+            vec![2, 0, 0, 0xaa, 0xbb],
+        ),
+        (
+            "v0-1",
+            vec![0x80, 1, 0, 0, 0xaa],
+            1,
+            vec![0x80, 1, 0, 0, 0xaa],
+        ),
+        (
+            "v0-2",
+            vec![0x80, 2, 0, 0, 0xaa, 0xbb],
+            2,
+            vec![0x80, 2, 0, 0, 0xaa, 0xbb],
+        ),
+    ];
+    for (name, message_bytes, expected_count, raw_message) in cases {
+        let message = UnsignedMessage::new(message_bytes).unwrap();
+        let transport = ScriptedTransport::from_json_bodies(vec![rpc_ok.clone()]);
+        let task = TxSubmitTask::new(&transport, &cfg);
+        let outcome = task.simulate_transaction(&message).into_result().unwrap();
+        assert_eq!(outcome, SimulationOutcome::passed(Some(5)), "{name}");
+        let body = request_json(&transport.requests()[0]);
+        let payload = base64::engine::general_purpose::STANDARD
+            .decode(body["params"][0].as_str().unwrap())
+            .unwrap();
+        let mut expected = vec![u8::try_from(expected_count).unwrap()];
+        for _ in 0..expected_count {
+            expected.extend_from_slice(&[0u8; 64]);
+        }
+        expected.extend_from_slice(&raw_message);
+        assert_eq!(payload, expected, "{name}");
+        assert_eq!(payload.len(), 1 + expected_count * 64 + raw_message.len());
+        assert!(payload.len() <= 1_232, "{name}");
+    }
+
+    // A 2-signer message that would exceed 1,232 bytes is rejected locally.
+    let mut oversized = vec![2u8];
+    oversized.resize(1_232, 0x11);
+    let oversized = UnsignedMessage::new(oversized).unwrap();
+    let transport = ScriptedTransport::from_json_bodies(vec![rpc_ok.clone()]);
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let outcome = task.simulate_transaction(&oversized);
+    assert_eq!(outcome.result_class, TxSubmitResultClass::Failed);
+    assert_eq!(outcome.error, Some(TxSubmitError::InvalidRequest));
+    assert!(transport.requests().is_empty());
+
+    // Zero required signatures and truncated v0 headers are rejected locally.
+    for invalid in [vec![0u8, 1, 2], vec![0x80u8], vec![0x81u8, 1, 2, 3]] {
+        let message = UnsignedMessage::new(invalid).unwrap();
+        let transport = ScriptedTransport::from_json_bodies(vec![rpc_ok.clone()]);
+        let task = TxSubmitTask::new(&transport, &cfg);
+        let outcome = task.simulate_transaction(&message);
+        assert_eq!(outcome.error, Some(TxSubmitError::InvalidRequest));
+        assert!(transport.requests().is_empty());
+    }
+}
+
+#[test]
+fn simulate_detailed_captures_rpc_error_message_logs_and_units() {
+    let cfg = mainnet();
+    let message = unsigned();
+
+    // Real captured top-level sanitize error shape.
+    let rpc_error = json!({
+        "jsonrpc": "2.0",
+        "error": {
+            "code": -32602,
+            "message": "invalid transaction: Transaction failed to sanitize accounts offsets correctly"
+        },
+        "id": 1
+    });
+    let transport = ScriptedTransport::from_json_bodies(vec![rpc_error]);
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let detailed = task.simulate_transaction_detailed(&message);
+    assert_eq!(
+        detailed.outcome.error,
+        Some(TxSubmitError::JsonRpcError { code: -32602 })
+    );
+    let diagnostic = detailed.diagnostic.expect("structured RPC diagnostic");
+    assert_eq!(diagnostic.rpc_error_code, Some(-32602));
+    assert_eq!(
+        diagnostic.rpc_error_message.as_deref(),
+        Some("invalid transaction: Transaction failed to sanitize accounts offsets correctly")
+    );
+    assert!(diagnostic.logs.is_empty());
+
+    // Program error with logs and units.
+    let program_error = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "context": {"slot": 9},
+            "value": {
+                "err": {"InstructionError": [0, {"Custom": 1}]},
+                "logs": [
+                    "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+                    "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA failed: custom program error: 0x1"
+                ],
+                "unitsConsumed": 41763
+            }
+        }
+    });
+    let transport = ScriptedTransport::from_json_bodies(vec![program_error]);
+    let task = TxSubmitTask::new(&transport, &cfg);
+    let detailed = task.simulate_transaction_detailed(&message);
+    assert!(matches!(
+        detailed.outcome.result,
+        Some(SimulationOutcome::Failed { .. })
+    ));
+    let diagnostic = detailed.diagnostic.expect("structured program diagnostic");
+    assert_eq!(diagnostic.rpc_error_code, None);
+    assert_eq!(
+        diagnostic.simulation_err.as_deref(),
+        Some("{\"InstructionError\":[0,{\"Custom\":1}]}")
+    );
+    assert_eq!(diagnostic.logs.len(), 2);
+    assert_eq!(diagnostic.units_consumed, Some(41763));
+}
+
+#[test]
 fn simulation_classification_table_covers_r7_error_names() {
     let table = fixture("classification.json");
     let cases = table["cases"].as_array().expect("classification cases");

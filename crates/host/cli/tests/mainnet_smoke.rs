@@ -20,11 +20,15 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use solana_pubkey::Pubkey;
+use uniclaviger_cctp::{IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::PositionStatus;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::SimulationOutcome;
+use uniclaviger_evm::{EvmHttpRequest, EvmHttpResponse, EvmRpcTransport, EvmTransportError};
+use uniclaviger_host::host::bridge::{BridgeRunConfig, SignerClientPort};
 use uniclaviger_host::{
     DEFAULT_CONFIG_ID, DEFAULT_MAINNET_RPC_URL, Host, HostCommand, HostConfig, HostIo, HostRequest,
     HostRetryPolicy, HostSleeper, HostStatus, RealTaskRunner, SystemClock,
@@ -38,6 +42,9 @@ use uniclaviger_tx_submit::{
 
 #[path = "../src/position_cli.rs"]
 mod position_cli;
+
+#[path = "../src/bridge_cli.rs"]
+mod bridge_cli;
 
 use position_cli::{
     CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
@@ -778,5 +785,274 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
             send_calls,
             status_calls
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in read-only Solana bridge burn simulate smoke.
+//
+// This test never reads keys, never contacts a signer, never signs, never
+// executes and never broadcasts. It drives the formal bridge CLI simulate-only
+// path over the public Solana mainnet RPC and forbids sendTransaction,
+// getSignatureStatuses and EVM write methods on the recording transport.
+// It is observation-only and not CI; release checklist requires running the
+// read-only bridge simulation smoke once manually and recording observation.
+// ---------------------------------------------------------------------------
+
+struct BridgeSmokeTransportInner {
+    methods: Rc<RefCell<Vec<String>>>,
+    timeout: Duration,
+}
+
+impl BridgeSmokeTransportInner {
+    fn new(timeout: Duration, methods: Rc<RefCell<Vec<String>>>) -> Self {
+        Self { methods, timeout }
+    }
+
+    fn post_json(&self, url: &str, body: &str) -> Result<(u16, String), &'static str> {
+        let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let method = parsed["method"].as_str().unwrap_or("").to_string();
+        for forbidden in [
+            "sendTransaction",
+            "getSignatureStatuses",
+            "eth_sendRawTransaction",
+            "eth_getTransactionReceipt",
+        ] {
+            assert_ne!(
+                method, forbidden,
+                "Solana bridge simulation smoke must never call {forbidden}"
+            );
+        }
+        self.methods.borrow_mut().push(method);
+        let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
+        match agent
+            .post(url)
+            .set("Content-Type", "application/json")
+            .send_string(body)
+        {
+            Ok(response) => Ok((
+                response.status(),
+                response.into_string().unwrap_or_default(),
+            )),
+            Err(ureq::Error::Status(status, response)) => {
+                Ok((status, response.into_string().unwrap_or_default()))
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                let message = transport.to_string().to_ascii_lowercase();
+                if message.contains("timed out") || message.contains("timeout") {
+                    Err("timeout")
+                } else {
+                    Err("connection_failed")
+                }
+            }
+        }
+    }
+
+    fn get_text(&self, url: &str) -> Result<(u16, String), &'static str> {
+        self.methods.borrow_mut().push("iris_get".to_string());
+        let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
+        match agent.get(url).call() {
+            Ok(response) => Ok((
+                response.status(),
+                response.into_string().unwrap_or_default(),
+            )),
+            Err(ureq::Error::Status(status, response)) => {
+                Ok((status, response.into_string().unwrap_or_default()))
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                let message = transport.to_string().to_ascii_lowercase();
+                if message.contains("timed out") || message.contains("timeout") {
+                    Err("timeout")
+                } else {
+                    Err("connection_failed")
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BridgeSmokeTransport(Rc<BridgeSmokeTransportInner>);
+
+impl EvmRpcTransport for BridgeSmokeTransport {
+    fn post(&self, request: &EvmHttpRequest) -> Result<EvmHttpResponse, EvmTransportError> {
+        match self.0.post_json(&request.url, &request.body) {
+            Ok((status, body)) => Ok(EvmHttpResponse { status, body }),
+            Err("timeout") => Err(EvmTransportError::Timeout),
+            Err(_) => Err(EvmTransportError::ConnectionFailed),
+        }
+    }
+}
+
+impl RpcTransport for BridgeSmokeTransport {
+    fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        match self.0.post_json(&request.url, &request.body) {
+            Ok((status, body)) => Ok(RpcHttpResponse { status, body }),
+            Err("timeout") => Err(RpcTransportError::Timeout),
+            Err(_) => Err(RpcTransportError::ConnectionFailed),
+        }
+    }
+}
+
+impl SolanaRpcTransport for BridgeSmokeTransport {
+    fn post(&self, request: &SolRpcRequest) -> Result<SolRpcResponse, SolTransportError> {
+        match self.0.post_json(&request.url, &request.body) {
+            Ok((status, body)) => Ok(SolRpcResponse { status, body }),
+            Err("timeout") => Err(SolTransportError::Timeout),
+            Err(_) => Err(SolTransportError::ConnectionFailed),
+        }
+    }
+}
+
+impl IrisHttpTransport for BridgeSmokeTransport {
+    fn get(&self, request: &IrisHttpRequest) -> Result<IrisHttpResponse, IrisTransportError> {
+        match self.0.get_text(&request.url) {
+            Ok((status, body)) => Ok(IrisHttpResponse::new(status, body)),
+            Err("timeout") => Err(IrisTransportError::Timeout),
+            Err(_) => Err(IrisTransportError::ConnectionFailed),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1"]
+fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only() {
+    if std::env::var("UNICLAVIGER_RUN_MAINNET_SMOKE")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
+        println!(
+            "skipping Solana bridge simulation smoke: set UNICLAVIGER_RUN_MAINNET_SMOKE=1 to opt in (requires network)"
+        );
+        return;
+    }
+    let payer = env_text("UNICLAVIGER_SMOKE_PAYER")
+        .or_else(|| env_text("UNICLAVIGER_SMOKE_WALLET"))
+        .unwrap_or_else(|| DEFAULT_SMOKE_WALLET.to_string());
+    let recipient = env_text("UNICLAVIGER_SMOKE_RECIPIENT")
+        .unwrap_or_else(|| "0x1111111111111111111111111111111111111111".to_string());
+    let amount = env_text("UNICLAVIGER_SMOKE_AMOUNT").unwrap_or_else(|| "0.000001".to_string());
+    let fee_bound =
+        env_text("UNICLAVIGER_SMOKE_FEE_BOUND").unwrap_or_else(|| "0.000000".to_string());
+    let mode = env_text("UNICLAVIGER_SMOKE_MODE").unwrap_or_else(|| "standard".to_string());
+    let rpc_url =
+        env_text("UNICLAVIGER_RPC_URL").unwrap_or_else(|| DEFAULT_MAINNET_RPC_URL.to_string());
+    let timeout = Duration::from_secs(10);
+    let temp = TempSmokeDir::new();
+    let store = LocalStore::new(&temp.path);
+    let methods = Rc::new(RefCell::new(Vec::<String>::new()));
+    let shared = Rc::new(BridgeSmokeTransportInner::new(timeout, Rc::clone(&methods)));
+    let transport = BridgeSmokeTransport(Rc::clone(&shared));
+    let argv = vec![
+        "burn".to_string(),
+        "--source".to_string(),
+        "solana-mainnet-beta".to_string(),
+        "--destination".to_string(),
+        "arbitrum-one".to_string(),
+        "--payer".to_string(),
+        payer.clone(),
+        "--recipient".to_string(),
+        recipient.clone(),
+        "--amount".to_string(),
+        amount.clone(),
+        "--fee-bound".to_string(),
+        fee_bound.clone(),
+        "--mode".to_string(),
+        mode.clone(),
+        "--json".to_string(),
+    ];
+    let clock = SystemClock;
+    let mut signer = SignerClientPort::unavailable();
+    let deps = bridge_cli::HostDependencies {
+        clock: &clock,
+        sleeper: &SmokeSleeper,
+        store,
+        solana_transport: &transport,
+        solana_read_transport: &transport,
+        ethereum_transport: &transport,
+        arbitrum_transport: &transport,
+        iris_transport: &transport,
+        signer: &mut signer,
+        solana_rpc_url: Some(rpc_url),
+        config: BridgeRunConfig::immediate(),
+    };
+    let terminal = bridge_cli::run_with_env(&argv, None, None, None, deps);
+    let called: Vec<String> = methods.borrow().clone();
+    assert_eq!(
+        called
+            .iter()
+            .filter(|method| method.as_str() == "simulateTransaction")
+            .count(),
+        1,
+        "Solana bridge simulate-only smoke must call simulateTransaction exactly once"
+    );
+    assert!(
+        !called.iter().any(|method| method == "iris_get"),
+        "Solana bridge burn simulation must not contact Iris"
+    );
+    assert!(
+        !called.iter().any(|method| method.starts_with("eth_")),
+        "Solana bridge burn simulation must not contact EVM RPC"
+    );
+    match terminal {
+        bridge_cli::BridgeCliTerminal::Exit {
+            code,
+            stdout,
+            stderr,
+        } => {
+            println!(
+                "mainnet Solana bridge burn simulation smoke observation: exit={} status=incomplete_simulation stage=syntax_or_help stdout_len={} stderr_present={} rpc_methods={called:?} signer_contacts=0 send_calls=0 status_calls=0",
+                code,
+                stdout.len(),
+                !stderr.is_empty()
+            );
+        }
+        bridge_cli::BridgeCliTerminal::Hosted(outcome) => {
+            let report = &outcome.report;
+            println!(
+                "mainnet Solana bridge burn simulation smoke observation: exit={} stepResult={} transferStatus={} submitted={} transferId={:?} confirmationDigest={} messageId={} diagnosticsCategory={:?} error={:?} rpc_methods={called:?} signer_contacts=0 send_calls=0 status_calls=0",
+                outcome.exit_code,
+                report.step_result().as_str(),
+                report.transfer_status().as_str(),
+                report.submitted().as_str(),
+                report.transfer_id().map(|id| id.as_str()),
+                report.confirmation_digest().is_some(),
+                report.message_id().is_some(),
+                report
+                    .diagnostics()
+                    .map(|diagnostic| diagnostic.category().as_str()),
+                report.error().map(|error| error.code().as_str()),
+            );
+            assert_eq!(
+                called
+                    .iter()
+                    .filter(|method| method.as_str() == "simulateTransaction")
+                    .count(),
+                1
+            );
+            if outcome.exit_code == 0 {
+                assert_eq!(
+                    report.step_result(),
+                    uniclaviger_data::bridge::BridgeStepResult::Simulated
+                );
+                assert_eq!(
+                    report.submitted(),
+                    uniclaviger_data::bridge::SubmittedState::False
+                );
+                assert!(report.confirmation_digest().is_some());
+                assert!(report.message_id().is_some());
+                assert!(report.error().is_none());
+                println!(
+                    "mainnet Solana bridge burn simulation smoke ok: payer={} recipient={} amount={} feeBound={} mode={} stepResult=simulated submitted=false confirmationDigest=present messageId=present (no signature, no send, no status)",
+                    payer, recipient, amount, fee_bound, mode
+                );
+            } else {
+                println!(
+                    "mainnet Solana bridge burn simulation smoke: observation only (exit {}), no signature and no send; see diagnostics above",
+                    outcome.exit_code
+                );
+            }
+        }
     }
 }

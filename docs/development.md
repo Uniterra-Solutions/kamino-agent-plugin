@@ -29,7 +29,7 @@ Notes:
 
 - Always use `--locked`; do not bypass the lockfile.
 - The default test suite is fully offline: fake signer servers generate ephemeral test keys at runtime, RPC/HTTP transports are scripted, and fixtures contain public or synthetic data. The macOS Keychain helper tests (`crates/host/signer/tests/keychain_unlock.rs`) use a temporary generated encrypted key, a throwaway test passphrase, and a fake `security` shim placed first on `PATH`; they never touch a real OS keychain item or real signer key.
-- Two tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and require explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation only and are not part of CI or a release gate. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
+- Three tests in `crates/host/cli/tests/mainnet_smoke.rs` (including the read-only Solana bridge burn simulate-only smoke) are `#[ignore]` and require explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation only and not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
 - Boundary tests (`crates/host/cli/tests/boundaries.rs`, `write_boundaries.rs`, `signer_boundary_audit.rs`) enforce crate dependency direction, public surfaces, new bridge plugin/component boundaries, and the signing boundary; docs-consistency tests live in `crates/host/cli/tests/position_docs.rs`, `bridge_docs.rs`, `bridge_compatibility.rs`, and `crates/plugins/terminal/tests/write_projection.rs`.
 
 ## Plugin and skill validation
