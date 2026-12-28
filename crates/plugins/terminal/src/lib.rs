@@ -97,6 +97,8 @@
 //! }
 //! ```
 
+mod bridge_input;
+mod bridge_output;
 mod input;
 mod position_input;
 mod position_output;
@@ -105,6 +107,11 @@ mod render;
 /// Terminal task state machines and answer classes.
 pub mod task;
 
+pub use bridge_input::{
+    BridgeCommandInput, BridgeExecutionMode, BridgeParseOutcome, BridgeSyntaxError,
+    BridgeTransferLookup, ParsedBridgeCommand, bridge_help_text, parse_bridge_argv,
+};
+pub use bridge_output::{BridgeReportProjectionTask, bridge_report_exit_code};
 pub use input::{
     AddressInputTask, ConfirmationInputTask, StdioTerminal, TerminalIo, WriteConfirmationInputTask,
 };
