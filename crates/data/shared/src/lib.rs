@@ -64,3 +64,5 @@ pub mod oracle;
 
 /// Pure CLI-facing signer protocol data (no control protocol or secrets).
 pub mod signer;
+
+pub mod bridge;
