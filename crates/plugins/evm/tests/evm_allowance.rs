@@ -1,0 +1,338 @@
+//! Offline allowance, required-amount approval and R11 residual report tests.
+
+use serde_json::Value;
+use std::cell::RefCell;
+use uniclaviger_data::bridge::{BridgeChain, EvmAddress, UsdcAmount};
+use uniclaviger_evm::{
+    EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass,
+    EvmRpcTransport, EvmTask, EvmTransportError, EvmU256, SELECTOR_ALLOWANCE, SELECTOR_APPROVE,
+    build_allowance_call, build_approve_call, classify_allowance, decode_allowance_result,
+    report_residual_allowance, resolve_endpoint, verify_native_usdc_token,
+};
+
+struct FakeTransport {
+    requests: RefCell<Vec<EvmHttpRequest>>,
+    response: Result<EvmHttpResponse, EvmTransportError>,
+}
+
+impl FakeTransport {
+    fn new(response: Result<EvmHttpResponse, EvmTransportError>) -> Self {
+        Self {
+            requests: RefCell::new(Vec::new()),
+            response,
+        }
+    }
+
+    fn ok(result: Value) -> Self {
+        Self::new(Ok(EvmHttpResponse {
+            status: 200,
+            body: serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": result}).to_string(),
+        }))
+    }
+
+    fn requests(&self) -> Vec<EvmHttpRequest> {
+        self.requests.borrow().clone()
+    }
+}
+
+impl EvmRpcTransport for FakeTransport {
+    fn post(&self, request: &EvmHttpRequest) -> Result<EvmHttpResponse, EvmTransportError> {
+        self.requests.borrow_mut().push(request.clone());
+        self.response.clone()
+    }
+}
+
+fn owner() -> EvmAddress {
+    EvmAddress::parse("0x1111111111111111111111111111111111111111").unwrap()
+}
+
+fn spender(profile: &EvmProfile) -> EvmAddress {
+    profile.token_messenger_v2()
+}
+
+fn hex_word_u64(value: u64) -> String {
+    let mut word = [0u8; 32];
+    word[24..32].copy_from_slice(&value.to_be_bytes());
+    format!(
+        "0x{}",
+        word.iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn max_word() -> String {
+    format!("0x{}", "ff".repeat(32))
+}
+
+#[test]
+fn allowance_call_targets_native_usdc_and_designated_spender_only() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let spender = spender(eth);
+    let call = build_allowance_call(eth, &owner(), &spender).unwrap();
+    assert_eq!(call.to(), &eth.native_usdc());
+    assert_eq!(call.value(), 0);
+    assert_eq!(call.data().len(), 68);
+    assert_eq!(&call.data()[..4], &SELECTOR_ALLOWANCE);
+    assert!(call.data()[4..16].iter().all(|byte| *byte == 0));
+    assert_eq!(&call.data()[16..36], &owner().bytes());
+    assert!(call.data()[36..48].iter().all(|byte| *byte == 0));
+    assert_eq!(&call.data()[48..68], &spender.bytes());
+
+    let random = EvmAddress::parse("0x2222222222222222222222222222222222222222").unwrap();
+    assert_eq!(
+        build_allowance_call(eth, &owner(), &random),
+        Err(EvmError::SpenderNotAllowed)
+    );
+}
+
+#[test]
+fn decode_allowance_result_requires_exact_32_byte_word() {
+    assert_eq!(
+        decode_allowance_result(&hex_word_u64(100_000_000)).unwrap(),
+        EvmU256::from_u64(100_000_000)
+    );
+    assert_eq!(
+        decode_allowance_result(&max_word())
+            .unwrap()
+            .to_decimal_string(),
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+    );
+    for invalid in [
+        "0x",
+        "0x01",
+        "0x0001",
+        "not-hex",
+        "00",
+        &format!("0x{}", "00".repeat(33)),
+        &format!("{}", "00".repeat(32)),
+    ] {
+        assert_eq!(
+            decode_allowance_result(invalid),
+            Err(EvmError::InvalidAllowance),
+            "invalid allowance word {invalid:?} must reject"
+        );
+    }
+}
+
+#[test]
+fn sufficient_allowance_skips_approve_and_shortfall_approves_only_required_amount() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let spender = spender(eth);
+    let required = UsdcAmount::new(100_000_000).unwrap();
+
+    let zero = classify_allowance(eth, owner(), spender.clone(), required, EvmU256::ZERO).unwrap();
+    assert!(zero.approval_required());
+    assert_eq!(zero.required(), EvmU256::from_u64(100_000_000));
+    assert_eq!(zero.observation().chain(), BridgeChain::EthereumMainnet);
+    assert_eq!(zero.observation().token(), &eth.native_usdc());
+    assert_eq!(zero.observation().spender(), &spender);
+    assert_eq!(zero.observation().owner(), &owner());
+    let approve = zero.approve_call().expect("approval call");
+    assert_eq!(approve.to(), &eth.native_usdc());
+    assert_eq!(approve.data().len(), 68);
+    assert_eq!(&approve.data()[..4], &SELECTOR_APPROVE);
+    assert_eq!(&approve.data()[16..36], &spender.bytes());
+    assert_eq!(
+        &approve.data()[36..68],
+        &EvmU256::from_u64(100_000_000).to_be_bytes()
+    );
+    assert_ne!(approve.data()[36..68], [0xff; 32]);
+
+    let one_less = UsdcAmount::new(99_999_999).unwrap();
+    let short = classify_allowance(
+        eth,
+        owner(),
+        spender.clone(),
+        one_less,
+        EvmU256::from_u64(100_000_000),
+    )
+    .unwrap();
+    assert!(!short.approval_required());
+    assert!(short.approve_call().is_none());
+    assert_eq!(short.required(), EvmU256::from_u64(99_999_999));
+
+    let exact = classify_allowance(
+        eth,
+        owner(),
+        spender.clone(),
+        required,
+        EvmU256::from_u64(100_000_000),
+    )
+    .unwrap();
+    assert!(!exact.approval_required());
+
+    let more = classify_allowance(
+        eth,
+        owner(),
+        spender.clone(),
+        required,
+        EvmU256::from_u64(500_000_000),
+    )
+    .unwrap();
+    assert!(!more.approval_required());
+
+    let infinite_existing = classify_allowance(
+        eth,
+        owner(),
+        spender.clone(),
+        required,
+        EvmU256::from_be_bytes([0xff; 32]),
+    )
+    .unwrap();
+    assert!(!infinite_existing.approval_required());
+    assert!(infinite_existing.approve_call().is_none());
+
+    let wrong_spender = EvmAddress::parse("0x3333333333333333333333333333333333333333").unwrap();
+    assert_eq!(
+        classify_allowance(eth, owner(), wrong_spender, required, EvmU256::ZERO),
+        Err(EvmError::SpenderNotAllowed)
+    );
+}
+
+#[test]
+fn approve_call_is_exact_amount_and_rejects_wrong_spender() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let required = UsdcAmount::new(1).unwrap();
+    let call = build_approve_call(eth, &spender(eth), required).unwrap();
+    assert_eq!(call.to(), &eth.native_usdc());
+    assert_eq!(&call.data()[..4], &SELECTOR_APPROVE);
+    assert_eq!(&call.data()[36..68], &EvmU256::from_u64(1).to_be_bytes());
+    let arbitrary = EvmAddress::parse("0x4444444444444444444444444444444444444444").unwrap();
+    assert_eq!(
+        build_approve_call(eth, &arbitrary, required),
+        Err(EvmError::SpenderNotAllowed)
+    );
+}
+
+#[test]
+fn residual_allowance_report_is_guidance_only_and_never_auto_revokes() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let spender = spender(eth);
+
+    let clear = report_residual_allowance(eth, &spender, EvmU256::ZERO).unwrap();
+    assert!(!clear.has_residual());
+    assert!(!clear.auto_revoke());
+    assert_eq!(clear.chain(), BridgeChain::EthereumMainnet);
+    assert_eq!(clear.token(), &eth.native_usdc());
+    assert_eq!(clear.spender(), &spender);
+    assert!(clear.guidance().contains("No residual allowance"));
+
+    let residual = report_residual_allowance(eth, &spender, EvmU256::from_u64(1234)).unwrap();
+    assert!(residual.has_residual());
+    assert!(!residual.auto_revoke());
+    assert_eq!(residual.allowance().as_u64(), Some(1234));
+    assert!(residual.guidance().contains("not automatically revoked"));
+    assert!(residual.guidance().contains("Revoke manually"));
+
+    let max = report_residual_allowance(eth, &spender, EvmU256::from_be_bytes([0xff; 32])).unwrap();
+    assert!(max.has_residual());
+    assert!(!max.auto_revoke());
+    assert_eq!(
+        max.allowance().to_decimal_string(),
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+    );
+
+    let arbitrary = EvmAddress::parse("0x5555555555555555555555555555555555555555").unwrap();
+    assert_eq!(
+        report_residual_allowance(eth, &arbitrary, EvmU256::ZERO),
+        Err(EvmError::SpenderNotAllowed)
+    );
+}
+
+#[test]
+fn native_usdc_identity_rejects_usdce_and_same_symbol_fake_tokens() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let arb = EvmProfile::arbitrum_one();
+    let eth_usdc = eth.native_usdc();
+    assert_eq!(verify_native_usdc_token(eth, &eth_usdc, "USDC", 6), Ok(()));
+
+    let arb_usdce = EvmAddress::parse("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8").unwrap();
+    assert_eq!(
+        verify_native_usdc_token(arb, &arb_usdce, "USDC.e", 6),
+        Err(EvmError::WrongAsset)
+    );
+    assert_eq!(
+        verify_native_usdc_token(arb, &arb_usdce, "USDC", 6),
+        Err(EvmError::WrongAsset)
+    );
+    let fake_same_symbol = EvmAddress::parse("0x000000000000000000000000000000000000cafe").unwrap();
+    assert_eq!(
+        verify_native_usdc_token(eth, &fake_same_symbol, "USDC", 6),
+        Err(EvmError::WrongAsset)
+    );
+    assert_eq!(
+        verify_native_usdc_token(eth, &eth_usdc, "USDC.e", 6),
+        Err(EvmError::WrongAsset)
+    );
+    assert_eq!(
+        verify_native_usdc_token(eth, &eth_usdc, "FAKE", 6),
+        Err(EvmError::WrongAsset)
+    );
+    assert_eq!(
+        verify_native_usdc_token(eth, &eth_usdc, "USDC", 18),
+        Err(EvmError::WrongAsset)
+    );
+    assert_eq!(
+        verify_native_usdc_token(eth, &arb.native_usdc(), "USDC", 6),
+        Err(EvmError::WrongAsset)
+    );
+}
+
+#[test]
+fn task_read_allowance_uses_eth_call_and_preserves_failures() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let spender = spender(eth);
+    let transport = FakeTransport::ok(Value::String(hex_word_u64(42_000_000)));
+    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let outcome = task.read_allowance(&owner(), &spender);
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
+    assert_eq!(outcome.progress, EvmProgress::Decoded);
+    let observation = outcome.result.unwrap();
+    assert_eq!(observation.allowance(), EvmU256::from_u64(42_000_000));
+    assert_eq!(observation.spender(), &spender);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["method"], "eth_call");
+    assert_eq!(
+        body["params"][0]["to"],
+        serde_json::Value::String(eth.native_usdc().as_str().to_string())
+    );
+    assert_eq!(
+        body["params"][0]["data"],
+        serde_json::Value::String(format!(
+            "0x{}",
+            build_allowance_call(eth, &owner(), &spender)
+                .unwrap()
+                .data()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        ))
+    );
+    assert_eq!(body["params"][1], "latest");
+
+    let transport = FakeTransport::ok(Value::String(hex_word_u64(1)));
+    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let wrong = EvmAddress::parse("0x6666666666666666666666666666666666666666").unwrap();
+    let outcome = task.read_allowance(&owner(), &wrong);
+    assert_eq!(outcome.error, Some(EvmError::SpenderNotAllowed));
+    assert_eq!(outcome.result_class, EvmResultClass::Refused);
+    assert_eq!(outcome.progress, EvmProgress::Accepted);
+    assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
+    assert!(transport.requests().is_empty());
+
+    let transport = FakeTransport::new(Ok(EvmHttpResponse {
+        status: 429,
+        body: String::new(),
+    }));
+    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let outcome = task.read_allowance(&owner(), &spender);
+    assert_eq!(outcome.error, Some(EvmError::RateLimited));
+    assert_eq!(outcome.result_class, EvmResultClass::RateLimited);
+    assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
+    assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
+    assert_eq!(transport.requests().len(), 1);
+}

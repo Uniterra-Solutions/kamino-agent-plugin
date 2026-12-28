@@ -1,0 +1,432 @@
+//! Dependency-free allowlist and boundary test for the EVM plugin crate.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Remove line and block comments while preserving code and string literals.
+fn strip_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut block_depth = 0usize;
+    let mut in_string = false;
+    let mut in_char = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if block_depth > 0 {
+            if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+                block_depth += 1;
+                index += 2;
+            } else if index + 1 < bytes.len() && byte == b'*' && bytes[index + 1] == b'/' {
+                block_depth -= 1;
+                index += 2;
+            } else {
+                if byte == b'\n' {
+                    out.push(b'\n');
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if in_string {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if in_char {
+            out.push(byte);
+            if byte == b'\\' && index + 1 < bytes.len() {
+                out.push(bytes[index + 1]);
+                index += 2;
+                continue;
+            }
+            if byte == b'\'' {
+                in_char = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' {
+            let is_char_literal = (index + 2 < bytes.len() && bytes[index + 2] == b'\'')
+                || (index + 1 < bytes.len()
+                    && bytes[index + 1] == b'\\'
+                    && bytes[index + 2..].iter().take(6).any(|byte| *byte == b'\''));
+            if is_char_literal {
+                in_char = true;
+            }
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && byte == b'/' && bytes[index + 1] == b'*' {
+            block_depth = 1;
+            index += 2;
+            continue;
+        }
+        out.push(byte);
+        index += 1;
+    }
+    String::from_utf8(out).expect("comment stripping preserves UTF-8")
+}
+
+#[test]
+fn only_the_frozen_source_files_exist() {
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs(&source_root, &mut files);
+    let relative: Vec<String> = files
+        .iter()
+        .map(|file| {
+            file.strip_prefix(&source_root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        relative,
+        vec![
+            "allowance.rs",
+            "calldata.rs",
+            "encode.rs",
+            "endpoint.rs",
+            "event.rs",
+            "lib.rs",
+            "nonce_gas.rs",
+            "profile.rs",
+            "receipt.rs",
+            "task.rs",
+            "usdc.rs",
+        ],
+        "only the I03 EVM plugin source files exist"
+    );
+}
+
+#[test]
+fn modules_are_private_except_the_task_machine_and_root_exports() {
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = fs::read_to_string(source_root.join("lib.rs")).expect("read lib.rs");
+    for private in [
+        "mod allowance;",
+        "mod calldata;",
+        "mod encode;",
+        "mod endpoint;",
+        "mod event;",
+        "mod nonce_gas;",
+        "mod profile;",
+        "mod receipt;",
+        "mod usdc;",
+    ] {
+        assert!(lib.contains(private), "lib.rs must keep {private}");
+    }
+    assert!(lib.contains("pub mod task;"));
+    for file in [
+        "allowance.rs",
+        "calldata.rs",
+        "encode.rs",
+        "endpoint.rs",
+        "event.rs",
+        "nonce_gas.rs",
+        "profile.rs",
+        "receipt.rs",
+        "usdc.rs",
+    ] {
+        let text = fs::read_to_string(source_root.join(file)).unwrap();
+        assert!(
+            !text.contains("pub mod "),
+            "{file} must not expose a public submodule"
+        );
+    }
+    assert!(lib.contains("```compile_fail"));
+    assert!(lib.matches("```compile_fail").count() >= 4);
+    assert!(lib.contains("EvmRpcTransport"));
+    assert!(lib.contains("EvmError"));
+    assert!(lib.contains("EvmProfile"));
+}
+
+#[test]
+fn internal_helpers_stay_private_or_crate_visible_only() {
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs(&source_root, &mut files);
+    let mut crate_visible = Vec::new();
+    for file in &files {
+        let relative = file.file_name().unwrap().to_string_lossy().to_string();
+        let source = fs::read_to_string(file).unwrap();
+        assert!(
+            !source.contains("pub(super)") && !source.contains("pub(in "),
+            "{relative} must not use other restricted visibility"
+        );
+        let code = strip_comments(&source);
+        for line in code.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("pub(crate)") {
+                crate_visible.push((relative.clone(), trimmed.to_string()));
+            }
+            if trimmed.starts_with("pub ") {
+                for forbidden in [
+                    "rlp_",
+                    "encode_request",
+                    "run_call",
+                    "dispatch",
+                    "parse_hex_quantity",
+                    "decode_hex_data",
+                    "parse_log",
+                    "decode_single_bytes",
+                    "decode_two_dynamic_bytes",
+                    "validate_call_parts",
+                    "minimal_int_bytes",
+                    "chain_id_for",
+                    "chain_for_id",
+                    "write_length_prefix",
+                    "validate_usdc_call",
+                    "validate_deposit_for_burn",
+                    "validate_receive_message",
+                    "matching_log",
+                    "word_u32",
+                    "word_u64",
+                    "word_u256",
+                    "word_address",
+                    "word_bytes32",
+                    "class_for_error",
+                    "validation_event",
+                    "extract_jsonrpc_result",
+                    "classify_http_status",
+                    "fn finish",
+                ] {
+                    assert!(
+                        !trimmed.contains(forbidden),
+                        "{relative} must not expose internal helper {forbidden:?}: {trimmed}"
+                    );
+                }
+            }
+        }
+    }
+    let names: Vec<String> = crate_visible
+        .iter()
+        .map(|(file, line)| format!("{file}:{line}"))
+        .collect();
+    for expected in [
+        "allowance.rs:pub(crate) fn new(",
+        "calldata.rs:pub(crate) fn validate_call_parts(",
+        "encode.rs:pub(crate) fn encode_hex_prefixed(",
+        "encode.rs:pub(crate) fn parse_hex_quantity_u64(",
+        "encode.rs:pub(crate) fn parse_hex_quantity_u128(",
+        "encode.rs:pub(crate) fn decode_hex_data(",
+    ] {
+        assert!(
+            names.iter().any(|name| name.starts_with(expected)),
+            "expected crate-visible helper {expected} is missing"
+        );
+    }
+    assert_eq!(
+        crate_visible.len(),
+        6,
+        "only the six declared crate-visible helpers may exist: {crate_visible:?}"
+    );
+}
+
+#[test]
+fn public_surface_exports_every_declared_contract_type() {
+    let lib = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+    for required in [
+        "EvmError",
+        "EvmHttpRequest",
+        "EvmHttpResponse",
+        "EvmTransportError",
+        "EvmRpcTransport",
+        "EvmProfile",
+        "ContractRole",
+        "ResolvedEndpoint",
+        "EndpointSource",
+        "EndpointPolicyMetadata",
+        "resolve_endpoint",
+        "verify_endpoint_policy",
+        "verify_native_usdc_address",
+        "verify_native_usdc_asset",
+        "verify_native_usdc_token",
+        "AllowanceDecision",
+        "AllowanceObservation",
+        "ResidualAllowance",
+        "classify_allowance",
+        "decode_allowance_result",
+        "report_residual_allowance",
+        "EvmCall",
+        "EvmU256",
+        "SELECTOR_APPROVE",
+        "SELECTOR_ALLOWANCE",
+        "SELECTOR_DEPOSIT_FOR_BURN",
+        "SELECTOR_RECEIVE_MESSAGE",
+        "build_allowance_call",
+        "build_approve_call",
+        "build_deposit_for_burn_call",
+        "build_receive_message_call",
+        "validate_call_for_profile",
+        "EvmFeeQuote",
+        "EvmFeeBound",
+        "AccessListEntry",
+        "EvmTransaction",
+        "DecodedEvmTransaction",
+        "keccak256",
+        "keccak256_hex",
+        "encode_unsigned_transaction",
+        "encode_signed_transaction",
+        "decode_transaction",
+        "signing_digest",
+        "transaction_hash",
+        "validate_signed_transaction_for_profile",
+        "EvmLog",
+        "EvmReceipt",
+        "ReceiptStatus",
+        "parse_receipt",
+        "DepositForBurnEvent",
+        "BurnMessageEvent",
+        "MessageReceivedEvent",
+        "extract_deposit_for_burn",
+        "extract_burn_message",
+        "extract_receive_event",
+        "EvmTask",
+        "EvmOutcome",
+        "EvmProgress",
+        "EvmResultClass",
+        "evm_rpc_flow",
+    ] {
+        assert!(lib.contains(required), "lib.rs must export {required}");
+    }
+}
+
+#[test]
+fn source_avoids_network_env_files_keys_and_other_plugins() {
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs(&source_root, &mut files);
+    for file in &files {
+        let relative = file.file_name().unwrap().to_string_lossy().to_string();
+        let code = strip_comments(&fs::read_to_string(file).unwrap());
+        for forbidden in [
+            "std::fs",
+            "std::net",
+            "std::process",
+            "std::env",
+            "std::time",
+            "std::thread",
+            "SystemTime",
+            "Instant::now",
+            "TcpStream",
+            "UdpSocket",
+            "ureq",
+            "reqwest",
+            "hyper",
+            "tokio",
+            "openssl",
+            "eth_sendTransaction",
+            "eth_sign",
+            "personal_sign",
+            "private_key",
+            "passphrase",
+            "mnemonic",
+            "seed_phrase",
+            "UNICLAVIGER_RPC_URL",
+            "--rpc-url",
+            "config_file",
+            "uniclaviger_cctp",
+            "uniclaviger_solana_cctp",
+            "uniclaviger_klend",
+            "uniclaviger_rpc",
+            "uniclaviger_tx_submit",
+            "uniclaviger_signer_client",
+            "uniclaviger_openssl_signer",
+            "uniclaviger_store",
+            "uniclaviger_host",
+            "uniclaviger_terminal",
+            "sleep(",
+            "getProgramAccounts",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{relative} must not contain forbidden token {forbidden:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn manifest_has_only_injected_transport_and_data_dependencies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    let mut in_dependencies = false;
+    let mut normal = Vec::new();
+    for line in cargo.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_dependencies = line == "[dependencies]";
+            continue;
+        }
+        if !in_dependencies || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        normal.push(line.to_string());
+    }
+    assert_eq!(
+        normal,
+        vec![
+            "uniclaviger-component-task-contract.workspace = true",
+            "uniclaviger-data.workspace = true",
+            "uniclaviger-kernel.workspace = true",
+            "serde.workspace = true",
+            "serde_json.workspace = true",
+            "sha3.workspace = true",
+        ],
+        "EVM plugin dependencies are frozen to data/kernel/task-contract plus codec/serde/sha3"
+    );
+    for forbidden in [
+        "ureq",
+        "reqwest",
+        "openssl",
+        "uniclaviger-cctp",
+        "uniclaviger-solana-cctp",
+        "uniclaviger-klend",
+        "uniclaviger-rpc",
+        "uniclaviger-store",
+        "uniclaviger-host",
+        "solana-message",
+        "solana-pubkey",
+        "ed25519-dalek",
+    ] {
+        assert!(!cargo.contains(forbidden), "manifest names {forbidden}");
+    }
+}

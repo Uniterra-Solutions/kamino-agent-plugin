@@ -1,0 +1,724 @@
+//! Offline calldata, selector, Keccak-256, EIP-1559 codec, fee-bound and RPC
+//! method tests with independent ABI/RLP vectors.
+
+use serde_json::Value;
+use std::cell::RefCell;
+use uniclaviger_data::bridge::{
+    BridgeChain, BridgeMode, BridgeRecipient, EvmAddress, EvmTransactionHash, SolanaUsdcRecipient,
+    UsdcAmount, UsdcFee,
+};
+use uniclaviger_data::shapes::{MintId, WalletAddress};
+use uniclaviger_evm::{
+    DecodedEvmTransaction, EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest, EvmHttpResponse,
+    EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTask, EvmTransaction,
+    EvmTransportError, EvmU256, SELECTOR_ALLOWANCE, SELECTOR_APPROVE, SELECTOR_DEPOSIT_FOR_BURN,
+    SELECTOR_RECEIVE_MESSAGE, build_approve_call, build_deposit_for_burn_call,
+    build_receive_message_call, decode_transaction, encode_signed_transaction,
+    encode_unsigned_transaction, keccak256, keccak256_hex, resolve_endpoint, signing_digest,
+    transaction_hash, validate_call_for_profile, validate_signed_transaction_for_profile,
+};
+
+const BURN_MESSAGES: &str = include_str!("../../../../fixtures/bridge/messages/burn-messages.json");
+
+struct FakeTransport {
+    requests: RefCell<Vec<EvmHttpRequest>>,
+    response: Result<EvmHttpResponse, EvmTransportError>,
+}
+
+impl FakeTransport {
+    fn ok(result: Value) -> Self {
+        Self {
+            requests: RefCell::new(Vec::new()),
+            response: Ok(EvmHttpResponse {
+                status: 200,
+                body: serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": result}).to_string(),
+            }),
+        }
+    }
+
+    fn requests(&self) -> Vec<EvmHttpRequest> {
+        self.requests.borrow().clone()
+    }
+}
+
+impl EvmRpcTransport for FakeTransport {
+    fn post(&self, request: &EvmHttpRequest) -> Result<EvmHttpResponse, EvmTransportError> {
+        self.requests.borrow_mut().push(request.clone());
+        self.response.clone()
+    }
+}
+
+fn spender() -> EvmAddress {
+    EvmProfile::ethereum_mainnet().token_messenger_v2()
+}
+
+fn owner() -> EvmAddress {
+    EvmAddress::parse("0x1111111111111111111111111111111111111111").unwrap()
+}
+
+fn decode_hex(text: &str) -> Vec<u8> {
+    let hex = text.strip_prefix("0x").unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    format!(
+        "0x{}",
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn solana_recipient() -> BridgeRecipient {
+    let owner = WalletAddress::parse("Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r").unwrap();
+    let mint = MintId("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string());
+    let ata = WalletAddress::parse("378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H").unwrap();
+    let recipient =
+        SolanaUsdcRecipient::new(owner.clone(), mint.clone(), ata, mint, owner).unwrap();
+    BridgeRecipient::solana(recipient).unwrap()
+}
+
+fn fixture_message(route: &str, mode: &str) -> Vec<u8> {
+    let root: Value = serde_json::from_str(BURN_MESSAGES).unwrap();
+    let vector = root["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|vector| {
+            vector["value"]["routeId"].as_str() == Some(route)
+                && vector["value"]["mode"].as_str() == Some(mode)
+        })
+        .expect("message vector");
+    decode_hex(vector["value"]["rawHex"].as_str().unwrap())
+}
+
+fn rlp_bytes(bytes: &[u8]) -> Vec<u8> {
+    if bytes.len() == 1 && bytes[0] < 0x80 {
+        return vec![bytes[0]];
+    }
+    let mut out = Vec::new();
+    if bytes.len() <= 55 {
+        out.push(0x80 + bytes.len() as u8);
+    } else {
+        let len = bytes.len() as u64;
+        let len_bytes = minimal_u64(len);
+        out.push(0xb7 + len_bytes.len() as u8);
+        out.extend_from_slice(&len_bytes);
+    }
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn minimal_u64(value: u64) -> Vec<u8> {
+    if value == 0 {
+        return Vec::new();
+    }
+    let bytes = value.to_be_bytes();
+    let start = bytes.iter().position(|byte| *byte != 0).unwrap();
+    bytes[start..].to_vec()
+}
+
+fn rlp_list(items: &[Vec<u8>]) -> Vec<u8> {
+    let payload: Vec<u8> = items.concat();
+    let mut out = Vec::new();
+    if payload.len() <= 55 {
+        out.push(0xc0 + payload.len() as u8);
+    } else {
+        let len_bytes = minimal_u64(payload.len() as u64);
+        out.push(0xf7 + len_bytes.len() as u8);
+        out.extend_from_slice(&len_bytes);
+    }
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn raw_signed_tx(chain_id: u64, to: [u8; 20], data: &[u8], signature: &[u8; 65]) -> Vec<u8> {
+    let mut r = signature[..32].to_vec();
+    while r.first() == Some(&0) {
+        r.remove(0);
+    }
+    let mut s = signature[32..64].to_vec();
+    while s.first() == Some(&0) {
+        s.remove(0);
+    }
+    let parity = if signature[64] == 28 {
+        vec![1]
+    } else {
+        Vec::new()
+    };
+    let fields = vec![
+        rlp_bytes(&minimal_u64(chain_id)),
+        rlp_bytes(&minimal_u64(1)),
+        rlp_bytes(&minimal_u64(1_000_000_000)),
+        rlp_bytes(&minimal_u64(30_000_000_000)),
+        rlp_bytes(&minimal_u64(210_000)),
+        rlp_bytes(&to),
+        rlp_bytes(&[]),
+        rlp_bytes(data),
+        rlp_list(&[]),
+        rlp_bytes(&parity),
+        rlp_bytes(&r),
+        rlp_bytes(&s),
+    ];
+    let mut out = vec![0x02];
+    out.extend_from_slice(&rlp_list(&fields));
+    out
+}
+
+fn test_signature() -> [u8; 65] {
+    let mut signature = [0u8; 65];
+    signature[..32].copy_from_slice(&[0x11; 32]);
+    signature[32..64].copy_from_slice(&[0x22; 32]);
+    signature[64] = 27;
+    signature
+}
+
+#[test]
+fn fixed_selectors_match_keccak_signatures() {
+    assert_eq!(
+        &keccak256(b"approve(address,uint256)")[..4],
+        &SELECTOR_APPROVE
+    );
+    assert_eq!(
+        &keccak256(b"allowance(address,address)")[..4],
+        &SELECTOR_ALLOWANCE
+    );
+    assert_eq!(
+        &keccak256(b"depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32)")[..4],
+        &SELECTOR_DEPOSIT_FOR_BURN
+    );
+    assert_eq!(
+        &keccak256(b"receiveMessage(bytes,bytes)")[..4],
+        &SELECTOR_RECEIVE_MESSAGE
+    );
+}
+
+#[test]
+fn keccak256_matches_empty_and_fixture_burn_message_vectors() {
+    assert_eq!(
+        keccak256_hex(b""),
+        "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+    );
+    let root: Value = serde_json::from_str(BURN_MESSAGES).unwrap();
+    for vector in root["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|vector| vector["value"]["caseKind"].as_str() == Some("valid"))
+    {
+        let raw = decode_hex(vector["value"]["rawHex"].as_str().unwrap());
+        let expected = vector["value"]["messageHashKeccak256"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(keccak256_hex(&raw), expected);
+    }
+}
+
+#[test]
+fn approve_calldata_is_exact_required_amount_for_designated_spender() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let amount = UsdcAmount::new(123_456_789).unwrap();
+    let call = build_approve_call(eth, &spender(), amount).unwrap();
+    assert_eq!(call.to(), &eth.native_usdc());
+    assert_eq!(call.value(), 0);
+    assert_eq!(call.data().len(), 68);
+    assert_eq!(&call.data()[..4], &SELECTOR_APPROVE);
+    assert!(call.data()[4..16].iter().all(|byte| *byte == 0));
+    assert_eq!(&call.data()[16..36], &spender().bytes());
+    let mut expected_amount = [0u8; 32];
+    expected_amount[24..32].copy_from_slice(&123_456_789u64.to_be_bytes());
+    assert_eq!(&call.data()[36..68], &expected_amount);
+    assert_ne!(&call.data()[36..68], &[0xff; 32]);
+    assert_eq!(validate_call_for_profile(eth, &call), Ok(()));
+}
+
+#[test]
+fn deposit_for_burn_calldata_matches_fixed_layout_and_route() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let arb = EvmProfile::arbitrum_one();
+    let recipient = solana_recipient();
+    let amount = UsdcAmount::new(100_000_000).unwrap();
+    let max_fee = UsdcFee::new(10_000).unwrap();
+    let call = build_deposit_for_burn_call(eth, amount, &recipient, max_fee, BridgeMode::Standard)
+        .unwrap();
+    assert_eq!(call.to(), &eth.token_messenger_v2());
+    assert_eq!(call.data().len(), 4 + 7 * 32);
+    assert_eq!(&call.data()[..4], &SELECTOR_DEPOSIT_FOR_BURN);
+    let expected_ata = match recipient.address() {
+        uniclaviger_data::bridge::BridgeRecipientAddress::Solana(solana) => solana.ata().bytes(),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        &call.data()[4..36],
+        &EvmU256::from_u64(100_000_000).to_be_bytes()
+    );
+    let mut domain = [0u8; 32];
+    domain[28..32].copy_from_slice(&5u32.to_be_bytes());
+    assert_eq!(&call.data()[36..68], &domain);
+    assert_eq!(&call.data()[68..100], &expected_ata);
+    assert!(call.data()[100..112].iter().all(|byte| *byte == 0));
+    assert_eq!(&call.data()[112..132], &eth.native_usdc().bytes());
+    assert_eq!(&call.data()[132..164], &[0u8; 32]);
+    assert_eq!(
+        &call.data()[164..196],
+        &EvmU256::from_u64(10_000).to_be_bytes()
+    );
+    assert_eq!(
+        &call.data()[196..228],
+        &EvmU256::from_u64(2000).to_be_bytes()
+    );
+    assert_eq!(validate_call_for_profile(eth, &call), Ok(()));
+    assert_eq!(
+        validate_call_for_profile(arb, &call),
+        Err(EvmError::WrongAsset)
+    );
+
+    let fast =
+        build_deposit_for_burn_call(eth, amount, &recipient, max_fee, BridgeMode::Fast).unwrap();
+    assert_eq!(
+        &fast.data()[196..228],
+        &EvmU256::from_u64(1000).to_be_bytes()
+    );
+
+    let arb_call =
+        build_deposit_for_burn_call(arb, amount, &recipient, max_fee, BridgeMode::Standard)
+            .unwrap();
+    assert!(arb_call.data()[112..132].ends_with(&arb.native_usdc().bytes()));
+    assert_ne!(arb_call.data()[112..132], call.data()[112..132]);
+
+    let evm_recipient = BridgeRecipient::evm(
+        BridgeChain::ArbitrumOne,
+        EvmAddress::parse("0x7777777777777777777777777777777777777777").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        build_deposit_for_burn_call(eth, amount, &evm_recipient, max_fee, BridgeMode::Standard),
+        Err(EvmError::UnsupportedNetwork)
+    );
+    assert_eq!(
+        build_deposit_for_burn_call(
+            eth,
+            amount,
+            &recipient,
+            UsdcFee::new(100_000_000).unwrap(),
+            BridgeMode::Standard
+        ),
+        Err(EvmError::InvalidRequest)
+    );
+    let same_chain = BridgeRecipient::evm(
+        BridgeChain::EthereumMainnet,
+        EvmAddress::parse("0x8888888888888888888888888888888888888888").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        build_deposit_for_burn_call(eth, amount, &same_chain, max_fee, BridgeMode::Standard),
+        Err(EvmError::UnsupportedNetwork)
+    );
+}
+
+#[test]
+fn receive_message_calldata_encodes_two_dynamic_bytes_arguments() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let message = fixture_message("ethereum-mainnet->solana-mainnet-beta", "standard");
+    let attestation = vec![0xab; 96];
+    let call = build_receive_message_call(eth, &message, &attestation).unwrap();
+    assert_eq!(call.to(), &eth.message_transmitter_v2());
+    assert_eq!(&call.data()[..4], &SELECTOR_RECEIVE_MESSAGE);
+    let args = &call.data()[4..];
+    let first_offset = usize::try_from(
+        EvmU256::from_be_bytes(args[0..32].try_into().unwrap())
+            .as_u64()
+            .unwrap(),
+    )
+    .unwrap();
+    let second_offset = usize::try_from(
+        EvmU256::from_be_bytes(args[32..64].try_into().unwrap())
+            .as_u64()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first_offset, 64);
+    let message_padded = (message.len() + 31) / 32 * 32;
+    assert_eq!(second_offset, 64 + 32 + message_padded);
+    let length = EvmU256::from_be_bytes(args[first_offset..first_offset + 32].try_into().unwrap())
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(length, message.len());
+    assert_eq!(
+        &args[first_offset + 32..first_offset + 32 + length],
+        &message[..]
+    );
+    assert!(
+        args[first_offset + 32 + length..second_offset]
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    let attestation_length =
+        EvmU256::from_be_bytes(args[second_offset..second_offset + 32].try_into().unwrap())
+            .as_u64()
+            .unwrap() as usize;
+    assert_eq!(attestation_length, attestation.len());
+    assert_eq!(
+        &args[second_offset + 32..second_offset + 32 + attestation_length],
+        &attestation[..]
+    );
+    assert_eq!(validate_call_for_profile(eth, &call), Ok(()));
+
+    assert_eq!(
+        build_receive_message_call(eth, &[], &attestation),
+        Err(EvmError::InvalidCalldata)
+    );
+    assert_eq!(
+        build_receive_message_call(eth, &message, &[]),
+        Err(EvmError::InvalidCalldata)
+    );
+}
+
+#[test]
+fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let signature = test_signature();
+
+    let arbitrary = raw_signed_tx(1, [0xde; 20], &[0x01, 0x02, 0x03, 0x04], &signature);
+    assert_eq!(
+        validate_signed_transaction_for_profile(eth, &arbitrary),
+        Err(EvmError::UnsupportedCall)
+    );
+
+    let mut infinite = Vec::new();
+    infinite.extend_from_slice(&SELECTOR_APPROVE);
+    infinite.extend_from_slice(&[0u8; 12]);
+    infinite.extend_from_slice(&spender().bytes());
+    infinite.extend_from_slice(&[0xff; 32]);
+    let infinite_tx = raw_signed_tx(1, [0xde; 20], &infinite, &signature);
+    assert_eq!(
+        validate_signed_transaction_for_profile(eth, &infinite_tx),
+        Err(EvmError::UnsupportedCall)
+    );
+
+    let mut approve_to_usdc = Vec::new();
+    approve_to_usdc.extend_from_slice(&SELECTOR_APPROVE);
+    approve_to_usdc.extend_from_slice(&[0u8; 12]);
+    approve_to_usdc.extend_from_slice(&spender().bytes());
+    approve_to_usdc.extend_from_slice(&EvmU256::from_u64(100_000_000).to_be_bytes());
+    let mut usdc_bytes = [0u8; 20];
+    usdc_bytes.copy_from_slice(&eth.native_usdc().bytes());
+    assert!(
+        validate_signed_transaction_for_profile(
+            eth,
+            &raw_signed_tx(1, usdc_bytes, &approve_to_usdc, &signature)
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        validate_signed_transaction_for_profile(
+            eth,
+            &raw_signed_tx(1, usdc_bytes, &infinite, &signature)
+        ),
+        Err(EvmError::InfiniteApprovalNotAllowed)
+    );
+
+    let mut wrong_spender = approve_to_usdc.clone();
+    wrong_spender[16..36].copy_from_slice(&[0x99; 20]);
+    assert_eq!(
+        validate_signed_transaction_for_profile(
+            eth,
+            &raw_signed_tx(1, usdc_bytes, &wrong_spender, &signature)
+        ),
+        Err(EvmError::SpenderNotAllowed)
+    );
+
+    let mut wrong_target = [0u8; 20];
+    wrong_target.copy_from_slice(&[0xde; 20]);
+    assert_eq!(
+        validate_signed_transaction_for_profile(
+            eth,
+            &raw_signed_tx(1, wrong_target, &approve_to_usdc, &signature)
+        ),
+        Err(EvmError::UnsupportedCall)
+    );
+    assert_eq!(
+        validate_signed_transaction_for_profile(
+            eth,
+            &raw_signed_tx(42_161, usdc_bytes, &approve_to_usdc, &signature)
+        ),
+        Err(EvmError::ProfileMismatch)
+    );
+}
+
+#[test]
+fn transaction_encoding_and_decoding_are_independently_invertible() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let fee = EvmFeeQuote::new(30_000_000_000, 1_000_000_000).unwrap();
+    let tx = EvmTransaction::new(BridgeChain::EthereumMainnet, 7, &fee, 210_000, &call).unwrap();
+    assert_eq!(tx.chain(), BridgeChain::EthereumMainnet);
+    assert_eq!(tx.chain_id(), 1);
+    assert_eq!(tx.nonce(), 7);
+    assert_eq!(tx.max_priority_fee_per_gas(), 1_000_000_000);
+    assert_eq!(tx.max_fee_per_gas(), 30_000_000_000);
+    assert_eq!(tx.gas_limit(), 210_000);
+    assert_eq!(tx.to(), &eth.native_usdc());
+    assert_eq!(tx.value(), 0);
+    assert_eq!(tx.data(), call.data());
+    assert!(tx.access_list().is_empty());
+
+    let unsigned = encode_unsigned_transaction(&tx);
+    assert_eq!(unsigned[0], 0x02);
+    assert_eq!(signing_digest(&tx), keccak256(&unsigned));
+    assert_eq!(
+        decode_transaction(&unsigned),
+        Ok(DecodedEvmTransaction::Unsigned(tx.clone()))
+    );
+
+    let mut signature = [0u8; 65];
+    let mut r = [0u8; 32];
+    r[31] = 0x11;
+    signature[..32].copy_from_slice(&r);
+    signature[32..64].copy_from_slice(&[0x88; 32]);
+    signature[64] = 27;
+    let signed = encode_signed_transaction(&tx, &signature).unwrap();
+    assert_eq!(
+        decode_transaction(&signed),
+        Ok(DecodedEvmTransaction::Signed {
+            transaction: tx.clone(),
+            signature,
+        })
+    );
+    let hash = keccak256(&signed);
+    assert_eq!(
+        transaction_hash(&signed),
+        Ok(EvmTransactionHash::from_bytes(hash).unwrap())
+    );
+    assert_eq!(hash, keccak256(&signed));
+    assert_ne!(hash, signing_digest(&tx));
+    assert_eq!(
+        validate_signed_transaction_for_profile(eth, &signed)
+            .unwrap()
+            .1,
+        signature
+    );
+    assert_eq!(
+        validate_signed_transaction_for_profile(EvmProfile::arbitrum_one(), &signed),
+        Err(EvmError::ProfileMismatch)
+    );
+
+    let mut v28 = signature;
+    v28[64] = 28;
+    let signed_v28 = encode_signed_transaction(&tx, &v28).unwrap();
+    assert_ne!(signed_v28, signed);
+    assert_eq!(
+        decode_transaction(&signed_v28),
+        Ok(DecodedEvmTransaction::Signed {
+            transaction: tx.clone(),
+            signature: v28,
+        })
+    );
+
+    for invalid_v in [0, 1, 26, 29, 255] {
+        let mut bad = signature;
+        bad[64] = invalid_v;
+        assert_eq!(
+            encode_signed_transaction(&tx, &bad),
+            Err(EvmError::InvalidSignature)
+        );
+    }
+    let mut zero_r = signature;
+    zero_r[..32].fill(0);
+    assert_eq!(
+        encode_signed_transaction(&tx, &zero_r),
+        Err(EvmError::InvalidSignature)
+    );
+    let mut zero_s = signature;
+    zero_s[32..64].fill(0);
+    assert_eq!(
+        encode_signed_transaction(&tx, &zero_s),
+        Err(EvmError::InvalidSignature)
+    );
+
+    let mut trailing = signed.clone();
+    trailing.push(0);
+    assert_eq!(decode_transaction(&trailing), Err(EvmError::DecodeFailed));
+    let mut truncated = signed.clone();
+    truncated.pop();
+    assert_eq!(decode_transaction(&truncated), Err(EvmError::DecodeFailed));
+    let mut wrong_type = signed.clone();
+    wrong_type[0] = 0x01;
+    assert_eq!(decode_transaction(&wrong_type), Err(EvmError::DecodeFailed));
+    assert_eq!(decode_transaction(&[]), Err(EvmError::DecodeFailed));
+    assert_eq!(
+        validate_signed_transaction_for_profile(eth, &unsigned),
+        Err(EvmError::InvalidSignature)
+    );
+    assert_eq!(transaction_hash(&unsigned), Err(EvmError::InvalidSignature));
+}
+
+#[test]
+fn fee_quote_and_fee_bound_enforce_limits() {
+    assert_eq!(EvmFeeQuote::new(0, 0), Err(EvmError::FeeUnavailable));
+    assert_eq!(EvmFeeQuote::new(10, 11), Err(EvmError::FeeUnavailable));
+    let quote = EvmFeeQuote::new(30, 10).unwrap();
+    assert_eq!(quote.max_fee_per_gas(), 30);
+    assert_eq!(quote.max_priority_fee_per_gas(), 10);
+    assert_eq!(
+        EvmFeeQuote::from_base_fee_and_priority(100, 10)
+            .unwrap()
+            .max_fee_per_gas(),
+        210
+    );
+    assert_eq!(
+        EvmFeeQuote::from_base_fee_and_priority(0, 10),
+        Err(EvmError::FeeUnavailable)
+    );
+    assert_eq!(
+        EvmFeeQuote::from_gas_price(0),
+        Err(EvmError::FeeUnavailable)
+    );
+    assert_eq!(
+        EvmFeeQuote::from_gas_price(1_000_000_000)
+            .unwrap()
+            .max_priority_fee_per_gas(),
+        1_000_000_000
+    );
+
+    let bound = EvmFeeBound::new(21_000, 30, 10, 630_000).unwrap();
+    assert_eq!(bound.gas_limit(), 21_000);
+    assert_eq!(bound.max_fee_per_gas(), 30);
+    assert_eq!(bound.max_priority_fee_per_gas(), 10);
+    assert_eq!(bound.max_total_fee_wei(), 630_000);
+    assert_eq!(bound.total_fee_wei(), 630_000);
+    assert_eq!(
+        EvmFeeBound::new(21_000, 30, 10, 629_999),
+        Err(EvmError::FeeBoundExceeded)
+    );
+    assert_eq!(
+        EvmFeeBound::new(0, 30, 10, 630_000),
+        Err(EvmError::FeeUnavailable)
+    );
+    assert_eq!(
+        EvmFeeBound::new(21_000, 30, 31, 630_000),
+        Err(EvmError::FeeUnavailable)
+    );
+    assert_eq!(
+        EvmFeeQuote::new(30, 10).unwrap().bind(21_000, 629_999),
+        Err(EvmError::FeeBoundExceeded)
+    );
+    assert_eq!(
+        EvmFeeQuote::new(30, 10).unwrap().bind(21_000, 630_000),
+        Ok(bound)
+    );
+
+    let eth = EvmProfile::ethereum_mainnet();
+    let call = build_approve_call(eth, &spender(), UsdcAmount::new(1).unwrap()).unwrap();
+    let tx =
+        EvmTransaction::from_fee_bound(BridgeChain::EthereumMainnet, 3, &bound, &call).unwrap();
+    assert_eq!(tx.gas_limit(), 21_000);
+    assert_eq!(tx.max_fee_per_gas(), 30);
+    assert_eq!(tx.max_priority_fee_per_gas(), 10);
+    assert_eq!(tx.nonce(), 3);
+}
+
+#[test]
+fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let endpoint = resolve_endpoint(eth, None, None).unwrap();
+
+    let transport = FakeTransport::ok(Value::String("0x1a".to_string()));
+    let task = EvmTask::new(&transport, eth, endpoint.clone()).unwrap();
+    let outcome = task.read_nonce(&owner());
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    assert_eq!(outcome.result, Some(26));
+    assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
+    assert_eq!(outcome.progress, EvmProgress::Decoded);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["method"], "eth_getTransactionCount");
+    assert_eq!(
+        body["params"],
+        serde_json::json!([owner().as_str(), "pending"])
+    );
+
+    let transport = FakeTransport::ok(Value::String("0x3b9aca00".to_string()));
+    let task = EvmTask::new(&transport, eth, endpoint.clone()).unwrap();
+    let outcome = task.read_fee_quote();
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    let quote = outcome.result.unwrap();
+    assert_eq!(quote.max_fee_per_gas(), 1_000_000_000);
+    assert_eq!(quote.max_priority_fee_per_gas(), 1_000_000_000);
+    let body: Value = serde_json::from_str(&transport.requests()[0].body).unwrap();
+    assert_eq!(body["method"], "eth_gasPrice");
+    assert_eq!(body["params"], serde_json::json!([]));
+
+    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let transport = FakeTransport::ok(Value::String("0x5208".to_string()));
+    let task = EvmTask::new(&transport, eth, endpoint).unwrap();
+    let outcome = task.estimate_gas(&owner(), &call);
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    assert_eq!(outcome.result, Some(21_000));
+    let body: Value = serde_json::from_str(&transport.requests()[0].body).unwrap();
+    assert_eq!(body["method"], "eth_estimateGas");
+    assert_eq!(body["params"][0]["from"], owner().as_str());
+    assert_eq!(body["params"][0]["to"], eth.native_usdc().as_str());
+    assert_eq!(body["params"][0]["value"], "0x0");
+    assert_eq!(body["params"][0]["data"], encode_hex(call.data()));
+}
+
+#[test]
+fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let fee = EvmFeeQuote::new(30, 10).unwrap();
+    let tx = EvmTransaction::new(BridgeChain::EthereumMainnet, 0, &fee, 21_000, &call).unwrap();
+    let signature = test_signature();
+    let signed = encode_signed_transaction(&tx, &signature).unwrap();
+    let expected = transaction_hash(&signed).unwrap();
+
+    let transport = FakeTransport::ok(Value::String(expected.as_str().to_string()));
+    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let outcome = task.send_raw_transaction(&signed);
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    assert_eq!(outcome.result, Some(expected.clone()));
+    assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
+    assert_eq!(outcome.progress, EvmProgress::Decoded);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["method"], "eth_sendRawTransaction");
+    assert_eq!(body["params"], serde_json::json!([encode_hex(&signed)]));
+
+    let other_hash = EvmTransactionHash::parse(&format!("0x{}", "ab".repeat(32))).unwrap();
+    let transport = FakeTransport::ok(Value::String(other_hash.as_str().to_string()));
+    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let outcome = task.send_raw_transaction(&signed);
+    assert_eq!(outcome.error, Some(EvmError::TransactionMismatch));
+    assert_eq!(outcome.result_class, EvmResultClass::Refused);
+    assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
+    assert_eq!(outcome.progress, EvmProgress::Decoded);
+
+    let transport = FakeTransport::ok(Value::String(expected.as_str().to_string()));
+    let arb_task = EvmTask::new(
+        &transport,
+        EvmProfile::arbitrum_one(),
+        resolve_endpoint(EvmProfile::arbitrum_one(), None, None).unwrap(),
+    )
+    .unwrap();
+    let outcome = arb_task.send_raw_transaction(&signed);
+    assert_eq!(outcome.error, Some(EvmError::ProfileMismatch));
+    assert_eq!(outcome.chain, BridgeChain::ArbitrumOne);
+    assert_eq!(outcome.progress, EvmProgress::Accepted);
+    assert!(transport.requests().is_empty());
+
+    let arbitrary = raw_signed_tx(1, [0xde; 20], &[0x01, 0x02, 0x03, 0x04], &signature);
+    let transport = FakeTransport::ok(Value::String(expected.as_str().to_string()));
+    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let outcome = task.send_raw_transaction(&arbitrary);
+    assert_eq!(outcome.error, Some(EvmError::UnsupportedCall));
+    assert!(transport.requests().is_empty());
+}
