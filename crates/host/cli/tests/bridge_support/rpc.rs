@@ -324,6 +324,14 @@ impl ScriptedSolana {
             method: method.clone(),
             params: params.clone(),
         });
+        if method == "simulateTransaction"
+            && let Err(_reason) = super::wire::validate_simulate_envelope(&params)
+        {
+            return ScriptReply::error(
+                -32_602,
+                "invalid transaction: Transaction failed to sanitize accounts offsets correctly",
+            );
+        }
         if let Some(queue) = state.queues.get_mut(&method) {
             if let Some(reply) = queue.pop_front() {
                 if method == "sendTransaction" {

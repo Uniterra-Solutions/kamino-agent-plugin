@@ -882,15 +882,15 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
     let source = read_repo("crates/host/cli/tests/mainnet_smoke.rs");
     let docs = docs_bundle();
 
-    // Both tests are ignored and gated by the manual env opt-in.
+    // All smoke tests are ignored and gated by the manual env opt-in.
     assert_eq!(
         source
             .matches(
                 "#[ignore = \"requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1\"]"
             )
             .count(),
-        2,
-        "read-only and simulation smoke must both be #[ignore]"
+        3,
+        "read-only, position simulation and Solana bridge simulation smoke must all be #[ignore]"
     );
     assert!(
         source.contains("fn mainnet_smoke_query_returns_parsed_report_without_stub_failures()")
@@ -900,12 +900,13 @@ fn mainnet_smoke_stays_ignored_opt_in_and_simulation_only() {
             "fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing()"
         )
     );
+    assert!(source.contains("fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only()"));
     assert_eq!(
         source
             .matches("std::env::var(\"UNICLAVIGER_RUN_MAINNET_SMOKE\")")
             .count(),
-        2,
-        "both ignored tests must gate on UNICLAVIGER_RUN_MAINNET_SMOKE=1"
+        3,
+        "all ignored smoke tests must gate on UNICLAVIGER_RUN_MAINNET_SMOKE=1"
     );
     assert!(source.contains(".as_deref()"));
     assert!(source.contains("!= Some(\"1\")"));

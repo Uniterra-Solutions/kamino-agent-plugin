@@ -403,6 +403,8 @@ fn every_bridge_shape_is_declared_and_private_invariants_hold() {
     assert_valid_shape::<BridgePreviewRecord>();
     assert_valid_shape::<SubmittedState>();
     assert_valid_shape::<BridgeFieldReason>();
+    assert_valid_shape::<BridgeSimulationDiagnosticCategory>();
+    assert_valid_shape::<BridgeSimulationDiagnostics>();
     assert_valid_shape::<BridgeReport>();
 
     for shape in [
@@ -437,6 +439,7 @@ fn every_bridge_shape_is_declared_and_private_invariants_hold() {
         BridgeSignature::DATA_SPEC,
         BridgePreviewRecord::DATA_SPEC,
         BridgeFieldReason::DATA_SPEC,
+        BridgeSimulationDiagnostics::DATA_SPEC,
         BridgeReport::DATA_SPEC,
     ] {
         assert!(
@@ -1692,6 +1695,127 @@ fn preview_record_binds_step_ttl_signature_and_schema_version() {
     assert!(BridgeSignature::new(BridgeChain::EthereumMainnet, vec![1u8; 64]).is_err());
     assert!(BridgeSignature::new(BridgeChain::SolanaMainnetBeta, vec![1u8; 65]).is_err());
     assert!(BridgeSignature::new(BridgeChain::SolanaMainnetBeta, vec![0u8; 64]).is_err());
+}
+
+#[test]
+fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_change() {
+    let diagnostics = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::RpcRequestError,
+        Some(-32602),
+        Some("invalid transaction: sanitize failed".to_string()),
+        vec!["Program log: Example".to_string()],
+        Some(41763),
+    )
+    .unwrap();
+    assert_eq!(
+        diagnostics.category(),
+        BridgeSimulationDiagnosticCategory::RpcRequestError
+    );
+    assert_eq!(diagnostics.rpc_error_code(), Some(-32602));
+    assert_eq!(
+        diagnostics.message(),
+        Some("invalid transaction: sanitize failed")
+    );
+    assert_eq!(diagnostics.logs().len(), 1);
+    assert_eq!(diagnostics.units_consumed(), Some(41763));
+    assert_eq!(
+        BridgeSimulationDiagnosticCategory::Precondition.as_str(),
+        "precondition"
+    );
+    assert_eq!(
+        BridgeSimulationDiagnosticCategory::ProgramRejected.as_str(),
+        "program_rejected"
+    );
+    let json = serde_json::to_string(&diagnostics).unwrap();
+    assert_eq!(
+        serde_json::from_str::<BridgeSimulationDiagnostics>(&json).unwrap(),
+        diagnostics
+    );
+
+    // Zero-valued optional fields omit serialized keys.
+    let minimal = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::Other,
+        None,
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::to_value(&minimal).unwrap();
+    assert_eq!(value["category"], "other");
+    assert!(value.get("rpcErrorCode").is_none());
+    assert!(value.get("message").is_none());
+    assert!(value.get("logs").is_none());
+    assert!(value.get("unitsConsumed").is_none());
+
+    // Message/line length, count, total and control-character bounds.
+    assert!(
+        BridgeSimulationDiagnostics::new(
+            BridgeSimulationDiagnosticCategory::Other,
+            None,
+            Some("x".repeat(BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS + 1)),
+            Vec::new(),
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        BridgeSimulationDiagnostics::new(
+            BridgeSimulationDiagnosticCategory::Other,
+            None,
+            Some("line\nbreak".to_string()),
+            Vec::new(),
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        BridgeSimulationDiagnostics::new(
+            BridgeSimulationDiagnosticCategory::Other,
+            None,
+            None,
+            vec!["x".to_string(); BRIDGE_DIAGNOSTIC_MAX_LOGS + 1],
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        BridgeSimulationDiagnostics::new(
+            BridgeSimulationDiagnosticCategory::Other,
+            None,
+            None,
+            vec!["x".repeat(BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS + 1)],
+            None,
+        )
+        .is_err()
+    );
+    let too_many_total_lines =
+        vec!["x".repeat(BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS); BRIDGE_DIAGNOSTIC_MAX_LOGS];
+    assert!(
+        BridgeSimulationDiagnostics::new(
+            BridgeSimulationDiagnosticCategory::Other,
+            None,
+            None,
+            too_many_total_lines,
+            None,
+        )
+        .is_err()
+    );
+
+    // Old report JSON without diagnostics still deserializes and re-serializes
+    // without adding the optional key; attaching diagnostics is additive.
+    let route = eth_to_sol();
+    let report = simulated_report(route);
+    let old_json = serde_json::to_value(&report).unwrap();
+    assert!(old_json.get("diagnostics").is_none());
+    let old_roundtrip: BridgeReport = serde_json::from_value(old_json).unwrap();
+    assert_eq!(old_roundtrip, report);
+    let with_diagnostics = report.with_diagnostics(Some(diagnostics));
+    let value: serde_json::Value = serde_json::to_value(&with_diagnostics).unwrap();
+    assert_eq!(value["diagnostics"]["category"], "rpc_request_error");
+    assert_eq!(value["diagnostics"]["rpcErrorCode"], -32602);
+    let decoded: BridgeReport = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded.diagnostics().unwrap().units_consumed(), Some(41763));
 }
 
 #[test]

@@ -2297,3 +2297,61 @@ fn sensitive_output_scan_withholds_secret_material_in_text_and_json() {
         }
     }
 }
+
+#[test]
+fn optional_diagnostics_projection_is_bounded_schema_valid_and_sensitive_scanned() {
+    let schema = bridge_schema();
+    let diagnostics = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::RpcRequestError,
+        Some(-32602),
+        Some("invalid transaction: sanitize failed".to_string()),
+        vec!["Program log: Instruction: DepositForBurn".to_string()],
+        Some(41763),
+    )
+    .unwrap();
+    let report = golden_report().with_diagnostics(Some(diagnostics));
+    let json = rendered(&report, OutputMode::Json);
+    let value: Value = serde_json::from_str(&json).unwrap();
+    validate_against_schema(&value, &schema, &schema).unwrap();
+    assert_eq!(value["diagnostics"]["category"], "rpc_request_error");
+    assert_eq!(value["diagnostics"]["rpcErrorCode"], -32602);
+    assert_eq!(value["diagnostics"]["unitsConsumed"], 41763);
+    assert_eq!(
+        value["diagnostics"]["message"],
+        "invalid transaction: sanitize failed"
+    );
+    assert_eq!(value["error"], Value::Null);
+    assert_sensitive_scan_free(&json);
+    let text = rendered(&report, OutputMode::Text);
+    assert!(text.contains("Diagnostics: category=rpc_request_error"));
+    assert!(text.contains("rpcErrorCode=-32602"));
+    assert!(text.contains("unitsConsumed=41763"));
+    assert_sensitive_scan_free(&text);
+
+    // Without diagnostics the optional key is absent, so old outputs and old
+    // consumers remain byte-for-byte compatible.
+    let plain_json = rendered(&golden_report(), OutputMode::Json);
+    let plain: Value = serde_json::from_str(&plain_json).unwrap();
+    assert!(plain.get("diagnostics").is_none());
+    validate_against_schema(&plain, &schema, &schema).unwrap();
+
+    // A direct report carrying a credential URL in diagnostics is refused by
+    // the outward sensitive-output scan rather than echoed.
+    let sensitive = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::Other,
+        Some(-32000),
+        Some("https://user:topsecret@rpc.example/path?api-key=topsecret".to_string()),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    let report = golden_report().with_diagnostics(Some(sensitive));
+    for mode in [OutputMode::Json, OutputMode::Text] {
+        match BridgeReportProjectionTask::run(&report, mode) {
+            ProcessResult::Refused(error) => {
+                assert_eq!(error.code, SafeErrorCode::SensitiveInput);
+            }
+            other => panic!("expected sensitive refusal for {mode:?}, got {other:?}"),
+        }
+    }
+}

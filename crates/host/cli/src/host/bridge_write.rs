@@ -51,7 +51,8 @@ use super::bridge_read::{
     solana_rent_fact, solana_tx_config,
 };
 use super::{
-    BridgeDependencies, ReportParts, bridge_error, cctp_error, event_account_for_transfer,
+    BridgeDependencies, ReportParts, bridge_error, bridge_simulation_diagnostics_from_tx_error,
+    bridge_simulation_diagnostics_from_write_error, cctp_error, event_account_for_transfer,
     evm_error, from_safe_result, parts_from_record, preview_nonce, seal_report,
     simulated_burn_message_id, source_request_id, transfer_id_for_approve,
     transfer_id_for_transfer, tx_error, verify_evm_signature,
@@ -91,6 +92,20 @@ enum StepPlan {
 struct SimulatedPlan {
     plan: StepPlan,
     receipt: BridgeSimulationReceipt,
+}
+
+struct SimulationFailure {
+    error: BridgeError,
+    diagnostics: Option<BridgeSimulationDiagnostics>,
+}
+
+impl From<BridgeError> for SimulationFailure {
+    fn from(error: BridgeError) -> Self {
+        Self {
+            error,
+            diagnostics: None,
+        }
+    }
 }
 
 enum SignatureArtifact {
@@ -591,10 +606,10 @@ fn compile_burn_plan(
     message_id: MessageId,
     now: Timestamp,
     event_allocation: Option<&SignerEventAccountAllocation>,
-) -> Result<SimulatedPlan, BridgeError> {
+) -> Result<SimulatedPlan, SimulationFailure> {
     let owner = match step_account.address() {
         ChainAddress::Solana(wallet) => wallet.clone(),
-        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+        _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
     let event_account = match event_allocation {
         Some(allocation) => {
@@ -613,7 +628,8 @@ fn compile_burn_plan(
                     BridgeStage::Burn,
                     false,
                     "event account capability does not match this transfer burn step",
-                ));
+                )
+                .into());
             }
             WalletAddress::from_bytes(allocation.event_public_key().bytes())
         }
@@ -623,7 +639,7 @@ fn compile_burn_plan(
     let usdc_mint_account = read_mint_account(deps)?;
     let mint_recipient = match record.recipient().address() {
         BridgeRecipientAddress::Evm(address) => address.clone(),
-        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+        _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
     let config = solana_tx_config(deps)?;
     let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
@@ -635,9 +651,9 @@ fn compile_burn_plan(
         uniclaviger_tx_submit::TxSubmitOutcome {
             error: Some(error), ..
         } => {
-            return Err(tx_error(error, BridgeStage::Burn));
+            return Err(tx_error(error, BridgeStage::Burn).into());
         }
-        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+        _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
     let planner = SolanaCctpTask::new();
     let placeholder_fee = Fact::Known(1u64);
@@ -667,9 +683,9 @@ fn compile_burn_plan(
         uniclaviger_tx_submit::TxSubmitOutcome {
             error: Some(error), ..
         } => {
-            return Err(tx_error(error, BridgeStage::Burn));
+            return Err(tx_error(error, BridgeStage::Burn).into());
         }
-        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+        _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
     let real_quote = solana_fee_quote(deps, &owner, 428, network_fee)?;
     let request = BurnPlanRequest {
@@ -678,7 +694,9 @@ fn compile_burn_plan(
     };
     let plan = planner.plan_burn(&request)?;
     let compiled = planner.compile(&CctpPlan::Burn(plan), &blockhash.blockhash)?;
-    let simulated = tx_task.simulate_transaction(compiled.unsigned_message());
+    let detailed = tx_task.simulate_transaction_detailed(compiled.unsigned_message());
+    let raw_diagnostic = detailed.diagnostic;
+    let simulated = detailed.outcome;
     let receipt = match simulated {
         uniclaviger_tx_submit::TxSubmitOutcome {
             result: Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
@@ -704,22 +722,39 @@ fn compile_burn_plan(
             .map_err(|_| unsupported_stage(BridgeStage::Simulate))?
         }
         uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(uniclaviger_data::write::SimulationOutcome::Failed { error, .. }),
+            result:
+                Some(uniclaviger_data::write::SimulationOutcome::Failed {
+                    error: write_error,
+                    units_consumed,
+                }),
             ..
         } => {
-            return Err(bridge_error(
-                BridgeErrorCode::SimulationFailed,
-                BridgeStage::Simulate,
-                false,
-                "fix the Solana burn simulation failure before requesting a new preview",
-            ));
+            let diagnostics = bridge_simulation_diagnostics_from_write_error(
+                write_error,
+                units_consumed,
+                raw_diagnostic.as_ref(),
+            );
+            return Err(SimulationFailure {
+                error: bridge_error(
+                    BridgeErrorCode::SimulationFailed,
+                    BridgeStage::Simulate,
+                    false,
+                    "fix the Solana burn simulation failure before requesting a new preview",
+                ),
+                diagnostics,
+            });
         }
         uniclaviger_tx_submit::TxSubmitOutcome {
             error: Some(error), ..
         } => {
-            return Err(tx_error(error, BridgeStage::Simulate));
+            let diagnostics =
+                bridge_simulation_diagnostics_from_tx_error(error, raw_diagnostic.as_ref());
+            return Err(SimulationFailure {
+                error: tx_error(error, BridgeStage::Simulate),
+                diagnostics,
+            });
         }
-        _ => return Err(unsupported_stage(BridgeStage::Simulate)),
+        _ => return Err(unsupported_stage(BridgeStage::Simulate).into()),
     };
     let _ = now;
     Ok(SimulatedPlan {
@@ -1120,7 +1155,7 @@ fn build_and_simulate_step(
     message_id: Option<MessageId>,
     now: Timestamp,
     event_allocation: Option<&SignerEventAccountAllocation>,
-) -> Result<SimulatedPlan, BridgeError> {
+) -> Result<SimulatedPlan, SimulationFailure> {
     match step {
         BridgeWriteStep::Approve => {
             let chain = record.route().source();
@@ -1128,7 +1163,9 @@ fn build_and_simulate_step(
                 .map_err(|error| evm_error(error, BridgeStage::Approve))?;
             let from = match step_account.address() {
                 ChainAddress::Evm(address) => address.clone(),
-                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Approve)),
+                ChainAddress::Solana(_) => {
+                    return Err(unsupported_stage(BridgeStage::Approve).into());
+                }
             };
             let spender = profile.token_messenger_v2();
             let call = build_approve_call(profile, &spender, record.amount())
@@ -1145,6 +1182,7 @@ fn build_and_simulate_step(
                 step_account,
                 now,
             )
+            .map_err(SimulationFailure::from)
         }
         BridgeWriteStep::Burn => {
             let message_id = message_id.ok_or_else(|| {
@@ -1163,7 +1201,7 @@ fn build_and_simulate_step(
                     let from = match step_account.address() {
                         ChainAddress::Evm(address) => address.clone(),
                         ChainAddress::Solana(_) => {
-                            return Err(unsupported_stage(BridgeStage::Burn));
+                            return Err(unsupported_stage(BridgeStage::Burn).into());
                         }
                     };
                     let call = build_deposit_for_burn_call(
@@ -1186,6 +1224,7 @@ fn build_and_simulate_step(
                         step_account,
                         now,
                     )
+                    .map_err(SimulationFailure::from)
                 }
                 BridgeChain::SolanaMainnetBeta => compile_burn_plan(
                     deps,
@@ -1216,7 +1255,7 @@ fn build_and_simulate_step(
                     let from = match step_account.address() {
                         ChainAddress::Evm(address) => address.clone(),
                         ChainAddress::Solana(_) => {
-                            return Err(unsupported_stage(BridgeStage::Receive));
+                            return Err(unsupported_stage(BridgeStage::Receive).into());
                         }
                     };
                     let call = build_receive_message_call(profile, &raw_message, &attestation)
@@ -1233,6 +1272,7 @@ fn build_and_simulate_step(
                         step_account,
                         now,
                     )
+                    .map_err(SimulationFailure::from)
                 }
                 BridgeChain::SolanaMainnetBeta => solana_compiled_receive(
                     deps,
@@ -1242,7 +1282,8 @@ fn build_and_simulate_step(
                     &attestation,
                     digest,
                     now,
-                ),
+                )
+                .map_err(SimulationFailure::from),
             }
         }
     }
@@ -1310,7 +1351,15 @@ fn simulate_task(
     );
     let mut next = match simulated {
         Ok(simulated) => task.simulation_ready(preview, simulated.receipt, now)?,
-        Err(error) => task.simulation_failed(error, now)?,
+        Err(failure) => {
+            let step = task.simulation_failed(failure.error, now)?;
+            match (step, failure.diagnostics) {
+                (BridgeTaskStep::Terminal(report), Some(diagnostics)) => {
+                    BridgeTaskStep::Terminal(report.with_diagnostics(Some(diagnostics)))
+                }
+                (step, _) => step,
+            }
+        }
     };
     if let BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview {
         record: preview_record,

@@ -69,7 +69,10 @@ pub use position::PositionRpcTask;
 /// Public RPC transaction-submit task machine and outcome shapes.
 pub mod task;
 
-pub use task::{TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
+pub use task::{
+    SimulationCallOutcome, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    tx_submit_flow,
+};
 
 /// T1 task-contract kind bindings for Host wiring.
 pub const SIMULATE_TRANSACTION_TASK_KIND: TaskKind =
@@ -374,20 +377,28 @@ impl<'a> TxSubmitTask<'a> {
         &self,
         message: &UnsignedMessage,
     ) -> TxSubmitOutcome<SimulationOutcome> {
+        self.simulate_transaction_detailed(message).outcome
+    }
+
+    /// Simulate one unsigned transaction envelope and preserve bounded raw RPC
+    /// error/log details alongside the unchanged fixed outcome classification.
+    pub fn simulate_transaction_detailed(
+        &self,
+        message: &UnsignedMessage,
+    ) -> SimulationCallOutcome {
         let transport = self.transport;
         let config = self.config;
         let commitment = config.commitment();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "simulateTransaction",
-                    rpc::simulate_params(message, commitment, &[])?,
-                ))
-            },
-            rpc::parse_simulation,
-        )
+        let (outcome, diagnostic) = rpc::call_simulation(transport, config, move || {
+            Ok((
+                "simulateTransaction",
+                rpc::simulate_params(message, commitment, &[])?,
+            ))
+        });
+        SimulationCallOutcome {
+            outcome,
+            diagnostic,
+        }
     }
 
     pub fn send_transaction(&mut self, signed: &SignedTransaction) -> TxSubmitOutcome<SendOutcome> {
