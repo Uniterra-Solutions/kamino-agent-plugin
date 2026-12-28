@@ -5,13 +5,17 @@ mod support;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use support::{DynamicKey, TempDir, config, write_key_file};
+use support::{DynamicEvmKey, DynamicKey, TempDir, config, config_with_evm, write_key_file};
 use uniclaviger_data::shapes::{Network, RequestId};
-use uniclaviger_data::signer::{SignMessageRequest, SignerProvider, SignerResponse, SignerState};
+use uniclaviger_data::signer::{
+    EvmAddress, EvmPublicKey, SignMessageRequest, SignMessageRequestV2, SignatureScheme,
+    SignerCapability, SignerChain, SignerKeySlot, SignerProtocolError, SignerProvider,
+    SignerResponse, SignerResponseV2, SignerSignature, SignerSlotPublicIdentity, SignerState,
+};
 use uniclaviger_data::write::{MessageDigest, WriteErrorCode};
 use uniclaviger_host_signer::{LockReason, SignerEngine, SignerHostConfig, signer_unlock_flow};
 use uniclaviger_kernel::validate_machine;
-use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
+use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
 
 fn request(message: &[u8]) -> SignMessageRequest {
     let digest = {
@@ -338,5 +342,508 @@ fn config_validation_key_permissions_and_provider_reserve() {
     assert_eq!(
         SignerEngine::new(cfg, 0).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
+    );
+}
+
+fn solana_v2_request(
+    public_key: &uniclaviger_data::write::SignerPublicKey,
+    message: &[u8],
+) -> SignMessageRequestV2 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(message);
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&digest);
+    SignMessageRequestV2::new(
+        2,
+        RequestId("req-v2-sol".to_string()),
+        message.to_vec(),
+        MessageDigest::from_bytes(bytes),
+        SignerChain::SolanaMainnetBeta,
+        SignerKeySlot::SolanaEd25519,
+        SignatureScheme::Ed25519,
+        SignerCapability::SolanaEd25519,
+        SignerSlotPublicIdentity::solana_ed25519(public_key.clone()),
+        "bridge-burn",
+    )
+    .unwrap()
+}
+
+fn evm_v2_request(
+    public_key: EvmPublicKey,
+    address: EvmAddress,
+    chain: SignerChain,
+    message: &[u8],
+    digest: [u8; 32],
+) -> SignMessageRequestV2 {
+    SignMessageRequestV2::new(
+        2,
+        RequestId("req-v2-evm".to_string()),
+        message.to_vec(),
+        MessageDigest::from_bytes(digest),
+        chain,
+        SignerKeySlot::EvmEcdsa,
+        SignatureScheme::EvmEcdsa,
+        SignerCapability::EvmEcdsa,
+        SignerSlotPublicIdentity::evm_ecdsa(public_key, address),
+        "bridge-burn",
+    )
+    .unwrap()
+}
+
+#[test]
+fn dual_slot_separation_unlock_signing_binding_and_audit() {
+    let dir = TempDir::new("i07a");
+    let sol_key = DynamicKey::generate();
+    let evm_key = DynamicEvmKey::generate();
+    let other_evm = DynamicEvmKey::generate();
+    let sol_path = dir.path().join("sol.pem");
+    let evm_path = dir.path().join("evm.pem");
+    let sol_pass = b"solana separate passphrase";
+    let evm_pass = b"evm separate passphrase";
+    write_key_file(&sol_path, &sol_key.pem(sol_pass), 0o600);
+    write_key_file(&evm_path, &evm_key.pem(evm_pass), 0o600);
+    let cfg = config_with_evm(
+        dir.path(),
+        &sol_path,
+        sol_key.public_key.clone(),
+        &evm_path,
+        &evm_key,
+        300,
+    );
+    let mut engine = SignerEngine::new(cfg, 0).unwrap();
+
+    // Legacy single-slot identity is still the Solana v1 identity; v2 reports
+    // both configured slots independently and initially locked.
+    let legacy = engine.identity().unwrap();
+    assert_eq!(legacy.protocol_version(), 1);
+    assert_eq!(legacy.signer_public_key(), &sol_key.public_key);
+    let v2 = engine.identity_v2().unwrap();
+    assert_eq!(v2.slots().len(), 2);
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Locked
+    );
+    let evm_slot = engine.slot_identity(SignerKeySlot::EvmEcdsa).unwrap();
+    assert_eq!(evm_slot.unlock_state(), SignerState::Locked);
+    assert_eq!(evm_slot.capability(), SignerCapability::EvmEcdsa);
+    assert_eq!(
+        evm_slot.chains(),
+        &[SignerChain::EthereumMainnet, SignerChain::ArbitrumOne]
+    );
+    assert_eq!(
+        evm_slot.public_identity(),
+        &SignerSlotPublicIdentity::evm_ecdsa(evm_key.public_key.clone(), evm_key.address.clone())
+    );
+
+    // Unlock only Solana; an EVM sign request is refused as SignerLocked even
+    // with the correct expected identity.
+    let evm_request = evm_v2_request(
+        evm_key.public_key.clone(),
+        evm_key.address.clone(),
+        SignerChain::EthereumMainnet,
+        b"evm unsigned transaction",
+        [0x42u8; 32],
+    );
+    assert_eq!(
+        engine.sign_v2(&evm_request, 5_000),
+        SignerResponseV2::Error(SignerProtocolError::SignerLocked)
+    );
+    assert_eq!(
+        engine.unlock(pass(sol_pass), 10_000),
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
+    );
+    assert_eq!(
+        engine.sign_v2(&evm_request, 20_000),
+        SignerResponseV2::Error(SignerProtocolError::SignerLocked)
+    );
+
+    // Wrong EVM passphrase only increments the EVM failure counter.
+    assert_eq!(
+        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(b"wrong evm pass"), 30_000),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Error(
+            WriteErrorCode::WrongPassphrase
+        ))
+    );
+    assert_eq!(
+        engine.slot_failed_unlock_attempts(SignerKeySlot::EvmEcdsa),
+        Some(1)
+    );
+    assert_eq!(
+        engine.slot_failed_unlock_attempts(SignerKeySlot::SolanaEd25519),
+        Some(0)
+    );
+    assert_eq!(
+        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(evm_pass), 40_000),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
+    );
+
+    // EVM signing succeeds with its own key and binds scheme/chain/slot/identity.
+    let evm_digest = MessageDigest::from_bytes([0x42u8; 32]);
+    let signed_evm = match engine.sign_v2(&evm_request, 50_000) {
+        SignerResponseV2::Signed(signed) => signed,
+        other => panic!("unexpected EVM sign response {other:?}"),
+    };
+    assert_eq!(signed_evm.validate_against_request(&evm_request), Ok(()));
+    assert_eq!(signed_evm.chain(), SignerChain::EthereumMainnet);
+    assert_eq!(signed_evm.slot(), SignerKeySlot::EvmEcdsa);
+    assert_eq!(signed_evm.scheme(), SignatureScheme::EvmEcdsa);
+    let SignerSignature::EvmEcdsa(signature) = signed_evm.signature() else {
+        panic!("expected EVM ECDSA signature");
+    };
+    verify_evm_digest(
+        &evm_key.public_key,
+        &evm_key.address,
+        &evm_digest,
+        signature,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.slot_last_successful_sign_ms(SignerKeySlot::EvmEcdsa),
+        Some(50_000)
+    );
+    assert_eq!(
+        engine.slot_idle_deadline_ms(SignerKeySlot::EvmEcdsa),
+        Some(350_000)
+    );
+    assert_eq!(
+        engine.slot_last_successful_sign_ms(SignerKeySlot::SolanaEd25519),
+        None
+    );
+    assert_eq!(
+        engine.slot_idle_deadline_ms(SignerKeySlot::SolanaEd25519),
+        Some(310_000)
+    );
+
+    // Arbitrum uses the same EVM slot identity with the different chain bound.
+    let arb_request = evm_v2_request(
+        evm_key.public_key.clone(),
+        evm_key.address.clone(),
+        SignerChain::ArbitrumOne,
+        b"arbitrum unsigned transaction",
+        [0x43u8; 32],
+    );
+    let signed_arb = match engine.sign_v2(&arb_request, 55_000) {
+        SignerResponseV2::Signed(signed) => signed,
+        other => panic!("unexpected Arbitrum sign response {other:?}"),
+    };
+    assert_eq!(signed_arb.chain(), SignerChain::ArbitrumOne);
+    verify_evm_digest(
+        &evm_key.public_key,
+        &evm_key.address,
+        &MessageDigest::from_bytes([0x43u8; 32]),
+        match signed_arb.signature() {
+            SignerSignature::EvmEcdsa(signature) => signature,
+            _ => panic!("expected EVM ECDSA signature"),
+        },
+    )
+    .unwrap();
+
+    // Solana v2 signing remains bound to the Solana slot and Ed25519 scheme.
+    let sol_request = solana_v2_request(&sol_key.public_key, b"solana v2 message");
+    let signed_sol = match engine.sign_v2(&sol_request, 60_000) {
+        SignerResponseV2::Signed(signed) => signed,
+        other => panic!("unexpected Solana sign response {other:?}"),
+    };
+    assert_eq!(signed_sol.validate_against_request(&sol_request), Ok(()));
+    let SignerSignature::Ed25519(sol_signature) = signed_sol.signature() else {
+        panic!("expected Ed25519 signature");
+    };
+    verify_message(&sol_key.public_key, b"solana v2 message", sol_signature).unwrap();
+    assert_eq!(
+        engine.slot_last_successful_sign_ms(SignerKeySlot::SolanaEd25519),
+        Some(60_000)
+    );
+    assert_eq!(
+        engine.slot_last_successful_sign_ms(SignerKeySlot::EvmEcdsa),
+        Some(55_000)
+    );
+
+    // Wrong expected identity and wrong Solana digest are rejected.
+    let wrong_identity = evm_v2_request(
+        other_evm.public_key.clone(),
+        other_evm.address.clone(),
+        SignerChain::EthereumMainnet,
+        b"wrong identity",
+        [0x44u8; 32],
+    );
+    assert_eq!(
+        engine.sign_v2(&wrong_identity, 70_000),
+        SignerResponseV2::Error(SignerProtocolError::ExpectedIdentityMismatch)
+    );
+    let bad_digest = SignMessageRequestV2::new(
+        2,
+        RequestId("req-v2-bad-digest".to_string()),
+        b"solana v2 message".to_vec(),
+        MessageDigest::from_bytes([0u8; 32]),
+        SignerChain::SolanaMainnetBeta,
+        SignerKeySlot::SolanaEd25519,
+        SignatureScheme::Ed25519,
+        SignerCapability::SolanaEd25519,
+        SignerSlotPublicIdentity::solana_ed25519(sol_key.public_key.clone()),
+        "bridge-burn",
+    )
+    .unwrap();
+    assert_eq!(
+        engine.sign_v2(&bad_digest, 70_000),
+        SignerResponseV2::Error(SignerProtocolError::InvalidRequest)
+    );
+
+    // Explicit lock is per slot: locking EVM keeps Solana unlocked and vice versa.
+    assert_eq!(
+        engine.lock_slot(SignerKeySlot::EvmEcdsa, 80_000, LockReason::Explicit),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Locked)
+    );
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::EvmEcdsa)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Locked
+    );
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Unlocked
+    );
+    assert_eq!(
+        engine.sign_v2(&evm_request, 81_000),
+        SignerResponseV2::Error(SignerProtocolError::SignerLocked)
+    );
+    assert!(matches!(
+        engine.sign(&request(b"legacy v1 message"), 82_000),
+        SignerResponse::Signed(_)
+    ));
+    assert!(matches!(
+        engine.sign_v2(&sol_request, 82_000),
+        SignerResponseV2::Signed(_)
+    ));
+    engine.lock(83_000, LockReason::Explicit);
+    assert!(engine.is_locked());
+
+    let audit_text = format!("{:?}", engine.audit_events());
+    assert!(!audit_text.contains("solana separate passphrase"));
+    assert!(!audit_text.contains("evm separate passphrase"));
+    assert!(
+        engine
+            .audit_events()
+            .iter()
+            .any(|event| { event.slot() == SignerKeySlot::EvmEcdsa && event.event() == "sign_ok" })
+    );
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::SolanaEd25519 && event.event() == "sign_ok"
+    }));
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::EvmEcdsa
+            && event.event() == "unlocked"
+            && event.detail() == "openssl"
+    }));
+}
+
+#[test]
+fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
+    let dir = TempDir::new("i07b");
+    let sol_key = DynamicKey::generate();
+    let evm_key = DynamicEvmKey::generate();
+    let other_evm = DynamicEvmKey::generate();
+    let sol_path = dir.path().join("sol.pem");
+    let evm_path = dir.path().join("evm.pem");
+    let sol_pass = b"timeout sol passphrase";
+    let evm_pass = b"timeout evm passphrase";
+    let rotated_evm_pass = b"rotated evm passphrase";
+    write_key_file(&sol_path, &sol_key.pem(sol_pass), 0o600);
+    write_key_file(&evm_path, &evm_key.pem(evm_pass), 0o600);
+    let cfg = config_with_evm(
+        dir.path(),
+        &sol_path,
+        sol_key.public_key.clone(),
+        &evm_path,
+        &evm_key,
+        100,
+    )
+    .with_max_unlock_attempts(2)
+    .unwrap()
+    .with_cooldown_secs(30)
+    .unwrap();
+    let mut engine = SignerEngine::new(cfg, 0).unwrap();
+
+    // Two wrong EVM passphrases trigger only the EVM cooldown.
+    for now in [0u64, 1_000] {
+        assert_eq!(
+            engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(b"wrong"), now),
+            Ok(uniclaviger_openssl_signer::ControlResponse::Error(
+                WriteErrorCode::WrongPassphrase
+            ))
+        );
+    }
+    assert_eq!(
+        engine.slot_failed_unlock_attempts(SignerKeySlot::EvmEcdsa),
+        Some(2)
+    );
+    assert_eq!(
+        engine.slot_cooldown_until_ms(SignerKeySlot::EvmEcdsa),
+        Some(31_000)
+    );
+    assert_eq!(
+        engine.unlock(pass(sol_pass), 1_000),
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
+    );
+    assert_eq!(
+        engine.slot_failed_unlock_attempts(SignerKeySlot::SolanaEd25519),
+        Some(0)
+    );
+    assert_eq!(
+        engine.slot_cooldown_until_ms(SignerKeySlot::SolanaEd25519),
+        None
+    );
+    // Even the correct EVM passphrase is refused during EVM cooldown.
+    assert_eq!(
+        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(evm_pass), 2_000),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Error(
+            WriteErrorCode::TooManyUnlockAttempts
+        ))
+    );
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Unlocked
+    );
+    assert_eq!(
+        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(evm_pass), 31_000),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
+    );
+    assert_eq!(
+        engine.slot_idle_deadline_ms(SignerKeySlot::SolanaEd25519),
+        Some(101_000)
+    );
+    assert_eq!(
+        engine.slot_idle_deadline_ms(SignerKeySlot::EvmEcdsa),
+        Some(131_000)
+    );
+
+    // EVM key file replacement locks only the EVM slot.
+    write_key_file(&evm_path, &evm_key.pem(rotated_evm_pass), 0o600);
+    assert!(engine.tick(31_500));
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::EvmEcdsa)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Locked
+    );
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Unlocked
+    );
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::EvmEcdsa
+            && event.event() == "locked"
+            && event.detail() == "key_file_changed"
+    }));
+    assert_eq!(
+        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(rotated_evm_pass), 32_000),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
+    );
+    assert_eq!(
+        engine.slot_idle_deadline_ms(SignerKeySlot::EvmEcdsa),
+        Some(132_000)
+    );
+
+    // Each slot times out independently at its own deadline.
+    assert!(engine.tick(101_000));
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Locked
+    );
+    assert_eq!(
+        engine
+            .slot_identity(SignerKeySlot::EvmEcdsa)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Unlocked
+    );
+    assert!(engine.tick(132_000));
+    assert!(engine.all_locked());
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::SolanaEd25519
+            && event.event() == "locked"
+            && event.detail() == "idle_timeout"
+    }));
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::EvmEcdsa
+            && event.event() == "locked"
+            && event.detail() == "idle_timeout"
+    }));
+
+    // A legacy single-key startup has no EVM slot; missing slot is rejected
+    // and never guessed as the Solana slot.
+    // EVM slot config must be a distinct absolute key path.
+    assert!(
+        config(dir.path(), &sol_path, sol_key.public_key.clone(), 300)
+            .with_evm_slot(
+                sol_path.clone(),
+                other_evm.public_key.clone(),
+                other_evm.address.clone(),
+            )
+            .is_err()
+    );
+    assert!(
+        config(dir.path(), &sol_path, sol_key.public_key.clone(), 300)
+            .with_evm_slot(
+                std::path::PathBuf::from("relative/evm.pem"),
+                other_evm.public_key.clone(),
+                other_evm.address.clone(),
+            )
+            .is_err()
+    );
+    let legacy_cfg = config(dir.path(), &sol_path, sol_key.public_key.clone(), 300);
+    let mut legacy_engine = SignerEngine::new(legacy_cfg, 0).unwrap();
+    assert_eq!(legacy_engine.identity_v2().unwrap().slots().len(), 1);
+    assert_eq!(
+        legacy_engine.slot_identity(SignerKeySlot::EvmEcdsa),
+        Err(SignerProtocolError::UnsupportedCapability)
+    );
+    assert_eq!(
+        legacy_engine.lock_slot(SignerKeySlot::EvmEcdsa, 0, LockReason::Explicit),
+        Err(SignerProtocolError::UnsupportedCapability)
+    );
+    assert_eq!(
+        legacy_engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(b"anything"), 0),
+        Err(SignerProtocolError::UnsupportedCapability)
+    );
+    assert!(legacy_engine.is_locked());
+    let missing_evm_request = evm_v2_request(
+        other_evm.public_key.clone(),
+        other_evm.address.clone(),
+        SignerChain::EthereumMainnet,
+        b"no evm slot",
+        [0x45u8; 32],
+    );
+    assert_eq!(
+        legacy_engine.sign_v2(&missing_evm_request, 0),
+        SignerResponseV2::Error(SignerProtocolError::UnsupportedCapability)
+    );
+    assert_eq!(
+        legacy_engine.unlock_slot(SignerKeySlot::SolanaEd25519, pass(sol_pass), 10_000),
+        Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
+    );
+    assert_eq!(
+        legacy_engine
+            .slot_identity(SignerKeySlot::SolanaEd25519)
+            .unwrap()
+            .unlock_state(),
+        SignerState::Unlocked
     );
 }

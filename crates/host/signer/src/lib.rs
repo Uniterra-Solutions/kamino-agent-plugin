@@ -25,7 +25,11 @@ pub use engine::{
     MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS,
     MIN_SOCKET_TIMEOUT_SECS, SignerEngine, SignerHostConfig,
 };
-pub use server::{CONTROL_MAX_FRAME_BYTES, lock_command, serve, status_command, unlock_command};
+pub use server::{
+    CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, SIGN_FRAME_VERSION,
+    SIGN_FRAME_VERSION_V2, SlotControlError, SlotControlResponse, lock_command, lock_slot_command,
+    serve, status_command, status_slot_command, unlock_command, unlock_slot_command,
+};
 
 /// Binary name of the independent Signer Host executable.
 pub const SIGNER_HOST_BINARY: &str = "uniclaviger-signer";
