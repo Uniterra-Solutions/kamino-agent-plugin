@@ -74,6 +74,7 @@
 mod collateral;
 mod fixed;
 mod layout;
+mod observed;
 mod position;
 #[path = "position_borrow.rs"]
 mod position_borrow;
@@ -87,6 +88,7 @@ mod position_repay;
 mod position_scope_policy;
 #[path = "position_withdraw.rs"]
 mod position_withdraw;
+mod query_read;
 mod read;
 mod rpc;
 

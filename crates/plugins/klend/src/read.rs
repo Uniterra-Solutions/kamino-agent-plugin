@@ -7,7 +7,7 @@
 //! or missing conversion inputs become explicit issues and missing
 //! observations; they never become an empty account or numeric zero.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use kamino_agent_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason, UnexaminedScope,
@@ -15,19 +15,20 @@ use kamino_agent_data::contracts::{
 use kamino_agent_data::shapes::{
     AccountEvidence, AccountId, AffectedItem, AssetLine, Direction, EquityKind, ExactDecimal,
     FieldId, Issue, IssueCode, MarketId, MintId, MissingReason, Observation, ObservationValue,
-    PositionKey, Slot, SlotRange, SourceOrigin, SourceRef, Timestamp, Unit, WalletAddress,
+    PositionKey, Slot, SlotRange, SourceOrigin, SourceRef, Timestamp, Unit,
 };
 
 use super::fixed::{
     FixedPointError, accrue_borrow_to_token_amount, certificate_to_token_amount, liquidity_sf,
 };
-use super::layout::{
-    DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve, obligation_owner_filter,
+use super::layout::{DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve};
+use super::observed::{SlotBounds, account_address_is, account_owner_is};
+use super::query_read::{
+    ScanResult, ScanTerminal, failed_outcome, gap, scan_query_accounts, stop_issue_code,
+    stop_missing_reason, stop_reason_label,
 };
-use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use super::rpc::{AccountResponse, KlendAccountSource};
 use kamino_agent_data::shapes::ChainAccount;
-
-const MAX_SCAN_PAGES: usize = 256;
 
 const DEPOSIT_FIELD: &str = "borrowing.deposit_quantity";
 const BORROW_FIELD: &str = "borrowing.borrow_quantity";
@@ -61,9 +62,8 @@ fn run_klend_task(
         terminal,
         issue,
         unexamined,
-        slot_min,
-        slot_max,
-    } = scan_all(source, &request.program_id, &request.target.wallet);
+        slots,
+    } = scan_query_accounts(source, &request.program_id, &request.target.wallet);
 
     let mut reader = KlendReader {
         request,
@@ -73,8 +73,7 @@ fn run_klend_task(
         accounts: Vec::new(),
         issues: Vec::new(),
         unexamined,
-        slot_min,
-        slot_max,
+        slots,
         reserves: BTreeMap::new(),
         seen_accounts: BTreeMap::new(),
         had_processing_issue: false,
@@ -128,198 +127,6 @@ pub(crate) fn collect_klend_evidence(
     run_klend_task(request, source)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScanTerminal {
-    Complete,
-    Partial(StopReason),
-    Failed(StopReason),
-}
-
-struct ScanResult {
-    accounts: Vec<ChainAccount>,
-    terminal: ScanTerminal,
-    issue: Option<Issue>,
-    unexamined: Vec<UnexaminedScope>,
-    slot_min: Option<Slot>,
-    slot_max: Option<Slot>,
-}
-
-fn scan_all(
-    source: &mut dyn KlendAccountSource,
-    program_id: &AccountId,
-    wallet: &WalletAddress,
-) -> ScanResult {
-    let owner_filter = obligation_owner_filter(wallet);
-    let mut accounts = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
-    let mut pages = 0usize;
-    let mut slot_min: Option<Slot> = None;
-    let mut slot_max: Option<Slot> = None;
-    let mut missing_context_slot = false;
-
-    loop {
-        pages += 1;
-        let query = AccountScanQuery {
-            program_id: program_id.clone(),
-            filters: vec![owner_filter.clone()],
-            cursor: cursor.clone(),
-        };
-        match source.scan_program_accounts(&query) {
-            ScanPage::Page {
-                accounts: mut page_accounts,
-                next_cursor,
-                context_slot,
-            } => {
-                if let Some(slot) = context_slot {
-                    slot_min = Some(slot_min.map_or(slot, |min| min.min(slot)));
-                    slot_max = Some(slot_max.map_or(slot, |max| max.max(slot)));
-                } else {
-                    missing_context_slot = true;
-                }
-                accounts.append(&mut page_accounts);
-                match next_cursor {
-                    None => {
-                        if missing_context_slot {
-                            let reason = StopReason::SourceFailed;
-                            let terminal = if accounts.is_empty() {
-                                ScanTerminal::Failed(reason)
-                            } else {
-                                ScanTerminal::Partial(reason)
-                            };
-                            return ScanResult {
-                                accounts,
-                                terminal,
-                                issue: Some(missing_context_slot_issue()),
-                                unexamined: vec![UnexaminedScope {
-                                    description: "KLend account completeness could not be certified because the scan response omitted its context slot".to_string(),
-                                    section: None,
-                                }],
-                                slot_min,
-                                slot_max,
-                            };
-                        }
-                        return ScanResult {
-                            accounts,
-                            terminal: ScanTerminal::Complete,
-                            issue: None,
-                            unexamined: Vec::new(),
-                            slot_min,
-                            slot_max,
-                        };
-                    }
-                    Some(next) => {
-                        if !seen_cursors.insert(next.clone()) {
-                            let reason = StopReason::DuplicateCursor;
-                            return ScanResult {
-                                accounts,
-                                terminal: ScanTerminal::Partial(reason),
-                                issue: Some(stop_issue(
-                                    reason,
-                                    "KLend program account scan repeated a pagination cursor",
-                                )),
-                                unexamined: vec![UnexaminedScope {
-                                    description: "remaining KLend accounts after a repeated pagination cursor"
-                                        .to_string(),
-                                    section: None,
-                                }],
-                                slot_min,
-                                slot_max,
-                            };
-                        }
-                        if pages >= MAX_SCAN_PAGES {
-                            let reason = StopReason::LimitReached;
-                            return ScanResult {
-                                accounts,
-                                terminal: ScanTerminal::Partial(reason),
-                                issue: Some(stop_issue(
-                                    reason,
-                                    "KLend program account scan reached its page limit",
-                                )),
-                                unexamined: vec![UnexaminedScope {
-                                    description:
-                                        "remaining KLend accounts after the scan page limit"
-                                            .to_string(),
-                                    section: None,
-                                }],
-                                slot_min,
-                                slot_max,
-                            };
-                        }
-                        cursor = Some(next);
-                    }
-                }
-            }
-            ScanPage::Interrupted {
-                accounts: mut page_accounts,
-                reason,
-                context_slot,
-            } => {
-                if let Some(slot) = context_slot {
-                    slot_min = Some(slot_min.map_or(slot, |min| min.min(slot)));
-                    slot_max = Some(slot_max.map_or(slot, |max| max.max(slot)));
-                }
-                accounts.append(&mut page_accounts);
-                return ScanResult {
-                    accounts,
-                    terminal: ScanTerminal::Partial(reason),
-                    issue: Some(stop_issue(
-                        reason,
-                        "KLend program account scan stopped before all pages were examined",
-                    )),
-                    unexamined: vec![UnexaminedScope {
-                        description: format!(
-                            "remaining KLend accounts after scan interruption: {}",
-                            stop_reason_label(reason)
-                        ),
-                        section: None,
-                    }],
-                    slot_min,
-                    slot_max,
-                };
-            }
-            ScanPage::Failed {
-                reason,
-                context_slot,
-            } => {
-                if let Some(slot) = context_slot {
-                    slot_min = Some(slot_min.map_or(slot, |min| min.min(slot)));
-                    slot_max = Some(slot_max.map_or(slot, |max| max.max(slot)));
-                }
-                return ScanResult {
-                    accounts,
-                    terminal: ScanTerminal::Failed(reason),
-                    issue: Some(stop_issue(
-                        reason,
-                        "KLend program account scan failed before accounts were enumerated",
-                    )),
-                    unexamined: vec![UnexaminedScope {
-                        description: format!(
-                            "all KLend accounts for the wallet were not examined: {}",
-                            stop_reason_label(reason)
-                        ),
-                        section: None,
-                    }],
-                    slot_min,
-                    slot_max,
-                };
-            }
-        }
-    }
-}
-
-fn missing_context_slot_issue() -> Issue {
-    Issue {
-        code: IssueCode::SourceFailed,
-        affected: vec![AffectedItem::All],
-        reason:
-            "KLend program account scan omitted the context slot required to certify completeness"
-                .to_string(),
-        next_step: next_step(true).to_string(),
-        retryable: true,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AccountFingerprint {
     owner: String,
@@ -351,8 +158,7 @@ struct KlendReader<'a> {
     accounts: Vec<AccountEvidence>,
     issues: Vec<Issue>,
     unexamined: Vec<UnexaminedScope>,
-    slot_min: Option<Slot>,
-    slot_max: Option<Slot>,
+    slots: SlotBounds,
     reserves: BTreeMap<String, ReserveState>,
     seen_accounts: BTreeMap<String, AccountFingerprint>,
     had_processing_issue: bool,
@@ -361,14 +167,11 @@ struct KlendReader<'a> {
 
 impl KlendReader<'_> {
     fn record_slot(&mut self, slot: Option<Slot>) {
-        if let Some(slot) = slot {
-            self.slot_min = Some(self.slot_min.map_or(slot, |min| min.min(slot)));
-            self.slot_max = Some(self.slot_max.map_or(slot, |max| max.max(slot)));
-        }
+        self.slots.record(slot);
     }
 
     fn slot_range(&self) -> Option<SlotRange> {
-        match (self.slot_min, self.slot_max) {
+        match (self.slots.min(), self.slots.max()) {
             (None, None) => None,
             (min, max) => Some(SlotRange::new(min, max)),
         }
@@ -410,7 +213,7 @@ impl KlendReader<'_> {
         }
         self.seen_accounts.insert(address.clone(), fingerprint);
 
-        if raw.owner.as_str() != self.request.program_id.as_str() {
+        if !account_owner_is(&raw, self.request.program_id.as_str()) {
             self.add_issue(gap(
                 IssueCode::OwnerMismatch,
                 vec![AffectedItem::Account(AccountId::new(address.clone()))],
@@ -822,7 +625,7 @@ impl KlendReader<'_> {
         {
             AccountResponse::Found(raw) => {
                 self.record_slot(raw.slot);
-                if raw.address.as_str() != address {
+                if !account_address_is(&raw, address) {
                     ReserveState::Failed(ReserveFailure {
                         code: IssueCode::ContractViolation,
                         missing: MissingReason::Unavailable,
@@ -831,7 +634,7 @@ impl KlendReader<'_> {
                             raw.address.as_str()
                         ),
                     })
-                } else if raw.owner.as_str() != self.request.program_id.as_str() {
+                } else if !account_owner_is(&raw, self.request.program_id.as_str()) {
                     ReserveState::Failed(ReserveFailure {
                         code: IssueCode::OwnerMismatch,
                         missing: MissingReason::Unavailable,
@@ -1039,82 +842,5 @@ fn fixed_error_gap(error: FixedPointError) -> (IssueCode, MissingReason, &'stati
             MissingReason::RateUnavailable,
             "cumulative borrow factors use different fixed-point scales",
         ),
-    }
-}
-
-fn stop_issue_code(reason: StopReason) -> IssueCode {
-    match reason {
-        StopReason::PaginationInterrupted => IssueCode::PaginationInterrupted,
-        StopReason::Timeout => IssueCode::Timeout,
-        StopReason::Rejected => IssueCode::SourceRejected,
-        StopReason::LimitReached => IssueCode::LimitReached,
-        StopReason::DuplicateCursor => IssueCode::DuplicateCursor,
-        StopReason::SourceFailed => IssueCode::SourceFailed,
-        StopReason::Unsupported => IssueCode::UnsupportedNetwork,
-    }
-}
-
-fn stop_missing_reason(reason: StopReason) -> MissingReason {
-    match reason {
-        StopReason::PaginationInterrupted
-        | StopReason::Timeout
-        | StopReason::Rejected
-        | StopReason::LimitReached
-        | StopReason::DuplicateCursor
-        | StopReason::SourceFailed => MissingReason::Unavailable,
-        StopReason::Unsupported => MissingReason::Unsupported,
-    }
-}
-
-fn stop_reason_label(reason: StopReason) -> &'static str {
-    match reason {
-        StopReason::PaginationInterrupted => "pagination interrupted",
-        StopReason::Timeout => "timeout",
-        StopReason::Rejected => "source rejected",
-        StopReason::LimitReached => "read limit reached",
-        StopReason::DuplicateCursor => "duplicate pagination cursor",
-        StopReason::SourceFailed => "source failed",
-        StopReason::Unsupported => "unsupported source",
-    }
-}
-
-fn failed_outcome(reason: StopReason) -> EvidenceOutcome {
-    match reason {
-        StopReason::Timeout => EvidenceOutcome::TimedOut,
-        StopReason::Rejected => EvidenceOutcome::Rejected,
-        StopReason::LimitReached => EvidenceOutcome::LimitReached,
-        StopReason::DuplicateCursor => EvidenceOutcome::DuplicateCursor,
-        StopReason::Unsupported => EvidenceOutcome::Unsupported,
-        StopReason::SourceFailed | StopReason::PaginationInterrupted => EvidenceOutcome::Failed,
-    }
-}
-
-fn stop_issue(reason: StopReason, context: &str) -> Issue {
-    let code = stop_issue_code(reason);
-    let retryable = !matches!(reason, StopReason::Unsupported);
-    Issue {
-        code,
-        affected: vec![AffectedItem::All],
-        reason: format!("{context}: {}", stop_reason_label(reason)),
-        next_step: next_step(retryable).to_string(),
-        retryable,
-    }
-}
-
-fn gap(code: IssueCode, affected: Vec<AffectedItem>, reason: String, retryable: bool) -> Issue {
-    Issue {
-        code,
-        affected,
-        reason,
-        next_step: next_step(retryable).to_string(),
-        retryable,
-    }
-}
-
-fn next_step(retryable: bool) -> &'static str {
-    if retryable {
-        "retry the KLend read; do not treat the affected amount as zero"
-    } else {
-        "review the conflicting source data before retrying"
     }
 }

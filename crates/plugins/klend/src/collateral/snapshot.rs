@@ -34,9 +34,11 @@ use super::super::layout::{
         validate_user_state_relations,
     },
 };
-use super::super::rpc::{
-    AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
+use super::super::observed::{
+    MAX_SCAN_PAGES, ScanPagination, SlotBounds, account_address_is, account_owner_is,
+    obligation_owner_filter,
 };
+use super::super::rpc::{AccountResponse, KlendAccountSource, KlendBatchSource, ScanPage};
 use super::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, PositionReserve,
     RiskError, ScopeRole, reserve_scope_config,
@@ -126,7 +128,7 @@ fn check_account_header(
     expected_address: &AccountId,
     observed_slot: Slot,
 ) -> Result<(), WriteErrorCode> {
-    if account.address != *expected_address {
+    if !account_address_is(account, expected_address.as_str()) {
         return Err(contract());
     }
     check_account_slot(account, observed_slot)
@@ -292,7 +294,7 @@ where
         LoadedAccount::Missing | LoadedAccount::Failed => return Err(contract()),
     };
     check_account_header(&market_account, &request.market, request.observed_slot)?;
-    if market_account.owner.as_str() != program_id.to_string() {
+    if !account_owner_is(&market_account, &program_id.to_string()) {
         return Err(WriteErrorCode::ReserveMarketMismatch);
     }
     if market_account.data.len() < 8 || market_account.data[..8] != MARKET_DISCRIMINATOR {
@@ -314,7 +316,7 @@ where
         &request.obligation,
         request.observed_slot,
     )?;
-    if obligation_account.owner.as_str() != program_id.to_string() {
+    if !account_owner_is(&obligation_account, &program_id.to_string()) {
         return Err(WriteErrorCode::ObligationNotFound);
     }
     let obligation =
@@ -376,7 +378,7 @@ where
             LoadedAccount::Failed => return Err(contract()),
         };
         check_account_header(&account, &account_address, request.observed_slot)?;
-        if account.owner.as_str() != program_id.to_string() {
+        if !account_owner_is(&account, &program_id.to_string()) {
             return Err(WriteErrorCode::ReserveNotFound);
         }
         if account.data.len() < 16 || account.data[..8] != RESERVE_DISCRIMINATOR {
@@ -451,7 +453,7 @@ where
                 LoadedAccount::Missing | LoadedAccount::Failed => return Err(contract()),
             };
             check_account_header(&account, &state_address, request.observed_slot)?;
-            if account.owner.as_str() != program_id.to_string() {
+            if !account_owner_is(&account, &program_id.to_string()) {
                 return Err(contract());
             }
             let decoded = decode_referrer_token_state(&account.data)?;
@@ -824,7 +826,7 @@ pub(crate) fn validate_mint_account(
     expected_decimals: u8,
     expected_address: &Pubkey,
 ) -> Result<(), PositionError> {
-    if account.owner.as_str() != token_program.to_string() {
+    if !account_owner_is(&account, &token_program.to_string()) {
         return Err(PositionError::UnsupportedConfiguration);
     }
     if account.data.len() != MINT_BASE_LEN {
@@ -837,7 +839,7 @@ pub(crate) fn validate_mint_account(
     // observed batch entry; standard SPL Mint bytes do not contain the mint
     // address. Bytes 0..36 hold COption<Pubkey> mint_authority, 36..44 supply,
     // 44 decimals, 45 is_initialized, 46..82 COption<Pubkey> freeze_authority.
-    if account.address.as_str() != expected_address.to_string() {
+    if !account_address_is(account, &expected_address.to_string()) {
         return Err(snapshot_incomplete());
     }
     let mint_authority_tag = u32::from_le_bytes([
@@ -867,7 +869,7 @@ fn validate_token_account(
     expected_mint: &Pubkey,
     expected_owner: Option<&Pubkey>,
 ) -> Result<(), PositionError> {
-    if account.owner.as_str() != token_program.to_string() {
+    if !account_owner_is(&account, &token_program.to_string()) {
         return Err(snapshot_incomplete());
     }
     if account.data.len() != TOKEN_ACCOUNT_BASE_LEN {
@@ -1671,7 +1673,7 @@ fn verify_observed_create(
     let batch_slot = snapshot.batch().slot();
     let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
     let market_account = require_batch_account(snapshot, request.market, batch_slot)?;
-    if market_account.owner.as_str() != program_id.to_string() {
+    if !account_owner_is(&market_account, &program_id.to_string()) {
         return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
     }
     if market_account.data.len() < 8 || market_account.data[..8] != MARKET_DISCRIMINATOR {
@@ -1688,7 +1690,7 @@ fn verify_observed_create(
     }
 
     let reserve_account = require_batch_account(snapshot, request.target_reserve, batch_slot)?;
-    if reserve_account.owner.as_str() != program_id.to_string() {
+    if !account_owner_is(&reserve_account, &program_id.to_string()) {
         return Err(observed_verify_error(WriteErrorCode::ReserveNotFound));
     }
     let reserve = decode_reserve(&reserve_account.data).map_err(|error| match error {
@@ -1745,7 +1747,7 @@ fn verify_observed_create(
     let create_user_metadata = match batch_account(snapshot, &user_metadata_address, batch_slot)? {
         None => true,
         Some(account) => {
-            if account.owner.as_str() != program_id.to_string() {
+            if !account_owner_is(&account, &program_id.to_string()) {
                 return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
             }
             let metadata = decode_user_metadata(&account.data)
@@ -1898,8 +1900,6 @@ fn _observed_unused(_: fn(PositionError) -> PositionError) {
 
 // ------------------ source-backed observation and T>=B rescan (T23) ------------------
 
-const MAX_SCAN_PAGES: usize = 256;
-
 /// Caller inputs for one complete source-backed observation round. Only tests
 /// and private K helpers use this; the Host injects the already confirmed
 /// snapshot through `PositionPlannerTask`.
@@ -1930,7 +1930,7 @@ struct ObservedCollector<'a> {
     required: BTreeSet<String>,
     demand: Vec<AccountId>,
     seen: BTreeSet<String>,
-    high_slot: u64,
+    slots: SlotBounds,
 }
 
 impl<'a> ObservedCollector<'a> {
@@ -1942,7 +1942,7 @@ impl<'a> ObservedCollector<'a> {
             required: BTreeSet::new(),
             demand: Vec::new(),
             seen: BTreeSet::new(),
-            high_slot: 0,
+            slots: SlotBounds::default(),
         }
     }
 
@@ -1969,26 +1969,22 @@ impl<'a> ObservedCollector<'a> {
         self.required.insert(address.as_str().to_string());
         match self.source.get_account(address) {
             AccountResponse::Found(account) => {
-                if account.address != *address {
+                if !account_address_is(&account, address.as_str()) {
                     return Err(snapshot_incomplete());
                 }
                 let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
-                self.high_slot = self.high_slot.max(observed_slot.0);
+                self.slots.record(Some(observed_slot));
                 *slot = observed_slot;
                 self.accounts
                     .insert(address.as_str().to_string(), account.clone());
                 Ok(account)
             }
             AccountResponse::NotFound { context_slot } => {
-                if let Some(observed) = context_slot {
-                    self.high_slot = self.high_slot.max(observed.0);
-                }
+                self.slots.record(context_slot);
                 Err(snapshot_incomplete())
             }
             AccountResponse::Failed { context_slot, .. } => {
-                if let Some(observed) = context_slot {
-                    self.high_slot = self.high_slot.max(observed.0);
-                }
+                self.slots.record(context_slot);
                 Err(snapshot_incomplete())
             }
         }
@@ -2008,27 +2004,23 @@ impl<'a> ObservedCollector<'a> {
         self.add_demand(address);
         match self.source.get_account(address) {
             AccountResponse::Found(account) => {
-                if account.address != *address {
+                if !account_address_is(&account, address.as_str()) {
                     return Err(snapshot_incomplete());
                 }
                 let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
-                self.high_slot = self.high_slot.max(observed_slot.0);
+                self.slots.record(Some(observed_slot));
                 *slot = observed_slot;
                 self.accounts
                     .insert(address.as_str().to_string(), account.clone());
                 Ok(Some(account))
             }
             AccountResponse::NotFound { context_slot } => {
-                if let Some(observed) = context_slot {
-                    self.high_slot = self.high_slot.max(observed.0);
-                }
+                self.slots.record(context_slot);
                 self.absent.insert(address.as_str().to_string());
                 Ok(None)
             }
             AccountResponse::Failed { context_slot, .. } => {
-                if let Some(observed) = context_slot {
-                    self.high_slot = self.high_slot.max(observed.0);
-                }
+                self.slots.record(context_slot);
                 Err(snapshot_incomplete())
             }
         }
@@ -2040,24 +2032,21 @@ fn scan_observed_obligations(
     request: &ObservedSnapshotReadRequest,
 ) -> Result<(Slot, u32, Vec<ChainAccount>), PositionError> {
     let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
-    let owner_filter = super::super::layout::obligation_owner_filter(&request.wallet);
+    let owner_filter = obligation_owner_filter(&request.wallet);
     let market_filter = super::super::layout::obligation_market_filter(&request.market);
-    let mut cursor: Option<String> = None;
-    let mut seen_cursors = BTreeSet::new();
-    let mut pages = 0u32;
+    let mut pagination = ScanPagination::new();
     let mut scan_slot: Option<Slot> = None;
     let mut seen_accounts = BTreeSet::new();
     let mut accounts = Vec::new();
     loop {
-        pages = pages.checked_add(1).ok_or_else(snapshot_incomplete)?;
+        let pages = pagination.begin_page();
         if pages as usize > MAX_SCAN_PAGES {
             return Err(snapshot_incomplete());
         }
-        let query = AccountScanQuery {
-            program_id: AccountId::new(KLEND_PROGRAM_ID),
-            filters: vec![owner_filter.clone(), market_filter.clone()],
-            cursor: cursor.clone(),
-        };
+        let query = pagination.query(
+            &AccountId::new(KLEND_PROGRAM_ID),
+            vec![owner_filter.clone(), market_filter.clone()],
+        );
         match source.scan_program_accounts(&query) {
             ScanPage::Page {
                 accounts: page_accounts,
@@ -2076,7 +2065,7 @@ fn scan_observed_obligations(
                     scan_slot = Some(slot);
                 }
                 for account in page_accounts {
-                    if account.owner.as_str() != program_id.to_string() {
+                    if !account_owner_is(&account, &program_id.to_string()) {
                         return Err(snapshot_incomplete());
                     }
                     let decoded =
@@ -2094,10 +2083,9 @@ fn scan_observed_obligations(
                 match next_cursor {
                     None => break,
                     Some(next) => {
-                        if next.is_empty() || !seen_cursors.insert(next.clone()) {
+                        if next.is_empty() || !pagination.advance(next) {
                             return Err(snapshot_incomplete());
                         }
-                        cursor = Some(next);
                     }
                 }
             }
@@ -2107,7 +2095,7 @@ fn scan_observed_obligations(
         }
     }
     let scan_slot = scan_slot.ok_or_else(snapshot_incomplete)?;
-    Ok((scan_slot, pages, accounts))
+    Ok((scan_slot, pagination.pages(), accounts))
 }
 
 fn selected_address(
@@ -2201,7 +2189,7 @@ fn read_observed_round(
     let mut slot = scan_slot;
     let mut collector = ObservedCollector::new(source);
     let market_account = collector.fetch_required(&request.market, &mut slot)?;
-    if market_account.owner.as_str() != program_id.to_string()
+    if !account_owner_is(&market_account, &program_id.to_string())
         || market_account.data.len() < 8
         || market_account.data[..8] != MARKET_DISCRIMINATOR
     {
@@ -2214,7 +2202,7 @@ fn read_observed_round(
     }
 
     let target_account = collector.fetch_required(&request.target_reserve, &mut slot)?;
-    if target_account.owner.as_str() != program_id.to_string() {
+    if !account_owner_is(&target_account, &program_id.to_string()) {
         return Err(observed_verify_error(WriteErrorCode::ReserveNotFound));
     }
     let target_decoded = decode_reserve(&target_account.data)
@@ -2298,7 +2286,7 @@ fn read_observed_round(
             derive_user_metadata_pda(&program_id, &wallet_key).map_err(observed_verify_error)?;
         let metadata_address = account_of(&metadata_key);
         if let Some(metadata_account) = collector.fetch_optional(&metadata_address, &mut slot)? {
-            if metadata_account.owner.as_str() != program_id.to_string() {
+            if !account_owner_is(&metadata_account, &program_id.to_string()) {
                 return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
             }
             let metadata = decode_user_metadata(&metadata_account.data)
@@ -2320,15 +2308,16 @@ fn read_observed_round(
         )?;
     }
 
+    let exploration_high = collector.slots.high_slot();
     let floor_slot = Slot(
         request
             .caller_floor
             .map_or(0, |floor| floor.0)
             .max(scan_slot.0)
-            .max(collector.high_slot),
+            .max(exploration_high.0),
     );
-    let exploration = if collector.high_slot > scan_slot.0 {
-        Some(Slot(collector.high_slot))
+    let exploration = if exploration_high.0 > scan_slot.0 {
+        Some(exploration_high)
     } else {
         None
     };
@@ -2341,7 +2330,7 @@ fn read_observed_round(
         let response = collector.source.get_account(address);
         match response {
             AccountResponse::Found(account) => {
-                if account.address != *address {
+                if !account_address_is(&account, address.as_str()) {
                     return Ok(RoundAttempt::Retry(snapshot_incomplete()));
                 }
                 let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
@@ -2572,7 +2561,7 @@ fn explore_batch_input(
     let mut collector = ObservedCollector::new(source);
     collector.require_demand(&AccountId::new(SYSVAR_CLOCK_ADDRESS));
     let market_account = collector.fetch_required(&request.market, &mut slot)?;
-    if market_account.owner.as_str() != program_id.to_string()
+    if !account_owner_is(&market_account, &program_id.to_string())
         || market_account.data.len() < 8
         || market_account.data[..8] != MARKET_DISCRIMINATOR
     {
@@ -2585,7 +2574,7 @@ fn explore_batch_input(
     }
 
     let target_account = collector.fetch_required(&request.target_reserve, &mut slot)?;
-    if target_account.owner.as_str() != program_id.to_string() {
+    if !account_owner_is(&target_account, &program_id.to_string()) {
         return Err(observed_verify_error(WriteErrorCode::ReserveNotFound));
     }
     let target_decoded = decode_reserve_for_exploration(&target_account.data)?;
@@ -2596,7 +2585,7 @@ fn explore_batch_input(
     let target_text = request.target_reserve.as_str().to_string();
     if let Some(obligation_address) = selected {
         let obligation_account = collector.fetch_required(obligation_address, &mut slot)?;
-        if obligation_account.owner.as_str() != program_id.to_string() {
+        if !account_owner_is(&obligation_account, &program_id.to_string()) {
             return Err(snapshot_incomplete());
         }
         let obligation =
@@ -2687,7 +2676,7 @@ fn explore_batch_input(
             derive_user_metadata_pda(&program_id, &wallet_key).map_err(observed_verify_error)?;
         let metadata_address = account_of(&metadata_key);
         if let Some(metadata_account) = collector.fetch_optional(&metadata_address, &mut slot)? {
-            if metadata_account.owner.as_str() != program_id.to_string() {
+            if !account_owner_is(&metadata_account, &program_id.to_string()) {
                 return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
             }
             let metadata = decode_user_metadata(&metadata_account.data)
@@ -2721,8 +2710,9 @@ fn explore_batch_input(
         true,
     )
     .map_err(|_| snapshot_incomplete())?;
-    let exploration_high_slot = if collector.high_slot > 0 {
-        Some(Slot(collector.high_slot))
+    let exploration_high = collector.slots.high_slot();
+    let exploration_high_slot = if exploration_high.0 > 0 {
+        Some(exploration_high)
     } else {
         None
     };

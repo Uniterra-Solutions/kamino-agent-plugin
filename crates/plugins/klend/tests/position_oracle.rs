@@ -8,6 +8,9 @@ mod collateral;
 mod fixed;
 #[path = "../src/layout.rs"]
 mod layout;
+#[allow(clippy::duplicate_mod)]
+#[path = "../src/observed.rs"]
+mod observed;
 #[path = "../src/position_oracle.rs"]
 mod position_oracle;
 #[path = "../src/position_scope_policy.rs"]
