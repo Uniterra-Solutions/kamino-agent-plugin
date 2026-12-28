@@ -90,6 +90,46 @@
 //! ```compile_fail
 //! use uniclaviger_store::PreviewStoreTask::apply_proposed;
 //! ```
+//!
+//! Durable bridge transfer records and one-step bridge previews live in two
+//! further independent namespaces. Each is reachable only through its own
+//! declared task; file paths, encoding, locking and CAS helpers stay private:
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge::record_file_path;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge::encode_record;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge::decode_record;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge::validate_record_change;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge_preview::preview_file_path;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge_preview::encode_preview;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge_preview::decode_preview;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::BridgePreviewTask::apply_proposed;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::bridge_fs::acquire_lock;
+//! ```
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -100,6 +140,8 @@ use task::{ConditionalWritePlan, plan_conditional_write};
 use uniclaviger_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
 use uniclaviger_data::shapes::*;
 
+mod bridge;
+mod bridge_preview;
 mod preview;
 mod setting;
 
@@ -111,6 +153,8 @@ use setting::{ConfigDecodeError, decode_binding_config, encode_binding_config};
 /// Store read/write task state machines and result classes.
 pub mod task;
 
+pub use bridge::BridgeRecordTask;
+pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
 pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
 pub use task::{
     StoreReadOutcome, StoreResultClass, StoreTaskOutcome, store_read_flow, store_write_flow,
@@ -547,5 +591,402 @@ fn lock_exclusive(file: &File) -> io::Result<()> {
             continue;
         }
         return Err(error);
+    }
+}
+
+/// Private filesystem, lock and atomic-write primitives shared by the two
+/// bridge store tasks. Namespaces stay separate; these helpers only enforce
+/// private directories, owner-only regular files, symlink rejection, bounded
+/// reads, cross-process locking and verified atomic replacement.
+mod bridge_fs {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{self, Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::LocalStore;
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) enum FileFault {
+        Unreadable,
+        Corrupt,
+        InvalidVersion,
+        Insecure,
+    }
+
+    pub(crate) enum WriteFault {
+        Exists,
+        NotPersisted,
+        Uncertain,
+    }
+
+    pub(crate) struct PrivateLock {
+        file: File,
+    }
+
+    impl Drop for PrivateLock {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            unsafe {
+                flock(self.file.as_raw_fd(), LOCK_UN);
+            }
+            let _ = &self.file;
+        }
+    }
+
+    pub(crate) fn ensure_namespace(
+        store: &LocalStore,
+        namespace: &str,
+    ) -> Result<PathBuf, FileFault> {
+        let root = &store.root;
+        match fs::symlink_metadata(root) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(FileFault::Insecure);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.recursive(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(root).map_err(|_| FileFault::Unreadable)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(root, fs::Permissions::from_mode(0o700))
+                        .map_err(|_| FileFault::Unreadable)?;
+                }
+            }
+            Err(_) => return Err(FileFault::Unreadable),
+        }
+        let mut dir = root.to_path_buf();
+        for component in namespace.split('/') {
+            if component.is_empty() || component == "." || component == ".." {
+                return Err(FileFault::Insecure);
+            }
+            dir.push(component);
+            ensure_private_dir(&dir)?;
+        }
+        Ok(dir)
+    }
+
+    pub(crate) fn existing_namespace(
+        store: &LocalStore,
+        namespace: &str,
+    ) -> Result<Option<PathBuf>, FileFault> {
+        let root = &store.root;
+        match fs::symlink_metadata(root) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(FileFault::Insecure);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(FileFault::Unreadable),
+        }
+        let mut dir = root.to_path_buf();
+        for component in namespace.split('/') {
+            if component.is_empty() || component == "." || component == ".." {
+                return Err(FileFault::Insecure);
+            }
+            dir.push(component);
+            match fs::symlink_metadata(&dir) {
+                Ok(meta) => validate_private_dir(&meta)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(FileFault::Unreadable),
+            }
+        }
+        Ok(Some(dir))
+    }
+
+    fn ensure_private_dir(path: &Path) -> Result<(), FileFault> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => validate_private_dir(&meta),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                match builder.create(path) {
+                    Ok(()) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                                .map_err(|_| FileFault::Unreadable)?;
+                        }
+                        let meta = fs::symlink_metadata(path).map_err(|_| FileFault::Unreadable)?;
+                        validate_private_dir(&meta)
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        let meta = fs::symlink_metadata(path).map_err(|_| FileFault::Unreadable)?;
+                        validate_private_dir(&meta)
+                    }
+                    Err(_) => Err(FileFault::Unreadable),
+                }
+            }
+            Err(_) => Err(FileFault::Unreadable),
+        }
+    }
+
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::io::AsRawFd;
+
+    #[cfg(unix)]
+    const O_NOFOLLOW: i32 = if cfg!(target_os = "macos") {
+        0x0100
+    } else {
+        0o400000
+    };
+
+    #[cfg(unix)]
+    const LOCK_EX: i32 = 2;
+    #[cfg(unix)]
+    const LOCK_UN: i32 = 8;
+
+    #[cfg(unix)]
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+        fn geteuid() -> u32;
+    }
+
+    #[cfg(unix)]
+    fn current_euid() -> u32 {
+        unsafe { geteuid() }
+    }
+
+    #[cfg(unix)]
+    fn owner_matches(meta: &fs::Metadata, expected_uid: u32) -> bool {
+        meta.uid() == expected_uid
+    }
+
+    fn validate_private_dir(meta: &fs::Metadata) -> Result<(), FileFault> {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(FileFault::Insecure);
+        }
+        #[cfg(unix)]
+        {
+            if !owner_matches(meta, current_euid()) || (meta.mode() & 0o777) != 0o700 {
+                return Err(FileFault::Insecure);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_private_file(meta: &fs::Metadata, max_bytes: usize) -> Result<(), FileFault> {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(FileFault::Insecure);
+        }
+        if meta.len() > max_bytes as u64 {
+            return Err(FileFault::Insecure);
+        }
+        #[cfg(unix)]
+        {
+            if !owner_matches(meta, current_euid()) || (meta.mode() & 0o777) != 0o600 {
+                return Err(FileFault::Insecure);
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_lock_file(meta: &fs::Metadata) -> Result<(), FileFault> {
+        validate_private_file(meta, 4096)?;
+        if meta.len() > 4096 {
+            return Err(FileFault::Insecure);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn acquire_lock(dir: &Path) -> Result<PrivateLock, FileFault> {
+        let path = dir.join(".lock");
+        for _ in 0..2 {
+            match fs::symlink_metadata(&path) {
+                Ok(meta) => validate_lock_file(&meta)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let mut options = OpenOptions::new();
+                    options.create_new(true).read(true).write(true);
+                    #[cfg(unix)]
+                    {
+                        options.mode(0o600);
+                        options.custom_flags(O_NOFOLLOW);
+                    }
+                    match options.open(&path) {
+                        Ok(file) => {
+                            #[cfg(unix)]
+                            file.set_permissions(fs::Permissions::from_mode(0o600))
+                                .map_err(|_| FileFault::Unreadable)?;
+                            let meta = file.metadata().map_err(|_| FileFault::Unreadable)?;
+                            validate_lock_file(&meta)?;
+                            lock_exclusive(&file)?;
+                            return Ok(PrivateLock { file });
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(_) => return Err(FileFault::Unreadable),
+                    }
+                }
+                Err(_) => return Err(FileFault::Unreadable),
+            }
+            let mut options = OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(unix)]
+            options.custom_flags(O_NOFOLLOW);
+            let file = options.open(&path).map_err(|_| FileFault::Insecure)?;
+            let meta = file.metadata().map_err(|_| FileFault::Unreadable)?;
+            validate_lock_file(&meta)?;
+            lock_exclusive(&file)?;
+            return Ok(PrivateLock { file });
+        }
+        Err(FileFault::Unreadable)
+    }
+
+    #[cfg(unix)]
+    fn lock_exclusive(file: &File) -> Result<(), FileFault> {
+        loop {
+            let result = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+            if result == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(FileFault::Unreadable);
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn lock_exclusive(_file: &File) -> Result<(), FileFault> {
+        Ok(())
+    }
+
+    pub(crate) fn read_file(
+        dir: &Path,
+        file_name: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, FileFault> {
+        let path = dir.join(file_name);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(FileFault::Unreadable),
+        };
+        validate_private_file(&meta, max_bytes)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(O_NOFOLLOW);
+        let file = options.open(&path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                FileFault::Unreadable
+            } else {
+                FileFault::Insecure
+            }
+        })?;
+        let meta = file.metadata().map_err(|_| FileFault::Unreadable)?;
+        validate_private_file(&meta, max_bytes)?;
+        let mut limited = file.take((max_bytes as u64) + 1);
+        let mut bytes = Vec::new();
+        limited
+            .read_to_end(&mut bytes)
+            .map_err(|_| FileFault::Unreadable)?;
+        if bytes.len() > max_bytes {
+            return Err(FileFault::Insecure);
+        }
+        Ok(Some(bytes))
+    }
+
+    pub(crate) fn write_atomic(
+        dir: &Path,
+        file_name: &str,
+        temp_prefix: &str,
+        bytes: &[u8],
+        create_only: bool,
+        max_bytes: usize,
+    ) -> Result<(), WriteFault> {
+        let target = dir.join(file_name);
+        let temp_name = format!(
+            ".{}.tmp-{}-{}",
+            temp_prefix,
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let temp_path = dir.join(temp_name);
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            options.mode(0o600);
+            options.custom_flags(O_NOFOLLOW);
+        }
+        let mut file = match options.open(&temp_path) {
+            Ok(file) => file,
+            Err(_) => return Err(WriteFault::NotPersisted),
+        };
+        if file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .is_err()
+        {
+            let _ = fs::remove_file(&temp_path);
+            return Err(WriteFault::NotPersisted);
+        }
+        if file.write_all(bytes).is_err() {
+            let _ = fs::remove_file(&temp_path);
+            return Err(WriteFault::NotPersisted);
+        }
+        if file.sync_all().is_err() {
+            let _ = fs::remove_file(&temp_path);
+            return Err(WriteFault::NotPersisted);
+        }
+        drop(file);
+        if create_only {
+            match fs::symlink_metadata(&target) {
+                Ok(_) => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(WriteFault::Exists);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(WriteFault::NotPersisted);
+                }
+            }
+        }
+        if fs::rename(&temp_path, &target).is_err() {
+            let _ = fs::remove_file(&temp_path);
+            return Err(WriteFault::NotPersisted);
+        }
+        if sync_directory(dir).is_err() {
+            return Err(WriteFault::Uncertain);
+        }
+        match read_file(dir, file_name, max_bytes) {
+            Ok(Some(actual)) if actual == bytes => Ok(()),
+            _ => Err(WriteFault::Uncertain),
+        }
+    }
+
+    pub(crate) fn remove_file(dir: &Path, file_name: &str) {
+        let _ = fs::remove_file(dir.join(file_name));
+        let _ = sync_directory(dir);
+    }
+
+    fn sync_directory(path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            File::open(path)?.sync_all()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(())
+        }
     }
 }

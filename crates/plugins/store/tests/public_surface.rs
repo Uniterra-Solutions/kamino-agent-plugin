@@ -144,10 +144,25 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         files.iter().any(|file| file.ends_with("src/preview.rs")),
         "scanner must include preview.rs"
     );
+    assert!(
+        files.iter().any(|file| file.ends_with("src/bridge.rs")),
+        "scanner must include bridge.rs"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|file| file.ends_with("src/bridge_preview.rs")),
+        "scanner must include bridge_preview.rs"
+    );
 
     let expected: Vec<(String, String)> = [
         ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use task::{"),
+        ("lib.rs", "pub use bridge::BridgeRecordTask;"),
+        (
+            "lib.rs",
+            "pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};",
+        ),
         (
             "lib.rs",
             "pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};",
@@ -213,6 +228,20 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("preview.rs", "pub fn claim("),
         ("preview.rs", "pub fn record_signature("),
         ("preview.rs", "pub fn outcome("),
+        ("bridge.rs", "pub struct BridgeRecordTask<'a> {"),
+        ("bridge.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        ("bridge.rs", "pub fn run("),
+        ("bridge.rs", "pub fn load("),
+        ("bridge_preview.rs", "pub enum BridgePreviewSignatureStage {"),
+        ("bridge_preview.rs", "pub enum BridgePreviewOutcome {"),
+        ("bridge_preview.rs", "pub struct BridgePreviewTask<'a> {"),
+        ("bridge_preview.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        ("bridge_preview.rs", "pub fn run("),
+        ("bridge_preview.rs", "pub fn create("),
+        ("bridge_preview.rs", "pub fn load(&self, digest: BridgeDigest, now: Timestamp) -> ProcessResult<BridgePreviewRecord> {"),
+        ("bridge_preview.rs", "pub fn claim("),
+        ("bridge_preview.rs", "pub fn record_signature("),
+        ("bridge_preview.rs", "pub fn outcome("),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))
