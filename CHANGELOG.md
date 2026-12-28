@@ -6,9 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Cross-chain bridge (Circle CCTP V2 native USDC)**: four bidirectional routes between Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta; CLI commands `routes`, `quote`, `prepare`, `approve`, `burn`, `status`, `resume`, `reattest`, and `receive`; independent `bridge-output/v1` schema/fixture; network-specific endpoints `--ethereum-rpc-url`/`UNICLAVIGER_ETHEREUM_RPC_URL`, `--arbitrum-rpc-url`/`UNICLAVIGER_ARBITRUM_RPC_URL`, `--iris-url`/`UNICLAVIGER_IRIS_URL` with flag > env > public default and first non-blank invalid rejection (no Solana fallback); public RPC disclosure; default simulate-only and explicit `--execute --confirm-digest <64 hex>` with bridge digest domain `uniclaviger-bridge-confirmation/v1` and fixed 300000 ms execution-authority TTL.
+- **Bridge crates**: `uniclaviger-component-bridge-transfer` and plugins `uniclaviger-cctp`, `uniclaviger-evm` (Ethereum Mainnet and Arbitrum One immutable profiles), and `uniclaviger-solana-cctp` (native-USDC ATA checks, message/event extraction, instruction planning, local Ed25519 verification, chain-neutral frozen signed bytes); workspace grows from 20 to 24 crates. `task-contract` adds separate `HostExclusiveBridgeRecordWrite` (`BridgeRecordTask`) and `HostExclusiveBridgePreviewWrite` (`BridgePreviewTask`) authorities; store adds `bridge-transfers/v1` durable records and `bridge-previews/v1` immutable previews.
+- **Bridge previews/records and recovery**: immutable preview-by-digest with durable transfer-record `current_preview_digest` current-pointer CAS (only while unclaimed/unsigned/unbroadcast), re-simulation creates a new preview, at most one claim/signature under concurrency, zero broadcast on local verify failure, unknown never auto-re-burns/re-signs; status/resume/reattest work without signer/session/local preview, never redo approve/burn, require explicit `--message-id` for multiple candidates, handle third-party/already-consumed/expired proofs and destination credit evidence.
+- **Dual-slot signer and ephemeral event account**: `uniclaviger-signer` keeps v1 Ed25519/Solana compatibility and adds v2 scheme/chain/slot/expected-identity/digest/capability envelopes; separate `solana_ed25519` and `evm_ecdsa` encrypted PKCS#8 key files, `--evm-key`/`--evm-public-key`/`--evm-address`, `--slot solana_ed25519|evm_ecdsa` unlock/lock/status, independent unlock state/timeouts/cooldown/audit, and no cross-slot authorization. Solana CCTP burn uses a persistent-keyless one-time in-memory Ed25519 event-account capability (300000 ms expiry, wiped/retired, not a slot, cannot sign arbitrary digests/EVM/other transfers, secret never leaves Signer Host memory); P0 does not reclaim event-account rent (display/manual guidance only).
+- **Bridge skills and docs**: six shared bridge skills (`uniclaviger-bridge-{precheck,approve,burn,status,resume,receive}`), total twelve skills in plugin manifests/validator; `docs/bridge.md`; synced CLI/security/architecture/getting-started/signing/agent-plugin/README/CHANGELOG docs; offline `bridge_docs` and `bridge_compatibility` compatibility suites. Validator expects twelve skills.
+
 ### Changed
 
 - Renamed the project, repository, plugin package, CLI binaries, crate packages, environment variables, skills, and local config paths from `kamino-agent-plugin` / `kamino-agent` / `kamino-signer` to `uniclaviger` / `uniclaviger-signer`; the integrated Kamino protocol references remain unchanged. The product is now Uniclaviger, an agent crypto wallet and protocol interaction toolkit.
+- Existing `bind`/`query`/`positions`, the four position-management commands, `tx-output/v2`, `position-previews/v2`, v1 signer behavior, and old test vectors remain unchanged; `bridge-output/v1` and `bridge-previews/v1`/`bridge-transfers/v1` are independent contracts/namespaces.
+
+### Notes
+
+- Bridge verification is offline only (fixed fixtures, scripted RPC/Iris transports, fake signer, deterministic clock, fault injection). Mainnet real bridge signing/sending/on-chain inclusion, actual destination receive/credit, live Fast capacity, real chain fees, live Iris behavior, and public RPC stability are unproven/post-launch observations only, not release gates; no refund or arrival-time guarantee is made. P1/excluded features (auto ATA creation, rent reclaim, allowance cleanup/revocation, history UI, timed notifications, other assets/routes/hooks) are not offered.
 
 ## [0.1.0] - 2026-12-26
 

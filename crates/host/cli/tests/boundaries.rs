@@ -180,6 +180,34 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "fn validate_position_intent",
             "fn validate_position_quote",
             "fn position_warnings",
+            "uniclaviger_component_bridge_transfer::digest::",
+            "uniclaviger_component_bridge_transfer::policy::",
+            "uniclaviger_component_bridge_transfer::status::",
+            "uniclaviger_component_bridge_transfer::task::",
+            "canonical_payload(",
+            "verify_record_payload(",
+            "validate_preview_time(",
+            "check_measured_fee(",
+            "validate_fee_bound(",
+            "BridgePolicySession",
+            "BridgeAttestationSession",
+            "uniclaviger_cctp::constants::",
+            "uniclaviger_cctp::iris::",
+            "uniclaviger_cctp::message::",
+            "uniclaviger_cctp::quote::",
+            "uniclaviger_evm::calldata::",
+            "uniclaviger_evm::encode::",
+            "uniclaviger_evm::profile::",
+            "uniclaviger_evm::receipt::",
+            "uniclaviger_evm::event::",
+            "uniclaviger_evm::endpoint::",
+            "uniclaviger_solana_cctp::ata::",
+            "uniclaviger_solana_cctp::event::",
+            "uniclaviger_solana_cctp::fee::",
+            "uniclaviger_solana_cctp::instruction::",
+            "uniclaviger_solana_cctp::message::",
+            "uniclaviger_solana_cctp::program::",
+            "compute_quote(",
         ],
     );
     // Host calls only declared tasks: the shared-write descriptor is used once
@@ -279,6 +307,7 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         "crates/components/positions-query",
         "crates/components/position-reconcile",
         "crates/components/write-transaction",
+        "crates/components/bridge-transfer",
     ];
     for crate_dir in component_crates {
         assert_absent(
@@ -295,6 +324,9 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
                 "uniclaviger_openssl_signer",
                 "uniclaviger_store",
                 "uniclaviger_terminal",
+                "uniclaviger_cctp",
+                "uniclaviger_evm",
+                "uniclaviger_solana_cctp",
                 "LocalStore",
                 "StdioTerminal",
                 "HttpTransport",
@@ -323,6 +355,9 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
             "uniclaviger-openssl-signer",
             "uniclaviger-store",
             "uniclaviger-terminal",
+            "uniclaviger-cctp",
+            "uniclaviger-evm",
+            "uniclaviger-solana-cctp",
         ] {
             assert!(
                 !components_cargo.contains(forbidden),
@@ -343,6 +378,9 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         "tx-submit",
         "signer-client",
         "openssl-signer",
+        "cctp",
+        "evm",
+        "solana-cctp",
     ];
     for plugin in plugin_names {
         let crate_dir = format!("crates/plugins/{plugin}");
@@ -396,6 +434,7 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         "uniclaviger-component-positions-query",
         "uniclaviger-component-position-reconcile",
         "uniclaviger-component-write-transaction",
+        "uniclaviger-component-bridge-transfer",
     ];
     let component_dirs = [
         "crates/components/task-contract",
@@ -403,6 +442,7 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         "crates/components/positions-query",
         "crates/components/position-reconcile",
         "crates/components/write-transaction",
+        "crates/components/bridge-transfer",
     ];
     for crate_dir in component_dirs {
         let cargo =
@@ -419,6 +459,9 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
             "uniclaviger-openssl-signer",
             "uniclaviger-store",
             "uniclaviger-terminal",
+            "uniclaviger-cctp",
+            "uniclaviger-evm",
+            "uniclaviger-solana-cctp",
         ] {
             assert!(
                 !cargo.contains(forbidden),
@@ -459,6 +502,9 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
                 "uniclaviger_component_wallet_binding",
                 "uniclaviger_component_positions_query",
                 "uniclaviger_component_position_reconcile",
+                "uniclaviger_cctp",
+                "uniclaviger_evm",
+                "uniclaviger_solana_cctp",
             ] {
                 let self_name = crate_dir
                     .strip_prefix("crates/components/")
@@ -489,6 +535,9 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         "tx-submit",
         "signer-client",
         "openssl-signer",
+        "cctp",
+        "evm",
+        "solana-cctp",
     ] {
         let crate_dir = format!("crates/plugins/{plugin}");
         let cargo =
@@ -648,6 +697,7 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         "crates/components/positions-query/src",
         "crates/components/position-reconcile/src",
         "crates/components/write-transaction/src",
+        "crates/components/bridge-transfer/src",
         "crates/plugins/klend/src",
         "crates/plugins/metrics/src",
         "crates/plugins/portfolio/src",
@@ -658,6 +708,9 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         "crates/plugins/solana-tx/src",
         "crates/plugins/tx-submit/src",
         "crates/plugins/signer-client/src",
+        "crates/plugins/cctp/src",
+        "crates/plugins/evm/src",
+        "crates/plugins/solana-cctp/src",
         "crates/host/cli/src",
     ] {
         for (path, text) in sources(relative) {
@@ -708,8 +761,27 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         2,
         "one authority enum variant plus one PreviewStoreTask declaration"
     );
+    assert_eq!(
+        contracts
+            .matches("WriteAuthority::HostExclusiveBridgeRecordWrite")
+            .count(),
+        2,
+        "one authority enum variant plus one BridgeRecordTask declaration"
+    );
+    assert_eq!(
+        contracts
+            .matches("WriteAuthority::HostExclusiveBridgePreviewWrite")
+            .count(),
+        2,
+        "one authority enum variant plus one BridgePreviewTask declaration"
+    );
     assert_eq!(contracts.matches("pub struct StoreBindingTask;").count(), 1);
     assert_eq!(contracts.matches("pub struct PreviewStoreTask;").count(), 1);
+    assert_eq!(contracts.matches("pub struct BridgeRecordTask;").count(), 1);
+    assert_eq!(
+        contracts.matches("pub struct BridgePreviewTask;").count(),
+        1
+    );
     assert_eq!(contracts.matches("pub struct SignMessageTask;").count(), 1);
     assert_eq!(
         contracts
@@ -754,7 +826,10 @@ fn normal_dependency_lines(cargo: &str) -> Vec<String> {
 #[test]
 fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plugin_edges() {
     // C = write-transaction; K/S/X/F/U/J/Q plugins.
-    let component_dirs = ["crates/components/write-transaction"];
+    let component_dirs = [
+        "crates/components/write-transaction",
+        "crates/components/bridge-transfer",
+    ];
     let plugin_dirs = [
         "crates/plugins/klend",
         "crates/plugins/solana-tx",
@@ -767,6 +842,9 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         "crates/plugins/metrics",
         "crates/plugins/portfolio",
         "crates/plugins/openssl-signer",
+        "crates/plugins/cctp",
+        "crates/plugins/evm",
+        "crates/plugins/solana-cctp",
     ];
     let all_plugin_names = [
         "klend",
@@ -780,12 +858,16 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         "metrics",
         "portfolio",
         "openssl-signer",
+        "cctp",
+        "evm",
+        "solana-cctp",
     ];
     let component_impl_crates = [
         "uniclaviger-component-wallet-binding",
         "uniclaviger-component-positions-query",
         "uniclaviger-component-position-reconcile",
         "uniclaviger-component-write-transaction",
+        "uniclaviger-component-bridge-transfer",
     ];
 
     for crate_dir in component_dirs.iter().chain(plugin_dirs.iter()) {
@@ -843,6 +925,10 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
                 "uniclaviger_component_wallet_binding",
                 "uniclaviger_component_positions_query",
                 "uniclaviger_component_position_reconcile",
+                "uniclaviger_cctp",
+                "uniclaviger_evm",
+                "uniclaviger_solana_cctp",
+                "uniclaviger_component_bridge_transfer",
             ] {
                 assert!(
                     !code.contains(token),
@@ -1179,6 +1265,7 @@ fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
         "crates/components/positions-query/src",
         "crates/components/position-reconcile/src",
         "crates/components/write-transaction/src",
+        "crates/components/bridge-transfer/src",
         "crates/plugins/klend/src",
         "crates/plugins/metrics/src",
         "crates/plugins/portfolio/src",
@@ -1189,6 +1276,9 @@ fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
         "crates/plugins/solana-tx/src",
         "crates/plugins/tx-submit/src",
         "crates/plugins/signer-client/src",
+        "crates/plugins/cctp/src",
+        "crates/plugins/evm/src",
+        "crates/plugins/solana-cctp/src",
     ] {
         for (path, text) in sources(relative) {
             for token in [
@@ -1427,5 +1517,182 @@ fn t30_exclusive_authority_counts_do_not_grow() {
             block.contains("const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;"),
             "{task} must be read-only"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// I11 bridge crate boundaries and authority wiring
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
+    let root = workspace_root();
+    let component = "crates/components/bridge-transfer";
+    let component_cargo = fs::read_to_string(root.join(component).join("Cargo.toml")).unwrap();
+    for line in normal_dependency_lines(&component_cargo) {
+        if !line.starts_with("uniclaviger-") {
+            continue;
+        }
+        let allowed = line.starts_with("uniclaviger-kernel")
+            || line.starts_with("uniclaviger-data")
+            || line.starts_with("uniclaviger-component-task-contract");
+        assert!(
+            allowed,
+            "{component} has forbidden dependency edge {line:?}"
+        );
+    }
+    assert!(!component_cargo.contains("uniclaviger-host"));
+    for forbidden in [
+        "uniclaviger-cctp",
+        "uniclaviger-evm",
+        "uniclaviger-solana-cctp",
+        "uniclaviger-store",
+        "uniclaviger-terminal",
+        "uniclaviger-signer-client",
+        "uniclaviger-openssl-signer",
+        "ureq",
+        "openssl",
+    ] {
+        assert!(
+            !component_cargo.contains(forbidden),
+            "{component} Cargo.toml names forbidden token {forbidden}"
+        );
+    }
+    for (path, text) in sources(&format!("{component}/src")) {
+        for token in [
+            "uniclaviger_host",
+            "uniclaviger_cctp",
+            "uniclaviger_evm",
+            "uniclaviger_solana_cctp",
+            "uniclaviger_store",
+            "uniclaviger_terminal",
+            "uniclaviger_signer_client",
+            "uniclaviger_openssl_signer",
+            "std::net",
+            "TcpStream",
+            "SystemTime",
+            "Instant::now",
+        ] {
+            assert!(
+                !strip_comments(&text).contains(token),
+                "{} must not name forbidden bridge component token {token:?}",
+                path.display()
+            );
+        }
+    }
+
+    for plugin in ["cctp", "evm", "solana-cctp"] {
+        let crate_dir = format!("crates/plugins/{plugin}");
+        let cargo = fs::read_to_string(root.join(&crate_dir).join("Cargo.toml")).unwrap();
+        for line in normal_dependency_lines(&cargo) {
+            if !line.starts_with("uniclaviger-") {
+                continue;
+            }
+            let allowed = line.starts_with("uniclaviger-kernel")
+                || line.starts_with("uniclaviger-data")
+                || line.starts_with("uniclaviger-component-task-contract");
+            assert!(
+                allowed,
+                "{crate_dir} has forbidden dependency edge {line:?}"
+            );
+        }
+        for forbidden in [
+            "uniclaviger-host",
+            "uniclaviger-component-bridge-transfer",
+            "uniclaviger-store",
+            "uniclaviger-terminal",
+            "openssl",
+            "ureq",
+            "reqwest",
+        ] {
+            assert!(
+                !cargo.contains(forbidden),
+                "{crate_dir} Cargo.toml names forbidden token {forbidden}"
+            );
+        }
+        for other in ["cctp", "evm", "solana-cctp"] {
+            if other == plugin {
+                continue;
+            }
+            let token = format!("uniclaviger_{}", other.replace('-', "_"));
+            for (path, text) in sources(&format!("{crate_dir}/src")) {
+                assert!(
+                    !strip_comments(&text).contains(&token),
+                    "{} names another bridge plugin {token}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    // Bridge record and preview authorities belong uniquely to their declared
+    // tasks; Host bridge wiring owns store access via those tasks only.
+    let contracts =
+        fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs")).unwrap();
+    for (authority, task) in [
+        ("HostExclusiveBridgeRecordWrite", "BridgeRecordTask"),
+        ("HostExclusiveBridgePreviewWrite", "BridgePreviewTask"),
+    ] {
+        let declarer = format!("impl TaskContract for {task} {{");
+        let start = contracts.find(&declarer).expect("bridge task impl present");
+        let block = &contracts[start..start + 400.min(contracts.len() - start)];
+        assert!(
+            block.contains(&format!(
+                "const AUTHORITY: WriteAuthority = WriteAuthority::{authority};"
+            )),
+            "{task} must declare {authority}"
+        );
+        assert_eq!(
+            contracts
+                .matches(&format!("= WriteAuthority::{authority};"))
+                .count(),
+            1,
+            "{authority} must be declared by exactly one task"
+        );
+    }
+    let host_bridge = sources("crates/host/cli/src/host")
+        .into_iter()
+        .filter(|(path, _)| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("bridge"))
+        })
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(host_bridge.contains("BridgeRecordTask::new("));
+    assert!(host_bridge.contains("BridgePreviewTask::new("));
+    assert!(host_bridge.contains("BridgeTransferTask::new("));
+    for forbidden in [
+        "StoreWriteTask::new(",
+        "StoreReadTask::new(",
+        "PreviewStoreTask::new(",
+        "write_bridge_record_direct",
+        "bridge_transfers/v1/",
+        "bridge_previews/v1/",
+    ] {
+        assert!(
+            !host_bridge.contains(forbidden),
+            "Host bridge wiring must use bridge store tasks, not {forbidden}"
+        );
+    }
+    // Plugins never import store authority or write records/previews.
+    for plugin in ["cctp", "evm", "solana-cctp"] {
+        for (path, text) in sources(&format!("crates/plugins/{plugin}/src")) {
+            let code = strip_comments(&text);
+            for token in [
+                "uniclaviger_store",
+                "BridgeRecordTask",
+                "BridgePreviewTask",
+                "HostExclusiveBridgeRecordWrite",
+                "HostExclusiveBridgePreviewWrite",
+            ] {
+                assert!(
+                    !code.contains(token),
+                    "{} must not hold bridge store authority/task {token}",
+                    path.display()
+                );
+            }
+        }
     }
 }

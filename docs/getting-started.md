@@ -1,6 +1,6 @@
 # Getting started
 
-This guide takes you from a fresh checkout to your first read-only query and your first simulate-only position-management command.
+This guide takes you from a fresh checkout to your first read-only query, your first simulate-only position-management command, and your first simulate-only cross-chain bridge command.
 
 ## Prerequisites
 
@@ -83,7 +83,8 @@ Expected forms:
 - `uniclaviger 0.1.0` (or the current version).
 - Root help lists `bind`, `view`, `show`, `unbind`, `clear`, `query`, plus `deposit-collateral`, `withdraw-collateral`, `repay`, and `borrow`.
 - Position command help lists `--market`, `--reserve`, `--json`, `--network`, `--simulate-only`, `--execute --confirm-digest <64 hex>`, and `--signer-socket`.
-- `uniclaviger-signer --version` prints `uniclaviger-signer 0.1.0 (signer_unlock_flow)` (or the current version string), and `uniclaviger-signer --help` lists `serve`, `unlock`, `lock`, and `status`.
+- `uniclaviger-signer --version` prints `uniclaviger-signer 0.1.0 (signer_unlock_flow)` (or the current version string), and `uniclaviger-signer --help` lists `serve`, `unlock`, `lock`, and `status`, including the optional `--evm-key`/`--evm-public-key`/`--evm-address` EVM slot flags and `--slot solana_ed25519|evm_ecdsa` control option.
+- Bridge command help (`uniclaviger routes --help`, `uniclaviger burn --help`) lists the nine bridge commands, endpoint keys, mode/digest syntax, and public RPC disclosure.
 
 `uniclaviger` with no arguments prints usage to stderr and exits 2. `uniclaviger --help`, `-h`, and `help` exit 0.
 
@@ -219,6 +220,38 @@ There is no `--yes`, TTY, stdin, or environment authorization, no single-flag fo
 
 `Scope`-priced and stale/Farm restricted plans are `SimulationOnly`, except the single verified existing-position market/reserve Scope allowlist whose stale-only refresh without Farm sync may produce an executable digest/expiresAt under the normal explicit confirmation gate. All other Scope plans have `confirmationDigest=null` and `expiresAt=null`, write no executable preview, and `--execute` returns `ExecutionDisabled` before signing.
 
+## First simulate-only bridge commands
+
+Bridge commands use Circle CCTP V2 native USDC on Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta. They are independent of the Kamino commands, never change old outputs, and return `bridge-output/v1` (not `tx-output/v2`). Full details are in [docs/bridge.md](bridge.md).
+
+Write commands (`approve`, `burn`, `receive`) are simulate-only by default, exactly like `--simulate-only`: no signer is opened, nothing is signed or sent, and `submitted` is `"false"`. Read-only commands (`routes`, `quote`, `prepare`, `status`, `resume`, `reattest`) never need a signer.
+
+```sh
+# List supported routes and modes (read-only)
+uniclaviger routes --json
+
+# Quote Ethereum Mainnet -> Solana mainnet-beta Standard or Fast (read-only)
+uniclaviger quote \
+  --source ethereum-mainnet --destination solana-mainnet-beta \
+  --amount 100 --mode standard --json
+
+# Simulate a source burn (no signer, no broadcast)
+uniclaviger burn \
+  --source ethereum-mainnet --destination solana-mainnet-beta \
+  --payer 0x1111111111111111111111111111111111111111 \
+  --recipient Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r \
+  --amount 100 --fee-bound 0.5 --mode standard --json
+
+# Track or resume an existing transfer without the signer or a local preview
+uniclaviger status --transfer-id <transfer-id> --json
+uniclaviger resume --transfer-id <transfer-id> --json
+```
+
+- Endpoint resolution is per network: `--ethereum-rpc-url`/`UNICLAVIGER_ETHEREUM_RPC_URL` > `https://ethereum-rpc.publicnode.com`, `--arbitrum-rpc-url`/`UNICLAVIGER_ARBITRUM_RPC_URL` > `https://arb1.arbitrum.io/rpc`, and `--iris-url`/`UNICLAVIGER_IRIS_URL` > `https://iris-api.circle.com`. Blank values are skipped; the first non-blank invalid value exits 2 without falling back. The bridge grammar rejects `--rpc-url`, `--config`, and `--network`, and Solana `UNICLAVIGER_RPC_URL` never resolves EVM/Iris endpoints.
+- Public RPCs can see your public address and transaction intent before simulation or submission. The source burn is irreversible; the destination Solana USDC ATA must already exist (this version does not create ATAs). Approve is EVM-source only, approves only the exact needed native-USDC amount to the reviewed CCTP spender, and is skipped when allowance is sufficient.
+- Real execution requires the exact original command and parameters plus both `--execute --confirm-digest <64 hex>` after explicit user confirmation. The `uniclaviger-bridge-confirmation/v1` digest TTL is fixed at 300000 ms (300 seconds); previews are immutable by digest under `bridge-previews/v1/<digest>` and the durable transfer record under `bridge-transfers/v1/<transfer-id>` tracks the current pointer. A re-simulation creates a new preview; CAS conflicts/claimed previews/unknown broadcasts never sign or resend. Read `docs/bridge.md` for status/resume/reattest/receive and error codes.
+- Bridge mainnet real signing/sending/on-chain inclusion, actual destination receive/credit, live Fast capacity, real chain fees, live Iris behavior, and public RPC stability are **unproven / post-launch observations**, not release gates. No refund or arrival-time guarantee exists.
+
 ## Signer setup next steps
 
 `uniclaviger` never reads key files or passphrases. Real execution uses the independent `uniclaviger-signer` process over a local Unix sign socket:
@@ -235,11 +268,11 @@ uniclaviger-signer unlock --control-socket "$HOME/.uniclaviger-signer/control.so
 uniclaviger-signer status --control-socket "$HOME/.uniclaviger-signer/control.sock"
 ```
 
-Generate the encrypted key and set permissions following [docs/signing/key-generation.md](signing/key-generation.md), and read [docs/signing/signer-host.md](signing/signer-host.md) and [docs/signing/limits.md](signing/limits.md) before using a signer.
+Generate the encrypted Solana Ed25519 key (and optionally a separate encrypted secp256k1 EVM slot key with `--evm-key`, `--evm-public-key`, and `--evm-address`) and set permissions following [docs/signing/key-generation.md](signing/key-generation.md), and read [docs/signing/signer-host.md](signing/signer-host.md) and [docs/signing/limits.md](signing/limits.md) before using a signer. The two slots are independent: unlock only the slot needed (`--slot solana_ed25519` or `--slot evm_ecdsa`); unlocking one never authorizes the other. Solana bridge burn execution uses a one-time in-memory event-account capability from Signer Host; no persistent event key exists.
 
 ## Next steps
 
-- [Agent plugin and skills](agent-plugin.md): install the six skills into pi, opencode, muse, dsh, workbuddy, or orca.
-- [CLI reference](cli.md): every command, flag, output field, status, exit code, and refusal code.
+- [Agent plugin and skills](agent-plugin.md): install the twelve skills (six Kamino/signer and six bridge) into pi, opencode, muse, dsh, workbuddy, or orca.
+- [CLI reference](cli.md) and [Cross-chain bridge](bridge.md): every command, flag, output field, status, exit code, refusal code, bridge endpoints, dual-slot signer, and honest limits.
 - [Security model](security.md): confirmation flow, signer boundary, privacy, and honest limitations.
 - [Plans index](../plans/README.md): historical design records.

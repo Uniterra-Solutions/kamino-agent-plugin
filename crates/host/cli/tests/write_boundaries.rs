@@ -183,6 +183,12 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
     let forbidden = [
         "uniclaviger_openssl_signer",
         "uniclaviger_host_signer",
+        "generate_event_account_key",
+        "unlock_evm_key",
+        "sign_evm_digest",
+        "--evm-key",
+        "--evm-public-key",
+        "--evm-address",
         "ControlRequest",
         "ControlResponse",
         "PassphraseBytes",
@@ -223,6 +229,12 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
         "control-socket",
         "uniclaviger-host-signer",
         "uniclaviger-openssl-signer",
+        "--evm-key",
+        "--evm-public-key",
+        "--evm-address",
+        "generate_event_account_key",
+        "unlock_evm_key",
+        "sign_evm_digest",
     ] {
         assert!(
             !contains_bytes(&binary, token.as_bytes()),
@@ -242,6 +254,7 @@ fn workspace_has_no_secret_material_in_fixtures_or_repository_files() {
         "fixtures/klend/collateral/user-metadata.json",
         "fixtures/klend/collateral/rounding-vectors.json",
         "fixtures/klend/collateral/pda-vectors.json",
+        "fixtures/transactions/bridge-output.json",
     ] {
         let text = fs::read_to_string(root.join(relative)).unwrap();
         for token in [
@@ -254,4 +267,39 @@ fn workspace_has_no_secret_material_in_fixtures_or_repository_files() {
             assert!(!text.contains(token), "{relative} must not contain {token}");
         }
     }
+    // Every bridge fixture/vector file is public or synthetic and secret-free.
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    let mut bridge_fixtures = Vec::new();
+    walk(&root.join("fixtures/bridge"), &mut bridge_fixtures);
+    assert!(!bridge_fixtures.is_empty(), "bridge fixtures must exist");
+    for file in bridge_fixtures {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        for token in [
+            "PRIVATE KEY",
+            "secretKey",
+            "seed_phrase",
+            "BEGIN ENCRYPTED PRIVATE KEY",
+        ] {
+            assert!(
+                !text.contains(token),
+                "{} must not contain {token}",
+                file.display()
+            );
+        }
+    }
+    let bridge_schema = root.join("contracts/bridge/bridge-output-v1.schema.json");
+    let schema_text = fs::read_to_string(bridge_schema).unwrap();
+    assert!(!schema_text.contains("PRIVATE KEY"));
+    assert!(!schema_text.contains("passphrase"));
 }

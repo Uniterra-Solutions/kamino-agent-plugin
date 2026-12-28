@@ -30,7 +30,7 @@ Notes:
 - Always use `--locked`; do not bypass the lockfile.
 - The default test suite is fully offline: fake signer servers generate ephemeral test keys at runtime, RPC/HTTP transports are scripted, and fixtures contain public or synthetic data. The macOS Keychain helper tests (`crates/host/signer/tests/keychain_unlock.rs`) use a temporary generated encrypted key, a throwaway test passphrase, and a fake `security` shim placed first on `PATH`; they never touch a real OS keychain item or real signer key.
 - Two tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and require explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation only and are not part of CI or a release gate. See [docs/cli.md](cli.md#tests-and-manual-mainnet-smoke).
-- Boundary tests (`crates/host/cli/tests/boundaries.rs`, `write_boundaries.rs`, `signer_boundary_audit.rs`) enforce crate dependency direction, public surfaces, and the signing boundary; docs-consistency tests live in `crates/host/cli/tests/position_docs.rs` and `crates/plugins/terminal/tests/write_projection.rs`.
+- Boundary tests (`crates/host/cli/tests/boundaries.rs`, `write_boundaries.rs`, `signer_boundary_audit.rs`) enforce crate dependency direction, public surfaces, new bridge plugin/component boundaries, and the signing boundary; docs-consistency tests live in `crates/host/cli/tests/position_docs.rs`, `bridge_docs.rs`, `bridge_compatibility.rs`, and `crates/plugins/terminal/tests/write_projection.rs`.
 
 ## Plugin and skill validation
 
@@ -45,9 +45,9 @@ It checks:
 - root `plugin.json` (Agent Plugins 1.0.0 schema, name, version, license, author, homepage, repository, and no custom `skills` field);
 - Claude Code and Codex marketplace manifests (`.claude-plugin/`, `.agents/plugins/`);
 - pi package manifest (`package.json`: version, license, author, `pi-package` keyword, `pi.skills: ["./skills"]`);
-- Muse native manifest (`.muse-plugin/plugin.json`: schema version, name, and all six skill entries);
+- Muse native manifest (`.muse-plugin/plugin.json`: schema version, name, and all twelve expected skill entries);
 - WorkBuddy Code / CodeBuddy Code plugin and marketplace manifests (`.codebuddy-plugin/`);
-- every `skills/<name>/SKILL.md`: standard frontmatter fields, lowercase kebab-case name matching its directory, description length limit (1024 characters), English-only content, non-empty body, fewer than 500 lines;
+- every `skills/<name>/SKILL.md` (exactly the twelve expected skills): standard frontmatter fields, lowercase kebab-case name matching its directory, description length limit (1024 characters), English-only content, non-empty body, fewer than 500 lines;
 - `install.sh` and `install-skills.sh` exist, are executable, contain the expected locked release build/skills-target options (including `orca`), and never use `cargo install`;
 - README, `docs/agent-plugin.md`, and the install skill document the Orca shared agent skills path (`--agent orca`, `orca skills installed`, no shipped `orca-plugin.json`).
 
@@ -114,11 +114,13 @@ PY
 ## Knowledge base and `AGENTS.md` updates
 
 - The repository knowledge base consists of the root [AGENTS.md](../AGENTS.md), per-crate `AGENTS.md` files under `crates/<layer>/<crate>/AGENTS.md`, and the shortest guide in [docs/knowledge-base-index.md](knowledge-base-index.md).
-- Root `AGENTS.md` holds the project overview, 20-crate index, contracts, and evidence paths; it does not repeat member branch tables.
+- Root `AGENTS.md` holds the project overview, 24-crate index, contracts, bridge/position limits, and evidence paths; it does not repeat member branch tables.
 - Each crate's `AGENTS.md` contains a branch table and mermaid selection diagrams inside the `study` block. Those generated sections are maintained by the `engineering-judgement-toolkit/manage-repo-knowledge-base` script, not edited by hand.
 - After changing a crate's observable branches or behaviour, run the skill script with `--diff` on that unit, re-judge only affected rows, fill them with `--write --prune`, and run `--diff` again to confirm no missing rows. Follow the full tool and field rules in the skill (`engineering-judgement-toolkit/skills/manage-repo-knowledge-base/`).
 - This repository's `machine!` DSL is not expanded by the scanner (`machine_tables: 0`); legal state-machine transitions are defined by each crate's `src/task.rs` / `*_task.rs` source, and tables never fabricate transition rows.
 - Update documentation links and the root `AGENTS.md` operational-docs pointers when documentation is moved or renamed.
+- Bridge documentation (`docs/bridge.md`, `docs/cli.md`, `docs/security.md`, `docs/architecture.md`, `docs/getting-started.md`, `docs/signing/*`, `README.md`, `CHANGELOG.md`) is verified against the real CLI/schema/exit-code contract by `crates/host/cli/tests/bridge_docs.rs` and `bridge_compatibility.rs`; update them together with any bridge behavior change.
+- Knowledge-base state after I11: root `AGENTS.md` and `docs/knowledge-base-index.md` include the 24-crate map and bridge contracts. The generated per-crate branch tables for the new/modified bridge crates (`crates/data/shared`, `crates/components/task-contract`, `crates/components/bridge-transfer`, `crates/plugins/terminal`, `crates/plugins/cctp`, `crates/plugins/evm`, `crates/plugins/solana-cctp`, `crates/plugins/signer-client`, `crates/plugins/openssl-signer`, `crates/plugins/store`, `crates/host/signer`, `crates/host/cli`) are stale pending a full manage-repo-knowledge-base pass; run the skill script with `--diff`, judge only affected rows, then `--write --prune` and re-check `--diff` (do not hand-edit generated study blocks).
 
 ## Design history in `plans/`
 
