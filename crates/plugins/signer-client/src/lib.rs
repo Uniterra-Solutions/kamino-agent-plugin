@@ -27,4 +27,7 @@ use uniclaviger_kernel as _;
 mod client;
 mod protocol;
 
-pub use client::{DEFAULT_IO_TIMEOUT, PrepareSignRequestTask, SignerClient, prepare_sign_request};
+pub use client::{
+    DEFAULT_IO_TIMEOUT, PrepareSignRequestTask, SignerClient, SignerClientError,
+    prepare_sign_request,
+};

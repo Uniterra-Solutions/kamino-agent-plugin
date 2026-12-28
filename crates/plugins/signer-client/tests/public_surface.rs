@@ -109,6 +109,18 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
         ("client.rs", "pub fn new() -> Self {"),
         ("client.rs", concat!("pub fn ", "prepare_sign_request", "(")),
         ("client.rs", "pub struct SignerClient {"),
+        ("client.rs", "pub enum SignerClientError {"),
+        (
+            "client.rs",
+            "pub fn protocol(self) -> Option<SignerProtocolError> {",
+        ),
+        (
+            "client.rs",
+            "pub fn write_code(self) -> Option<WriteErrorCode> {",
+        ),
+        ("client.rs", "pub fn get_identity_v2("),
+        ("client.rs", "pub fn get_slot_identity("),
+        ("client.rs", "pub fn sign_message_v2("),
         (
             "client.rs",
             "pub fn new(config: SignerConnectionConfig) -> Self {",
@@ -124,7 +136,7 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
         ),
         ("client.rs", "pub fn sign_message("),
         ("client.rs", "pub fn sign_message_expecting("),
-        ("lib.rs", "pub use client::{DEFAULT_IO_TIMEOUT, PrepareSignRequestTask, SignerClient, prepare_sign_request};"),
+        ("lib.rs", "pub use client::{"),
     ]
     .into_iter()
     .map(|(file, text): (&str, &str)| (file.to_string(), text.to_string()))
@@ -138,6 +150,30 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
     let lib = fs::read_to_string(source_root.join("lib.rs")).unwrap();
     assert!(lib.contains("compile_fail"));
     assert!(!lib.contains("pub mod control"));
+    let use_block = lib
+        .split_once("pub use client::{")
+        .expect("lib re-exports the frozen client surface")
+        .1
+        .split_once("};")
+        .expect("lib re-export block is terminated")
+        .0;
+    let mut exports: Vec<&str> = use_block
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    exports.sort();
+    assert_eq!(
+        exports,
+        vec![
+            "DEFAULT_IO_TIMEOUT",
+            "PrepareSignRequestTask",
+            "SignerClient",
+            "SignerClientError",
+            "prepare_sign_request",
+        ],
+        "only the frozen plus additive v2 signer-client exports may be public"
+    );
     let client = fs::read_to_string(source_root.join("client.rs")).unwrap();
     let code = strip_comments(&client);
     assert!(

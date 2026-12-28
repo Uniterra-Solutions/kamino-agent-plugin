@@ -2,19 +2,26 @@
 //!
 //! Every frame is a 4-byte big-endian payload length followed by a payload
 //! containing a 2-byte big-endian protocol version, a 1-byte message kind and
-//! the body bytes. The version is negotiated per request/response pair: both
-//! sides accept only version 1. The sign socket carries only `GetIdentity` and
-//! `SignMessage`; no unlock, lock, passphrase or key-path message exists here.
+//! the body bytes. The version is negotiated per request/response pair: v1
+//! carries the frozen Ed25519/Solana-only `GetIdentity` and `SignMessage`
+//! bodies, while v2 carries the versioned `SignerRequestV2`/`SignerResponseV2`
+//! JSON envelopes under frame version 2. The sign socket carries only
+//! `GetIdentity` and `SignMessage`; no unlock, lock, passphrase or key-path
+//! message exists here.
 
 use std::io::{Read, Write};
 
 use base64::Engine as _;
 use serde::Serialize;
 use uniclaviger_data::shapes::{Network, RequestId};
-use uniclaviger_data::signer::SignMessageRequest;
+use uniclaviger_data::signer::{
+    SignMessageRequest, SignMessageRequestV2, SignerGetIdentityRequestV2, SignerRequestV2,
+    SignerResponseV2,
+};
 use uniclaviger_data::write::MessageDigest;
 
 pub(crate) const FRAME_VERSION: u16 = 1;
+pub(crate) const FRAME_VERSION_V2: u16 = 2;
 pub(crate) const KIND_GET_IDENTITY: u8 = 1;
 pub(crate) const KIND_SIGN_MESSAGE: u8 = 2;
 pub(crate) const KIND_IDENTITY: u8 = 1;
@@ -52,6 +59,32 @@ pub(crate) fn encode_sign_request(request: &SignMessageRequest) -> Result<Vec<u8
         context: request.context().to_string(),
     };
     serde_json::to_vec(&wire).map_err(|_| ClientFailure::Protocol)
+}
+
+pub(crate) fn encode_get_identity_request_v2(
+    request: &SignerGetIdentityRequestV2,
+) -> Result<Vec<u8>, ClientFailure> {
+    serde_json::to_vec(&SignerRequestV2::GetIdentity(request.clone()))
+        .map_err(|_| ClientFailure::Protocol)
+}
+
+pub(crate) fn encode_sign_request_v2(
+    request: &SignMessageRequestV2,
+) -> Result<Vec<u8>, ClientFailure> {
+    serde_json::to_vec(&SignerRequestV2::SignMessage(request.clone()))
+        .map_err(|_| ClientFailure::Protocol)
+}
+
+pub(crate) fn decode_response_v2(body: &[u8]) -> Result<SignerResponseV2, ClientFailure> {
+    serde_json::from_slice(body).map_err(|_| ClientFailure::Protocol)
+}
+
+pub(crate) fn response_v2_kind(response: &SignerResponseV2) -> u8 {
+    match response {
+        SignerResponseV2::Identity(_) => KIND_IDENTITY,
+        SignerResponseV2::Signed(_) => KIND_SIGNED,
+        SignerResponseV2::Error(_) => KIND_ERROR,
+    }
 }
 
 pub(crate) fn write_frame<W: Write>(
