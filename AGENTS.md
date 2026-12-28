@@ -24,7 +24,7 @@ Dependencies point only inward from outside; layer boundaries are enforced by Ca
 | components | `crates/components/position-reconcile` | position ownership, deduplication, conflicts, field catalog and reconciliation task | 54 | [`crates/components/position-reconcile/AGENTS.md`](crates/components/position-reconcile/AGENTS.md) |
 | components | `crates/components/write-transaction` | intent validation, v2 confirmation digest/TTL/claim, policy bounds, single-sign/no-resign/delivery tracking (also v1 task) | 172 | [`crates/components/write-transaction/AGENTS.md`](crates/components/write-transaction/AGENTS.md) |
 | plugins | `crates/plugins/portfolio` | Portfolio single `GET /portfolio/{wallet}` eight sections parse/translate/gaps | 72 | [`crates/plugins/portfolio/AGENTS.md`](crates/plugins/portfolio/AGENTS.md) |
-| plugins | `crates/plugins/klend` | KLend account scan/decode/arithmetic, four-operation transaction planning, stale refresh and Farm V2 sync, T24 simulation evidence and receipts, single verified-market Scope execution allowlist | 204 | [`crates/plugins/klend/AGENTS.md`](crates/plugins/klend/AGENTS.md) |
+| plugins | `crates/plugins/klend` | KLend account scan/decode/arithmetic, four-operation transaction planning, stale refresh and Farm V2 sync, T24 simulation evidence and receipts, single verified-market Scope execution allowlist | 92 | [`crates/plugins/klend/AGENTS.md`](crates/plugins/klend/AGENTS.md) |
 | plugins | `crates/plugins/metrics` | Metrics five-endpoint supplemental reads, source quality/catalog unit/missing reasons | 62 | [`crates/plugins/metrics/AGENTS.md`](crates/plugins/metrics/AGENTS.md) |
 | plugins | `crates/plugins/scope` | Scope OraclePrices single entry decode, checked price facts, `SimulationOnly` | 44 | [`crates/plugins/scope/AGENTS.md`](crates/plugins/scope/AGENTS.md) |
 | plugins | `crates/plugins/rpc` | generic JSON-RPC/URL/timeout/error classification, single-endpoint account scan and single-batch reads | 120 | [`crates/plugins/rpc/AGENTS.md`](crates/plugins/rpc/AGENTS.md) |
@@ -34,10 +34,10 @@ Dependencies point only inward from outside; layer boundaries are enforced by Ca
 | plugins | `crates/plugins/openssl-signer` | OpenSSL EVP Ed25519 decryption/signing/verification, key-file permissions, passphrase zeroize/mlock | 61 | [`crates/plugins/openssl-signer/AGENTS.md`](crates/plugins/openssl-signer/AGENTS.md) |
 | plugins | `crates/plugins/store` | local config, cross-process lock/CAS conditional write, v2 preview records (atomic write/claim/signature) | 98 | [`crates/plugins/store/AGENTS.md`](crates/plugins/store/AGENTS.md) |
 | plugins | `crates/plugins/terminal` | v2 command argv parsing and refusal matrix, `tx-output/v2`/`cli-output/v1` projection, exit codes, sensitive scan | 147 | [`crates/plugins/terminal/AGENTS.md`](crates/plugins/terminal/AGENTS.md) |
-| host | `crates/host/cli` (`kamino-agent-host`) | Host actor, sole clock, exclusive write authority, lifecycle, plugin assembly, and `kamino-agent` CLI | 203 | [`crates/host/cli/AGENTS.md`](crates/host/cli/AGENTS.md) |
+| host | `crates/host/cli` (`kamino-agent-host`) | Host actor, sole clock, exclusive write authority, lifecycle, plugin assembly, and `kamino-agent` CLI | 172 | [`crates/host/cli/AGENTS.md`](crates/host/cli/AGENTS.md) |
 | host | `crates/host/signer` (`kamino-agent-host-signer`) | `kamino-signer` (`serve`/`unlock`/`lock`/`status`), separated sign/control sockets, cached unlock state machine and audit | 159 | [`crates/host/signer/AGENTS.md`](crates/host/signer/AGENTS.md) |
 
-Total 1,936 retained branch rows; candidates judged internal-unobservable or duplicate implementation details in each crate's table have been collapsed by the script's `--prune` and keep fingerprints in `<!-- branch-map: … -->` records (the scanner reports `--diff` with no added/changed/removed/pending). `vendor/` is not a workspace member (`exclude`) and gets no branch table.
+Total 1,793 retained branch rows; candidates judged internal-unobservable or duplicate implementation details in each crate's table have been collapsed by the script's `--prune` and keep fingerprints in `<!-- branch-map: … -->` records (the scanner reports `--diff` with no added/changed/removed/pending). `vendor/` is not a workspace member (`exclude`) and gets no branch table.
 
 ### Knowledge base boundary and scanner tool limits
 
