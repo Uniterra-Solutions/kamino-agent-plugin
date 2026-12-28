@@ -6,7 +6,7 @@ use kamino_agent_data::contracts::*;
 use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
 use kamino_agent_plugin_klend::{
-    AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
+    AccountResponse, AccountScanQuery, KlendAccountSource, PositionPlannerTask, ScanPage,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -79,9 +79,9 @@ fn klend_task_contract_is_implementation_independent() {
         }]),
         reserves: BTreeMap::new(),
     };
-    let first = KlendTask::new(&mut first_source).run(&request);
+    let first = PositionPlannerTask.read_query_evidence(&mut first_source, &request);
     let mut second_source = EmptyKlend;
-    let second = KlendTask::new(&mut second_source).run(&request);
+    let second = PositionPlannerTask.read_query_evidence(&mut second_source, &request);
     assert_eq!(first.outcome, EvidenceOutcome::Complete);
     assert_eq!(second, first);
 }
