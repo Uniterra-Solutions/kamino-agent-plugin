@@ -26,6 +26,10 @@ use kamino_agent_data::write::{InstructionKind, SimulationOutcome, WriteErrorCod
 use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
 
+use crate::collateral::{
+    ATA_ACCOUNT_BYTES, ATA_PROGRAM_BYTES, KLEND_PROGRAM_BYTES, derive_ata as derive_ata_key,
+    validated_token_program_text,
+};
 use crate::fixed::scaled_fraction_to_token_amount;
 use crate::layout::{
     OBLIGATION_ACCOUNT_BYTES, USER_METADATA_ACCOUNT_BYTES, decode_obligation, decode_reserve,
@@ -34,25 +38,6 @@ use crate::layout::{
         farms_program_key, validate_farm_state_relations, validate_user_state_relations,
     },
 };
-
-const KLEND_PROGRAM_BYTES: [u8; 32] = [
-    4, 178, 172, 177, 18, 88, 204, 227, 104, 44, 65, 139, 168, 114, 255, 61, 249, 17, 2, 113, 47,
-    21, 175, 18, 182, 190, 105, 179, 67, 91, 0, 8,
-];
-const ATA_PROGRAM_BYTES: [u8; 32] = [
-    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
-    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
-];
-const TOKEN_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
-];
-const TOKEN_2022_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252, 77,
-    131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
-];
-const ATA_ACCOUNT_BYTES: u32 = 165;
-const BASE_TOKEN_ACCOUNT_BYTES: usize = 165;
 
 fn klend_program_text() -> String {
     Pubkey::new_from_array(KLEND_PROGRAM_BYTES).to_string()
@@ -381,25 +366,13 @@ fn derive_ata(
     token_program: &Pubkey,
     mint: &Pubkey,
 ) -> Result<AccountId, PositionError> {
-    let program = parse_pubkey(&ata_program_text())?;
     let owner = Pubkey::new_from_array(wallet.bytes());
-    let address = Pubkey::find_program_address(
-        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &program,
-    )
-    .0;
+    let address = derive_ata_key(&owner, token_program, mint).map_err(|_| contract_error())?;
     Ok(AccountId::new(address.to_string()))
 }
 
 fn valid_token_program(text: &str) -> Result<Pubkey, PositionError> {
-    let key = parse_pubkey(text)?;
-    if key == Pubkey::new_from_array(TOKEN_PROGRAM_BYTES)
-        || key == Pubkey::new_from_array(TOKEN_2022_PROGRAM_BYTES)
-    {
-        Ok(key)
-    } else {
-        Err(contract_error())
-    }
+    validated_token_program_text(Some(text)).map_err(|_| contract_error())
 }
 
 fn rent_for(plan: &PositionPlan, bytes: u32) -> Option<u64> {
@@ -410,7 +383,7 @@ fn rent_for(plan: &PositionPlan, bytes: u32) -> Option<u64> {
 }
 
 fn token_account_facts(data: &[u8]) -> Result<(String, String, u64), PositionError> {
-    if data.len() != BASE_TOKEN_ACCOUNT_BYTES {
+    if data.len() != ATA_ACCOUNT_BYTES as usize {
         return Err(simulation_error());
     }
     let mint = decode_hex_pubkey(&data[..32])?;

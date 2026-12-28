@@ -21,20 +21,17 @@ use kamino_agent_data::contracts::*;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::signer::SignMessageRequest;
 use kamino_agent_data::write::*;
-use kamino_agent_host::{Host, HostClock, HostConfig, HostSleeper, WriteHostRequest};
+use kamino_agent_host::{HostClock, HostSleeper};
 use kamino_agent_plugin_klend::{KlendAccountSource, ScanPage};
 use kamino_agent_plugin_metrics::{
     HttpRequest as MetricsRequest, HttpTransport as _, MetricsSource as _,
 };
-use kamino_agent_plugin_portfolio::{
-    HttpRequest as PortfolioRequest, HttpTransport as _, PortfolioConfig,
-};
+use kamino_agent_plugin_portfolio::{HttpRequest as PortfolioRequest, HttpTransport as _};
 use kamino_agent_plugin_rpc::{RpcCallRequest, RpcQuery, RpcResultClass, RpcTask, RpcTransport};
 use kamino_agent_plugin_solana_tx::{
     AssembleRequest, CompileRequest, LookupTable, TransactionAssembler, TransactionCompiler,
 };
 use kamino_agent_plugin_store::{LocalStore, StoreReadTask, StoreWriteTask};
-use kamino_agent_plugin_terminal::WriteConfirmationAnswer;
 use kamino_agent_plugin_tx_submit::{
     Commitment, RpcHttpRequest as TxRequest, SendOutcome, SignatureStatus, SolanaRpcTransport,
     TxSubmitConfig, TxSubmitTask,
@@ -1418,68 +1415,6 @@ fn cross_process_shared_root_child() {
         .as_bytes(),
     );
     println!("CHILD_SHARED_ROOT_OK pid={}", std::process::id());
-}
-
-#[test]
-fn legacy_host_refusal_uses_shared_assertions_with_zero_external_calls() {
-    let root = TempRoot::new("legacy-host");
-    let runtime = RuntimeKey::generate();
-    let wallet = runtime.wallet();
-    let signer = FakeSignerServer::start(root.path(), runtime.clone(), SignerMode::Normal);
-    let rpc = ScriptedRpc::from_fixture();
-    let (accounts, obligations) = adapt_klend_fixture("existing-7u3.json", &wallet, false);
-    let source = ScriptedKlendSource::new(accounts).with_page(page_with(obligations));
-    let source_calls = source.calls();
-    let portfolio = ForbiddenPortfolioTransport::new();
-    let metrics = ForbiddenMetricsSource::new();
-    let mut runner = kamino_agent_host::RealTaskRunner::new(
-        root.store(),
-        Box::new(portfolio.clone()),
-        PortfolioConfig::default(),
-        Box::new(source),
-        Box::new(metrics.clone()),
-        Box::new(NullTerminal),
-    )
-    .with_write_transport(Box::new(rpc.tx_transport()))
-    .with_write_rpc_url(rpc.endpoint())
-    .with_signer_socket(signer.socket_path());
-    let config = HostConfig::standard()
-        .with_rpc_url(rpc.endpoint())
-        .with_signer_socket(signer.socket_path());
-    let clock = TestClock::standard();
-    let sleeper = RecordingSleeper::new();
-    let mut io = ScriptedHostIo::new().with_confirm_answer(WriteConfirmationAnswer::Confirmed);
-    let request = WriteHostRequest {
-        request_id: RequestId("req-position-legacy".to_string()),
-        scope: test_scope(),
-        operation: WriteOperation::DepositCollateral,
-        mode: OutputMode::Json,
-        wallet: Some(wallet),
-        market: AccountId::new(MARKET_7U3),
-        obligation: None,
-        reserve: AccountId::new(RESERVE_7U3),
-        amount: AmountSpec::LiquidityBaseUnits(1_000_001),
-        confirm_digest: None,
-    };
-    let outcome =
-        Host::new_with_sleeper(&mut runner, &clock, &mut io, config, &sleeper).run_write(request);
-    assert_legacy_write_refused(&outcome);
-    assert_eq!(io.outputs.len(), 1);
-    io.assert_no_prompts();
-    assert!(outcome.report.expect("report").signature().is_none());
-    rpc.assert_no_calls();
-    portfolio.assert_no_calls();
-    metrics.assert_no_calls();
-    signer.assert_zero_contact();
-    assert!(source_calls.borrow().is_empty());
-    assert_eq!(sleeper.count(), 0);
-    let after = root.snapshot_files();
-    assert!(
-        after
-            .iter()
-            .all(|entry| !entry.relative_path.ends_with("mainnet-beta.json")),
-        "legacy refusal must not write the binding store"
-    );
 }
 
 #[test]

@@ -16,7 +16,6 @@
 //! refreshObligation) and exactly one DepositCollateralV2 instruction.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::str::FromStr;
 
 use kamino_agent_data::position::PositionAction;
 use kamino_agent_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAddress};
@@ -32,9 +31,13 @@ use super::collateral::snapshot::{
     PositionVerifyRequest, VerifiedPosition, VerifiedReferrerTokenState, verify_position,
 };
 use super::collateral::{
-    KlendCollateralTask, ObligationDiscoveryRequest, ReservePdaScheme,
-    derive_lending_market_authority, derive_reserve_pdas, derive_user_metadata_pda,
-    derive_vanilla_obligation_pda,
+    COMPUTE_UNIT_LIMIT, DEPOSIT_V2_DISCRIMINATOR, REQUIRED_PRICE_FLAGS, SYSVAR_INSTRUCTIONS_ID,
+    account_of, code, derive_ata, derive_lending_market_authority, derive_user_metadata_pda,
+    derive_vanilla_obligation_pda, ensure_market, ensure_pda_available, expected_program,
+    init_obligation_instruction, init_user_metadata_instruction, instruction, load_obligation,
+    load_user_metadata_state, meta, parse_pubkey, parse_pubkey_text, placeholder, shortvec_len,
+    token_account_fields, token_program_pubkey, validate_reserve_pdas, validated_token_program,
+    wallet_pubkey,
 };
 use super::fixed::{
     SCALE_SF, collateral_to_liquidity_ceil_atoms, liquidity_sf, liquidity_to_collateral_atoms,
@@ -43,103 +46,13 @@ use super::fixed::{
 use super::layout::{
     DecodeError, DecodedMarket, DecodedObligation, DecodedReserve, MARKET_DATA_LEN,
     MARKET_DISCRIMINATOR, OBLIGATION_ACCOUNT_BYTES, RESERVE_DATA_LEN, RESERVE_DISCRIMINATOR,
-    USER_METADATA_ACCOUNT_BYTES, USER_METADATA_DATA_LEN, decode_market, decode_reserve,
-    decode_user_metadata,
+    USER_METADATA_ACCOUNT_BYTES, USER_METADATA_DATA_LEN, decode_market, decode_obligation,
+    decode_reserve, decode_user_metadata, obligation_market_filter, obligation_owner_filter,
 };
-use super::rpc::{AccountResponse, KlendAccountSource};
+use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 
 #[path = "position_farm/metas.rs"]
 mod farm_metas;
-
-const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
-const TOKEN_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
-];
-const TOKEN_2022_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252, 77,
-    131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
-];
-const ASSOCIATED_TOKEN_PROGRAM_ID: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
-const SYSTEM_PROGRAM_ID: &str = "11111111111111111111111111111111";
-const SYSVAR_RENT_ID: &str = "SysvarRent111111111111111111111111111111111";
-const SYSVAR_INSTRUCTIONS_ID: &str = "Sysvar1nstructions1111111111111111111111111";
-const FARMS_PROGRAM_ID: &str = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";
-
-const COMPUTE_UNIT_LIMIT: u32 = 1_000_000;
-const INIT_USER_METADATA_DISCRIMINATOR: [u8; 8] = [117, 169, 176, 69, 197, 23, 15, 162];
-const INIT_OBLIGATION_DISCRIMINATOR: [u8; 8] = [251, 10, 231, 76, 27, 11, 159, 96];
-const DEPOSIT_V2_DISCRIMINATOR: [u8; 8] = [216, 224, 191, 27, 204, 151, 102, 175];
-const PRICE_LOADED: u8 = 0b0000_0001;
-const PRICE_AGE_CHECKED: u8 = 0b0000_0010;
-const PRICE_USAGE_ALLOWED: u8 = 0b0010_0000;
-const REQUIRED_PRICE_FLAGS: u8 = PRICE_LOADED | PRICE_AGE_CHECKED | PRICE_USAGE_ALLOWED;
-
-fn code() -> WriteErrorCode {
-    WriteErrorCode::ContractViolation
-}
-
-fn parse_pubkey_text(text: &str) -> Result<Pubkey, WriteErrorCode> {
-    Pubkey::from_str(text).map_err(|_| code())
-}
-
-fn parse_pubkey(account: &AccountId) -> Result<Pubkey, WriteErrorCode> {
-    parse_pubkey_text(account.as_str())
-}
-
-fn account_of(pubkey: &Pubkey) -> AccountId {
-    AccountId::new(pubkey.to_string())
-}
-
-fn expected_program(program_id: &AccountId) -> Result<Pubkey, WriteErrorCode> {
-    if program_id.as_str() != KLEND_PROGRAM_ID {
-        return Err(code());
-    }
-    parse_pubkey(program_id)
-}
-
-fn wallet_pubkey(wallet: &WalletAddress) -> Pubkey {
-    Pubkey::new_from_array(wallet.bytes())
-}
-
-fn token_program_pubkey() -> Pubkey {
-    Pubkey::new_from_array(TOKEN_PROGRAM_BYTES)
-}
-
-fn token_2022_program_pubkey() -> Pubkey {
-    Pubkey::new_from_array(TOKEN_2022_PROGRAM_BYTES)
-}
-
-fn meta(
-    address: &Pubkey,
-    is_signer: bool,
-    is_writable: bool,
-) -> Result<AccountMetaPlan, WriteErrorCode> {
-    AccountMetaPlan::new(account_of(address), is_signer, is_writable).map_err(|_| code())
-}
-
-fn placeholder(program_id: &Pubkey) -> Result<AccountMetaPlan, WriteErrorCode> {
-    meta(program_id, false, false)
-}
-
-fn instruction(
-    kind: InstructionKind,
-    program_id: &Pubkey,
-    accounts: Vec<AccountMetaPlan>,
-    data: Vec<u8>,
-) -> Result<InstructionPlan, WriteErrorCode> {
-    InstructionPlan::new(kind, account_of(program_id), accounts, data).map_err(|_| code())
-}
-
-fn shortvec_len(value: usize) -> usize {
-    let mut remaining = value;
-    let mut length = 1usize;
-    while remaining >= 0x80 {
-        remaining >>= 7;
-        length += 1;
-    }
-    length
-}
 
 fn check_account_slot(account: &ChainAccount, observed_slot: Slot) -> Result<(), WriteErrorCode> {
     match account.slot {
@@ -271,76 +184,6 @@ fn decode_reserve_error(error: DecodeError) -> WriteErrorCode {
         _ => code(),
     }
 }
-
-fn validate_reserve_pdas(
-    decoded: &DecodedReserve,
-    program_id: &Pubkey,
-    market: &AccountId,
-    reserve: &Pubkey,
-) -> Result<(), WriteErrorCode> {
-    let market_key = parse_pubkey(market)?;
-    let mint_key = parse_pubkey_text(&decoded.mint)?;
-    let schemes = [
-        derive_reserve_pdas(
-            program_id,
-            &market_key,
-            &mint_key,
-            reserve,
-            ReservePdaScheme::Current,
-        ),
-        derive_reserve_pdas(
-            program_id,
-            &market_key,
-            &mint_key,
-            reserve,
-            ReservePdaScheme::Legacy,
-        ),
-    ];
-    let matches = |pdas: &super::collateral::ReservePdas| {
-        decoded.supply_vault == pdas.liquidity_supply.to_string()
-            && decoded.fee_vault == pdas.fee_receiver.to_string()
-            && decoded.collateral_mint.as_deref() == Some(pdas.collateral_mint.to_string().as_str())
-            && decoded.collateral_supply_vault.as_deref()
-                == Some(pdas.collateral_supply.to_string().as_str())
-    };
-    if schemes.iter().any(matches) {
-        Ok(())
-    } else {
-        Err(code())
-    }
-}
-
-fn validated_token_program(reserve: &DecodedReserve) -> Result<Pubkey, WriteErrorCode> {
-    let token_program = parse_pubkey_text(reserve.token_program.as_deref().ok_or_else(code)?)?;
-    if token_program != token_program_pubkey() && token_program != token_2022_program_pubkey() {
-        return Err(code());
-    }
-    Ok(token_program)
-}
-
-fn derive_ata(
-    owner: &Pubkey,
-    token_program: &Pubkey,
-    mint: &Pubkey,
-) -> Result<Pubkey, WriteErrorCode> {
-    let ata_program = parse_pubkey_text(ASSOCIATED_TOKEN_PROGRAM_ID)?;
-    Ok(Pubkey::find_program_address(
-        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &ata_program,
-    )
-    .0)
-}
-
-fn token_account_fields(data: &[u8]) -> Option<(Pubkey, Pubkey, u64)> {
-    if data.len() < 72 {
-        return None;
-    }
-    let mint = Pubkey::try_from(&data[..32]).ok()?;
-    let owner = Pubkey::try_from(&data[32..64]).ok()?;
-    let amount = u64::from_le_bytes(data[64..72].try_into().ok()?);
-    Some((mint, owner, amount))
-}
-
 fn verify_create_target(
     source: &mut dyn KlendAccountSource,
     request: &DepositDiscoveryRequest,
@@ -492,6 +335,106 @@ fn verify_create_target(
     })
 }
 
+fn discover_deposit_obligation(
+    source: &mut dyn KlendAccountSource,
+    request: &DepositDiscoveryRequest,
+) -> Result<ObligationResolution, WriteErrorCode> {
+    let program_id = expected_program(&request.program_id)?;
+    let market_key = parse_pubkey(&request.market)?;
+    ensure_market(source, &program_id, &request.market)?;
+    if let Some(requested) = &request.requested_obligation {
+        let _ = load_obligation(
+            source,
+            &program_id,
+            requested,
+            &request.wallet,
+            &request.market,
+            WriteErrorCode::ObligationDiscoveryIncomplete,
+        )?;
+        return ObligationResolution::use_existing(requested.clone()).map_err(|_| code());
+    }
+    let owner_filter = obligation_owner_filter(&request.wallet);
+    let market_filter = obligation_market_filter(&request.market);
+    let mut matches = BTreeSet::new();
+    let mut seen_accounts: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors = BTreeSet::new();
+    let mut pages = 0usize;
+    loop {
+        pages += 1;
+        let query = AccountScanQuery {
+            program_id: request.program_id.clone(),
+            filters: vec![owner_filter.clone(), market_filter.clone()],
+            cursor: cursor.clone(),
+        };
+        match source.scan_program_accounts(&query) {
+            ScanPage::Page {
+                accounts,
+                next_cursor,
+                context_slot,
+            } => {
+                if context_slot.is_none() {
+                    return Err(WriteErrorCode::ObligationDiscoveryIncomplete);
+                }
+                for account in accounts {
+                    let address = account.address.as_str().to_string();
+                    if account.owner.as_str() != program_id.to_string() {
+                        return Err(WriteErrorCode::ObligationDiscoveryIncomplete);
+                    }
+                    if let Some((owner, data)) = seen_accounts.get(&address) {
+                        if owner != account.owner.as_str() || data != &account.data {
+                            return Err(WriteErrorCode::ObligationDiscoveryIncomplete);
+                        }
+                        continue;
+                    }
+                    let decoded = decode_obligation(&account.data)
+                        .map_err(|_| WriteErrorCode::ObligationDiscoveryIncomplete)?;
+                    seen_accounts.insert(
+                        address.clone(),
+                        (account.owner.as_str().to_string(), account.data),
+                    );
+                    if decoded.owner == request.wallet.as_str()
+                        && decoded.lending_market == request.market.as_str()
+                    {
+                        matches.insert(address);
+                    }
+                }
+                match next_cursor {
+                    None => break,
+                    Some(next) => {
+                        if !seen_cursors.insert(next.clone())
+                            || pages >= super::collateral::MAX_SCAN_PAGES
+                        {
+                            return Err(WriteErrorCode::ObligationDiscoveryIncomplete);
+                        }
+                        cursor = Some(next);
+                    }
+                }
+            }
+            ScanPage::Interrupted { .. } | ScanPage::Failed { .. } => {
+                return Err(WriteErrorCode::ObligationDiscoveryIncomplete);
+            }
+        }
+    }
+    if matches.len() > 1 {
+        return Err(WriteErrorCode::MultipleObligationsInMarket);
+    }
+    if matches.len() == 1 {
+        let address = matches.into_iter().next().expect("one match");
+        return ObligationResolution::use_existing(AccountId::new(address)).map_err(|_| code());
+    }
+    let owner = wallet_pubkey(&request.wallet);
+    let pda = derive_vanilla_obligation_pda(&program_id, &owner, &market_key)?;
+    let pda_address = account_of(&pda);
+    ensure_pda_available(
+        source,
+        &pda_address,
+        WriteErrorCode::ObligationDiscoveryIncomplete,
+    )?;
+    let (_, create_user_metadata) = load_user_metadata_state(source, &program_id, &request.wallet)?;
+    ObligationResolution::create_new_vanilla(pda_address, create_user_metadata).map_err(|_| code())
+}
+
 /// Discover one deposit position using the shared T11 obligation discovery
 /// rules and verify all accounts against the observed slot. Existing targets
 /// become T11 [`VerifiedPosition`] values; zero-obligation targets become a
@@ -502,14 +445,7 @@ pub(crate) fn discover_deposit_position(
     request: &DepositDiscoveryRequest,
 ) -> Result<VerifiedDepositPosition, WriteErrorCode> {
     let _ = expected_program(&request.program_id)?;
-    let resolution =
-        KlendCollateralTask::new(source).discover_obligations(&ObligationDiscoveryRequest {
-            program_id: request.program_id.clone(),
-            wallet: request.wallet.clone(),
-            market: request.market.clone(),
-            operation: WriteOperation::DepositCollateral,
-            requested_obligation: request.requested_obligation.clone(),
-        })?;
+    let resolution = discover_deposit_obligation(source, request)?;
     match resolution {
         ObligationResolution::UseExisting { address } => {
             let verified = verify_position(
@@ -828,61 +764,6 @@ fn deposit_v2_instruction(
         data,
     )
 }
-
-fn init_user_metadata_instruction(
-    program_id: &Pubkey,
-    wallet: &Pubkey,
-    user_metadata: &Pubkey,
-) -> Result<InstructionPlan, WriteErrorCode> {
-    let rent = parse_pubkey_text(SYSVAR_RENT_ID)?;
-    let system = parse_pubkey_text(SYSTEM_PROGRAM_ID)?;
-    let mut data = INIT_USER_METADATA_DISCRIMINATOR.to_vec();
-    data.extend_from_slice(&[0u8; 32]);
-    instruction(
-        InstructionKind::InitUserMetadata,
-        program_id,
-        vec![
-            meta(wallet, true, false)?,
-            meta(wallet, true, true)?,
-            meta(user_metadata, false, true)?,
-            placeholder(program_id)?,
-            meta(&rent, false, false)?,
-            meta(&system, false, false)?,
-        ],
-        data,
-    )
-}
-
-fn init_obligation_instruction(
-    program_id: &Pubkey,
-    wallet: &Pubkey,
-    obligation: &Pubkey,
-    market: &Pubkey,
-    user_metadata: &Pubkey,
-) -> Result<InstructionPlan, WriteErrorCode> {
-    let rent = parse_pubkey_text(SYSVAR_RENT_ID)?;
-    let system = parse_pubkey_text(SYSTEM_PROGRAM_ID)?;
-    let default = Pubkey::default();
-    let mut data = INIT_OBLIGATION_DISCRIMINATOR.to_vec();
-    data.extend_from_slice(&[0u8, 0u8]);
-    instruction(
-        InstructionKind::InitObligation,
-        program_id,
-        vec![
-            meta(wallet, true, false)?,
-            meta(wallet, true, true)?,
-            meta(obligation, false, true)?,
-            meta(market, false, false)?,
-            meta(&default, false, false)?,
-            meta(&default, false, false)?,
-            meta(user_metadata, false, false)?,
-            meta(&rent, false, false)?,
-            meta(&system, false, false)?,
-        ],
-        data,
-    )
-}
-
 fn require_rent(
     rent: Option<RentEstimate>,
     expected_bytes: u32,

@@ -19,123 +19,33 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kamino_agent_data::position::{
     PositionAction, PositionFeeBreakdown, PositionPlan, PositionPolicy, PositionQuote,
-    PositionRisk, PositionRiskValues, PositionTargetView, PositionWithdrawQuote, RiskRatioReason,
-    WithdrawAmount,
+    PositionRisk, PositionTargetView, PositionWithdrawQuote, WithdrawAmount,
 };
-use kamino_agent_data::shapes::{
-    AccountId, ChainAccount, ExactDecimal, MintId, Scope, WalletAddress,
-};
+use kamino_agent_data::shapes::{AccountId, ChainAccount, MintId, Scope, WalletAddress};
 use kamino_agent_data::write::{
-    AccountMetaPlan, InstructionKind, InstructionPlan, ObligationResolution, QuoteBounds,
-    RentEstimate, WriteErrorCode,
+    InstructionKind, InstructionPlan, ObligationResolution, QuoteBounds, RentEstimate,
+    WriteErrorCode,
 };
 use solana_pubkey::Pubkey;
 
 use super::collateral::position_risk::{
-    FixedRatio, HealthMetrics, OracleObservation, PositionRefresh, RatioUndefined, RiskError,
-    check_post_withdraw_invariants, collateral_to_liquidity_atoms,
-    collateral_to_liquidity_fraction_sf, health_metrics, liquidity_fraction_to_market_value_sf,
-    reserve_limits,
+    OracleObservation, PositionRefresh, RiskError, check_post_withdraw_invariants,
+    collateral_to_liquidity_atoms, collateral_to_liquidity_fraction_sf, health_metrics,
+    liquidity_fraction_to_market_value_sf, reserve_limits,
 };
 use super::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use super::collateral::snapshot::VerifiedPosition;
-use super::fixed::{
-    SCALE_SF, mul_div_ceil_u128, mul_div_u128, percent_to_sf, ratio_decimal,
-    scaled_fraction_to_token_amount, sf_mul,
+use super::collateral::{
+    ATA_ACCOUNT_BYTES, COLLATERAL_MINT_DECIMALS, COMPUTE_UNIT_LIMIT, KLEND_PROGRAM_ID,
+    SYSVAR_INSTRUCTIONS_ID, WITHDRAW_V2_DISCRIMINATOR, account_of, code as contract,
+    create_ata_instruction, derive_ata, instruction, meta, parse_pubkey, parse_pubkey_text,
+    placeholder, risk_values, shortvec_len, target_debt_decimal, token_program_pubkey,
+    validated_token_program_text,
 };
-use super::layout::DecodedObligation;
+use super::fixed::{SCALE_SF, mul_div_ceil_u128, mul_div_u128, percent_to_sf, sf_mul};
 
 #[path = "position_farm/metas.rs"]
 mod farm_metas;
-
-const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
-const COMPUTE_BUDGET_PROGRAM_ID: &str = "ComputeBudget111111111111111111111111111111";
-const TOKEN_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 215, 101, 161, 147, 217, 203, 225, 70, 206, 235, 121, 172, 28, 180, 133, 237,
-    95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
-];
-const TOKEN_2022_PROGRAM_BYTES: [u8; 32] = [
-    6, 221, 246, 225, 238, 117, 143, 222, 24, 66, 93, 188, 228, 108, 205, 218, 182, 26, 252, 77,
-    131, 185, 13, 39, 254, 189, 249, 40, 216, 161, 139, 252,
-];
-const ASSOCIATED_TOKEN_PROGRAM_ID: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
-const SYSTEM_PROGRAM_ID: &str = "11111111111111111111111111111111";
-const SYSVAR_INSTRUCTIONS_ID: &str = "Sysvar1nstructions1111111111111111111111111";
-const FARMS_PROGRAM_ID: &str = "FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr";
-
-const COMPUTE_UNIT_LIMIT: u32 = 1_000_000;
-const ATA_ACCOUNT_BYTES: u32 = 165;
-const COLLATERAL_MINT_DECIMALS: u8 = 6;
-
-const WITHDRAW_V2_DISCRIMINATOR: [u8; 8] = [235, 52, 119, 152, 149, 197, 20, 7];
-
-fn contract() -> WriteErrorCode {
-    WriteErrorCode::ContractViolation
-}
-
-fn parse_pubkey_text(text: &str) -> Result<Pubkey, WriteErrorCode> {
-    text.parse::<Pubkey>().map_err(|_| contract())
-}
-
-fn parse_pubkey(account: &AccountId) -> Result<Pubkey, WriteErrorCode> {
-    parse_pubkey_text(account.as_str())
-}
-
-fn account_of(pubkey: &Pubkey) -> AccountId {
-    AccountId::new(pubkey.to_string())
-}
-
-fn meta(
-    address: &Pubkey,
-    is_signer: bool,
-    is_writable: bool,
-) -> Result<AccountMetaPlan, WriteErrorCode> {
-    AccountMetaPlan::new(account_of(address), is_signer, is_writable).map_err(|_| contract())
-}
-
-fn placeholder(program_id: &Pubkey) -> Result<AccountMetaPlan, WriteErrorCode> {
-    meta(program_id, false, false)
-}
-
-fn instruction(
-    kind: InstructionKind,
-    program_id: &Pubkey,
-    accounts: Vec<AccountMetaPlan>,
-    data: Vec<u8>,
-) -> Result<InstructionPlan, WriteErrorCode> {
-    InstructionPlan::new(kind, account_of(program_id), accounts, data).map_err(|_| contract())
-}
-
-fn token_program_pubkey() -> Pubkey {
-    Pubkey::new_from_array(TOKEN_PROGRAM_BYTES)
-}
-
-fn token_2022_program_pubkey() -> Pubkey {
-    Pubkey::new_from_array(TOKEN_2022_PROGRAM_BYTES)
-}
-
-fn validated_liquidity_token_program(
-    reserve_token_program: Option<&str>,
-) -> Result<Pubkey, WriteErrorCode> {
-    let key = parse_pubkey_text(reserve_token_program.ok_or_else(contract)?)?;
-    if key != token_program_pubkey() && key != token_2022_program_pubkey() {
-        return Err(contract());
-    }
-    Ok(key)
-}
-
-fn derive_ata(
-    owner: &Pubkey,
-    token_program: &Pubkey,
-    mint: &Pubkey,
-) -> Result<Pubkey, WriteErrorCode> {
-    let ata_program = parse_pubkey_text(ASSOCIATED_TOKEN_PROGRAM_ID)?;
-    Ok(Pubkey::find_program_address(
-        &[owner.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &ata_program,
-    )
-    .0)
-}
 
 fn wallet_token_account_amount(
     data: &[u8],
@@ -190,91 +100,6 @@ fn risk_code(error: RiskError) -> WriteErrorCode {
     }
 }
 
-fn sf_decimal(sf: u128) -> Result<ExactDecimal, WriteErrorCode> {
-    ratio_decimal(sf, SCALE_SF).ok_or(WriteErrorCode::AmountOutOfBounds)
-}
-
-fn ratio_decimal_exact(ratio: FixedRatio) -> Result<ExactDecimal, WriteErrorCode> {
-    ratio_decimal(ratio.numerator, ratio.denominator).ok_or(WriteErrorCode::AmountOutOfBounds)
-}
-
-fn risk_values(metrics: &HealthMetrics) -> Result<PositionRiskValues, WriteErrorCode> {
-    let ltv = metrics.ltv.map(ratio_decimal_exact).transpose()?;
-    let raw_ltv = metrics.raw_ltv.map(ratio_decimal_exact).transpose()?;
-    let health = metrics.health.map(ratio_decimal_exact).transpose()?;
-    let ltv_reason = if ltv.is_some() {
-        None
-    } else {
-        Some(match metrics.ltv_undefined {
-            Some(RatioUndefined::NoDebt) => RiskRatioReason::NoDebt,
-            _ => RiskRatioReason::EmptyCollateral,
-        })
-    };
-    let health_reason = if health.is_some() {
-        None
-    } else {
-        Some(match metrics.health_undefined {
-            Some(RatioUndefined::EmptyCollateral) => RiskRatioReason::EmptyCollateral,
-            _ => RiskRatioReason::NoDebt,
-        })
-    };
-    PositionRiskValues::new(
-        sf_decimal(metrics.deposited_value_sf)?,
-        sf_decimal(metrics.borrowed_assets_market_value_sf)?,
-        sf_decimal(metrics.borrow_factor_adjusted_debt_value_sf)?,
-        sf_decimal(metrics.allowed_borrow_value_sf)?,
-        sf_decimal(metrics.unhealthy_borrow_value_sf)?,
-        sf_decimal(metrics.borrowable_value_sf)?,
-        ltv,
-        ltv_reason,
-        raw_ltv,
-        health,
-        health_reason,
-    )
-    .map_err(|_| contract())
-}
-
-fn target_debt_decimal(
-    obligation: &DecodedObligation,
-    reserve_address: &str,
-    liquidity_decimals: u8,
-) -> Result<ExactDecimal, WriteErrorCode> {
-    if let Some(borrow) = obligation
-        .borrows
-        .iter()
-        .find(|borrow| borrow.reserve == reserve_address)
-    {
-        scaled_fraction_to_token_amount(borrow.borrowed_amount_sf, liquidity_decimals)
-            .map_err(|_| WriteErrorCode::AmountOutOfBounds)
-    } else {
-        ExactDecimal::parse("0").map_err(|_| contract())
-    }
-}
-
-fn create_ata_instruction(
-    wallet: &Pubkey,
-    ata: &Pubkey,
-    mint: &Pubkey,
-    token_program: &Pubkey,
-) -> Result<InstructionPlan, WriteErrorCode> {
-    let ata_program = parse_pubkey_text(ASSOCIATED_TOKEN_PROGRAM_ID)?;
-    let system_program = parse_pubkey_text(SYSTEM_PROGRAM_ID)?;
-    instruction(
-        InstructionKind::CreateAssociatedTokenAccount,
-        &ata_program,
-        vec![
-            meta(wallet, true, true)?,
-            meta(ata, false, true)?,
-            meta(wallet, false, false)?,
-            meta(mint, false, false)?,
-            meta(&system_program, false, false)?,
-            meta(token_program, false, false)?,
-        ],
-        vec![1u8],
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 fn withdraw_v2_instruction(
     program_id: &Pubkey,
     wallet: &Pubkey,
@@ -422,17 +247,6 @@ fn projected_allowed_borrow_value(
         .ok_or(WriteErrorCode::AmountOutOfBounds)?;
     Ok(sum.min(global))
 }
-
-fn shortvec_len(value: usize) -> usize {
-    let mut remaining = value;
-    let mut length = 1usize;
-    while remaining >= 0x80 {
-        remaining >>= 7;
-        length += 1;
-    }
-    length
-}
-
 fn ensure_plan_bounds(
     plan: &PositionPlan,
     wallet: &AccountId,
@@ -550,7 +364,7 @@ pub(crate) fn plan_withdraw_with_refresh(
     {
         return Err(WriteErrorCode::ObligationInObsoleteReserve);
     }
-    let token_program = validated_liquidity_token_program(reserve.token_program.as_deref())?;
+    let token_program = validated_token_program_text(reserve.token_program.as_deref())?;
     let liquidity_mint = parse_pubkey_text(&reserve.mint)?;
 
     let deposit_index = refresh

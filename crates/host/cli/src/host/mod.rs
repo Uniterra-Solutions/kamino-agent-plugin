@@ -16,7 +16,6 @@ mod rpc;
 mod tasks;
 #[cfg(test)]
 mod tests;
-mod write;
 
 pub use lifecycle::HostLifecycle;
 pub use position::{
@@ -24,7 +23,6 @@ pub use position::{
     PositionPlannerPort,
 };
 pub use tasks::RealTaskRunner;
-pub use write::{WriteHostOutcome, WriteHostRequest};
 
 use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query_flow};
 
@@ -46,16 +44,13 @@ use kamino_agent_data::positions::PAGE_VERSION;
 use kamino_agent_data::shapes::*;
 use kamino_agent_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
 use kamino_agent_data::write::*;
-use kamino_agent_plugin_klend::{
-    DepositPlanRequest, ObligationDiscoveryRequest, ReserveTargetRequest, WithdrawPlanRequest,
-};
-use kamino_agent_plugin_solana_tx::{AssembleRequest, CompileRequest};
+use kamino_agent_plugin_solana_tx::AssembleRequest;
 use kamino_agent_plugin_store::PreviewSignatureStage;
 use kamino_agent_plugin_terminal as terminal;
 use kamino_agent_plugin_terminal::{
     TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask,
 };
-use kamino_agent_plugin_tx_submit::{Blockhash, SendOutcome, SignatureStatus};
+use kamino_agent_plugin_tx_submit::{SendOutcome, SignatureStatus};
 
 /// Canonical KLend program id used for direct obligation scans.
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -442,94 +437,6 @@ pub trait HostTasks {
     ) -> Result<SignerIdentity, WriteErrorCode> {
         Err(WriteErrorCode::SignerUnavailable)
     }
-
-    /// Discover the wallet-owned obligation target for one write intent.
-    fn discover_klend_obligations(
-        &mut self,
-        _task: TaskDescriptor,
-        _request: ObligationDiscoveryRequest,
-    ) -> Result<ObligationResolution, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Read and verify one reserve target including its liquidity mint.
-    fn read_reserve_target(
-        &mut self,
-        _task: TaskDescriptor,
-        _request: ReserveTargetRequest,
-    ) -> Result<ReserveSnapshot, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Read and verify one existing obligation target.
-    fn read_obligation_target(
-        &mut self,
-        _task: TaskDescriptor,
-        _request: kamino_agent_plugin_klend::ObligationTargetRequest,
-    ) -> Result<ObligationSnapshot, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Query one rent-exemption estimate for an account size.
-    fn read_rent_exemption(
-        &mut self,
-        _bytes: u32,
-        _slot: Slot,
-    ) -> Result<RentEstimate, WriteErrorCode> {
-        Err(WriteErrorCode::RentEstimateUnavailable)
-    }
-
-    /// Best-effort wallet SOL balance query for preview display and preflight.
-    fn read_wallet_balance(&mut self, _wallet: &WalletAddress) -> Option<u64> {
-        None
-    }
-
-    /// Plan the canonical deposit-collateral transaction.
-    fn plan_klend_deposit(
-        &mut self,
-        _task: TaskDescriptor,
-        _request: DepositPlanRequest,
-    ) -> Result<TransactionPlan, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Plan the canonical withdraw-collateral transaction.
-    fn plan_klend_withdraw(
-        &mut self,
-        _task: TaskDescriptor,
-        _request: WithdrawPlanRequest,
-    ) -> Result<TransactionPlan, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Fetch a fresh recent blockhash.
-    fn latest_blockhash(&mut self) -> Result<Blockhash, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Compile the canonical plan into an unsigned message and its digest.
-    fn compile_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        _request: CompileRequest,
-    ) -> Result<(UnsignedMessage, MessageDigest), WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Simulate the exact unsigned message before any signature request.
-    fn simulate_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        _message: &UnsignedMessage,
-    ) -> Result<SimulationOutcome, WriteErrorCode> {
-        Err(WriteErrorCode::SimulationFailed)
-    }
-
-    /// Best-effort fee quote for an unsigned message.
-    fn fee_for_message(&mut self, _message: &UnsignedMessage) -> Option<u64> {
-        None
-    }
-
     /// Sign one exact unsigned message through the signer socket.
     fn sign_message(
         &mut self,
@@ -575,38 +482,6 @@ pub trait HostTasks {
     ) -> Result<SignatureStatus, WriteErrorCode> {
         Err(WriteErrorCode::SubmitUnknown)
     }
-
-    /// Current block height used for blockhash expiry decisions.
-    fn block_height(&mut self) -> Result<u64, WriteErrorCode> {
-        Err(WriteErrorCode::ContractViolation)
-    }
-
-    /// Project one write preview into text or JSON.
-    fn project_write_preview(
-        &mut self,
-        _task: TaskDescriptor,
-        _preview: Preview,
-        _mode: OutputMode,
-    ) -> ProcessResult<RenderedOutput> {
-        ProcessResult::Failed(SafeError::new(
-            SafeErrorCode::ContractViolation,
-            "write preview projection is unavailable",
-        ))
-    }
-
-    /// Project one write report into text or JSON.
-    fn project_write_report(
-        &mut self,
-        _task: TaskDescriptor,
-        _report: WriteReport,
-        _mode: OutputMode,
-    ) -> ProcessResult<RenderedOutput> {
-        ProcessResult::Failed(SafeError::new(
-            SafeErrorCode::ContractViolation,
-            "write report projection is unavailable",
-        ))
-    }
-
     /// External results that arrived outside a Host dispatch. The default is
     /// empty; a double can inject late, duplicate or wrong-typed results.
     fn take_intruding_replies(&mut self) -> Vec<QueryReply> {

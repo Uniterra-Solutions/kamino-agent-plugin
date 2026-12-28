@@ -68,6 +68,8 @@ pub(crate) enum FarmSide {
 }
 
 impl FarmSide {
+    pub(crate) const ALL: [Self; 2] = [Self::Collateral, Self::Debt];
+
     pub(crate) fn for_action(action: PositionAction) -> Self {
         match action {
             PositionAction::Deposit(_) | PositionAction::Withdraw(_) => Self::Collateral,
