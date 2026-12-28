@@ -551,7 +551,7 @@ fn version_flag_and_rejection_of_passphrase_arguments() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("uniclaviger-signer"));
-    assert!(stdout.contains("0.1.0"));
+    assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
 
     // A passphrase-string flag is rejected as an unknown argument.
     let dir = TempDir::new("kharg");

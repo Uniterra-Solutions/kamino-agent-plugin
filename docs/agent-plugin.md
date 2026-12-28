@@ -22,7 +22,7 @@ The same twelve skills (six Kamino/signer skills and six cross-chain bridge skil
 | Path | Purpose |
 | --- | --- |
 | `plugin.json` | Canonical Agent Plugins 1.0.0 manifest (`$schema` `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`, name `uniclaviger`). Skills are discovered from `skills/<name>/SKILL.md` one directory deep; the manifest does not declare custom skill paths. |
-| `package.json` | pi agent package manifest: name `uniclaviger`, version `0.1.0`, MIT license, `keywords` includes `pi-package`, and `pi.skills: ["./skills"]`; it does not participate in the Cargo workspace. |
+| `package.json` | pi agent package manifest: name `uniclaviger`, version `0.2.0-beta.1`, MIT license, `keywords` includes `pi-package`, and `pi.skills: ["./skills"]`; it does not participate in the Cargo workspace. |
 | `.muse-plugin/plugin.json` | Muse native plugin manifest (`schemaVersion: 1`, `compat.source: native`, `manifestDir: .muse-plugin`) listing all twelve skills under `capabilities.skills` with `id`, `path`, and `enabledDefault: true`. |
 | `.codebuddy-plugin/plugin.json` | WorkBuddy Code / CodeBuddy Code plugin manifest with matching name, version, description, author, license, homepage, repository, and keywords; skills come from the plugin root `skills/` directory. |
 | `.codebuddy-plugin/marketplace.json` | WorkBuddy Code / CodeBuddy Code single-plugin marketplace index with `source: "./"`, owner, metadata, and license MIT. |
