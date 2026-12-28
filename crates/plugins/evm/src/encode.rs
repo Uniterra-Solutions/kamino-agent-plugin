@@ -1,0 +1,716 @@
+//! Keccak-256 and EIP-1559 EVM transaction encoding/decoding.
+//!
+//! Transactions are typed EIP-2718 type `0x02` payloads. Unsigned encoding is
+//! `0x02 || rlp([chainId, nonce, maxPriorityFeePerGas, maxFeePerGas, gasLimit,
+//! to, value, data, accessList])`; the signing digest is its Keccak-256 hash.
+//! Signed encoding appends `[yParity, r, s]`, where a 65-byte signer signature
+//! `r||s||v` with Ethereum `v` 27/28 maps to `yParity = v - 27`.
+//!
+//! Decoding is strict and independently invertible: canonical RLP only, no
+//! trailing bytes, no leading-zero integers, bounded field widths, approved
+//! chain ids only and exact signature reconstruction.
+
+use sha3::{Digest, Keccak256};
+use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
+
+use crate::calldata::{EvmCall, validate_call_parts};
+use crate::nonce_gas::EvmFeeBound;
+use crate::{EvmError, EvmProfile};
+
+const TRANSACTION_TYPE_EIP1559: u8 = 0x02;
+const MAX_TRANSACTION_BYTES: usize = 64 * 1024;
+const MAX_CALLDATA_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ACCESS_LIST_ENTRIES: usize = 64;
+const MAX_STORAGE_KEYS_PER_ENTRY: usize = 64;
+
+/// One EIP-1559 access-list entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessListEntry {
+    address: EvmAddress,
+    storage_keys: Vec<[u8; 32]>,
+}
+
+impl AccessListEntry {
+    pub fn new(address: EvmAddress, storage_keys: Vec<[u8; 32]>) -> Result<Self, EvmError> {
+        if storage_keys.len() > MAX_STORAGE_KEYS_PER_ENTRY {
+            return Err(EvmError::InvalidRequest);
+        }
+        Ok(Self {
+            address,
+            storage_keys,
+        })
+    }
+
+    pub fn address(&self) -> &EvmAddress {
+        &self.address
+    }
+
+    pub fn storage_keys(&self) -> &[[u8; 32]] {
+        &self.storage_keys
+    }
+}
+
+/// Checked EIP-1559 transaction fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvmTransaction {
+    chain: BridgeChain,
+    nonce: u64,
+    max_priority_fee_per_gas: u128,
+    max_fee_per_gas: u128,
+    gas_limit: u64,
+    to: EvmAddress,
+    value: u128,
+    data: Vec<u8>,
+    access_list: Vec<AccessListEntry>,
+}
+
+fn chain_id_for(chain: BridgeChain) -> Result<u64, EvmError> {
+    match chain {
+        BridgeChain::EthereumMainnet => Ok(uniclaviger_data::bridge::EVM_CHAIN_ID_ETHEREUM),
+        BridgeChain::ArbitrumOne => Ok(uniclaviger_data::bridge::EVM_CHAIN_ID_ARBITRUM),
+        BridgeChain::SolanaMainnetBeta => Err(EvmError::UnsupportedNetwork),
+    }
+}
+
+fn chain_for_id(chain_id: u64) -> Result<BridgeChain, EvmError> {
+    match chain_id {
+        uniclaviger_data::bridge::EVM_CHAIN_ID_ETHEREUM => Ok(BridgeChain::EthereumMainnet),
+        uniclaviger_data::bridge::EVM_CHAIN_ID_ARBITRUM => Ok(BridgeChain::ArbitrumOne),
+        _ => Err(EvmError::UnsupportedNetwork),
+    }
+}
+
+impl EvmTransaction {
+    /// Build a transaction for one fixed bridge call.
+    pub fn new(
+        chain: BridgeChain,
+        nonce: u64,
+        fee: &crate::EvmFeeQuote,
+        gas_limit: u64,
+        call: &EvmCall,
+    ) -> Result<Self, EvmError> {
+        chain_id_for(chain)?;
+        Self::build(
+            chain,
+            nonce,
+            fee.max_priority_fee_per_gas(),
+            fee.max_fee_per_gas(),
+            gas_limit,
+            call.to().clone(),
+            call.value(),
+            call.data().to_vec(),
+            Vec::new(),
+        )
+    }
+
+    /// Build a transaction from a checked fee bound.
+    pub fn from_fee_bound(
+        chain: BridgeChain,
+        nonce: u64,
+        bound: &EvmFeeBound,
+        call: &EvmCall,
+    ) -> Result<Self, EvmError> {
+        chain_id_for(chain)?;
+        Self::build(
+            chain,
+            nonce,
+            bound.max_priority_fee_per_gas(),
+            bound.max_fee_per_gas(),
+            bound.gas_limit(),
+            call.to().clone(),
+            call.value(),
+            call.data().to_vec(),
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        chain: BridgeChain,
+        nonce: u64,
+        max_priority_fee_per_gas: u128,
+        max_fee_per_gas: u128,
+        gas_limit: u64,
+        to: EvmAddress,
+        value: u128,
+        data: Vec<u8>,
+        access_list: Vec<AccessListEntry>,
+    ) -> Result<Self, EvmError> {
+        if gas_limit == 0
+            || max_fee_per_gas == 0
+            || max_priority_fee_per_gas > max_fee_per_gas
+            || data.is_empty()
+            || data.len() > MAX_CALLDATA_BYTES
+            || access_list.len() > MAX_ACCESS_LIST_ENTRIES
+        {
+            return Err(EvmError::InvalidRequest);
+        }
+        Ok(Self {
+            chain,
+            nonce,
+            max_priority_fee_per_gas,
+            max_fee_per_gas,
+            gas_limit,
+            to,
+            value,
+            data,
+            access_list,
+        })
+    }
+
+    pub fn with_access_list(mut self, access_list: Vec<AccessListEntry>) -> Result<Self, EvmError> {
+        if access_list.len() > MAX_ACCESS_LIST_ENTRIES {
+            return Err(EvmError::InvalidRequest);
+        }
+        self.access_list = access_list;
+        Ok(self)
+    }
+
+    pub fn chain(&self) -> BridgeChain {
+        self.chain
+    }
+
+    pub fn chain_id(&self) -> u64 {
+        match self.chain {
+            BridgeChain::EthereumMainnet => uniclaviger_data::bridge::EVM_CHAIN_ID_ETHEREUM,
+            BridgeChain::ArbitrumOne => uniclaviger_data::bridge::EVM_CHAIN_ID_ARBITRUM,
+            BridgeChain::SolanaMainnetBeta => unreachable!("EVM transaction chain is checked"),
+        }
+    }
+
+    pub fn nonce(&self) -> u64 {
+        self.nonce
+    }
+
+    pub fn max_priority_fee_per_gas(&self) -> u128 {
+        self.max_priority_fee_per_gas
+    }
+
+    pub fn max_fee_per_gas(&self) -> u128 {
+        self.max_fee_per_gas
+    }
+
+    pub fn gas_limit(&self) -> u64 {
+        self.gas_limit
+    }
+
+    pub fn to(&self) -> &EvmAddress {
+        &self.to
+    }
+
+    pub fn value(&self) -> u128 {
+        self.value
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn access_list(&self) -> &[AccessListEntry] {
+        &self.access_list
+    }
+}
+
+/// Result of strict transaction decoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodedEvmTransaction {
+    Unsigned(EvmTransaction),
+    Signed {
+        transaction: EvmTransaction,
+        signature: [u8; 65],
+    },
+}
+
+/// Keccak-256 hash.
+pub fn keccak256(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Keccak256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut output = [0u8; 32];
+    output.copy_from_slice(&digest);
+    output
+}
+
+/// Keccak-256 as `0x`-prefixed lowercase hex.
+pub fn keccak256_hex(bytes: &[u8]) -> String {
+    encode_hex_prefixed(&keccak256(bytes))
+}
+
+pub(crate) fn encode_hex_prefixed(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(2 + bytes.len() * 2);
+    output.push_str("0x");
+    for byte in bytes {
+        output.push(DIGITS[(byte >> 4) as usize] as char);
+        output.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+pub(crate) fn parse_hex_quantity_u64(text: &str) -> Result<u64, EvmError> {
+    parse_hex_quantity_u128(text)?
+        .try_into()
+        .map_err(|_| EvmError::MalformedResponse)
+}
+
+pub(crate) fn parse_hex_quantity_u128(text: &str) -> Result<u128, EvmError> {
+    let hex = text.strip_prefix("0x").ok_or(EvmError::MalformedResponse)?;
+    if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(EvmError::MalformedResponse);
+    }
+    if hex.len() > 1 && hex.starts_with('0') {
+        return Err(EvmError::MalformedResponse);
+    }
+    u128::from_str_radix(hex, 16).map_err(|_| EvmError::MalformedResponse)
+}
+
+pub(crate) fn decode_hex_data(text: &str) -> Result<Vec<u8>, EvmError> {
+    let hex = text.strip_prefix("0x").ok_or(EvmError::MalformedResponse)?;
+    if hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(EvmError::MalformedResponse);
+    }
+    let mut output = Vec::with_capacity(hex.len() / 2);
+    let bytes = hex.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let high = hex_nibble(pair[0])?;
+        let low = hex_nibble(pair[1])?;
+        output.push((high << 4) | low);
+    }
+    Ok(output)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, EvmError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(EvmError::MalformedResponse),
+    }
+}
+
+fn minimal_int_bytes(mut value: [u8; 16], length: usize) -> Vec<u8> {
+    let mut bytes: &mut [u8] = &mut value[..length];
+    while bytes.first() == Some(&0) {
+        bytes = &mut bytes[1..];
+    }
+    bytes.to_vec()
+}
+
+fn u128_bytes(value: u128) -> Vec<u8> {
+    if value == 0 {
+        return Vec::new();
+    }
+    let bytes = value.to_be_bytes();
+    minimal_int_bytes(bytes, 16)
+}
+
+fn u64_bytes(value: u64) -> Vec<u8> {
+    if value == 0 {
+        return Vec::new();
+    }
+    let bytes = value.to_be_bytes();
+    let start = bytes.iter().position(|byte| *byte != 0).unwrap_or(8);
+    bytes[start..].to_vec()
+}
+
+fn encode_unsigned_fields(tx: &EvmTransaction) -> Vec<Vec<u8>> {
+    let access_list = tx
+        .access_list
+        .iter()
+        .map(|entry| {
+            let keys = entry
+                .storage_keys
+                .iter()
+                .map(|key| rlp_encode_bytes(key))
+                .collect::<Vec<_>>()
+                .concat();
+            let entry_payload = [
+                rlp_encode_bytes(&entry.address.bytes()),
+                rlp_encode_list(&keys),
+            ]
+            .concat();
+            rlp_encode_list(&entry_payload)
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    vec![
+        rlp_encode_bytes(&u64_bytes(tx.chain_id())),
+        rlp_encode_bytes(&u64_bytes(tx.nonce)),
+        rlp_encode_bytes(&u128_bytes(tx.max_priority_fee_per_gas)),
+        rlp_encode_bytes(&u128_bytes(tx.max_fee_per_gas)),
+        rlp_encode_bytes(&u64_bytes(tx.gas_limit)),
+        rlp_encode_bytes(&tx.to.bytes()),
+        rlp_encode_bytes(&u128_bytes(tx.value)),
+        rlp_encode_bytes(&tx.data),
+        rlp_encode_list(&access_list),
+    ]
+}
+
+/// Encode the unsigned EIP-1559 payload used as signing preimage.
+pub fn encode_unsigned_transaction(tx: &EvmTransaction) -> Vec<u8> {
+    let fields = encode_unsigned_fields(tx);
+    let payload = fields.concat();
+    let mut output = Vec::with_capacity(1 + payload.len() + 8);
+    output.push(TRANSACTION_TYPE_EIP1559);
+    output.extend_from_slice(&rlp_encode_list(&payload));
+    output
+}
+
+/// Keccak-256 of the unsigned EIP-1559 payload.
+pub fn signing_digest(tx: &EvmTransaction) -> [u8; 32] {
+    keccak256(&encode_unsigned_transaction(tx))
+}
+
+/// Encode one signed EIP-1559 transaction from a 65-byte `r||s||v` signature
+/// with Ethereum `v` 27/28.
+pub fn encode_signed_transaction(
+    tx: &EvmTransaction,
+    signature: &[u8; 65],
+) -> Result<Vec<u8>, EvmError> {
+    let (r, s, parity) = parse_signature(signature)?;
+    let mut fields = encode_unsigned_fields(tx);
+    let parity_bytes: &[u8] = if parity == 0 { &[] } else { &[parity] };
+    fields.push(rlp_encode_bytes(parity_bytes));
+    fields.push(rlp_encode_bytes(&trim_leading_zeros(&r)));
+    fields.push(rlp_encode_bytes(&trim_leading_zeros(&s)));
+    let payload = fields.concat();
+    let mut output = Vec::with_capacity(1 + payload.len() + 8);
+    output.push(TRANSACTION_TYPE_EIP1559);
+    output.extend_from_slice(&rlp_encode_list(&payload));
+    Ok(output)
+}
+
+fn parse_signature(signature: &[u8; 65]) -> Result<([u8; 32], [u8; 32], u8), EvmError> {
+    let mut r = [0u8; 32];
+    let mut s = [0u8; 32];
+    r.copy_from_slice(&signature[..32]);
+    s.copy_from_slice(&signature[32..64]);
+    if r.iter().all(|byte| *byte == 0) || s.iter().all(|byte| *byte == 0) {
+        return Err(EvmError::InvalidSignature);
+    }
+    let parity = match signature[64] {
+        27 => 0u8,
+        28 => 1u8,
+        _ => return Err(EvmError::InvalidSignature),
+    };
+    Ok((r, s, parity))
+}
+
+fn trim_leading_zeros(bytes: &[u8; 32]) -> Vec<u8> {
+    let start = bytes.iter().position(|byte| *byte != 0).unwrap_or(32);
+    bytes[start..].to_vec()
+}
+
+fn rlp_encode_bytes(bytes: &[u8]) -> Vec<u8> {
+    if bytes.len() == 1 && bytes[0] < 0x80 {
+        return vec![bytes[0]];
+    }
+    let mut output = Vec::with_capacity(bytes.len() + 9);
+    write_length_prefix(&mut output, bytes.len(), 0x80, 0xb7);
+    output.extend_from_slice(bytes);
+    output
+}
+
+fn rlp_encode_list(payload: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(payload.len() + 9);
+    write_length_prefix(&mut output, payload.len(), 0xc0, 0xf7);
+    output.extend_from_slice(payload);
+    output
+}
+
+fn write_length_prefix(output: &mut Vec<u8>, length: usize, short_base: u8, long_base: u8) {
+    if length <= 55 {
+        output.push(short_base + length as u8);
+        return;
+    }
+    let length_bytes = usize_be_bytes(length);
+    output.push(long_base + length_bytes.len() as u8);
+    output.extend_from_slice(&length_bytes);
+}
+
+fn usize_be_bytes(value: usize) -> Vec<u8> {
+    let bytes = (value as u64).to_be_bytes();
+    let start = bytes.iter().position(|byte| *byte != 0).unwrap_or(8);
+    bytes[start..].to_vec()
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RlpItem<'a> {
+    Bytes(&'a [u8]),
+    List(&'a [u8]),
+}
+
+fn decode_rlp_item(input: &[u8]) -> Result<(RlpItem<'_>, usize), EvmError> {
+    let Some(&prefix) = input.first() else {
+        return Err(EvmError::DecodeFailed);
+    };
+    if prefix < 0x80 {
+        return Ok((RlpItem::Bytes(&input[..1]), 1));
+    }
+    if prefix <= 0xb7 {
+        let length = usize::from(prefix - 0x80);
+        let end = 1usize.checked_add(length).ok_or(EvmError::DecodeFailed)?;
+        if end > input.len() {
+            return Err(EvmError::DecodeFailed);
+        }
+        let payload = &input[1..end];
+        if length == 1 && payload[0] < 0x80 {
+            return Err(EvmError::DecodeFailed);
+        }
+        return Ok((RlpItem::Bytes(payload), end));
+    }
+    if prefix <= 0xbf {
+        let (length, header) = decode_long_length(input, prefix - 0xb7)?;
+        let end = header.checked_add(length).ok_or(EvmError::DecodeFailed)?;
+        if end > input.len() || length <= 55 {
+            return Err(EvmError::DecodeFailed);
+        }
+        return Ok((RlpItem::Bytes(&input[header..end]), end));
+    }
+    if prefix <= 0xf7 {
+        let length = usize::from(prefix - 0xc0);
+        let end = 1usize.checked_add(length).ok_or(EvmError::DecodeFailed)?;
+        if end > input.len() {
+            return Err(EvmError::DecodeFailed);
+        }
+        return Ok((RlpItem::List(&input[1..end]), end));
+    }
+    let (length, header) = decode_long_length(input, prefix - 0xf7)?;
+    let end = header.checked_add(length).ok_or(EvmError::DecodeFailed)?;
+    if end > input.len() || length <= 55 {
+        return Err(EvmError::DecodeFailed);
+    }
+    Ok((RlpItem::List(&input[header..end]), end))
+}
+
+fn decode_long_length(input: &[u8], length_of_length: u8) -> Result<(usize, usize), EvmError> {
+    let length_of_length = usize::from(length_of_length);
+    if length_of_length == 0 || length_of_length > 8 {
+        return Err(EvmError::DecodeFailed);
+    }
+    let end = 1usize
+        .checked_add(length_of_length)
+        .ok_or(EvmError::DecodeFailed)?;
+    let bytes = input.get(1..end).ok_or(EvmError::DecodeFailed)?;
+    if bytes.first() == Some(&0) {
+        return Err(EvmError::DecodeFailed);
+    }
+    let mut value: usize = 0;
+    for byte in bytes {
+        value = value
+            .checked_mul(256)
+            .and_then(|current| current.checked_add(usize::from(*byte)))
+            .ok_or(EvmError::DecodeFailed)?;
+    }
+    Ok((value, end))
+}
+
+fn decode_list_items(payload: &[u8]) -> Result<Vec<RlpItem<'_>>, EvmError> {
+    let mut items = Vec::new();
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let (item, consumed) = decode_rlp_item(&payload[offset..])?;
+        offset = offset.checked_add(consumed).ok_or(EvmError::DecodeFailed)?;
+        items.push(item);
+    }
+    if offset != payload.len() {
+        return Err(EvmError::DecodeFailed);
+    }
+    Ok(items)
+}
+
+fn item_bytes<'a>(item: RlpItem<'a>) -> Result<&'a [u8], EvmError> {
+    match item {
+        RlpItem::Bytes(bytes) => Ok(bytes),
+        RlpItem::List(_) => Err(EvmError::DecodeFailed),
+    }
+}
+
+fn item_list<'a>(item: RlpItem<'a>) -> Result<&'a [u8], EvmError> {
+    match item {
+        RlpItem::List(payload) => Ok(payload),
+        RlpItem::Bytes(_) => Err(EvmError::DecodeFailed),
+    }
+}
+
+fn bytes_to_u128(bytes: &[u8]) -> Result<u128, EvmError> {
+    if bytes.len() > 16 || bytes.first() == Some(&0) {
+        return Err(EvmError::DecodeFailed);
+    }
+    let mut value = 0u128;
+    for byte in bytes {
+        value = (value << 8) | u128::from(*byte);
+    }
+    Ok(value)
+}
+
+fn bytes_to_u64(bytes: &[u8]) -> Result<u64, EvmError> {
+    let value = bytes_to_u128(bytes)?;
+    value.try_into().map_err(|_| EvmError::DecodeFailed)
+}
+
+fn bytes_to_signature_scalar(bytes: &[u8]) -> Result<[u8; 32], EvmError> {
+    if bytes.is_empty() || bytes.len() > 32 || bytes.first() == Some(&0) {
+        return Err(EvmError::DecodeFailed);
+    }
+    let mut scalar = [0u8; 32];
+    scalar[32 - bytes.len()..].copy_from_slice(bytes);
+    Ok(scalar)
+}
+
+fn decode_access_list(payload: &[u8]) -> Result<Vec<AccessListEntry>, EvmError> {
+    let entries = decode_list_items(payload)?;
+    if entries.len() > MAX_ACCESS_LIST_ENTRIES {
+        return Err(EvmError::DecodeFailed);
+    }
+    let mut output = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let entry_payload = item_list(entry)?;
+        let fields = decode_list_items(entry_payload)?;
+        if fields.len() != 2 {
+            return Err(EvmError::DecodeFailed);
+        }
+        let address_bytes = item_bytes(fields[0])?;
+        if address_bytes.len() != 20 {
+            return Err(EvmError::DecodeFailed);
+        }
+        let mut address = [0u8; 20];
+        address.copy_from_slice(address_bytes);
+        let address = EvmAddress::from_bytes(address).map_err(|_| EvmError::DecodeFailed)?;
+        let keys_payload = item_list(fields[1])?;
+        let keys = decode_list_items(keys_payload)?;
+        if keys.len() > MAX_STORAGE_KEYS_PER_ENTRY {
+            return Err(EvmError::DecodeFailed);
+        }
+        let mut storage_keys = Vec::with_capacity(keys.len());
+        for key in keys {
+            let key_bytes = item_bytes(key)?;
+            if key_bytes.len() != 32 {
+                return Err(EvmError::DecodeFailed);
+            }
+            let mut key = [0u8; 32];
+            key.copy_from_slice(key_bytes);
+            storage_keys.push(key);
+        }
+        output.push(AccessListEntry::new(address, storage_keys)?);
+    }
+    Ok(output)
+}
+
+fn decode_common_fields(items: &[RlpItem<'_>]) -> Result<EvmTransaction, EvmError> {
+    let chain_id = bytes_to_u64(item_bytes(items[0])?)?;
+    let chain = chain_for_id(chain_id)?;
+    let nonce = bytes_to_u64(item_bytes(items[1])?)?;
+    let max_priority_fee_per_gas = bytes_to_u128(item_bytes(items[2])?)?;
+    let max_fee_per_gas = bytes_to_u128(item_bytes(items[3])?)?;
+    let gas_limit = bytes_to_u64(item_bytes(items[4])?)?;
+    let to_bytes = item_bytes(items[5])?;
+    if to_bytes.len() != 20 {
+        return Err(EvmError::DecodeFailed);
+    }
+    let mut to_array = [0u8; 20];
+    to_array.copy_from_slice(to_bytes);
+    let to = EvmAddress::from_bytes(to_array).map_err(|_| EvmError::DecodeFailed)?;
+    let value = bytes_to_u128(item_bytes(items[6])?)?;
+    let data = item_bytes(items[7])?.to_vec();
+    let access_list = decode_access_list(item_list(items[8])?)?;
+    if gas_limit == 0
+        || max_fee_per_gas == 0
+        || max_priority_fee_per_gas > max_fee_per_gas
+        || data.is_empty()
+        || data.len() > MAX_CALLDATA_BYTES
+    {
+        return Err(EvmError::DecodeFailed);
+    }
+    Ok(EvmTransaction {
+        chain,
+        nonce,
+        max_priority_fee_per_gas,
+        max_fee_per_gas,
+        gas_limit,
+        to,
+        value,
+        data,
+        access_list,
+    })
+}
+
+/// Strictly decode an unsigned or signed type-2 EIP-1559 transaction.
+pub fn decode_transaction(bytes: &[u8]) -> Result<DecodedEvmTransaction, EvmError> {
+    if bytes.is_empty() || bytes.len() > MAX_TRANSACTION_BYTES {
+        return Err(EvmError::DecodeFailed);
+    }
+    if bytes[0] != TRANSACTION_TYPE_EIP1559 {
+        return Err(EvmError::DecodeFailed);
+    }
+    let (top, consumed) = decode_rlp_item(&bytes[1..])?;
+    if consumed != bytes.len() - 1 {
+        return Err(EvmError::DecodeFailed);
+    }
+    let payload = item_list(top)?;
+    let items = decode_list_items(payload)?;
+    match items.len() {
+        9 => Ok(DecodedEvmTransaction::Unsigned(decode_common_fields(
+            &items,
+        )?)),
+        12 => {
+            let transaction = decode_common_fields(&items)?;
+            let parity_bytes = item_bytes(items[9])?;
+            let parity = match parity_bytes {
+                [] => 0u8,
+                [1] => 1u8,
+                _ => return Err(EvmError::DecodeFailed),
+            };
+            let r = bytes_to_signature_scalar(item_bytes(items[10])?)?;
+            let s = bytes_to_signature_scalar(item_bytes(items[11])?)?;
+            let mut signature = [0u8; 65];
+            signature[..32].copy_from_slice(&r);
+            signature[32..64].copy_from_slice(&s);
+            signature[64] = 27 + parity;
+            Ok(DecodedEvmTransaction::Signed {
+                transaction,
+                signature,
+            })
+        }
+        _ => Err(EvmError::DecodeFailed),
+    }
+}
+
+/// Decode one signed transaction and require it to match the profile chain and
+/// one of the fixed allowed bridge calls before broadcast.
+pub fn validate_signed_transaction_for_profile(
+    profile: &EvmProfile,
+    bytes: &[u8],
+) -> Result<(EvmTransaction, [u8; 65]), EvmError> {
+    match decode_transaction(bytes)? {
+        DecodedEvmTransaction::Unsigned(_) => Err(EvmError::InvalidSignature),
+        DecodedEvmTransaction::Signed {
+            transaction,
+            signature,
+        } => {
+            if transaction.chain() != profile.chain()
+                || transaction.chain_id() != profile.chain_id()
+            {
+                return Err(EvmError::ProfileMismatch);
+            }
+            validate_call_parts(
+                profile,
+                transaction.to(),
+                transaction.data(),
+                transaction.value(),
+            )?;
+            Ok((transaction, signature))
+        }
+    }
+}
+
+/// Keccak-256 hash of one strictly decoded signed transaction payload.
+pub fn transaction_hash(signed_bytes: &[u8]) -> Result<EvmTransactionHash, EvmError> {
+    match decode_transaction(signed_bytes)? {
+        DecodedEvmTransaction::Unsigned(_) => Err(EvmError::InvalidSignature),
+        DecodedEvmTransaction::Signed { .. } => {
+            EvmTransactionHash::from_bytes(keccak256(signed_bytes))
+                .map_err(|_| EvmError::DecodeFailed)
+        }
+    }
+}

@@ -1,0 +1,730 @@
+//! Profile-bound EVM RPC task and its one-call state machine.
+//!
+//! Every operation validates the profile-bound request locally before
+//! dispatching one JSON-RPC POST through the injected transport. Wrong chain
+//! id, HTTP 429 rate limiting, server errors, transport failures and malformed
+//! responses terminate with fixed result classes while preserving both the
+//! affected network (`chain`) and the progress stage last reached. No wait,
+//! retry, polling, signing, endpoint fallback or arbitrary contract call state
+//! exists here.
+
+use serde_json::{Value, json};
+use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
+use uniclaviger_kernel::machine;
+
+use crate::allowance::{AllowanceObservation, decode_allowance_result};
+use crate::calldata::{build_allowance_call, validate_call_for_profile};
+use crate::encode::{
+    encode_hex_prefixed, parse_hex_quantity_u64, parse_hex_quantity_u128, transaction_hash,
+    validate_signed_transaction_for_profile,
+};
+use crate::endpoint::{ResolvedEndpoint, resolve_endpoint};
+use crate::nonce_gas::EvmFeeQuote;
+use crate::receipt::{EvmReceipt, parse_receipt};
+use crate::{
+    EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmRpcTransport, EvmTransportError,
+};
+
+const RPC_ID: u64 = 1;
+
+machine! {
+    /// One profile-bound EVM JSON-RPC call: validate locally -> dispatch ->
+    /// receive -> decode/check -> terminal. Rate limits, wrong chain id and
+    /// transport failures terminate without fallback or retry.
+    pub evm_rpc_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        terminal {
+            Complete, InvalidRequest, UnsupportedNetwork, ProfileMismatch,
+            EndpointRejected, EndpointProfileMismatch, WrongNetwork, RateLimited,
+            ServerError, TimedOut, ConnectionFailed, ConnectionReset, HttpRejected,
+            JsonRpcError, MalformedResponse, Refused, Failed
+        }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid,
+            Dispatch, Refuse, TransportTimeout, TransportFailed, TransportReset,
+            Receive, HttpRateLimited, HttpServerFailed, HttpRefused,
+            DecodeOk, DecodeFailed, ChainMismatch,
+            ReachComplete, ReachInvalidRequest, ReachUnsupported,
+            ReachProfileMismatch, ReachEndpointRejected,
+            ReachEndpointProfileMismatch, ReachWrongNetwork, ReachRateLimited,
+            ReachServerError, ReachTimedOut, ReachConnectionFailed,
+            ReachConnectionReset, ReachHttpRejected, ReachJsonRpcError,
+            ReachMalformed, ReachRefused, ReachFailed
+        }
+        open { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Dispatching,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachComplete => Complete,
+                ReachInvalidRequest => InvalidRequest,
+                ReachUnsupported => UnsupportedNetwork,
+                ReachProfileMismatch => ProfileMismatch,
+                ReachEndpointRejected => EndpointRejected,
+                ReachEndpointProfileMismatch => EndpointProfileMismatch,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachServerError => ServerError,
+                ReachTimedOut => TimedOut,
+                ReachConnectionFailed => ConnectionFailed,
+                ReachConnectionReset => ConnectionReset,
+                ReachHttpRejected => HttpRejected,
+                ReachJsonRpcError => JsonRpcError,
+                ReachMalformed => MalformedResponse,
+                ReachRefused => Refused,
+                ReachFailed => Failed,
+            }
+        }
+    }
+}
+
+/// Terminal result classes for one profile-bound EVM RPC call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EvmResultClass {
+    Complete,
+    InvalidRequest,
+    UnsupportedNetwork,
+    ProfileMismatch,
+    EndpointRejected,
+    EndpointProfileMismatch,
+    WrongNetwork,
+    RateLimited,
+    ServerError,
+    TimedOut,
+    ConnectionFailed,
+    ConnectionReset,
+    HttpRejected,
+    JsonRpcError,
+    MalformedResponse,
+    Refused,
+    Failed,
+}
+
+impl EvmResultClass {
+    pub fn terminal_state(self) -> evm_rpc_flow::State {
+        match self {
+            Self::Complete => evm_rpc_flow::State::Complete,
+            Self::InvalidRequest => evm_rpc_flow::State::InvalidRequest,
+            Self::UnsupportedNetwork => evm_rpc_flow::State::UnsupportedNetwork,
+            Self::ProfileMismatch => evm_rpc_flow::State::ProfileMismatch,
+            Self::EndpointRejected => evm_rpc_flow::State::EndpointRejected,
+            Self::EndpointProfileMismatch => evm_rpc_flow::State::EndpointProfileMismatch,
+            Self::WrongNetwork => evm_rpc_flow::State::WrongNetwork,
+            Self::RateLimited => evm_rpc_flow::State::RateLimited,
+            Self::ServerError => evm_rpc_flow::State::ServerError,
+            Self::TimedOut => evm_rpc_flow::State::TimedOut,
+            Self::ConnectionFailed => evm_rpc_flow::State::ConnectionFailed,
+            Self::ConnectionReset => evm_rpc_flow::State::ConnectionReset,
+            Self::HttpRejected => evm_rpc_flow::State::HttpRejected,
+            Self::JsonRpcError => evm_rpc_flow::State::JsonRpcError,
+            Self::MalformedResponse => evm_rpc_flow::State::MalformedResponse,
+            Self::Refused => evm_rpc_flow::State::Refused,
+            Self::Failed => evm_rpc_flow::State::Failed,
+        }
+    }
+
+    pub fn from_terminal(state: evm_rpc_flow::State) -> Option<Self> {
+        match state {
+            evm_rpc_flow::State::Complete => Some(Self::Complete),
+            evm_rpc_flow::State::InvalidRequest => Some(Self::InvalidRequest),
+            evm_rpc_flow::State::UnsupportedNetwork => Some(Self::UnsupportedNetwork),
+            evm_rpc_flow::State::ProfileMismatch => Some(Self::ProfileMismatch),
+            evm_rpc_flow::State::EndpointRejected => Some(Self::EndpointRejected),
+            evm_rpc_flow::State::EndpointProfileMismatch => Some(Self::EndpointProfileMismatch),
+            evm_rpc_flow::State::WrongNetwork => Some(Self::WrongNetwork),
+            evm_rpc_flow::State::RateLimited => Some(Self::RateLimited),
+            evm_rpc_flow::State::ServerError => Some(Self::ServerError),
+            evm_rpc_flow::State::TimedOut => Some(Self::TimedOut),
+            evm_rpc_flow::State::ConnectionFailed => Some(Self::ConnectionFailed),
+            evm_rpc_flow::State::ConnectionReset => Some(Self::ConnectionReset),
+            evm_rpc_flow::State::HttpRejected => Some(Self::HttpRejected),
+            evm_rpc_flow::State::JsonRpcError => Some(Self::JsonRpcError),
+            evm_rpc_flow::State::MalformedResponse => Some(Self::MalformedResponse),
+            evm_rpc_flow::State::Refused => Some(Self::Refused),
+            evm_rpc_flow::State::Failed => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Farthest progress stage reached before the call terminated. Failures keep
+/// the affected chain and this stage rather than discarding them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EvmProgress {
+    Accepted,
+    Validated,
+    Dispatched,
+    ResponseReceived,
+    Decoded,
+    ChainVerified,
+    ReceiptParsed,
+}
+
+/// Outcome of one EVM RPC call. Success carries `result`; failure carries
+/// `error`; both always carry the affected `chain` and `progress`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvmOutcome<T> {
+    pub terminal: evm_rpc_flow::State,
+    pub result_class: EvmResultClass,
+    pub chain: BridgeChain,
+    pub progress: EvmProgress,
+    pub result: Option<T>,
+    pub error: Option<EvmError>,
+}
+
+impl<T> EvmOutcome<T> {
+    pub fn into_result(self) -> Result<T, EvmError> {
+        match (self.result, self.error) {
+            (Some(result), _) => Ok(result),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(EvmError::MalformedResponse),
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<T> {
+        if let Some(result) = self.result {
+            return ProcessResult::Completed(result);
+        }
+        let error = self.error.unwrap_or(EvmError::MalformedResponse);
+        let safe = SafeError::new(safe_error_code(error), error.to_string());
+        match error {
+            EvmError::RateLimited
+            | EvmError::ServerError
+            | EvmError::TimedOut
+            | EvmError::ConnectionFailed
+            | EvmError::ConnectionReset
+            | EvmError::HttpRejected { .. }
+            | EvmError::JsonRpcError { .. } => ProcessResult::Unavailable(safe),
+            EvmError::FeeUnavailable
+            | EvmError::FeeBoundExceeded
+            | EvmError::GasEstimateUnavailable
+            | EvmError::NonceUnavailable
+            | EvmError::MalformedResponse
+            | EvmError::Failed => ProcessResult::Failed(safe),
+            _ => ProcessResult::Refused(safe),
+        }
+    }
+}
+
+fn safe_error_code(error: EvmError) -> SafeErrorCode {
+    match error {
+        EvmError::UnsupportedNetwork
+        | EvmError::ProfileMismatch
+        | EvmError::WrongNetwork
+        | EvmError::WrongAsset
+        | EvmError::SpenderNotAllowed
+        | EvmError::InfiniteApprovalNotAllowed
+        | EvmError::UnsupportedCall => SafeErrorCode::UnsupportedSource,
+        EvmError::TimedOut
+        | EvmError::RateLimited
+        | EvmError::ServerError
+        | EvmError::ConnectionFailed
+        | EvmError::ConnectionReset
+        | EvmError::HttpRejected { .. }
+        | EvmError::JsonRpcError { .. } => SafeErrorCode::SourceFailed,
+        _ => SafeErrorCode::ContractViolation,
+    }
+}
+
+fn step(state: evm_rpc_flow::State, event: evm_rpc_flow::Event) -> evm_rpc_flow::State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("evm_rpc_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn reach_event(class: EvmResultClass) -> evm_rpc_flow::Event {
+    match class {
+        EvmResultClass::Complete => evm_rpc_flow::Event::ReachComplete,
+        EvmResultClass::InvalidRequest => evm_rpc_flow::Event::ReachInvalidRequest,
+        EvmResultClass::UnsupportedNetwork => evm_rpc_flow::Event::ReachUnsupported,
+        EvmResultClass::ProfileMismatch => evm_rpc_flow::Event::ReachProfileMismatch,
+        EvmResultClass::EndpointRejected => evm_rpc_flow::Event::ReachEndpointRejected,
+        EvmResultClass::EndpointProfileMismatch => {
+            evm_rpc_flow::Event::ReachEndpointProfileMismatch
+        }
+        EvmResultClass::WrongNetwork => evm_rpc_flow::Event::ReachWrongNetwork,
+        EvmResultClass::RateLimited => evm_rpc_flow::Event::ReachRateLimited,
+        EvmResultClass::ServerError => evm_rpc_flow::Event::ReachServerError,
+        EvmResultClass::TimedOut => evm_rpc_flow::Event::ReachTimedOut,
+        EvmResultClass::ConnectionFailed => evm_rpc_flow::Event::ReachConnectionFailed,
+        EvmResultClass::ConnectionReset => evm_rpc_flow::Event::ReachConnectionReset,
+        EvmResultClass::HttpRejected => evm_rpc_flow::Event::ReachHttpRejected,
+        EvmResultClass::JsonRpcError => evm_rpc_flow::Event::ReachJsonRpcError,
+        EvmResultClass::MalformedResponse => evm_rpc_flow::Event::ReachMalformed,
+        EvmResultClass::Refused => evm_rpc_flow::Event::ReachRefused,
+        EvmResultClass::Failed => evm_rpc_flow::Event::ReachFailed,
+    }
+}
+
+fn class_for_error(error: EvmError) -> EvmResultClass {
+    match error {
+        EvmError::UnsupportedNetwork => EvmResultClass::UnsupportedNetwork,
+        EvmError::InvalidRequest
+        | EvmError::WrongAsset
+        | EvmError::SpenderNotAllowed
+        | EvmError::InfiniteApprovalNotAllowed
+        | EvmError::InvalidAllowance
+        | EvmError::UnsupportedCall
+        | EvmError::InvalidCalldata
+        | EvmError::InvalidSignature
+        | EvmError::DecodeFailed
+        | EvmError::TransactionMismatch
+        | EvmError::ReceiptNotFound
+        | EvmError::ReceiptReverted
+        | EvmError::EventNotFound
+        | EvmError::EventMismatch
+        | EvmError::MultipleEvents
+        | EvmError::Refused => EvmResultClass::Refused,
+        EvmError::ProfileMismatch => EvmResultClass::ProfileMismatch,
+        EvmError::EndpointRejected => EvmResultClass::EndpointRejected,
+        EvmError::EndpointProfileMismatch | EvmError::EndpointSourceNotAllowed => {
+            EvmResultClass::EndpointProfileMismatch
+        }
+        EvmError::WrongNetwork => EvmResultClass::WrongNetwork,
+        EvmError::RateLimited => EvmResultClass::RateLimited,
+        EvmError::ServerError => EvmResultClass::ServerError,
+        EvmError::TimedOut => EvmResultClass::TimedOut,
+        EvmError::ConnectionFailed => EvmResultClass::ConnectionFailed,
+        EvmError::ConnectionReset => EvmResultClass::ConnectionReset,
+        EvmError::HttpRejected { .. } => EvmResultClass::HttpRejected,
+        EvmError::JsonRpcError { .. } => EvmResultClass::JsonRpcError,
+        EvmError::MalformedResponse => EvmResultClass::MalformedResponse,
+        EvmError::FeeUnavailable
+        | EvmError::FeeBoundExceeded
+        | EvmError::GasEstimateUnavailable
+        | EvmError::NonceUnavailable
+        | EvmError::Failed => EvmResultClass::Failed,
+    }
+}
+
+fn validation_event(error: EvmError) -> evm_rpc_flow::Event {
+    match error {
+        EvmError::UnsupportedNetwork => evm_rpc_flow::Event::Unsupported,
+        EvmError::ProfileMismatch => evm_rpc_flow::Event::ProfileInvalid,
+        EvmError::EndpointRejected => evm_rpc_flow::Event::EndpointInvalid,
+        EvmError::EndpointProfileMismatch | EvmError::EndpointSourceNotAllowed => {
+            evm_rpc_flow::Event::EndpointProfileInvalid
+        }
+        _ => evm_rpc_flow::Event::RequestInvalid,
+    }
+}
+
+fn finish<T>(
+    finalizing: evm_rpc_flow::State,
+    class: EvmResultClass,
+    chain: BridgeChain,
+    progress: EvmProgress,
+    result: Option<T>,
+    error: Option<EvmError>,
+) -> EvmOutcome<T> {
+    let terminal = step(finalizing, reach_event(class));
+    debug_assert_eq!(terminal, class.terminal_state());
+    EvmOutcome {
+        terminal,
+        result_class: class,
+        chain,
+        progress,
+        result,
+        error,
+    }
+}
+
+fn encode_request(method: &str, params: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": RPC_ID,
+        "method": method,
+        "params": params,
+    })
+    .to_string()
+}
+
+/// One profile-bound EVM RPC task over an injected transport. Construction
+/// rejects an endpoint resolved for the other EVM profile.
+pub struct EvmTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> EvmTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn with_endpoint_inputs(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        flag: Option<&str>,
+        env: Option<&str>,
+    ) -> Result<Self, EvmError> {
+        let endpoint = resolve_endpoint(profile, flag, env)?;
+        Self::new(transport, profile, endpoint)
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Verify the RPC endpoint reports the profile chain id.
+    pub fn verify_chain_id(&self) -> EvmOutcome<u64> {
+        let profile = self.profile;
+        self.run_call(
+            || Ok(("eth_chainId", json!([]))),
+            |result| {
+                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+                parse_hex_quantity_u64(text)
+            },
+            |observed| {
+                profile
+                    .verify_chain_id(observed)
+                    .map_err(|_| EvmError::WrongNetwork)
+                    .map(|_| observed)
+            },
+            EvmProgress::ChainVerified,
+        )
+    }
+
+    /// Read the pending nonce for one owner address.
+    pub fn read_nonce(&self, owner: &EvmAddress) -> EvmOutcome<u64> {
+        let owner_text = owner.as_str().to_string();
+        self.run_call(
+            || Ok(("eth_getTransactionCount", json!([owner_text, "pending"]))),
+            |result| {
+                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+                parse_hex_quantity_u64(text)
+            },
+            |nonce| Ok(nonce),
+            EvmProgress::Decoded,
+        )
+    }
+
+    /// Read the current `eth_gasPrice` fee quote.
+    pub fn read_fee_quote(&self) -> EvmOutcome<EvmFeeQuote> {
+        self.run_call(
+            || Ok(("eth_gasPrice", json!([]))),
+            |result| {
+                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+                let price = parse_hex_quantity_u128(text)?;
+                EvmFeeQuote::from_gas_price(price)
+            },
+            |quote| Ok(quote),
+            EvmProgress::Decoded,
+        )
+    }
+
+    /// Estimate gas for one fixed bridge call from one owner address.
+    pub fn estimate_gas(&self, from: &EvmAddress, call: &crate::EvmCall) -> EvmOutcome<u64> {
+        let profile = self.profile;
+        let from_text = from.as_str().to_string();
+        let call_clone = call.clone();
+        self.run_call(
+            move || {
+                validate_call_for_profile(profile, &call_clone)?;
+                let params = json!([
+                    {
+                        "from": from_text,
+                        "to": call_clone.to().as_str(),
+                        "value": "0x0",
+                        "data": encode_hex_prefixed(call_clone.data()),
+                    }
+                ]);
+                Ok(("eth_estimateGas", params))
+            },
+            |result| {
+                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+                let gas = parse_hex_quantity_u64(text)?;
+                if gas == 0 {
+                    Err(EvmError::GasEstimateUnavailable)
+                } else {
+                    Ok(gas)
+                }
+            },
+            |gas| Ok(gas),
+            EvmProgress::Decoded,
+        )
+    }
+
+    /// Read and decode the native USDC allowance for the designated spender.
+    pub fn read_allowance(
+        &self,
+        owner: &EvmAddress,
+        spender: &EvmAddress,
+    ) -> EvmOutcome<AllowanceObservation> {
+        let profile = self.profile;
+        let owner_request = owner.clone();
+        let spender_request = spender.clone();
+        let owner_parse = owner.clone();
+        let spender_parse = spender.clone();
+        self.run_call(
+            move || {
+                let call = build_allowance_call(profile, &owner_request, &spender_request)?;
+                let params = json!([
+                    {
+                        "to": call.to().as_str(),
+                        "data": encode_hex_prefixed(call.data()),
+                    },
+                    "latest",
+                ]);
+                Ok(("eth_call", params))
+            },
+            move |result| {
+                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+                let allowance = decode_allowance_result(text)?;
+                AllowanceObservation::new(profile, owner_parse, spender_parse, allowance)
+            },
+            |observation| Ok(observation),
+            EvmProgress::Decoded,
+        )
+    }
+
+    /// Broadcast one frozen signed transaction after validating its profile
+    /// chain and fixed allowed call. The returned hash must equal the local
+    /// Keccak-256 hash of the exact signed bytes.
+    pub fn send_raw_transaction(&self, signed_bytes: &[u8]) -> EvmOutcome<EvmTransactionHash> {
+        let profile = self.profile;
+        self.run_call(
+            || {
+                validate_signed_transaction_for_profile(profile, signed_bytes)?;
+                transaction_hash(signed_bytes)?;
+                Ok((
+                    "eth_sendRawTransaction",
+                    json!([encode_hex_prefixed(signed_bytes)]),
+                ))
+            },
+            |result| {
+                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+                EvmTransactionHash::parse(text).map_err(|_| EvmError::MalformedResponse)
+            },
+            |returned| {
+                let expected = transaction_hash(signed_bytes)?;
+                if returned == expected {
+                    Ok(returned)
+                } else {
+                    Err(EvmError::TransactionMismatch)
+                }
+            },
+            EvmProgress::Decoded,
+        )
+    }
+
+    /// Read and strictly parse one transaction receipt.
+    pub fn transaction_receipt(&self, hash: &EvmTransactionHash) -> EvmOutcome<EvmReceipt> {
+        let expected = hash;
+        self.run_call(
+            move || Ok(("eth_getTransactionReceipt", json!([expected.as_str()]))),
+            |result| parse_receipt(result),
+            move |receipt| {
+                if receipt.transaction_hash() == expected {
+                    Ok(receipt)
+                } else {
+                    Err(EvmError::TransactionMismatch)
+                }
+            },
+            EvmProgress::ReceiptParsed,
+        )
+    }
+
+    fn run_call<T>(
+        &self,
+        prepare: impl FnOnce() -> Result<(&'static str, Value), EvmError>,
+        parse: impl FnOnce(&Value) -> Result<T, EvmError>,
+        post_validate: impl FnOnce(T) -> Result<T, EvmError>,
+        success_progress: EvmProgress,
+    ) -> EvmOutcome<T> {
+        let chain = self.profile.chain();
+        let mut state = step(evm_rpc_flow::State::Accepted, evm_rpc_flow::Event::Accept);
+        let (method, params) = match prepare() {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                state = step(state, validation_event(error));
+                let class = class_for_error(error);
+                return finish(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Accepted,
+                    None,
+                    Some(error),
+                );
+            }
+        };
+        state = step(state, evm_rpc_flow::Event::RequestValid);
+        let request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request(method, params),
+        };
+        let progress = EvmProgress::Dispatched;
+        let response = match self.transport.post(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (event, class, mapped) = match error {
+                    EvmTransportError::Timeout => (
+                        evm_rpc_flow::Event::TransportTimeout,
+                        EvmResultClass::TimedOut,
+                        EvmError::TimedOut,
+                    ),
+                    EvmTransportError::ConnectionFailed => (
+                        evm_rpc_flow::Event::TransportFailed,
+                        EvmResultClass::ConnectionFailed,
+                        EvmError::ConnectionFailed,
+                    ),
+                    EvmTransportError::ConnectionReset => (
+                        evm_rpc_flow::Event::TransportReset,
+                        EvmResultClass::ConnectionReset,
+                        EvmError::ConnectionReset,
+                    ),
+                };
+                state = step(state, event);
+                return finish(state, class, chain, progress, None, Some(mapped));
+            }
+        };
+        state = step(state, evm_rpc_flow::Event::Dispatch);
+        let mut progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = classify_http_status(&response) {
+            state = step(state, event);
+            return finish(state, class, chain, progress, None, Some(error));
+        }
+        state = step(state, evm_rpc_flow::Event::Receive);
+        let root: Value = match serde_json::from_str(&response.body) {
+            Ok(root) => root,
+            Err(_) => {
+                state = step(state, evm_rpc_flow::Event::DecodeFailed);
+                return finish(
+                    state,
+                    EvmResultClass::MalformedResponse,
+                    chain,
+                    progress,
+                    None,
+                    Some(EvmError::MalformedResponse),
+                );
+            }
+        };
+        let result = match extract_jsonrpc_result(&root) {
+            Ok(result) => result,
+            Err(error) => {
+                state = step(state, evm_rpc_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish(state, class, chain, progress, None, Some(error));
+            }
+        };
+        let parsed = match parse(result) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                state = step(state, evm_rpc_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish(state, class, chain, progress, None, Some(error));
+            }
+        };
+        progress = EvmProgress::Decoded;
+        let validated = match post_validate(parsed) {
+            Ok(validated) => validated,
+            Err(error) => {
+                let event = if error == EvmError::WrongNetwork {
+                    evm_rpc_flow::Event::ChainMismatch
+                } else {
+                    evm_rpc_flow::Event::DecodeFailed
+                };
+                state = step(state, event);
+                let class = class_for_error(error);
+                return finish(state, class, chain, progress, None, Some(error));
+            }
+        };
+        state = step(state, evm_rpc_flow::Event::DecodeOk);
+        finish(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            success_progress,
+            Some(validated),
+            None,
+        )
+    }
+}
+
+fn classify_http_status(
+    response: &EvmHttpResponse,
+) -> Option<(evm_rpc_flow::Event, EvmResultClass, EvmError)> {
+    match response.status {
+        200..=299 => None,
+        429 => Some((
+            evm_rpc_flow::Event::HttpRateLimited,
+            EvmResultClass::RateLimited,
+            EvmError::RateLimited,
+        )),
+        500..=599 => Some((
+            evm_rpc_flow::Event::HttpServerFailed,
+            EvmResultClass::ServerError,
+            EvmError::ServerError,
+        )),
+        status => Some((
+            evm_rpc_flow::Event::HttpRefused,
+            EvmResultClass::HttpRejected,
+            EvmError::HttpRejected { status },
+        )),
+    }
+}
+
+fn extract_jsonrpc_result(root: &Value) -> Result<&Value, EvmError> {
+    let object = root.as_object().ok_or(EvmError::MalformedResponse)?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(EvmError::MalformedResponse);
+    }
+    if object.get("id").and_then(Value::as_u64) != Some(RPC_ID) {
+        return Err(EvmError::MalformedResponse);
+    }
+    if let Some(error) = object.get("error")
+        && !error.is_null()
+    {
+        let code = error
+            .get("code")
+            .and_then(Value::as_i64)
+            .ok_or(EvmError::MalformedResponse)?;
+        return Err(EvmError::JsonRpcError { code });
+    }
+    object.get("result").ok_or(EvmError::MalformedResponse)
+}
