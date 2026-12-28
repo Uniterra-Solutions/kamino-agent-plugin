@@ -3,12 +3,13 @@
 
 use std::path::Path;
 
-use uniclaviger_data::signer::SignerProvider;
-use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
+use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature, SignerProvider};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode};
 
 use crate::control::PassphraseBytes;
 use crate::key_store::{
-    KeyFileSnapshot, UnlockedKey, inspect_key_file, unlock_key_file, verify_message_bytes,
+    KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, inspect_key_file, probe_secp256k1,
+    unlock_evm_key_file, unlock_key_file, verify_evm_digest_bytes, verify_message_bytes,
 };
 
 /// Minimum OpenSSL version number accepted for EVP Ed25519 one-shot signing
@@ -21,6 +22,7 @@ pub const MIN_OPENSSL_NUMBER: i64 = 0x1010_1000;
 pub struct OpenSslCapabilities {
     pub version_number: i64,
     pub provider: SignerProvider,
+    secp256k1_supported: bool,
 }
 
 impl OpenSslCapabilities {
@@ -30,6 +32,13 @@ impl OpenSslCapabilities {
 
     pub fn provider(&self) -> SignerProvider {
         self.provider
+    }
+
+    /// Whether OpenSSL secp256k1 key generation and ECDSA sign/verify passed
+    /// the startup probe. A false value fails the EVM slot closed without
+    /// changing the legacy Ed25519 slot behaviour.
+    pub fn secp256k1_supported(&self) -> bool {
+        self.secp256k1_supported
     }
 }
 
@@ -44,6 +53,16 @@ pub(crate) fn probe_with(
     version_number: i64,
     ed25519_generation_ok: bool,
 ) -> Result<OpenSslCapabilities, WriteErrorCode> {
+    // Legacy Ed25519-only probe: does not claim secp256k1 support, so EVM
+    // callers using this injection helper fail closed.
+    probe_with_algorithms(version_number, ed25519_generation_ok, false)
+}
+
+pub(crate) fn probe_with_algorithms(
+    version_number: i64,
+    ed25519_generation_ok: bool,
+    secp256k1_ok: bool,
+) -> Result<OpenSslCapabilities, WriteErrorCode> {
     evaluate_version(version_number)?;
     if !ed25519_generation_ok {
         return Err(WriteErrorCode::OpenSslUnsupported);
@@ -51,12 +70,13 @@ pub(crate) fn probe_with(
     Ok(OpenSslCapabilities {
         version_number,
         provider: SignerProvider::OpenSsl,
+        secp256k1_supported: secp256k1_ok,
     })
 }
 
 pub(crate) fn probe_actual() -> Result<OpenSslCapabilities, WriteErrorCode> {
     let version_number = openssl::version::number();
-    let generation_ok = match openssl::pkey::PKey::generate_ed25519() {
+    let ed25519_ok = match openssl::pkey::PKey::generate_ed25519() {
         Ok(key) => {
             key.id() == openssl::pkey::Id::ED25519
                 && key
@@ -66,7 +86,8 @@ pub(crate) fn probe_actual() -> Result<OpenSslCapabilities, WriteErrorCode> {
         }
         Err(_) => false,
     };
-    probe_with(version_number, generation_ok)
+    let secp256k1_ok = ed25519_ok && probe_secp256k1();
+    probe_with_algorithms(version_number, ed25519_ok, secp256k1_ok)
 }
 
 #[cfg(unix)]
@@ -131,4 +152,37 @@ pub(crate) fn verify_message_task(
 
 pub(crate) fn key_file_snapshot_task(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
     inspect_key_file(path)
+}
+
+pub(crate) fn unlock_evm_key_task(
+    path: &Path,
+    expected_public_key: &EvmPublicKey,
+    expected_address: &EvmAddress,
+    passphrase: &mut PassphraseBytes,
+) -> Result<UnlockedEvmKey, WriteErrorCode> {
+    let result = unlock_evm_key_file(
+        path,
+        expected_public_key,
+        expected_address,
+        passphrase.as_bytes(),
+    );
+    // The passphrase is zeroized on every path immediately after OpenSSL decryption.
+    passphrase.zeroize_now();
+    result
+}
+
+pub(crate) fn sign_evm_digest_task(
+    key: &UnlockedEvmKey,
+    digest: &MessageDigest,
+) -> Result<EvmSignature, WriteErrorCode> {
+    key.sign_digest(digest)
+}
+
+pub(crate) fn verify_evm_digest_task(
+    public_key: &EvmPublicKey,
+    address: &EvmAddress,
+    digest: &MessageDigest,
+    signature: &EvmSignature,
+) -> Result<(), WriteErrorCode> {
+    verify_evm_digest_bytes(public_key, address, digest, signature)
 }

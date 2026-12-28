@@ -1,17 +1,23 @@
 //! Encrypted PKCS#8 Ed25519 key validation, EVP decryption, signing and
 //! key-file permission checks. Only the Signer Host links this module.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 
+use openssl::bn::{BigNum, BigNumContext};
+use openssl::ec::{EcGroup, EcKey, EcPoint, PointConversionForm};
+use openssl::ecdsa::EcdsaSig;
 use openssl::error::ErrorStack;
+use openssl::nid::Nid;
 use openssl::pkey::{Id, PKey, Private};
 use openssl::sign::{Signer, Verifier};
 
+use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{
-    MAX_TRANSACTION_BYTES, SignatureBytes, SignerPublicKey, WriteErrorCode,
+    MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode,
 };
 use zeroize::Zeroize;
 
@@ -339,4 +345,521 @@ pub(crate) fn verify_message_bytes(
     } else {
         Err(WriteErrorCode::SignerDenied)
     }
+}
+
+// ---------------------------------------------------------------------------
+// EVM (secp256k1) key handling and ECDSA signing
+// ---------------------------------------------------------------------------
+
+const SECP256K1_PRIME_HEX: &str =
+    "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F";
+
+const KECCAK_ROUND_CONSTANTS: [u64; 24] = [
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_8082,
+    0x8000_0000_0000_808a,
+    0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a,
+    0x0000_0000_0000_0088,
+    0x0000_0000_8000_8009,
+    0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b,
+    0x8000_0000_0000_008b,
+    0x8000_0000_0000_8089,
+    0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002,
+    0x8000_0000_0000_0080,
+    0x0000_0000_0000_800a,
+    0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8080,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8008,
+];
+
+const KECCAK_ROTATION_OFFSETS: [u32; 25] = [
+    0, 1, 62, 28, 27, //
+    36, 44, 6, 55, 20, //
+    3, 10, 43, 25, 39, //
+    41, 45, 15, 21, 8, //
+    18, 2, 61, 56, 14,
+];
+
+fn keccak_f1600(state: &mut [u64; 25]) {
+    for &round_constant in &KECCAK_ROUND_CONSTANTS {
+        let mut c = [0u64; 5];
+        for x in 0..5 {
+            c[x] = state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20];
+        }
+        let mut d = [0u64; 5];
+        for x in 0..5 {
+            d[x] = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
+        }
+        for x in 0..5 {
+            for y in 0..5 {
+                state[x + 5 * y] ^= d[x];
+            }
+        }
+        let mut b = [0u64; 25];
+        for x in 0..5 {
+            for y in 0..5 {
+                let index = x + 5 * y;
+                let new_x = y;
+                let new_y = (2 * x + 3 * y) % 5;
+                b[new_x + 5 * new_y] = state[index].rotate_left(KECCAK_ROTATION_OFFSETS[index]);
+            }
+        }
+        for x in 0..5 {
+            for y in 0..5 {
+                let index = x + 5 * y;
+                state[index] = b[index] ^ ((!b[(x + 1) % 5 + 5 * y]) & b[(x + 2) % 5 + 5 * y]);
+            }
+        }
+        state[0] ^= round_constant;
+    }
+}
+
+/// Ethereum Keccak-256 (original Keccak padding `0x01`, not NIST SHA3-256).
+fn keccak256(data: &[u8]) -> [u8; 32] {
+    const RATE_BYTES: usize = 136;
+    let mut state = [0u64; 25];
+    let mut chunks = data.chunks_exact(RATE_BYTES);
+    for chunk in &mut chunks {
+        for (index, byte) in chunk.iter().enumerate() {
+            state[index / 8] ^= (*byte as u64) << (8 * (index % 8));
+        }
+        keccak_f1600(&mut state);
+    }
+    let remainder = chunks.remainder();
+    let mut block = [0u8; RATE_BYTES];
+    block[..remainder.len()].copy_from_slice(remainder);
+    block[remainder.len()] ^= 0x01;
+    block[RATE_BYTES - 1] ^= 0x80;
+    for (index, byte) in block.iter().enumerate() {
+        state[index / 8] ^= (*byte as u64) << (8 * (index % 8));
+    }
+    keccak_f1600(&mut state);
+    let mut output = [0u8; 32];
+    for (index, byte) in output.iter_mut().enumerate() {
+        *byte = ((state[index / 8] >> (8 * (index % 8))) & 0xff) as u8;
+    }
+    output
+}
+
+fn secp256k1_group() -> Result<EcGroup, WriteErrorCode> {
+    EcGroup::from_curve_name(Nid::SECP256K1).map_err(|_| WriteErrorCode::OpenSslUnsupported)
+}
+
+/// Derive the canonical EVM address (last 20 bytes of Keccak-256 of the
+/// uncompressed public key coordinates) for a public key.
+pub(crate) fn evm_address_from_public_key_bytes(
+    public_key: &EvmPublicKey,
+) -> Result<EvmAddress, WriteErrorCode> {
+    let digest = keccak256(&public_key.bytes());
+    let mut address_bytes = [0u8; 20];
+    address_bytes.copy_from_slice(&digest[12..]);
+    EvmAddress::from_bytes(address_bytes).map_err(|_| WriteErrorCode::SignerDenied)
+}
+
+/// Capability probe for OpenSSL secp256k1 key generation and ECDSA sign/verify.
+pub(crate) fn probe_secp256k1() -> bool {
+    let Ok(group) = secp256k1_group() else {
+        return false;
+    };
+    let Ok(key) = EcKey::generate(&group) else {
+        return false;
+    };
+    if key.check_key().is_err() {
+        return false;
+    }
+    let Ok(mut ctx) = BigNumContext::new() else {
+        return false;
+    };
+    let Ok(public_bytes) =
+        key.public_key()
+            .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut ctx)
+    else {
+        return false;
+    };
+    if public_bytes.len() != 65 || public_bytes[0] != 0x04 {
+        return false;
+    }
+    let digest = [0x42u8; 32];
+    let Ok(signature) = EcdsaSig::sign(&digest, &key) else {
+        return false;
+    };
+    matches!(signature.verify(&digest, &key), Ok(true))
+}
+
+fn derive_evm_identity(key: &EcKey<Private>) -> Result<(EvmPublicKey, EvmAddress), WriteErrorCode> {
+    if key.group().curve_name() != Some(Nid::SECP256K1) {
+        return Err(WriteErrorCode::KeyUnreadable);
+    }
+    let mut ctx = BigNumContext::new().map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let public_bytes = key
+        .public_key()
+        .to_bytes(key.group(), PointConversionForm::UNCOMPRESSED, &mut ctx)
+        .map_err(|_| WriteErrorCode::KeyUnreadable)?;
+    if public_bytes.len() != 65 || public_bytes[0] != 0x04 {
+        return Err(WriteErrorCode::KeyUnreadable);
+    }
+    let coordinates: [u8; 64] = public_bytes[1..]
+        .try_into()
+        .map_err(|_| WriteErrorCode::KeyUnreadable)?;
+    let public_key =
+        EvmPublicKey::from_bytes(coordinates).map_err(|_| WriteErrorCode::KeyUnreadable)?;
+    let address = evm_address_from_public_key_bytes(&public_key)?;
+    Ok((public_key, address))
+}
+
+fn bn_new() -> Result<BigNum, WriteErrorCode> {
+    BigNum::new().map_err(|_| WriteErrorCode::OpenSslUnavailable)
+}
+
+fn bn_from_slice(bytes: &[u8]) -> Result<BigNum, WriteErrorCode> {
+    BigNum::from_slice(bytes).map_err(|_| WriteErrorCode::OpenSslUnavailable)
+}
+
+fn recover_secp256k1_public_key(
+    group: &EcGroup,
+    digest: &[u8; 32],
+    r: &[u8; 32],
+    s: &[u8; 32],
+    recid: u8,
+) -> Result<EcPoint, WriteErrorCode> {
+    if recid > 1 {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let mut ctx = BigNumContext::new().map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut n = bn_new()?;
+    group
+        .order(&mut n, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let p = BigNum::from_hex_str(SECP256K1_PRIME_HEX)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let r_bn = bn_from_slice(r)?;
+    let s_bn = bn_from_slice(s)?;
+    let zero = BigNum::from_u32(0).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let one = BigNum::from_u32(1).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if r_bn.num_bits() == 0
+        || s_bn.num_bits() == 0
+        || r_bn.ucmp(&n) != Ordering::Less
+        || s_bn.ucmp(&n) != Ordering::Less
+    {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+
+    // Ethereum `v` encodes only the y parity of R with x = r. The
+    // astronomically rare x = r + n case has no v in {27, 28} and fails closed.
+    let mut x = bn_new()?;
+    x.checked_add(&r_bn, &zero)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if x.ucmp(&p) != Ordering::Less {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+
+    // Curve y^2 = x^3 + 7 (mod p); p == 3 (mod 4) so sqrt = rhs^((p+1)/4).
+    let mut x_squared = bn_new()?;
+    x_squared
+        .mod_sqr(&x, &p, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut x_cubed = bn_new()?;
+    x_cubed
+        .mod_mul(&x_squared, &x, &p, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let seven = BigNum::from_u32(7).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut rhs = bn_new()?;
+    rhs.mod_add(&x_cubed, &seven, &p, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut p_plus_one = bn_new()?;
+    p_plus_one
+        .checked_add(&p, &one)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut exponent = bn_new()?;
+    exponent
+        .rshift(&p_plus_one, 2)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut y = bn_new()?;
+    y.mod_exp(&rhs, &exponent, &p, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut y_squared = bn_new()?;
+    y_squared
+        .mod_sqr(&y, &p, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if y_squared.ucmp(&rhs) != Ordering::Equal {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let want_odd = recid & 1 == 1;
+    if y.is_odd() != want_odd {
+        let mut flipped = bn_new()?;
+        flipped
+            .checked_sub(&p, &y)
+            .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+        y = flipped;
+    }
+
+    let mut point = EcPoint::new(group).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    point
+        .set_affine_coordinates_gfp(group, &x, &y, &mut ctx)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+
+    // Q = r^-1 * (s*R - z*G) = (r^-1*s)R + (r^-1*(-z))G.
+    let digest_bn = bn_from_slice(digest)?;
+    let mut z_mod = bn_new()?;
+    z_mod
+        .nnmod(&digest_bn, &n, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut neg_z = bn_new()?;
+    neg_z
+        .mod_sub(&zero, &z_mod, &n, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut r_inverse = bn_new()?;
+    r_inverse
+        .mod_inverse(&r_bn, &n, &mut ctx)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    let mut point_coefficient = bn_new()?;
+    point_coefficient
+        .mod_mul(&s_bn, &r_inverse, &n, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut generator_coefficient = bn_new()?;
+    generator_coefficient
+        .mod_mul(&neg_z, &r_inverse, &n, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut recovered = EcPoint::new(group).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    recovered
+        .mul_full(
+            group,
+            &generator_coefficient,
+            &point,
+            &point_coefficient,
+            &mut ctx,
+        )
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if recovered.is_infinity(group) {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    Ok(recovered)
+}
+
+fn sign_secp256k1_digest(
+    key: &EcKey<Private>,
+    public_key: &EvmPublicKey,
+    digest: &[u8; 32],
+) -> Result<EvmSignature, WriteErrorCode> {
+    let group = secp256k1_group()?;
+    if key.group().curve_name() != Some(Nid::SECP256K1) {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let signature = EcdsaSig::sign(digest, key).map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let mut ctx = BigNumContext::new().map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut order = bn_new()?;
+    group
+        .order(&mut order, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let r_bn = signature
+        .r()
+        .to_owned()
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let mut s_bn = signature
+        .s()
+        .to_owned()
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    if r_bn.num_bits() == 0
+        || s_bn.num_bits() == 0
+        || r_bn.ucmp(&order) != Ordering::Less
+        || s_bn.ucmp(&order) != Ordering::Less
+    {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    // Ethereum requires canonical low-S signatures (EIP-2).
+    let mut half_order = bn_new()?;
+    half_order
+        .rshift1(&order)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if s_bn.ucmp(&half_order) == Ordering::Greater {
+        let mut flipped = bn_new()?;
+        flipped
+            .checked_sub(&order, &s_bn)
+            .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+        s_bn = flipped;
+    }
+    let r_vec = r_bn
+        .to_vec_padded(32)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    let s_vec = s_bn
+        .to_vec_padded(32)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    let r: [u8; 32] = r_vec.try_into().map_err(|_| WriteErrorCode::SignerDenied)?;
+    let s: [u8; 32] = s_vec.try_into().map_err(|_| WriteErrorCode::SignerDenied)?;
+    for recid in 0u8..=1 {
+        let Ok(recovered) = recover_secp256k1_public_key(&group, digest, &r, &s, recid) else {
+            continue;
+        };
+        let Ok(encoded) = recovered.to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut ctx)
+        else {
+            continue;
+        };
+        if encoded.len() == 65 && encoded[0] == 0x04 && encoded[1..] == public_key.bytes()[..] {
+            return EvmSignature::new(r, s, 27 + recid).map_err(|_| WriteErrorCode::SignerDenied);
+        }
+    }
+    Err(WriteErrorCode::SignerDenied)
+}
+
+fn verify_secp256k1_digest(
+    public_key: &EvmPublicKey,
+    address: &EvmAddress,
+    digest: &[u8; 32],
+    signature: &EvmSignature,
+) -> Result<(), WriteErrorCode> {
+    let group = secp256k1_group()?;
+    let derived_address = evm_address_from_public_key_bytes(public_key)?;
+    if derived_address != *address {
+        return Err(WriteErrorCode::SignerIdentityMismatch);
+    }
+    let mut ctx = BigNumContext::new().map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut uncompressed = Vec::with_capacity(65);
+    uncompressed.push(0x04);
+    uncompressed.extend_from_slice(&public_key.bytes());
+    let point = EcPoint::from_bytes(&group, &uncompressed, &mut ctx)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    let ec_key =
+        EcKey::from_public_key(&group, &point).map_err(|_| WriteErrorCode::SignerDenied)?;
+    ec_key
+        .check_key()
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+
+    let mut order = bn_new()?;
+    group
+        .order(&mut order, &mut ctx)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let r = signature.r();
+    let s = signature.s();
+    let r_bn = bn_from_slice(&r)?;
+    let s_bn = bn_from_slice(&s)?;
+    if r_bn.num_bits() == 0
+        || s_bn.num_bits() == 0
+        || r_bn.ucmp(&order) != Ordering::Less
+        || s_bn.ucmp(&order) != Ordering::Less
+    {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let mut half_order = bn_new()?;
+    half_order
+        .rshift1(&order)
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if s_bn.ucmp(&half_order) == Ordering::Greater {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let s_for_recovery = s_bn
+        .to_owned()
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let ecdsa_signature =
+        EcdsaSig::from_private_components(r_bn, s_bn).map_err(|_| WriteErrorCode::SignerDenied)?;
+    let valid = ecdsa_signature
+        .verify(digest, &ec_key)
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    if !valid {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let s_bytes = s_for_recovery
+        .to_vec_padded(32)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    let s_arr: [u8; 32] = s_bytes
+        .try_into()
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    let recid = signature
+        .v()
+        .checked_sub(27)
+        .filter(|value| *value <= 1)
+        .ok_or(WriteErrorCode::SignerDenied)?;
+    let recovered = recover_secp256k1_public_key(&group, digest, &r, &s_arr, recid)?;
+    let encoded = recovered
+        .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut ctx)
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    if encoded.len() != 65 || encoded[0] != 0x04 || encoded[1..] != public_key.bytes()[..] {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    Ok(())
+}
+
+/// Opaque unlocked secp256k1 key cached only in Signer Host memory. It is
+/// deliberately distinct from [`UnlockedKey`] so one slot's key can never be
+/// used to sign for the other slot. It never exposes private key bytes or a
+/// serialization API.
+pub struct UnlockedEvmKey {
+    key: EcKey<Private>,
+    public_key: EvmPublicKey,
+    address: EvmAddress,
+    snapshot: KeyFileSnapshot,
+}
+
+impl UnlockedEvmKey {
+    pub fn public_key(&self) -> &EvmPublicKey {
+        &self.public_key
+    }
+
+    pub fn address(&self) -> &EvmAddress {
+        &self.address
+    }
+
+    pub fn snapshot(&self) -> &KeyFileSnapshot {
+        &self.snapshot
+    }
+
+    /// One-shot ECDSA signature over a 32-byte digest, encoded as Ethereum
+    /// canonical low-S `r||s||v` with `v` in {27, 28}.
+    pub fn sign_digest(&self, digest: &MessageDigest) -> Result<EvmSignature, WriteErrorCode> {
+        sign_secp256k1_digest(&self.key, &self.public_key, &digest.bytes())
+    }
+}
+
+impl fmt::Debug for UnlockedEvmKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnlockedEvmKey")
+            .field("public_key", &self.public_key)
+            .field("address", &self.address)
+            .field("snapshot", &self.snapshot)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn unlock_evm_key_file(
+    path: &Path,
+    expected_public_key: &EvmPublicKey,
+    expected_address: &EvmAddress,
+    passphrase: &[u8],
+) -> Result<UnlockedEvmKey, WriteErrorCode> {
+    let (pem, snapshot) = read_key_file(path)?;
+    let pkey = decrypt_private_key(&pem, passphrase)?;
+    if pkey.id() != Id::EC {
+        drop(pkey);
+        return Err(WriteErrorCode::KeyUnreadable);
+    }
+    let ec_key: EcKey<Private> = pkey.ec_key().map_err(|_| WriteErrorCode::KeyUnreadable)?;
+    drop(pkey);
+    let (public_key, address) = derive_evm_identity(&ec_key)?;
+    if public_key != *expected_public_key || address != *expected_address {
+        drop(ec_key);
+        return Err(WriteErrorCode::SignerIdentityMismatch);
+    }
+    Ok(UnlockedEvmKey {
+        key: ec_key,
+        public_key,
+        address,
+        snapshot,
+    })
+}
+
+pub(crate) fn verify_evm_digest_bytes(
+    public_key: &EvmPublicKey,
+    address: &EvmAddress,
+    digest: &MessageDigest,
+    signature: &EvmSignature,
+) -> Result<(), WriteErrorCode> {
+    verify_secp256k1_digest(public_key, address, &digest.bytes(), signature)
 }
