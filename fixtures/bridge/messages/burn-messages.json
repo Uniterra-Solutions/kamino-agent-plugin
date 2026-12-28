@@ -1,0 +1,1041 @@
+{
+  "category": "messages",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "78f62ae1595bc35ad8546585cb9a7ec2ad2e89dd2f8d032e7efcb83364d5d631",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "mode": "standard",
+        "rawHex": "0x0000000100000000000000055440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b23300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "780fb408989dc0ab66ab2284d6ad126ecd518b2ebf76fae577bed459401ae744",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "10000",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "10000",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "10000",
+          "boundFeeExecutedBaseUnits": "10000",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "fast",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 1000,
+          "minFinalityThreshold": 1000,
+          "nonce": "0x33a483b9947d2051040e060ac39de006f634334825c3f317096688afe9f4dcbc",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+        "mode": "fast",
+        "rawHex": "0x00000001000000000000000533a483b9947d2051040e060ac39de006f634334825c3f317096688afe9f4dcbc00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000003e8000003e800000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000000271000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.valid.solana-mainnet-beta->ethereum-mainnet.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "e64c6fb744a44e05b83136555e93da8fcb2ea77cd9e4802e6983795087b8acc6",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0xc6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0xb108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a1",
+          "mintRecipient": "0x0000000000000000000000002222222222222222222222222222222222222222",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "boundDestinationDomain": 0,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "boundMode": "standard",
+          "boundPayer": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "boundRecipient": "0x2222222222222222222222222222222222222222",
+          "boundRouteId": "solana-mainnet-beta->ethereum-mainnet",
+          "boundSourceDomain": 5,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 0,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0xf7c4cd0c911a24bb4f4c3bc6830189e4bc3f261cd3d9f9b946127027cdb84649",
+          "recipient": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sender": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sourceDomain": 5,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xa6d030517581ca8d6caa042f5b334f74f93f8f9a975cbd76695c2f922e423f1b",
+        "mode": "standard",
+        "rawHex": "0x000000010000000500000000f7c4cd0c911a24bb4f4c3bc6830189e4bc3f261cd3d9f9b946127027cdb84649a65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e9389300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d0000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d6100000000000000000000000022222222222222222222222222222222222222220000000000000000000000000000000000000000000000000000000005f5e100b108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "solana-mainnet-beta->ethereum-mainnet"
+      }
+    },
+    {
+      "id": "message.valid.solana-mainnet-beta->ethereum-mainnet.fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "93fefc0cc2eb23958dc83345a304068c770e8dfd7458dc9953186cc9bfd1f990",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0xc6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "10000",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "10000",
+          "messageSender": "0xb108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a1",
+          "mintRecipient": "0x0000000000000000000000002222222222222222222222222222222222222222",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "boundDestinationDomain": 0,
+          "boundFeeBoundBaseUnits": "10000",
+          "boundFeeExecutedBaseUnits": "10000",
+          "boundHeaderSenderHex": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "boundMode": "fast",
+          "boundPayer": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "boundRecipient": "0x2222222222222222222222222222222222222222",
+          "boundRouteId": "solana-mainnet-beta->ethereum-mainnet",
+          "boundSourceDomain": 5,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 0,
+          "finalityThresholdExecuted": 1000,
+          "minFinalityThreshold": 1000,
+          "nonce": "0x2f5ac3a8bc725ce361f764e37df971be5a513a4d854ee2d002683453728b8712",
+          "recipient": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sender": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sourceDomain": 5,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x77ba6374f8874257ea42ea1c2cb65b983b2ab07563d911b5c7bb4d693a8dd2dc",
+        "mode": "fast",
+        "rawHex": "0x0000000100000005000000002f5ac3a8bc725ce361f764e37df971be5a513a4d854ee2d002683453728b8712a65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e9389300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d0000000000000000000000000000000000000000000000000000000000000000000003e8000003e800000001c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d6100000000000000000000000022222222222222222222222222222222222222220000000000000000000000000000000000000000000000000000000005f5e100b108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a10000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000000271000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "solana-mainnet-beta->ethereum-mainnet"
+      }
+    },
+    {
+      "id": "message.valid.arbitrum-one->solana-mainnet-beta.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "efb4b0a881c61719172f40353a73805453b22df936b35b8db965d54a668d0e40",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e5831",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000003333333333333333333333333333333333333333",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x3333333333333333333333333333333333333333",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "arbitrum-one->solana-mainnet-beta",
+          "boundSourceDomain": 3,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x30472ecb1dae1fb35a2777703ab6a69005b7693eed28e78ed9e68a525bbd3ebe",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 3,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x0844f63790d84f7c5146fc0723260e345736470a39c027f1a14ab552da90e37a",
+        "mode": "standard",
+        "rawHex": "0x00000001000000030000000530472ecb1dae1fb35a2777703ab6a69005b7693eed28e78ed9e68a525bbd3ebe00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e58311f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000033333333333333333333333333333333333333330000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "arbitrum-one->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.valid.arbitrum-one->solana-mainnet-beta.fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "8a2f95a4533f7868c37b1b1dc63889655b32e1204e36058bb7e5518593c40fc6",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e5831",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "14000",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "14000",
+          "messageSender": "0x0000000000000000000000003333333333333333333333333333333333333333",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "14000",
+          "boundFeeExecutedBaseUnits": "14000",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "fast",
+          "boundPayer": "0x3333333333333333333333333333333333333333",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "arbitrum-one->solana-mainnet-beta",
+          "boundSourceDomain": 3,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 1000,
+          "minFinalityThreshold": 1000,
+          "nonce": "0x2c9eb8d59661234af75e89b91466067efde49e241921e0ae7703a9d41400ceba",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 3,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x6b262a0dc2ce2afb6404dcc717266de0900b8960bad6ed9fded9bf5c73d093c3",
+        "mode": "fast",
+        "rawHex": "0x0000000100000003000000052c9eb8d59661234af75e89b91466067efde49e241921e0ae7703a9d41400ceba00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000003e8000003e800000001000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e58311f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e100000000000000000000000000333333333333333333333333333333333333333300000000000000000000000000000000000000000000000000000000000036b000000000000000000000000000000000000000000000000000000000000036b000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "arbitrum-one->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.valid.solana-mainnet-beta->arbitrum-one.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "80d0f1d60b381292bcef641da1605c4f2abed3a379246b7cd7d0df4ad5a16e32",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0xc6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0xb108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a1",
+          "mintRecipient": "0x0000000000000000000000004444444444444444444444444444444444444444",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "boundDestinationDomain": 3,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "boundMode": "standard",
+          "boundPayer": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "boundRecipient": "0x4444444444444444444444444444444444444444",
+          "boundRouteId": "solana-mainnet-beta->arbitrum-one",
+          "boundSourceDomain": 5,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 3,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0xf0bfbaab4f38857235b87fb43386e2a6c4321aa56b8fe72c3588887be755739f",
+          "recipient": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sender": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sourceDomain": 5,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xd13596f815f7023e86db57eba98e0529c1c174ad3398c8e1c74b1bd256221bb8",
+        "mode": "standard",
+        "rawHex": "0x000000010000000500000003f0bfbaab4f38857235b87fb43386e2a6c4321aa56b8fe72c3588887be755739fa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e9389300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d0000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d6100000000000000000000000044444444444444444444444444444444444444440000000000000000000000000000000000000000000000000000000005f5e100b108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "solana-mainnet-beta->arbitrum-one"
+      }
+    },
+    {
+      "id": "message.valid.solana-mainnet-beta->arbitrum-one.fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Not a mainnet capture; payload bytes are deterministically generated for offline binding tests.",
+        "sha256": "be0191e9af35b2a6823d1fb89be99a3b525035bce7befc98a7bbed404c64aadb",
+        "source": "synthetic CCTP V2 burn message built from frozen profile and route constants"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0xc6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d61",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "10000",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "10000",
+          "messageSender": "0xb108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a1",
+          "mintRecipient": "0x0000000000000000000000004444444444444444444444444444444444444444",
+          "version": 1
+        },
+        "caseKind": "valid",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "boundDestinationDomain": 3,
+          "boundFeeBoundBaseUnits": "10000",
+          "boundFeeExecutedBaseUnits": "10000",
+          "boundHeaderSenderHex": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "boundMode": "fast",
+          "boundPayer": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "boundRecipient": "0x4444444444444444444444444444444444444444",
+          "boundRouteId": "solana-mainnet-beta->arbitrum-one",
+          "boundSourceDomain": 5,
+          "disposition": "accept",
+          "expirationBlock": "25000000",
+          "reasonCode": null
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 3,
+          "finalityThresholdExecuted": 1000,
+          "minFinalityThreshold": 1000,
+          "nonce": "0x556d7c6f1e7d23ea8b07032e5383dea8437b6a72352e0e39c81752cbcba754d1",
+          "recipient": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sender": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sourceDomain": 5,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xc15cac09d5436fec3ab5d40d2d6555c01a0c1e054cadf636d7705b96557e5a56",
+        "mode": "fast",
+        "rawHex": "0x000000010000000500000003556d7c6f1e7d23ea8b07032e5383dea8437b6a72352e0e39c81752cbcba754d1a65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e9389300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d0000000000000000000000000000000000000000000000000000000000000000000003e8000003e800000001c6fa7af3bedbad3a3d65f36aabc97431b1bbe4c2d2f6e0e47ca60203452f5d6100000000000000000000000044444444444444444444444444444444444444440000000000000000000000000000000000000000000000000000000005f5e100b108592b644a96f96b52ee4f9a7da4e3f366ae4adc37f649da119c904df1a1a10000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000000271000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "solana-mainnet-beta->arbitrum-one"
+      }
+    },
+    {
+      "id": "message.reject.wrong-source-domain",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "46edf3825dba56434519fdf91fa0c26325ed0fdc839cefa7f5fd0ed1ba83b5de",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "wrong_source_domain",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "WrongDomain"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x5a51ee4e54d160008f75cfe010a1ed91768b7b53dcc16ef4fcb6a3dc5d3b0d71",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 3,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x4caa5f801a9b77d6388757a7544eef3722c78d7b4d68291f2db18ac75adb7225",
+        "mode": "standard",
+        "rawHex": "0x0000000100000003000000055a51ee4e54d160008f75cfe010a1ed91768b7b53dcc16ef4fcb6a3dc5d3b0d7100000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.wrong-destination-domain",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c278f52b542e36a659bafc8c1db0291f60951965ae211c16d2fce3e638dd3665",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "wrong_destination_domain",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "WrongDomain"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 3,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0xfcd27642f06fa9de4965b482b69251a278c584da5b23f063ed2579400aa5dbc7",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x1cee39d783c7c25dccc5b275d458154031f7b25e70757799e998db99826df261",
+        "mode": "standard",
+        "rawHex": "0x000000010000000000000003fcd27642f06fa9de4965b482b69251a278c584da5b23f063ed2579400aa5dbc700000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.wrong-asset-usdc-e",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "52a57445662e06a91e4e7289d3cf294e6e5280655d000a96ac2eb53022eba7ae",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000ff970a61a04b1ca14834a43f5de4533ebddb5cc8",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "wrong_asset_usdc_e",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "WrongAsset"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x8661eba8dfa27647baa81bf4e68d2ce2377ea71e2abcdedc818008e7babb353f",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x70e160521534abef6a9865ce4fe53353992ae23950447bd3d56e2b0fa9439d3f",
+        "mode": "standard",
+        "rawHex": "0x0000000100000000000000058661eba8dfa27647baa81bf4e68d2ce2377ea71e2abcdedc818008e7babb353f00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000ff970a61a04b1ca14834a43f5de4533ebddb5cc81f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.wrong-asset-fake-usdc",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "d189fcc079049d225e9978ec2087cc7790644b8a67330d658411ee67fbab775d",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x00000000000000000000000000000000000000000000000000000000000000fa",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "wrong_asset_fake_usdc",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "WrongAsset"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x641742dd4a4fca4dd3ed2b237b50264b103348cf9d087b8404928358a11d0da3",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xd99f72de935ad3c7bb0b1689967bf828d1156c35631e04ff01d74ea3f482c00a",
+        "mode": "standard",
+        "rawHex": "0x000000010000000000000005641742dd4a4fca4dd3ed2b237b50264b103348cf9d087b8404928358a11d0da300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d00000000100000000000000000000000000000000000000000000000000000000000000fa1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.wrong-recipient",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "9abcb3415c1168193a6fbeea39fd918401d933c69b7bbb0a1b23fb174a54337e",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x38da811c85e5b20b4fa5644b11ea6bc18982218815c6abe9e5ee0d8e4d4f6729",
+          "version": 1
+        },
+        "caseKind": "wrong_recipient",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "WrongRecipient"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0xb5fb1a756f4900528cfb08c0aa95f6a0f116f9726e39f997d416809c09aa3f45",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x6fc3dee9d688168204ebee94562752d0ad1ccee64d8c0e68cdcc5f72a79d7103",
+        "mode": "standard",
+        "rawHex": "0x000000010000000000000005b5fb1a756f4900528cfb08c0aa95f6a0f116f9726e39f997d416809c09aa3f4500000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb4838da811c85e5b20b4fa5644b11ea6bc18982218815c6abe9e5ee0d8e4d4f67290000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.amount-mismatch",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "87d8b2092960e4290d5e916ea3e7c7e80897607a15a3023a0c7fb4357cb0cc4b",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "50000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "amount_mismatch",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "AmountMismatch"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x2099b972b0707286f7d8174f12b7bf7ca4f4b20dac1c0645b3e27254d92bbe6c",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xc678a61743bf929eef76dc7140cc691af44e707b32e1ac108747e05779823acc",
+        "mode": "standard",
+        "rawHex": "0x0000000100000000000000052099b972b0707286f7d8174f12b7bf7ca4f4b20dac1c0645b3e27254d92bbe6c00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000002faf08000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.fee-exceeds-max-fee",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "1601d5f9d36df1af7188061c3caa45cfc81cb313a6c80afd24b57d33e412bc8b",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "10000",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "5000",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "fee_exceeds_max_fee",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "InvalidFee"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x95019c0c728082538d515b740f8438fd211985fe2862f12ba53b85dc3d1be020",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x70f5293a5cd55fcf67a0d8cad633c417695ed1b8b7bb86c829370cda6f869b5f",
+        "mode": "standard",
+        "rawHex": "0x00000001000000000000000595019c0c728082538d515b740f8438fd211985fe2862f12ba53b85dc3d1be02000000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000001388000000000000000000000000000000000000000000000000000000000000271000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.net-not-positive",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "66efc04df3a114269411ccfeead250ba967aa9d50f4b157daf082bb064a7e4d3",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "100000",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "100000",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "net_not_positive",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "NetNotPositive"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x1dba9d0b1134869061930349fa9d0d576a8811aaebe32dcfbabb9075e9a54072",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x6a03f9fdb69ae4a882dcdf131418005c305a7f062d9f985690849412c524eec6",
+        "mode": "standard",
+        "rawHex": "0x0000000100000000000000051dba9d0b1134869061930349fa9d0d576a8811aaebe32dcfbabb9075e9a5407200000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb7931305400000000000000000000000000000000000000000000000000000000000186a0000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000186a000000000000000000000000000000000000000000000000000000000000186a000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.hook-data-not-empty",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "54607b7a44cffecaea19ed403a6d0d56fdbae4743ada99dd84b66d1e7000c16f",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0xdeadbeef",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "hook_data_not_empty",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "UnsupportedHookData"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x0934bb222e134311822fd26a0d2ec0153724710b9a46fcd097cb57329037a951",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0xff02d6e9451a6575b9b882726771d4d52b7becd0905e6f6ddbe5baad2e102d4d",
+        "mode": "standard",
+        "rawHex": "0x0000000100000000000000050934bb222e134311822fd26a0d2ec0153724710b9a46fcd097cb57329037a95100000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840deadbeef",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.wrong-version",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "fe72c4a843a1be5cd0cb26611eab627049f64b7bd1b9956252b74483722f478f",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "wrong_version",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "UnsupportedMessageVersion"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0x0fcb0427b8e0336d85d5d3492181c6883ee26ecf701ec9dffa7c4ede8b5971ac",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "sourceDomain": 0,
+          "version": 2
+        },
+        "messageHashKeccak256": "0x71ec216ea7df5e742308c78d5b3ad26ed64c69b8c01c8f2a9f096501ae85192a",
+        "mode": "standard",
+        "rawHex": "0x0000000200000000000000050fcb0427b8e0336d85d5d3492181c6883ee26ecf701ec9dffa7c4ede8b5971ac00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    },
+    {
+      "id": "message.reject.sender-mismatch",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "7d08866793196bbe3dcc4f50b497e1a61f97a2e550eae77c36b5af4e208477f1",
+        "source": "synthetic malicious CCTP burn message mutation sample"
+      },
+      "value": {
+        "body": {
+          "amountBaseUnits": "100000000",
+          "burnToken": "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "expirationBlock": "25000000",
+          "feeExecutedBaseUnits": "0",
+          "hookDataHex": "0x",
+          "maxFeeBaseUnits": "0",
+          "messageSender": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "mintRecipient": "0x1f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb79313054",
+          "version": 1
+        },
+        "caseKind": "sender_mismatch",
+        "expected": {
+          "boundAmountBaseUnits": "100000000",
+          "boundAssetAddress": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "boundDestinationDomain": 5,
+          "boundFeeBoundBaseUnits": "0",
+          "boundFeeExecutedBaseUnits": "0",
+          "boundHeaderSenderHex": "0x00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d",
+          "boundMode": "standard",
+          "boundPayer": "0x1111111111111111111111111111111111111111",
+          "boundRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "boundRouteId": "ethereum-mainnet->solana-mainnet-beta",
+          "boundSourceDomain": 0,
+          "disposition": "reject",
+          "expirationBlock": "25000000",
+          "reasonCode": "UnexpectedSender"
+        },
+        "header": {
+          "destinationCaller": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "destinationDomain": 5,
+          "finalityThresholdExecuted": 2000,
+          "minFinalityThreshold": 2000,
+          "nonce": "0xb52d95d8b5264aa301400a383f0c336f5dcfc9117b650cff3a61c8ca8311108b",
+          "recipient": "0xa65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e93893",
+          "sender": "0x0000000000000000000000002222222222222222222222222222222222222222",
+          "sourceDomain": 0,
+          "version": 1
+        },
+        "messageHashKeccak256": "0x13118eec5d341f26ad851d867485658e584e8117b72cda4ab2c0c11a6c80b0db",
+        "mode": "standard",
+        "rawHex": "0x000000010000000000000005b52d95d8b5264aa301400a383f0c336f5dcfc9117b650cff3a61c8ca8311108b0000000000000000000000002222222222222222222222222222222222222222a65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+        "routeId": "ethereum-mainnet->solana-mainnet-beta"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1921 @@
+{
+  "category": "records",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "record.source-pending-confirmation",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "0e605960a4d97f0c56c21980c2eb8163ee49cc0e07309e160f73a6a18359e988",
+        "source": "synthetic transfer record: source burn pending confirmation"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "source_pending_confirmation",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "burnTxConfirmation",
+              "reason": "source burn transaction not yet confirmed"
+            }
+          ],
+          "nextAction": "query_source_status",
+          "overallStatus": "source_pending_confirmation",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2121212121212121212121212121212121212121212121212121212121212121"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "not_started"
+            },
+            "burn": {
+              "status": "pending_confirmation",
+              "txHash": "0x2121212121212121212121212121212121212121212121212121212121212121"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-source-pending-confirmation-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.source-failed",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "19d9a1f2b1bed3bf62b55327aa741485a700b67bc605cf99d0d4181936da9661",
+        "source": "synthetic transfer record: source burn failed"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "source_failed",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "resimulate_burn_with_new_digest"
+          ],
+          "forbiddenSteps": [
+            "auto_reburn",
+            "burn",
+            "auto_approve"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "burn",
+              "reason": "source transaction failed; new simulation and confirmation required"
+            }
+          ],
+          "nextAction": "resimulate_burn_after_explicit_confirmation",
+          "overallStatus": "source_failed",
+          "reasonCode": "SourceTransactionFailed",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": null,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "not_started"
+            },
+            "burn": {
+              "error": "reverted",
+              "status": "failed",
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-source-failed-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.source-unknown",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "f544f7b7eb4850a03d65005561f848759299b25ad1dbdc1cd0180927d923896d",
+        "source": "synthetic transfer record: source broadcast outcome unknown"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "source_unknown",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "auto_reburn",
+            "resend"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "burnTxConfirmation",
+              "reason": "broadcast outcome unknown; preserve local signature and query source first"
+            }
+          ],
+          "nextAction": "query_source_status",
+          "overallStatus": "source_unknown",
+          "querySourceFirst": true,
+          "reasonCode": "SubmitUnknown",
+          "requiresSelection": false,
+          "resumeAllowed": true,
+          "retainLocalSignature": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": null,
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": null,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "not_started"
+            },
+            "burn": {
+              "localSignedTxHash": "0x2323232323232323232323232323232323232323232323232323232323232323",
+              "status": "unknown"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-source-unknown-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.attestation-pending",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "089e6c48fa66c7aecaba238f24c8271dcd12b6c4459627f6bf4910d8af854cdd",
+        "source": "synthetic transfer record: waiting for Iris attestation"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "attestation_pending",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "reattest_if_expired"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "Iris attestation pending"
+            }
+          ],
+          "nextAction": "wait_and_poll_iris",
+          "overallStatus": "attestation_pending",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2424242424242424242424242424242424242424242424242424242424242424"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "retries": 2,
+              "status": "pending"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2424242424242424242424242424242424242424242424242424242424242424"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-attestation-pending-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.attestation-ready",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c223e0641ea29793edb09afd566ec44ab38c8df5b5f985566e0905c5e2ec3437",
+        "source": "synthetic transfer record: attestation ready, receive not started"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "attestation_ready",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "simulate_receive_preview",
+            "receive_after_explicit_confirmation"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "overallStatus": "attestation_ready",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2525252525252525252525252525252525252525252525252525252525252525"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "proofVectorId": "proof.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2525252525252525252525252525252525252525252525252525252525252525"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-attestation-ready-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.attestation-expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "d14f3a448db29f9594a383f97b9d6f528157b644beee80eec10a3eacf539e5ca",
+        "source": "synthetic transfer record: attestation expired"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "attestation_expired",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "reattest"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "attestation expired; explicit reattest needed"
+            }
+          ],
+          "nextAction": "reattest_via_iris_only",
+          "overallStatus": "attestation_expired",
+          "reasonCode": "AttestationExpired",
+          "reattestRequiresChainOp": false,
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2626262626262626262626262626262626262626262626262626262626262626"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "expired"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2626262626262626262626262626262626262626262626262626262626262626"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-attestation-expired-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.fast-expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "4cd5b4f8b581a2e305628206ff22b09e29e486dfc8773a9f900b1776f7c22718",
+        "source": "synthetic transfer record: fast attestation expired"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "fast_expired",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "reattest"
+          ],
+          "forbiddenSteps": [
+            "burn",
+            "receive",
+            "auto_reburn"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "fast attestation expired; reattest via Iris only"
+            }
+          ],
+          "nextAction": "reattest_via_iris_only",
+          "noReburn": true,
+          "overallStatus": "fast_expired",
+          "reasonCode": "FastAttestationExpired",
+          "reattestRequiresChainOp": false,
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2727272727272727272727272727272727272727272727272727272727272727"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+            "nonce": "0x33a483b9947d2051040e060ac39de006f634334825c3f317096688afe9f4dcbc",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "fast_expired"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2727272727272727272727272727272727272727272727272727272727272727"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-fast-expired-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.receive-pending-confirmation",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "6f3c55954282fc71f25bd9b0ac8becaf3739432b310934a0319a28dcbf727d06",
+        "source": "synthetic transfer record: destination receive pending confirmation"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "receive_pending_confirmation",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive",
+            "resend_receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "destinationConfirmation",
+              "reason": "destination receive transaction pending confirmation"
+            }
+          ],
+          "nextAction": "query_destination_status",
+          "overallStatus": "receive_pending_confirmation",
+          "requiresSelection": false,
+          "resumeAllowed": true,
+          "retainLocalSignature": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2828282828282828282828282828282828282828282828282828282828282828"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2828282828282828282828282828282828282828282828282828282828282828"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "pending_confirmation",
+              "txHash": "0x2929292929292929292929292929292929292929292929292929292929292929"
+            }
+          },
+          "transferId": "transfer-receive-pending-confirmation-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.receive-unknown",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "1e1532836e12dabaded4d571ef6a85ae6d1c28330b6fb9d917d5b0b63190d9a3",
+        "source": "synthetic transfer record: destination receive broadcast unknown"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "receive_unknown",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "resend_receive_auto",
+            "receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "receiveTxConfirmation",
+              "reason": "destination broadcast outcome unknown; query before any resend"
+            }
+          ],
+          "nextAction": "query_destination_status",
+          "overallStatus": "receive_unknown",
+          "queryDestinationFirst": true,
+          "reasonCode": "SubmitUnknown",
+          "requiresSelection": false,
+          "resumeAllowed": true,
+          "retainLocalSignature": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "localSignedTxHash": "0x2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+              "status": "unknown"
+            }
+          },
+          "transferId": "transfer-receive-unknown-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.receive-failed",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "9f56124cb915c1d011837d565dfcf7152d6e0398fa50665c9adb5d07d7409c08",
+        "source": "synthetic transfer record: destination receive failed"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "receive_failed",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "resimulate_receive_with_new_digest"
+          ],
+          "forbiddenSteps": [
+            "burn",
+            "auto_reburn"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "receive",
+              "reason": "destination receive failed; new simulation and confirmation required"
+            }
+          ],
+          "nextAction": "resimulate_receive_after_explicit_confirmation",
+          "overallStatus": "receive_failed",
+          "reasonCode": "DestinationReceiveFailed",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "error": "execution reverted",
+              "status": "failed"
+            }
+          },
+          "transferId": "transfer-receive-failed-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.completed",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c51caee39c20b7d70fcee75f3ef72fff76f007fdfa4d962c9c31e1390dd092a8",
+        "source": "synthetic transfer record: completed with destination credit evidence"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "completed",
+        "destinationEvidence": {
+          "consumed": true,
+          "consumedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "consumedTxHash": "0x2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+          "creditEvidence": {
+            "amountBaseUnits": "100000000",
+            "confirmed": true,
+            "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "txHash": "0x2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+          },
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive",
+            "resend_receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "mayResubmitReceive": false,
+          "maySubmit": false,
+          "missingReasons": [],
+          "nextAction": "report_completed",
+          "overallStatus": "completed",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "confirmed",
+              "txHash": "0x2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+            }
+          },
+          "transferId": "transfer-completed-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.third-party-completed",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "e48cc6ac98cb535f14cf77adad3ddd8382da19fba5ae80042887b8187838d9e2",
+        "source": "synthetic transfer record: third party already received the transfer"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "third_party_completed",
+        "destinationEvidence": {
+          "consumed": true,
+          "consumedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "consumedTxHash": "0x3030303030303030303030303030303030303030303030303030303030303030",
+          "creditEvidence": {
+            "amountBaseUnits": "100000000",
+            "confirmed": true,
+            "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "txHash": "0x3030303030303030303030303030303030303030303030303030303030303030"
+          },
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive",
+            "resend_receive"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "mayResubmitReceive": false,
+          "maySubmit": false,
+          "missingReasons": [],
+          "nextAction": "report_completed_no_resend",
+          "overallStatus": "completed",
+          "requiresSelection": false,
+          "resumeAllowed": true,
+          "thirdPartyCompleted": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "confirmed",
+              "submittedBy": "third-party",
+              "txHash": "0x3030303030303030303030303030303030303030303030303030303030303030"
+            }
+          },
+          "transferId": "transfer-third-party-completed-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.already-consumed-missing-credit",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "a4f6c26731fe04abecc6c0a1aa19e75acb90742615dc32aa5ab22dee6fe1ae01",
+        "source": "synthetic transfer record: consumed signal without credit evidence"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "already_consumed_missing_credit",
+        "destinationEvidence": {
+          "consumed": true,
+          "consumedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "consumedTxHash": "0x3232323232323232323232323232323232323232323232323232323232323232",
+          "creditEvidence": null,
+          "missingReasons": [
+            {
+              "field": "creditEvidence",
+              "reason": "message consumed but no destination USDC credit/mint evidence"
+            }
+          ]
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive",
+            "resend_receive"
+          ],
+          "manualInstructions": "Inspect destination transaction receipt and token balance changes before any action.",
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "mayResubmitReceive": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "creditEvidence",
+              "reason": "consumed signal present without destination credit evidence"
+            }
+          ],
+          "nextAction": "manual_verify_credit",
+          "overallStatus": "pending_verification",
+          "reasonCode": "MissingCreditEvidence",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x3131313131313131313131313131313131313131313131313131313131313131"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x3131313131313131313131313131313131313131313131313131313131313131"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "consumed_no_credit_evidence"
+            }
+          },
+          "transferId": "transfer-already-consumed-missing-credit-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.manual-intervention",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "0c8561d95a4eb40b4e8daf1ca845254cf3a370e5a3d75c98fa235ddf71749ba9",
+        "source": "synthetic transfer record: regulatory/attestation block requiring manual review"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "manual_intervention",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "receive",
+            "auto_reburn"
+          ],
+          "manualInstructions": "Keep source burn tx hash, nonce and message hash; contact Circle support with evidence; do not re-burn.",
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "regulatory or attestation service block; no on-chain refund path"
+            }
+          ],
+          "nextAction": "manual_review",
+          "noRefundPromise": true,
+          "overallStatus": "manual_intervention",
+          "reasonCode": "RegulatoryBlock",
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "unavailable"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-manual-intervention-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.multi-candidate",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "bbb8274fc5e9b242a0735b5dd4caa9efd45077ff78e14bb1bc048155ac5be013",
+        "source": "synthetic transfer record: same source tx yields multiple candidate messages"
+      },
+      "value": {
+        "candidates": [
+          {
+            "amountBaseUnits": "100000000",
+            "candidateId": "candidate-1",
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "routeId": "ethereum-mainnet->solana-mainnet-beta",
+            "sourceDomain": 0
+          },
+          {
+            "amountBaseUnits": "200000000",
+            "candidateId": "candidate-2",
+            "destinationDomain": 5,
+            "messageHash": "0x88f8e8af69113e97396e7d1a090d596543e561325ed2cf53ef65ef901dcfbe65",
+            "nonce": "0x5b9f45cfe85bb8dccbe042aadc887f928cba25e9241dcc0442c85e8f8d0c49e9",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "routeId": "ethereum-mainnet->solana-mainnet-beta",
+            "sourceDomain": 0
+          }
+        ],
+        "caseKind": "multi_candidate",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "prepare_receive_after_selection"
+          ],
+          "forbiddenSteps": [
+            "guess_candidate",
+            "approve",
+            "burn"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "selectedCandidate",
+              "reason": "multiple messages/candidates found; caller must select one"
+            }
+          ],
+          "nextAction": "select_candidate",
+          "overallStatus": "selection_required",
+          "requiresSelection": true,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x3434343434343434343434343434343434343434343434343434343434343434"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": null,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "pending"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x3434343434343434343434343434343434343434343434343434343434343434"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-multi-candidate-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.resume-locked-no-preview",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Resume must restore completed steps from durable record only.",
+        "sha256": "9f477a58acda83bb8fb69d5355a257356687c158ce9c376362af1af51034551b",
+        "source": "synthetic transfer record: new session, no local preview, signer locked"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "resume_locked_no_preview",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "prepare_receive_preview"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "auto_sign",
+            "auto_send"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySend": false,
+          "maySign": false,
+          "maySubmit": false,
+          "missingReasons": [],
+          "nextAction": "prepare_receive_preview_without_signer",
+          "overallStatus": "attestation_ready",
+          "recreateCompletedSteps": false,
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": false,
+          "previewExpiresAt": null,
+          "signerAvailable": false,
+          "signerLocked": true
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x3535353535353535353535353535353535353535353535353535353535353535"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x3535353535353535353535353535353535353535353535353535353535353535"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "status": "not_started"
+            }
+          },
+          "transferId": "transfer-resume-locked-no-preview-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "record.preview-expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "e4c37bcc6a09e086250f0ada04637996284f867971dd8eb25d8535f9011e0c0b",
+        "source": "synthetic transfer record: saved receive preview expired"
+      },
+      "value": {
+        "candidates": [],
+        "caseKind": "preview_expired",
+        "destinationEvidence": {
+          "consumed": false,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "allowedSteps": [
+            "query_status",
+            "resimulate_receive"
+          ],
+          "forbiddenSteps": [
+            "approve",
+            "burn",
+            "sign_expired_preview"
+          ],
+          "mayAutoSign": false,
+          "mayReburn": false,
+          "maySend": false,
+          "maySign": false,
+          "maySubmit": false,
+          "missingReasons": [
+            {
+              "field": "preview",
+              "reason": "preview TTL expired after 300 seconds"
+            }
+          ],
+          "nextAction": "resimulate_and_confirm",
+          "overallStatus": "preview_expired",
+          "reasonCode": "PreviewExpired",
+          "requiresResimulate": true,
+          "requiresSelection": false,
+          "resumeAllowed": true
+        },
+        "injectedFault": null,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "runtime": {
+          "clockNow": "2026-12-28T13:20:00Z",
+          "localPreviewAvailable": true,
+          "previewExpiresAt": "2026-12-28T13:14:59Z",
+          "signerAvailable": true,
+          "signerLocked": false
+        },
+        "transferRecord": {
+          "burnTxIdentity": {
+            "chain": "ethereum-mainnet",
+            "txHash": "0x3636363636363636363636363636363636363636363636363636363636363636"
+          },
+          "lastKnownFacts": [
+            {
+              "fact": "sourceBurnConfirmed",
+              "observedAt": "2026-12-28T13:10:00Z",
+              "source": "rpc",
+              "value": "true"
+            }
+          ],
+          "messageIdentity": {
+            "destinationDomain": 5,
+            "messageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+            "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+            "sourceDomain": 0
+          },
+          "routeId": "ethereum-mainnet->solana-mainnet-beta",
+          "schemaVersion": "bridge-transfer/v1",
+          "sourceRequestIdentity": {
+            "chain": "ethereum-mainnet",
+            "chainId": 1,
+            "payer": "0x1111111111111111111111111111111111111111",
+            "requestDigest": "0x9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+          },
+          "steps": {
+            "approve": {
+              "status": "skipped"
+            },
+            "attestation": {
+              "status": "ready"
+            },
+            "burn": {
+              "status": "confirmed",
+              "txHash": "0x3636363636363636363636363636363636363636363636363636363636363636"
+            },
+            "precheck": {
+              "status": "complete"
+            },
+            "quote": {
+              "status": "complete"
+            },
+            "receive": {
+              "digest": "0x3737373737373737373737373737373737373737373737373737373737373737",
+              "status": "preview_simulated"
+            }
+          },
+          "transferId": "transfer-preview-expired-001",
+          "verifiedFacts": {
+            "amountBaseUnits": "100000000",
+            "asset": "USDC",
+            "destinationDomain": 5,
+            "feeBoundBaseUnits": "0",
+            "mode": "standard",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "sourceDomain": 0
+          }
+        }
+      }
+    }
+  ]
+}

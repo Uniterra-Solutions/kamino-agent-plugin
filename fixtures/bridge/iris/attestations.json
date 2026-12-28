@@ -1,0 +1,255 @@
+{
+  "category": "iris",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "iris.attestation.pending",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic HTTP response sample; no network call is made by validation tests.",
+        "sha256": "f4ec6e3da57200abc29caa52c15c4259478ad9019122f964f4ddd974a5bb936f",
+        "source": "synthetic Iris pending response sample"
+      },
+      "value": {
+        "caseKind": "pending",
+        "expected": {
+          "classification": "pending",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "Iris status pending"
+            }
+          ],
+          "nextAction": "wait_and_poll",
+          "preserveProgress": true,
+          "reattestAllowed": false
+        },
+        "httpStatus": 200,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "request": {
+          "method": "GET",
+          "url": "https://iris-api.circle.com/v2/messages/0?transactionHash=0x1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "response": {
+          "messages": [
+            {
+              "attestation": null,
+              "cctpVersion": 2,
+              "message": "0x0000000100000000000000055440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b23300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+              "status": "pending"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iris.attestation.pending-not-found",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "d6153a74693d3a1b31bc0a4e016eb991c052b5b18f54ab523fbc4987f2189755",
+        "source": "synthetic Iris 404 sample which is expected while attestation is not yet observed"
+      },
+      "value": {
+        "caseKind": "pending_not_found",
+        "expected": {
+          "classification": "pending",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "404 means not yet observed, not failure"
+            }
+          ],
+          "nextAction": "wait_and_poll",
+          "preserveProgress": true,
+          "reattestAllowed": false
+        },
+        "httpStatus": 404,
+        "request": {
+          "method": "GET",
+          "url": "https://iris-api.circle.com/v2/messages/0?transactionHash=0x1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "response": {
+          "error": "not found"
+        }
+      }
+    },
+    {
+      "id": "iris.attestation.ready",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "ed8be34eda6625c83a0787265a63800768581b5f9749c31f6bb88dc2d3cad930",
+        "source": "synthetic Iris complete attestation response sample"
+      },
+      "value": {
+        "caseKind": "ready",
+        "expected": {
+          "classification": "ready",
+          "maySubmitReceive": true,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "preserveProgress": true,
+          "reattestAllowed": false
+        },
+        "httpStatus": 200,
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "referenceProofVectorId": "proof.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "request": {
+          "method": "GET",
+          "url": "https://iris-api.circle.com/v2/messages/0?transactionHash=0x1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "response": {
+          "messages": [
+            {
+              "attestation": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+              "cctpVersion": 2,
+              "decodedMessage": {
+                "destinationDomain": 5,
+                "nonce": "0x5440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b233",
+                "sourceDomain": 0
+              },
+              "message": "0x0000000100000000000000055440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b23300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+              "status": "complete"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iris.attestation.expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "c7b2d15958e557da74046f6c3a3d385b6e53d85caa001c65f5030e5e331ea2c6",
+        "source": "synthetic Iris complete attestation whose expirationBlock has passed"
+      },
+      "value": {
+        "caseKind": "expired",
+        "expected": {
+          "classification": "expired",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation.expirationBlock",
+              "reason": "expirationBlock passed"
+            }
+          ],
+          "nextAction": "reattest",
+          "preserveProgress": true,
+          "reasonCode": "AttestationExpired",
+          "reattestAllowed": true
+        },
+        "expirationBlock": "25000000",
+        "httpStatus": 200,
+        "observedBlock": "26000000",
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "referenceProofVectorId": "proof.reject.expired",
+        "request": {
+          "method": "GET",
+          "url": "https://iris-api.circle.com/v2/messages/0?transactionHash=0x1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "response": {
+          "messages": [
+            {
+              "attestation": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+              "cctpVersion": 2,
+              "message": "0x0000000100000000000000055440ee2e36bb1a092156701d7a58954ad432152ec8df134a164fae1e0171b23300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000007d0000007d000000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017d7840",
+              "status": "complete"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iris.attestation.fast-expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "a479adb554018cfb3ef78dc1fd0ab1c0ddabf15a12f47e4b3387f25dcc0b3c08",
+        "source": "synthetic Iris complete Fast attestation whose expirationBlock has passed"
+      },
+      "value": {
+        "caseKind": "fast_expired",
+        "expected": {
+          "classification": "fast_expired",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation.expirationBlock",
+              "reason": "fast transfer expirationBlock passed; reattest via Iris only"
+            }
+          ],
+          "nextAction": "reattest",
+          "noReburn": true,
+          "preserveProgress": true,
+          "reasonCode": "FastAttestationExpired",
+          "reattestAllowed": true
+        },
+        "expirationBlock": "25000000",
+        "httpStatus": 200,
+        "observedBlock": "26000000",
+        "referenceMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "referenceProofVectorId": "proof.reject.fast-expired",
+        "request": {
+          "method": "GET",
+          "url": "https://iris-api.circle.com/v2/messages/0?transactionHash=0x1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "response": {
+          "messages": [
+            {
+              "attestation": "0x7a4cfd469625945c54d90626e00ff70b268bcf30c12b33e7fe60b0c7fd00f01e7d48f5856f484d63dcd40adc625ea7a634c4aa7b33a00f30f4e87c0410898f891b",
+              "cctpVersion": 2,
+              "message": "0x00000001000000000000000533a483b9947d2051040e060ac39de006f634334825c3f317096688afe9f4dcbc00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5da65fc81d0fefa8860cb3b83f089b0224be8a6687b7ae49f594c0b9b4d7e938930000000000000000000000000000000000000000000000000000000000000000000003e8000003e800000001000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb481f495ee8a03f2f8b850fa9dfdd6acca11bfafa58397083ccd470bfcb793130540000000000000000000000000000000000000000000000000000000005f5e10000000000000000000000000011111111111111111111111111111111111111110000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000000271000000000000000000000000000000000000000000000000000000000017d7840",
+              "status": "complete"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iris.attestation.rate-limited",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "b27c2b7b4fd3e0e6f5dfe137c5ad4eadbad1032d691a424bc84a3eb80c345221",
+        "source": "synthetic Iris HTTP 429 rate limit response sample"
+      },
+      "value": {
+        "affectedService": "iris",
+        "caseKind": "rate_limited",
+        "expected": {
+          "classification": "rate_limited",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "irisResponse",
+              "reason": "HTTP 429 rate limited; retry after documented block"
+            }
+          ],
+          "nextAction": "wait_and_retry",
+          "preserveProgress": true,
+          "reasonCode": "RateLimited",
+          "reattestAllowed": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "300"
+        },
+        "httpStatus": 429,
+        "request": {
+          "method": "GET",
+          "url": "https://iris-api.circle.com/v2/messages/0?transactionHash=0x1212121212121212121212121212121212121212121212121212121212121212"
+        },
+        "response": {
+          "error": "rate limit exceeded"
+        },
+        "retryAfterSeconds": 300
+      }
+    }
+  ]
+}

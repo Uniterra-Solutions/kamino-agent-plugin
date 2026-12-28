@@ -1,0 +1,209 @@
+{
+  "contract": true,
+  "counts": {
+    "real": 8,
+    "synthetic": 101,
+    "total": 109
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "94734a8b08f1bd565f639c894d94198b42b5ed48a3bca02ea804e8392cb1abf7"
+    },
+    {
+      "path": "iris/attestations.json",
+      "sha256": "9e1d81ec78a30c07c9e4ed86839f3e57dd6ad2a619fbb2054dbe6bd0b6659140"
+    },
+    {
+      "path": "messages/burn-messages.json",
+      "sha256": "6ed52fd4ac12cea5d344204a076f762b53c82c09b5664fd613530a310b6cb76f"
+    },
+    {
+      "path": "profiles/arbitrum-one.json",
+      "sha256": "d02f671d76845fd9be56973b1b414a23df5a4307bd0691a33ed9cbf36f99b46b"
+    },
+    {
+      "path": "profiles/bindings.json",
+      "sha256": "175d3e477b99d95ba421f49c8b5b966605f25131748468f5ba620d1705bd21a0"
+    },
+    {
+      "path": "profiles/ethereum-mainnet.json",
+      "sha256": "03752cebfeec2508d6f464f849dab19768bdc43d525e894c3c8e8bd5ff93c3eb"
+    },
+    {
+      "path": "profiles/solana-mainnet-beta.json",
+      "sha256": "30755249e0bf68fdaa7ca11270455fda266a9442019ba4178d804c9127b1daba"
+    },
+    {
+      "path": "proofs/proofs.json",
+      "sha256": "20c7c84e489f4e1b0e7eaa1b5839799029424df9e815e4576494e88ae0ca3bfc"
+    },
+    {
+      "path": "quotes/cctp-quotes.json",
+      "sha256": "5b6ce2eb8e8c54e0cad5392b786f220653dcd9a0adbcb709595ffc16f19a25fe"
+    },
+    {
+      "path": "quotes/fee-sources.json",
+      "sha256": "e71f9a04e881cdeee364b0193fdb3a5da90139461667724a5afeaf3906ff7289"
+    },
+    {
+      "path": "raw/iris-allowance.json",
+      "sha256": "756c1f3e4483234231088737706a86a68a4dc48c5eab58a96923d9e7259e85f7"
+    },
+    {
+      "path": "raw/iris-fees-0-5.json",
+      "sha256": "9e17a4a685d66fd02959bdaf6084ad574a73deb7b879ef8119cae21912756b72"
+    },
+    {
+      "path": "raw/iris-fees-3-5.json",
+      "sha256": "f66fad9426f7d4a9027e3243a7d6add176050aa778c0c526f81bfaffcaa02862"
+    },
+    {
+      "path": "raw/iris-fees-5-0.json",
+      "sha256": "9e17a4a685d66fd02959bdaf6084ad574a73deb7b879ef8119cae21912756b72"
+    },
+    {
+      "path": "raw/iris-fees-5-3.json",
+      "sha256": "9e17a4a685d66fd02959bdaf6084ad574a73deb7b879ef8119cae21912756b72"
+    },
+    {
+      "path": "records/transfer-records.json",
+      "sha256": "e35511dcf550085cbf6c2fe88a1c37fbd4c704f6778022e44dc822222761e1d2"
+    }
+  ],
+  "fixtureSet": "bridge",
+  "frozen": true,
+  "notes": "Read-only frozen bridge fixture/vector set. Implementation tasks may read but must not modify. Every vector is labelled real or synthetic with origin.sha256; synthetic vectors never impersonate mainnet capture. No secrets.",
+  "plan": "20261228T1258Z-cross-chain-bridge",
+  "profiles": [
+    {
+      "cctpDomain": 0,
+      "chainId": 1,
+      "family": "evm",
+      "file": "profiles/ethereum-mainnet.json",
+      "profileId": "ethereum-mainnet"
+    },
+    {
+      "cctpDomain": 3,
+      "chainId": 42161,
+      "family": "evm",
+      "file": "profiles/arbitrum-one.json",
+      "profileId": "arbitrum-one"
+    },
+    {
+      "cctpDomain": 5,
+      "family": "solana",
+      "file": "profiles/solana-mainnet-beta.json",
+      "profileId": "solana-mainnet-beta"
+    }
+  ],
+  "provenancePolicy": {
+    "canonicalHash": "SHA-256 of json.dumps(value, sort_keys=True, separators=(\",\", \":\"), ensure_ascii=False) UTF-8",
+    "captureFilesUnder": "raw/",
+    "labels": [
+      "real",
+      "synthetic"
+    ],
+    "realKinds": [
+      "public-documentation",
+      "public-mainnet-capture"
+    ],
+    "syntheticKinds": [
+      "synthetic-generated"
+    ]
+  },
+  "requiredNegativeCaseKinds": {
+    "bindings": {
+      "rejectReasons": [
+        "UnsupportedRoute",
+        "ProfileMismatch",
+        "WrongDomain",
+        "WrongAsset",
+        "EndpointProfileMismatch",
+        "EndpointSourceNotAllowed",
+        "UnsupportedNetwork"
+      ]
+    },
+    "iris": {
+      "caseKinds": [
+        "pending",
+        "ready",
+        "expired",
+        "fast_expired",
+        "rate_limited"
+      ]
+    },
+    "messages": {
+      "caseKinds": [
+        "wrong_source_domain",
+        "wrong_destination_domain",
+        "wrong_asset_usdc_e",
+        "wrong_asset_fake_usdc",
+        "wrong_recipient",
+        "amount_mismatch",
+        "fee_exceeds_max_fee",
+        "net_not_positive",
+        "hook_data_not_empty",
+        "wrong_version",
+        "sender_mismatch"
+      ]
+    },
+    "proofs": {
+      "caseKinds": [
+        "substituted_other_transfer",
+        "wrong_domain",
+        "wrong_recipient",
+        "amount_mismatch",
+        "expired",
+        "fast_expired",
+        "already_consumed",
+        "missing_credit_evidence",
+        "invalid_attestation_length"
+      ]
+    },
+    "quotes": {
+      "postSubmitCaseKind": "standard_fallback",
+      "rejectReasons": [
+        "AmountZero",
+        "AmountNegative",
+        "AmountOverPrecision",
+        "AmountAboveLimit",
+        "NetNotPositive",
+        "FeeBoundBelowQuotedFee",
+        "FastAllowanceInsufficient",
+        "ProtocolFeeUnknown"
+      ]
+    },
+    "records": {
+      "caseKinds": [
+        "source_pending_confirmation",
+        "source_failed",
+        "source_unknown",
+        "attestation_pending",
+        "attestation_ready",
+        "attestation_expired",
+        "fast_expired",
+        "receive_pending_confirmation",
+        "receive_unknown",
+        "receive_failed",
+        "completed",
+        "third_party_completed",
+        "already_consumed_missing_credit",
+        "manual_intervention",
+        "multi_candidate",
+        "resume_locked_no_preview",
+        "preview_expired"
+      ]
+    }
+  },
+  "schemaVersion": "bridge-fixtures/v1",
+  "secretPolicy": {
+    "apiKeysOrCredentialsStored": false,
+    "containsSecrets": false,
+    "passphrasesStored": false,
+    "privateKeysStored": false,
+    "proofSigningKey": "test-only key discarded; only public key and signatures stored; circleSigned=false",
+    "seedsOrMnemonicsStored": false
+  },
+  "task": "F05"
+}

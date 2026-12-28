@@ -1,0 +1,64 @@
+{
+  "category": "profiles",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "profile.ethereum-mainnet",
+      "label": "real",
+      "origin": {
+        "capturedAt": "2026-12-28T13:16:42Z",
+        "kind": "public-documentation",
+        "sha256": "beb09540b1a02146465430ec7237bc0acfdb3e465ae95d2669386560aba3a3eb",
+        "source": "https://developers.circle.com/cctp/references/contract-addresses.md; https://developers.circle.com/stablecoins/usdc-contract-addresses.md; https://developers.circle.com/crosschain-transfers/supported-blockchains.md; https://developers.circle.com/cctp/concepts/finality-and-block-confirmations.md"
+      },
+      "value": {
+        "cctpDomain": 0,
+        "chainId": 1,
+        "contracts": {
+          "messageTransmitterV2": "0x81D40F21F12A8F0E3252Bccb954D722d4c464B64",
+          "messageV2": "0xec546b6B005471ECf012e5aF77FBeC07e0FD8f78",
+          "tokenMessengerV2": "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d",
+          "tokenMessengerWithFeesV2": "0x71f54F818671cD0D7ea140Da213e5C8b5C92a408",
+          "tokenMinterV2": "0xfd78EE919681417d192449715b2594ab58f5D002"
+        },
+        "displayName": "Ethereum Mainnet",
+        "endpointPolicy": {
+          "configFileEndpointKeysAllowed": false,
+          "crossProfileFallbackAllowed": false,
+          "env": "UNICLAVIGER_ETHEREUM_RPC_URL",
+          "firstNonEmptyWins": true,
+          "flag": "--ethereum-rpc-url",
+          "invalidFirstNonEmptyRejects": true,
+          "solanaSettingsFallbackAllowed": false
+        },
+        "explorerBaseUrl": "https://etherscan.io",
+        "family": "evm",
+        "finality": {
+          "expirationBlockChain": "ethereum-l1",
+          "fastAttestationEstimateSeconds": 20,
+          "fastBlockConfirmations": 2,
+          "fastThreshold": 1000,
+          "standardAttestationEstimateSeconds": 1020,
+          "standardBlockConfirmations": 65,
+          "standardBlockReference": "native-ethereum-l1",
+          "standardThreshold": 2000
+        },
+        "labelSource": "circle-public-documentation",
+        "nativeGasSymbol": "ETH",
+        "nativeUsdc": {
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "decimals": 6,
+          "isNative": true,
+          "symbol": "USDC"
+        },
+        "profileId": "ethereum-mainnet",
+        "publicRpcDefault": "https://ethereum-rpc.publicnode.com",
+        "quantityEncoding": "wei",
+        "spenderAllowlist": [
+          "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,824 @@
+{
+  "category": "proofs",
+  "fixtureSet": "bridge",
+  "schemaVersion": "bridge-fixture/v1",
+  "vectors": [
+    {
+      "id": "proof.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic test key only; private key was discarded and is not stored. Never use as a real attestation.",
+        "sha256": "c8f7d8753aadfd537d9c3dd22a6f9329f626439ddfa10b1da851fe4399d9aac7",
+        "source": "synthetic proof sample signed with a discarded test-only secp256k1 key; not Circle-signed and not valid on-chain"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "valid",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "accept",
+          "maySubmitReceive": true,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "reasonCode": null,
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-eth-sol-standard"
+      }
+    },
+    {
+      "id": "proof.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic test key only; private key was discarded and is not stored. Never use as a real attestation.",
+        "sha256": "2901e82e8e48caa639868f3c9202cbb3d9e89253c398dd65ccd534c16fbee163",
+        "source": "synthetic proof sample signed with a discarded test-only secp256k1 key; not Circle-signed and not valid on-chain"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x7a4cfd469625945c54d90626e00ff70b268bcf30c12b33e7fe60b0c7fd00f01e7d48f5856f484d63dcd40adc625ea7a634c4aa7b33a00f30f4e87c0410898f891b",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "valid",
+        "claimedMessageHashKeccak256": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "accept",
+          "maySubmitReceive": true,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "reasonCode": null,
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "transferId": "transfer-eth-sol-fast"
+      }
+    },
+    {
+      "id": "proof.valid.solana-mainnet-beta->ethereum-mainnet.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic test key only; private key was discarded and is not stored. Never use as a real attestation.",
+        "sha256": "7ab3c3716f0a19e78b8a043d8dbc7ad210012444b04872f9f59adb156750ff4d",
+        "source": "synthetic proof sample signed with a discarded test-only secp256k1 key; not Circle-signed and not valid on-chain"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0xf3cd8ee5f1f52c1658bd148f65070a6b12141323ce90ba2c82b58df064b088110ba8776cd12b1cc04e55f5589774238daa3904af8255d5450937fe20bbd0d21d1b",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 0,
+          "expectedMessageHash": "0xa6d030517581ca8d6caa042f5b334f74f93f8f9a975cbd76695c2f922e423f1b",
+          "expectedRecipient": "0x2222222222222222222222222222222222222222",
+          "expectedSourceDomain": 5,
+          "routeId": "solana-mainnet-beta->ethereum-mainnet"
+        },
+        "caseKind": "valid",
+        "claimedMessageHashKeccak256": "0xa6d030517581ca8d6caa042f5b334f74f93f8f9a975cbd76695c2f922e423f1b",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "accept",
+          "maySubmitReceive": true,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "reasonCode": null,
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.solana-mainnet-beta->ethereum-mainnet.standard",
+        "signedMessageVectorId": "message.valid.solana-mainnet-beta->ethereum-mainnet.standard",
+        "transferId": "transfer-sol-eth-standard"
+      }
+    },
+    {
+      "id": "proof.valid.arbitrum-one->solana-mainnet-beta.fast",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic test key only; private key was discarded and is not stored. Never use as a real attestation.",
+        "sha256": "81f7d74808d4b620b60eb5606a7daa123417ca55b2b9f52026296f0e828e948b",
+        "source": "synthetic proof sample signed with a discarded test-only secp256k1 key; not Circle-signed and not valid on-chain"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0xc87b02f85e8a11c00b8b5e4b1e7171b751ed8ef3d3e09d25438cec4a0a0667774c1aa426311c6a5aa683e87ab74a102160b859cfd376022221fb41da1cd4018e1b",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0x6b262a0dc2ce2afb6404dcc717266de0900b8960bad6ed9fded9bf5c73d093c3",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 3,
+          "routeId": "arbitrum-one->solana-mainnet-beta"
+        },
+        "caseKind": "valid",
+        "claimedMessageHashKeccak256": "0x6b262a0dc2ce2afb6404dcc717266de0900b8960bad6ed9fded9bf5c73d093c3",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "accept",
+          "maySubmitReceive": true,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "reasonCode": null,
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.arbitrum-one->solana-mainnet-beta.fast",
+        "signedMessageVectorId": "message.valid.arbitrum-one->solana-mainnet-beta.fast",
+        "transferId": "transfer-arb-sol-fast"
+      }
+    },
+    {
+      "id": "proof.valid.solana-mainnet-beta->arbitrum-one.standard",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "note": "Synthetic test key only; private key was discarded and is not stored. Never use as a real attestation.",
+        "sha256": "c272fb7b5392b13a36e31a440af1bd7d12bbadc839e41c70943b89bb3d8ef31c",
+        "source": "synthetic proof sample signed with a discarded test-only secp256k1 key; not Circle-signed and not valid on-chain"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x89ab3284b3e99de595f5ff963575c85c9e2772b9871768204273134bc038dfd07e87340624e06eb26e80d819ec8384b25ce53afde22fa18b9d8074f315e0aaae1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 3,
+          "expectedMessageHash": "0xd13596f815f7023e86db57eba98e0529c1c174ad3398c8e1c74b1bd256221bb8",
+          "expectedRecipient": "0x4444444444444444444444444444444444444444",
+          "expectedSourceDomain": 5,
+          "routeId": "solana-mainnet-beta->arbitrum-one"
+        },
+        "caseKind": "valid",
+        "claimedMessageHashKeccak256": "0xd13596f815f7023e86db57eba98e0529c1c174ad3398c8e1c74b1bd256221bb8",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "accept",
+          "maySubmitReceive": true,
+          "missingReasons": [],
+          "nextAction": "simulate_receive",
+          "reasonCode": null,
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.solana-mainnet-beta->arbitrum-one.standard",
+        "signedMessageVectorId": "message.valid.solana-mainnet-beta->arbitrum-one.standard",
+        "transferId": "transfer-sol-arb-standard"
+      }
+    },
+    {
+      "id": "proof.reject.substituted-other-transfer",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "fe8e6a2220610af72b10c68c9fedebeaa937960d0840ec1a1cdecf4a074d57b1",
+        "source": "synthetic substituted proof sample: valid signature for another transfer paired with claimed message"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "substituted_other_transfer",
+        "claimedMessageHashKeccak256": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation",
+              "reason": "signature is valid for a different message"
+            }
+          ],
+          "nextAction": "refetch_proof_for_claimed_message",
+          "reasonCode": "ProofForDifferentTransfer",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-substituted-001"
+      }
+    },
+    {
+      "id": "proof.reject.wrong-domain",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "78a410130189de4983cc9f8db4af03e3f964c6e6a60a09ecad2e3c5822d7546b",
+        "source": "synthetic proof binding with wrong domain"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 3,
+          "routeId": "arbitrum-one->solana-mainnet-beta"
+        },
+        "caseKind": "wrong_domain",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "binding.routeId",
+              "reason": "source domain does not match route"
+            }
+          ],
+          "nextAction": "refuse_receive",
+          "reasonCode": "WrongDomain",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-wrong-domain-001"
+      }
+    },
+    {
+      "id": "proof.reject.wrong-recipient",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "41a3437d2aa29be0f8ca9793ed51188f77cc0fb5f7d913ae9fe6534f93f85902",
+        "source": "synthetic proof binding with wrong recipient"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "4pw5VSwn2Sec4SjMhbUSBcVjS51rG34Ho1WuHQgxqVd2",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "wrong_recipient",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "body.mintRecipient",
+              "reason": "recipient does not match expected wallet ATA"
+            }
+          ],
+          "nextAction": "refuse_receive",
+          "reasonCode": "WrongRecipient",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-wrong-recipient-001"
+      }
+    },
+    {
+      "id": "proof.reject.amount-mismatch",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "ff3920e3c84a848ddda224901243860b4cc6cee04846c92ea0f7ed00ae8b906a",
+        "source": "synthetic proof binding with amount mismatch"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "200000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "amount_mismatch",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "body.amountBaseUnits",
+              "reason": "message amount does not match expected transfer amount"
+            }
+          ],
+          "nextAction": "refuse_receive",
+          "reasonCode": "AmountMismatch",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-amount-mismatch-001"
+      }
+    },
+    {
+      "id": "proof.reject.expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "59c2872979ed4e7ac6477c8c875a16c4c304f019fcad361752e058ea9d9408d7",
+        "source": "synthetic expired attestation sample"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": true,
+          "fastExpired": false,
+          "observedBlock": "26000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "expired",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation.expirationBlock",
+              "reason": "observed block is past expirationBlock"
+            }
+          ],
+          "nextAction": "reattest_via_iris_only",
+          "reasonCode": "AttestationExpired",
+          "reattestAllowed": true
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-expired-001"
+      }
+    },
+    {
+      "id": "proof.reject.fast-expired",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "120b90562cec904d9c518878c89e81e01a6c7eb6a6baecb74719149a5bd7a9ee",
+        "source": "synthetic expired fast attestation sample"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x7a4cfd469625945c54d90626e00ff70b268bcf30c12b33e7fe60b0c7fd00f01e7d48f5856f484d63dcd40adc625ea7a634c4aa7b33a00f30f4e87c0410898f891b",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": true,
+          "fastExpired": true,
+          "observedBlock": "26000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "fast_expired",
+        "claimedMessageHashKeccak256": "0x08837fbc05655bc78067029f1341aae07d2ec4740bd1e200d2ff71cc30e53b6b",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation.expirationBlock",
+              "reason": "fast transfer expiration block passed; reattest only"
+            }
+          ],
+          "nextAction": "reattest_via_iris_only",
+          "noReburn": true,
+          "reasonCode": "FastAttestationExpired",
+          "reattestAllowed": true
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
+        "transferId": "transfer-fast-expired-001"
+      }
+    },
+    {
+      "id": "proof.reject.already-consumed",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "bc0c40fc568c7180481c1100c57484bae64267112590eca3406542be9346ae27",
+        "source": "synthetic destination already-consumed sample with matching credit evidence"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "already_consumed",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": true,
+          "consumedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "consumedTxHash": "0xabababababababababababababababababababababababababababababababab",
+          "creditEvidence": {
+            "amountBaseUnits": "100000000",
+            "blockNumber": "300000123",
+            "confirmed": true,
+            "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "recipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+            "source": "synthetic_destination_receipt",
+            "txHash": "0xabababababababababababababababababababababababababababababababab"
+          },
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "mayResendReceive": false,
+          "maySubmitReceive": false,
+          "missingReasons": [],
+          "nextAction": "report_completed",
+          "reasonCode": "AlreadyConsumed",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-already-consumed-001"
+      }
+    },
+    {
+      "id": "proof.reject.missing-credit-evidence",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "8adf0a1f0ea2faa3775d11f36dce5a98a2a08ecbee766f4c4a0dcbe8f7bf3889",
+        "source": "synthetic consumed-but-missing-credit evidence sample"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x6acd8f531af9615a9bb6fcce623ec53da6e2e31c81869cf307fc048fdf43dfda5ab81eaa4bc6ff00461b14bd8fee44648788a214919ad6dc5523dd5cde3dccfd1c",
+          "attestationLengthBytes": 65,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": true
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "missing_credit_evidence",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": true,
+          "consumedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "consumedTxHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "creditEvidence": null,
+          "missingReasons": [
+            {
+              "field": "destinationEvidence.creditEvidence",
+              "reason": "consumed signal found but destination USDC mint/credit event is missing"
+            }
+          ]
+        },
+        "expected": {
+          "disposition": "pending_verification",
+          "mayResendReceive": false,
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "creditEvidence",
+              "reason": "consumed signal without destination credit evidence"
+            }
+          ],
+          "nextAction": "manual_verify_credit",
+          "reasonCode": "MissingCreditEvidence",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-missing-credit-001"
+      }
+    },
+    {
+      "id": "proof.reject.invalid-attestation-length",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "5cb79bc4306c81dea7628a1c7b00a7801c03811ab238391a3d254daed8b90c4e",
+        "source": "synthetic malformed attestation length sample"
+      },
+      "value": {
+        "attestation": {
+          "attestationHex": "0x11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+          "attestationLengthBytes": 64,
+          "circleSigned": false,
+          "expirationBlock": "25000000",
+          "expired": false,
+          "fastExpired": false,
+          "observedBlock": "24000000",
+          "signatureScheme": "secp256k1-ecdsa-65-byte-r-s-v-test-only",
+          "signerAddress": "0x89997da4cb9c53c74bd28b857ea444c96d44a76b",
+          "signerPublicKey": "0x0409eb8f20e2413af7d214572e77eacec0c62f7ee843f18c7e0280538efd4e64d3f333db9725786b02bae5c27578b89138b898a86e4ad1d11fbe36f31137ffb8df",
+          "status": "complete",
+          "validUnderTestKey": false
+        },
+        "binding": {
+          "expectedAmountBaseUnits": "100000000",
+          "expectedAsset": "USDC",
+          "expectedDestinationDomain": 5,
+          "expectedMessageHash": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+          "expectedRecipient": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "expectedSourceDomain": 0,
+          "routeId": "ethereum-mainnet->solana-mainnet-beta"
+        },
+        "caseKind": "invalid_attestation_length",
+        "claimedMessageHashKeccak256": "0xdcd3a4c2aeca1b888f9d132079bc93c9d8358a19b567fb8056ff26f1f8d5f6c5",
+        "destinationEvidence": {
+          "consumed": false,
+          "consumedMessageHash": null,
+          "consumedTxHash": null,
+          "creditEvidence": null,
+          "missingReasons": []
+        },
+        "expected": {
+          "disposition": "reject",
+          "maySubmitReceive": false,
+          "missingReasons": [
+            {
+              "field": "attestation.attestationHex",
+              "reason": "attestation length is not a multiple of 65 bytes"
+            }
+          ],
+          "nextAction": "refetch_proof",
+          "reasonCode": "InvalidAttestationLength",
+          "reattestAllowed": false
+        },
+        "messageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "signedMessageVectorId": "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
+        "transferId": "transfer-invalid-attestation-001"
+      }
+    }
+  ]
+}
