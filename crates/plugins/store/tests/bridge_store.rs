@@ -194,6 +194,81 @@ fn initial_record(id: &str, updated_at: i64) -> BridgeTransferRecord {
     .unwrap()
 }
 
+fn record_with_facts(id: &str, facts: Vec<LastKnownFact>, updated_at: i64) -> BridgeTransferRecord {
+    let base = initial_record(id, updated_at);
+    BridgeTransferRecord::new(
+        base.transfer_id().clone(),
+        base.route(),
+        base.source_request_id().clone(),
+        base.payer().clone(),
+        base.recipient().clone(),
+        base.amount(),
+        base.mode(),
+        base.fee_bound(),
+        base.status(),
+        base.next_step(),
+        base.burn_tx().cloned(),
+        base.message_id(),
+        base.verified().cloned(),
+        base.approve().clone(),
+        base.burn().clone(),
+        base.receive().clone(),
+        facts,
+        base.updated_at(),
+    )
+    .unwrap()
+}
+
+fn legacy_facts() -> Vec<LastKnownFact> {
+    vec![
+        LastKnownFact::new("sourceRequest", "request-0001", timestamp(1_000)).unwrap(),
+        LastKnownFact::new("eventAccount", "event-account-public-key", timestamp(1_100)).unwrap(),
+        LastKnownFact::new("eventSignature", "event-signature-public", timestamp(1_200)).unwrap(),
+        LastKnownFact::new(
+            "eventAccountDigest",
+            "5dddc147f89721daf507f2bb53b5039528a7c45f2afa91398d2b278fa66c2255",
+            timestamp(1_300),
+        )
+        .unwrap(),
+        LastKnownFact::new(
+            "attestedMessageId",
+            "13e52cb24603a6849166b6bc24b611a0069cd5b22ae9b1d71a77b6077a8aec6d",
+            timestamp(1_400),
+        )
+        .unwrap(),
+    ]
+}
+
+fn seed_legacy_record(
+    temp: &TempDir,
+    task: &BridgeRecordTask<'_>,
+    id: &BridgeTransferId,
+    clean: &BridgeTransferRecord,
+    legacy_value: &str,
+) {
+    assert_eq!(
+        task.run(clean.clone(), Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(clean.clone())
+    );
+    let mut record_value = serde_json::to_value(clean).unwrap();
+    record_value["lastKnown"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "key": "eventFrozenSignedBytes",
+            "value": legacy_value,
+            "observedAt": NOW - 100,
+        }));
+    let document = serde_json::json!({
+        "storageVersion": "bridge-transfer-record-store/v1",
+        "revision": 1,
+        "record": record_value,
+    });
+    let mut bytes = serde_json::to_vec_pretty(&document).unwrap();
+    bytes.push(b'\n');
+    fs::write(record_path(&temp.path, id.as_str()), bytes).unwrap();
+}
+
 fn burn_unknown_record(id: &str, updated_at: i64) -> BridgeTransferRecord {
     let route = eth_to_sol();
     let amount = UsdcAmount::new(100_000_000).unwrap();
@@ -2378,4 +2453,158 @@ fn preview_supersede_is_immutable_history_transition_only() {
         BridgePreviewOutcome::Failed,
         now(NOW + 200),
     ));
+}
+
+#[test]
+fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_and_facts() {
+    let temp = TempDir::new("legacy-load-cleanup");
+    let store = temp.store();
+    let task = BridgeRecordTask::new(&store);
+    let id = transfer_id("transfer-legacy-load");
+    let clean = record_with_facts(id.as_str(), legacy_facts(), NOW);
+    let legacy_value = "ZXZlbnRGcm96ZW5TaWduZWRCeXRlc19zZW50aW5lbA==";
+    seed_legacy_record(&temp, &task, &id, &clean, legacy_value);
+    let path = record_path(&temp.path, id.as_str());
+    let before = fs::read_to_string(&path).unwrap();
+    assert!(before.contains("eventFrozenSignedBytes"));
+    assert!(before.contains(legacy_value));
+
+    // Loading the legacy record returns a sanitized record, preserves the
+    // stored revision and all non-legacy fields/facts, and atomically cleans
+    // the persisted JSON at the same revision.
+    let (revision, loaded) = match task.load(&id, now(NOW + 10)) {
+        ProcessResult::Completed(value) => value,
+        other => panic!("legacy record load failed: {other:?}"),
+    };
+    assert_eq!(revision, Revision(1));
+    assert_eq!(loaded, clean);
+    assert_eq!(loaded.last_known(), clean.last_known());
+    assert!(
+        loaded
+            .last_known()
+            .iter()
+            .all(|fact| fact.key() != "eventFrozenSignedBytes")
+    );
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(!after.contains("eventFrozenSignedBytes"));
+    assert!(!after.contains(legacy_value));
+    for fact in clean.last_known() {
+        assert!(
+            after.contains(fact.value()),
+            "migrated record lost fact {}",
+            fact.key()
+        );
+    }
+    let value: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(value["revision"], 1);
+    assert_eq!(value["storageVersion"], "bridge-transfer-record-store/v1");
+    assert_eq!(value["record"]["schemaVersion"], "bridge-transfer/v1");
+    assert_eq!(value["record"]["transferId"], id.as_str());
+    assert_eq!(
+        value["record"]["lastKnown"].as_array().unwrap().len(),
+        clean.last_known().len()
+    );
+    assert_eq!(mode(&path), 0o600);
+
+    // Reload is stable and the preserved revision still drives normal CAS.
+    let (again_revision, again) = match task.load(&id, now(NOW + 20)) {
+        ProcessResult::Completed(value) => value,
+        other => panic!("migrated record reload failed: {other:?}"),
+    };
+    assert_eq!(again_revision, Revision(1));
+    assert_eq!(again, clean);
+    let mut extra = clean.last_known().to_vec();
+    extra.push(LastKnownFact::new("sourceRpcLookup", "confirmed", timestamp(NOW + 90)).unwrap());
+    let updated = record_with_facts(id.as_str(), extra.clone(), NOW + 100);
+    assert_eq!(
+        task.run(updated.clone(), Revision(1), now(NOW + 100)),
+        ProcessResult::Completed(updated.clone())
+    );
+    assert_eq!(
+        task.load(&id, now(NOW + 100)),
+        ProcessResult::Completed((Revision(2), updated.clone()))
+    );
+    assert_refused_record(
+        task.run(
+            record_with_facts(id.as_str(), extra, NOW + 110),
+            Revision(1),
+            now(NOW + 110),
+        ),
+        SafeErrorCode::WriteConflict,
+    );
+}
+
+#[test]
+fn legacy_record_load_write_path_sanitizes_and_new_record_does_not_rewrite() {
+    let temp = TempDir::new("legacy-write-cleanup");
+    let store = temp.store();
+    let task = BridgeRecordTask::new(&store);
+    let id = transfer_id("transfer-legacy-write");
+    let clean = record_with_facts(id.as_str(), legacy_facts(), NOW);
+    let legacy_value = "c2lnbmVkLXRyYW5zYWN0aW9uLXNlbnRpbmVs";
+    seed_legacy_record(&temp, &task, &id, &clean, legacy_value);
+    let path = record_path(&temp.path, id.as_str());
+    let legacy_bytes = fs::read(&path).unwrap();
+
+    // A rejected CAS write leaves the legacy bytes untouched and does not
+    // consume/advance the revision.
+    assert_refused_record(
+        task.run(clean.clone(), Revision::INITIAL, now(NOW)),
+        SafeErrorCode::WriteConflict,
+    );
+    assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
+
+    // Any accepted atomic write drops the legacy fact from the proposed record
+    // even when the caller still carried it, while preserving other facts.
+    let mut facts_with_legacy = clean.last_known().to_vec();
+    facts_with_legacy.push(
+        LastKnownFact::new("eventFrozenSignedBytes", legacy_value, timestamp(NOW - 50)).unwrap(),
+    );
+    facts_with_legacy
+        .push(LastKnownFact::new("sourceRpcLookup", "seen", timestamp(NOW + 90)).unwrap());
+    let proposed = record_with_facts(id.as_str(), facts_with_legacy, NOW + 100);
+    let stored = match task.run(proposed, Revision(1), now(NOW + 100)) {
+        ProcessResult::Completed(record) => record,
+        other => panic!("legacy write cleanup failed: {other:?}"),
+    };
+    assert!(
+        stored
+            .last_known()
+            .iter()
+            .all(|fact| fact.key() != "eventFrozenSignedBytes")
+    );
+    assert_eq!(stored.last_known().len(), clean.last_known().len() + 1);
+    let cleaned_bytes = fs::read_to_string(&path).unwrap();
+    assert!(!cleaned_bytes.contains("eventFrozenSignedBytes"));
+    assert!(!cleaned_bytes.contains(legacy_value));
+    let value: serde_json::Value = serde_json::from_str(&cleaned_bytes).unwrap();
+    assert_eq!(value["revision"], 2);
+    for fact in clean.last_known() {
+        assert!(cleaned_bytes.contains(fact.value()));
+    }
+
+    // Dropping a non-legacy fact is still rejected by the immutable last-known
+    // contract; the clean persisted bytes stay unchanged.
+    let mutated = record_with_facts(id.as_str(), Vec::new(), NOW + 200);
+    let before_drop = fs::read(&path).unwrap();
+    assert_refused_record(
+        task.run(mutated, Revision(2), now(NOW + 200)),
+        SafeErrorCode::ContractViolation,
+    );
+    assert_eq!(fs::read(&path).unwrap(), before_drop);
+
+    // New-format records are returned and left byte-for-byte unchanged by load.
+    let new_id = transfer_id("transfer-new-format");
+    let new_clean = record_with_facts(new_id.as_str(), legacy_facts(), NOW);
+    assert_eq!(
+        task.run(new_clean.clone(), Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(new_clean.clone())
+    );
+    let new_path = record_path(&temp.path, new_id.as_str());
+    let bytes_before = fs::read(&new_path).unwrap();
+    assert_eq!(
+        task.load(&new_id, now(NOW + 10)),
+        ProcessResult::Completed((Revision(1), new_clean))
+    );
+    assert_eq!(fs::read(&new_path).unwrap(), bytes_before);
 }
