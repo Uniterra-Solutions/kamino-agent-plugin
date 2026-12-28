@@ -10,6 +10,7 @@ use uniclaviger_host::{
 use uniclaviger_store::LocalStore;
 use uniclaviger_terminal::StdioTerminal;
 
+mod bridge_cli;
 mod position_cli;
 
 fn main() -> ExitCode {
@@ -63,6 +64,9 @@ fn usage() -> &'static str {
 
 fn run() -> Result<ExitCode, &'static str> {
     let position_args: Vec<String> = std::env::args().skip(1).collect();
+    if bridge_cli::is_bridge_invocation(&position_args) {
+        return Ok(bridge_cli::run_from_env());
+    }
     if position_cli::is_position_invocation(&position_args) {
         return Ok(position_cli::run_from_env());
     }

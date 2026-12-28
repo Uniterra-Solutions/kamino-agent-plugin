@@ -1,0 +1,209 @@
+mod bridge_support;
+
+#[path = "../src/bridge_cli.rs"]
+mod bridge_cli;
+
+use bridge_support::*;
+use serde_json::Value;
+use uniclaviger_data::bridge::{BridgeChain, BridgeMode, BridgeRoute};
+
+fn seed_solana_accounts(h: &BridgeHarness, wallet: &uniclaviger_data::shapes::WalletAddress) {
+    let mint = uniclaviger_data::shapes::WalletAddress::parse(USDC_MINT).unwrap();
+    h.solana.set_account(&mint, Some(mint_account_value()));
+    h.solana.set_account(
+        &derive_ata(wallet),
+        Some(ata_account_value(wallet, 1_000_000_000)),
+    );
+}
+
+fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match h.run(&refs) {
+        bridge_cli::BridgeCliTerminal::Hosted(outcome) => {
+            (outcome.exit_code, outcome.rendered.content)
+        }
+        bridge_cli::BridgeCliTerminal::Exit {
+            code,
+            stdout,
+            stderr,
+        } => (code, if stdout.is_empty() { stderr } else { stdout }),
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn four_routes_standard_and_fast_flow_through_quote_prepare_and_burn_simulation() {
+    let routes = BridgeRoute::ALL;
+    for route in routes {
+        for mode in [BridgeMode::Standard, BridgeMode::Fast] {
+            let mut h = BridgeHarness::new("flow");
+            let source = route.source();
+            let destination = route.destination();
+            let payer = match source {
+                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+                    h.signer.evm_address().as_str().to_string()
+                }
+                BridgeChain::SolanaMainnetBeta => {
+                    seed_solana_accounts(&h, &h.signer.solana_wallet());
+                    h.signer.solana_wallet().as_str().to_string()
+                }
+            };
+            let recipient = match destination {
+                BridgeChain::SolanaMainnetBeta => {
+                    let wallet = h.signer.solana_wallet();
+                    seed_solana_accounts(&h, &wallet);
+                    wallet.as_str().to_string()
+                }
+                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+                    PAYER_EVM_OTHER.to_string()
+                }
+            };
+            let source_name = source.as_str();
+            let destination_name = destination.as_str();
+            let mode_name = mode.as_str();
+            let tag = format!("{source_name}->{destination_name}/{mode_name}");
+
+            let quote_argv = vec![
+                "quote".to_string(),
+                "--source".to_string(),
+                source_name.to_string(),
+                "--destination".to_string(),
+                destination_name.to_string(),
+                "--amount".to_string(),
+                "100".to_string(),
+                "--mode".to_string(),
+                mode_name.to_string(),
+                "--json".to_string(),
+            ];
+            let (code, output) = run_argv(&mut h, &quote_argv);
+            assert_eq!(code, 0, "{tag}: {output}");
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(value["schemaVersion"], "bridge-output/v1", "{tag}");
+            assert_eq!(value["command"], "quote", "{tag}");
+            assert_eq!(value["route"]["source"], source_name, "{tag}");
+            assert_eq!(value["route"]["destination"], destination_name, "{tag}");
+            assert_eq!(value["mode"], mode_name, "{tag}");
+            assert_eq!(value["amount"], "100.000000", "{tag}");
+            assert!(value["quote"]["protocolFee"]["kind"] == "known", "{tag}");
+            assert!(value["quote"]["minReceived"].is_string(), "{tag}");
+            assert_eq!(h.signer.stats().sign_calls, 0, "{tag}");
+
+            let prepare_argv = vec![
+                "prepare".to_string(),
+                "--source".to_string(),
+                source_name.to_string(),
+                "--destination".to_string(),
+                destination_name.to_string(),
+                "--payer".to_string(),
+                payer.clone(),
+                "--recipient".to_string(),
+                recipient.clone(),
+                "--amount".to_string(),
+                "100".to_string(),
+                "--fee-bound".to_string(),
+                "0.5".to_string(),
+                "--mode".to_string(),
+                mode_name.to_string(),
+                "--json".to_string(),
+            ];
+            let (code, output) = run_argv(&mut h, &prepare_argv);
+            assert_eq!(code, 0, "{tag}: {output}");
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(value["command"], "prepare", "{tag}");
+            assert!(value["quote"].is_object(), "{tag}");
+            assert!(
+                value["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| { v.as_str().unwrap_or("").contains("public RPC can see") }),
+                "{tag}"
+            );
+
+            let burn_argv = vec![
+                "burn".to_string(),
+                "--source".to_string(),
+                source_name.to_string(),
+                "--destination".to_string(),
+                destination_name.to_string(),
+                "--payer".to_string(),
+                payer.clone(),
+                "--recipient".to_string(),
+                recipient.clone(),
+                "--amount".to_string(),
+                "100".to_string(),
+                "--fee-bound".to_string(),
+                "0.5".to_string(),
+                "--mode".to_string(),
+                mode_name.to_string(),
+                "--json".to_string(),
+            ];
+            h.evm.clear_trace();
+            h.solana.clear_trace();
+            let (code, output) = run_argv(&mut h, &burn_argv);
+            assert_eq!(code, 0, "{tag}: {output}");
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(value["stepResult"], "simulated", "{tag}");
+            assert_eq!(value["submitted"], "false", "{tag}");
+            assert!(value["confirmationDigest"].is_string(), "{tag}");
+            assert_eq!(h.signer.stats().sign_calls, 0, "{tag}");
+            assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0, "{tag}");
+            assert_eq!(h.solana.count_method("sendTransaction"), 0, "{tag}");
+            match source {
+                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+                    assert_eq!(h.evm.count_method("eth_estimateGas"), 1, "{tag}");
+                    assert_eq!(h.solana.count_method("simulateTransaction"), 0, "{tag}");
+                }
+                BridgeChain::SolanaMainnetBeta => {
+                    assert_eq!(h.solana.count_method("simulateTransaction"), 1, "{tag}");
+                    assert_eq!(h.evm.count_method("eth_estimateGas"), 0, "{tag}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn approve_flow_skips_when_sufficient_and_simulates_exact_spender_when_insufficient() {
+    let mut h = BridgeHarness::new("approve-flow");
+    let payer = h.signer.evm_address();
+    // Default allowance is high: approve is skipped.
+    let argv = vec![
+        "approve".into(),
+        "--source".into(),
+        "ethereum-mainnet".into(),
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        payer.as_str().into(),
+        "--token".into(),
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".into(),
+        "--spender".into(),
+        TOKEN_MESSENGER_EVM.into(),
+        "--amount".into(),
+        "100".into(),
+        "--json".into(),
+    ];
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["transferStatus"], "approve_skipped");
+    assert_eq!(value["stepResult"], "completed");
+    assert!(value["confirmationDigest"].is_null());
+    h.signer.assert_zero_contact();
+
+    // Low allowance requires a simulated approve step.
+    h.evm.push_on(
+        ETH_URL,
+        "eth_call",
+        rpc::ScriptReply::Result(Value::String(format!("0x{:064x}", 10u64))),
+    );
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulated");
+    assert_eq!(value["transferStatus"], "approve_simulated");
+    assert!(value["confirmationDigest"].is_string());
+    assert_eq!(h.evm.count_method("eth_estimateGas"), 1);
+    assert_eq!(h.signer.stats().sign_calls, 0);
+}

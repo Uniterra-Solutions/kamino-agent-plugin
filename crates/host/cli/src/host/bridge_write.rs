@@ -1,0 +1,2785 @@
+//! Bridge write-step Host orchestration: approve, burn and receive.
+//!
+//! Default/simulate-only and `--simulate-only` perform at most one simulation,
+//! never open the signer, never sign, never broadcast and never query a
+//! submitted transaction. Execute re-reads, recomputes, re-simulates and
+//! re-verifies the signer identity before claiming the exact preview and
+//! signing once. Business state stays in `BridgeTransferTask`; this module
+//! only performs injected I/O and passes typed answers back.
+
+use uniclaviger_cctp::{
+    BurnMessageExpectation, CctpMessageTask, IrisAttestationRequest, IrisAttestationResultClass,
+    IrisAttestationTask, IrisConfig,
+};
+use uniclaviger_component_bridge_transfer::{
+    BridgeExecutionAuthority, BridgePrecheckRequest, BridgeRequestMode, BridgeResumePlan,
+    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
+};
+use uniclaviger_data::bridge::*;
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
+use uniclaviger_data::signer::{
+    EvmAddress as SignerEvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
+    SignatureScheme, SignerCapability, SignerChain, SignerKeySlot, SignerSignature,
+    SignerSlotIdentity, SignerSlotPublicIdentity,
+};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
+use uniclaviger_evm::{
+    EvmProfile, EvmResultClass, EvmTransaction, build_approve_call, build_deposit_for_burn_call,
+    build_receive_message_call, encode_signed_transaction, encode_unsigned_transaction,
+    extract_burn_message, signing_digest, transaction_hash,
+};
+use uniclaviger_solana_cctp::{
+    BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
+    ReceivePlanRequest, SolanaCctpTask, SolanaFeeQuote,
+};
+use uniclaviger_store::{
+    BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
+};
+use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
+use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SignatureStatuses, TxSubmitTask};
+
+use super::bridge_read::{
+    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata, evm_task,
+    fact_value, load_record_by_id, native_usdc_asset, persist_record, read_mint_account,
+    read_solana_account, read_solana_recipient, recipient_from_input, retry_evm, retry_solana,
+    solana_rent_fact, solana_tx_config,
+};
+use super::{
+    BridgeDependencies, ReportParts, bridge_error, cctp_error, event_account_for_transfer,
+    evm_error, from_safe_result, parts_from_record, preview_nonce, seal_report,
+    simulated_burn_message_id, source_request_id, transfer_id_for_approve,
+    transfer_id_for_transfer, tx_error, verify_evm_signature,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepOutcomeKind {
+    Confirmed,
+    Failed,
+    Pending,
+    Unknown,
+}
+
+struct StatusObservation {
+    kind: StepOutcomeKind,
+    message_id: Option<MessageId>,
+    verified: Option<VerifiedTransferFacts>,
+    error: Option<BridgeError>,
+}
+
+enum StepPlan {
+    Evm {
+        chain: BridgeChain,
+        profile: &'static EvmProfile,
+        transaction: EvmTransaction,
+        unsigned_bytes: Vec<u8>,
+        signing_digest: MessageDigest,
+    },
+    Solana {
+        chain: BridgeChain,
+        compiled: CompiledCctpTransaction,
+        owner_signers: Vec<WalletAddress>,
+    },
+}
+
+struct SimulatedPlan {
+    plan: StepPlan,
+    receipt: BridgeSimulationReceipt,
+}
+
+enum SignatureArtifact {
+    Evm {
+        signed_bytes: Vec<u8>,
+        tx_identity: BridgeTransactionIdentity,
+        bridge_signature: BridgeSignature,
+    },
+    Solana {
+        signed_transaction: SignedTransaction,
+        frozen_bytes: FrozenSignedBytes,
+        tx_identity: BridgeTransactionIdentity,
+        bridge_signature: BridgeSignature,
+    },
+}
+
+enum SignAttempt {
+    Verified(SignatureArtifact),
+    SignerRejected(BridgeError),
+    LocalInvalid,
+}
+
+enum BroadcastOutcome {
+    Accepted(BridgeTransactionIdentity),
+    Rejected(BridgeError),
+    Ambiguous(BridgeTransferIdentityHolder),
+}
+
+struct BridgeTransferIdentityHolder(BridgeTransactionIdentity, BridgeError);
+
+fn unsupported_stage(stage: BridgeStage) -> BridgeError {
+    bridge_error(
+        BridgeErrorCode::InvalidInput,
+        stage,
+        false,
+        "fix the bridge request before retrying",
+    )
+}
+
+fn safe_stage_result<T>(result: ProcessResult<T>, stage: BridgeStage) -> Result<T, BridgeError> {
+    from_safe_result(result, stage)
+}
+
+fn record_step(record: &BridgeTransferRecord, step: BridgeWriteStep) -> BridgeStepRecord {
+    match step {
+        BridgeWriteStep::Approve => record.approve().clone(),
+        BridgeWriteStep::Burn => record.burn().clone(),
+        BridgeWriteStep::Receive => record.receive().clone(),
+    }
+}
+
+fn placeholder_approve_recipient(
+    deps: &BridgeDependencies<'_>,
+    route: BridgeRoute,
+) -> Result<BridgeRecipient, BridgeError> {
+    match route.destination() {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+            let profile = EvmProfile::select(route.destination())
+                .map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+            BridgeRecipient::evm(route.destination(), profile.token_messenger_v2()).map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidAddress,
+                    BridgeStage::Resolve,
+                    false,
+                    "build the approve placeholder recipient",
+                )
+            })
+        }
+        BridgeChain::SolanaMainnetBeta => {
+            let owner = WalletAddress::parse(TOKEN_MESSENGER_PROGRAM).map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Resolve,
+                    false,
+                    "bridge program constant is invalid",
+                )
+            })?;
+            let ata = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM).map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Resolve,
+                    false,
+                    "bridge program constant is invalid",
+                )
+            })?;
+            let mint = MintId(USDC_MINT.to_string());
+            let recipient = SolanaUsdcRecipient::new(owner.clone(), mint.clone(), ata, mint, owner)
+                .map_err(|_| {
+                    bridge_error(
+                        BridgeErrorCode::InvalidAddress,
+                        BridgeStage::Resolve,
+                        false,
+                        "build the approve placeholder recipient",
+                    )
+                })?;
+            let _ = deps;
+            BridgeRecipient::solana(recipient).map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidAddress,
+                    BridgeStage::Resolve,
+                    false,
+                    "build the approve placeholder recipient",
+                )
+            })
+        }
+    }
+}
+
+fn new_record(
+    transfer_id: BridgeTransferId,
+    route: BridgeRoute,
+    source_request_id: RequestId,
+    payer: ChainAccountAddress,
+    recipient: BridgeRecipient,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+    approve_state: BridgeStepState,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let approve = BridgeStepRecord::new(BridgeWriteStep::Approve, approve_state, None, None)
+        .map_err(|_| unsupported_stage(BridgeStage::Precheck))?;
+    let burn = BridgeStepRecord::new(
+        BridgeWriteStep::Burn,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| unsupported_stage(BridgeStage::Precheck))?;
+    let receive = BridgeStepRecord::new(
+        BridgeWriteStep::Receive,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| unsupported_stage(BridgeStage::Precheck))?;
+    BridgeTransferRecord::new(
+        transfer_id,
+        route,
+        source_request_id,
+        payer,
+        recipient,
+        amount,
+        mode,
+        fee_bound,
+        BridgeTransferStatus::ApproveSkipped,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        approve,
+        burn,
+        receive,
+        Vec::new(),
+        now,
+    )
+    .map_err(|_| unsupported_stage(BridgeStage::Precheck))
+}
+
+fn ensure_record(
+    deps: &BridgeDependencies<'_>,
+    initial: BridgeTransferRecord,
+    now: Timestamp,
+) -> Result<(Revision, BridgeTransferRecord), BridgeError> {
+    let transfer_id = initial.transfer_id().clone();
+    match load_record_by_id(deps, &transfer_id, now) {
+        Ok(found) => Ok(found),
+        Err(error) if error.code() == BridgeErrorCode::StoreUnavailable => {
+            let stored = from_safe_result(
+                BridgeRecordTask::new(&deps.store).run(initial, Revision::INITIAL, now),
+                BridgeStage::Store,
+            )?;
+            Ok((Revision::INITIAL.next(), stored))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn save_record(
+    deps: &BridgeDependencies<'_>,
+    revision: &mut Revision,
+    record: BridgeTransferRecord,
+) -> Result<(), BridgeError> {
+    let now = record.updated_at();
+    if record.updated_at().as_millis() <= 0 {
+        return Err(unsupported_stage(BridgeStage::Store));
+    }
+    match BridgeRecordTask::new(&deps.store).run(record, *revision, now) {
+        ProcessResult::Completed(_) => {
+            *revision = revision.next();
+            Ok(())
+        }
+        ProcessResult::Refused(_error)
+        | ProcessResult::Unavailable(_error)
+        | ProcessResult::Failed(_error) => Err(bridge_error(
+            BridgeErrorCode::StoreUnavailable,
+            BridgeStage::Store,
+            false,
+            "inspect the local bridge transfer record and retry",
+        )),
+    }
+}
+
+fn create_preview_store(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgePreviewRecord,
+    now: Timestamp,
+) -> Result<BridgePreviewRecord, BridgeError> {
+    from_safe_result(
+        BridgePreviewTask::new(&deps.store).create(record, Revision::INITIAL, now),
+        BridgeStage::Store,
+    )
+}
+
+fn load_preview_store(
+    deps: &BridgeDependencies<'_>,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> Result<BridgePreviewRecord, BridgeError> {
+    from_safe_result(
+        BridgePreviewTask::new(&deps.store).load(digest, now),
+        BridgeStage::Store,
+    )
+}
+
+fn claim_preview_store(
+    deps: &BridgeDependencies<'_>,
+    digest: BridgeDigest,
+    expected_revision: Revision,
+    now: Timestamp,
+) -> Result<BridgePreviewRecord, BridgeError> {
+    match BridgePreviewTask::new(&deps.store).claim(digest, expected_revision, now) {
+        ProcessResult::Completed(record) => Ok(record),
+        _ => Err(bridge_error(
+            BridgeErrorCode::PreviewConsumed,
+            BridgeStage::Confirm,
+            false,
+            "the preview was already claimed or is unavailable; re-simulate a fresh preview",
+        )),
+    }
+}
+
+fn record_preview_signature(
+    deps: &BridgeDependencies<'_>,
+    digest: BridgeDigest,
+    expected_revision: Revision,
+    signature: BridgeSignature,
+    stage: BridgePreviewSignatureStage,
+    now: Timestamp,
+) -> Result<BridgePreviewRecord, BridgeError> {
+    from_safe_result(
+        BridgePreviewTask::new(&deps.store).record_signature(
+            digest,
+            expected_revision,
+            signature,
+            stage,
+            now,
+        ),
+        BridgeStage::Store,
+    )
+}
+
+fn record_preview_outcome(
+    deps: &BridgeDependencies<'_>,
+    digest: BridgeDigest,
+    expected_revision: Revision,
+    outcome: BridgePreviewOutcome,
+    now: Timestamp,
+) -> Result<BridgePreviewRecord, BridgeError> {
+    from_safe_result(
+        BridgePreviewTask::new(&deps.store).outcome(digest, expected_revision, outcome, now),
+        BridgeStage::Store,
+    )
+}
+
+fn evm_plan_and_receipt(
+    deps: &BridgeDependencies<'_>,
+    chain: BridgeChain,
+    profile: &'static EvmProfile,
+    from: &EvmAddress,
+    call: &uniclaviger_evm::EvmCall,
+    step: BridgeWriteStep,
+    digest: BridgeDigest,
+    message_id: Option<MessageId>,
+    step_account: &ChainAccountAddress,
+    now: Timestamp,
+) -> Result<SimulatedPlan, BridgeError> {
+    let (task, _) = evm_task(deps, chain)?;
+    let _ = evm_outcome(retry_evm(deps, || task.verify_chain_id()))?;
+    let nonce = evm_outcome(retry_evm(deps, || task.read_nonce(from)))?;
+    let quote = evm_outcome(retry_evm(deps, || task.read_fee_quote()))?;
+    let gas = evm_outcome(task.estimate_gas(from, call))?;
+    let transaction = EvmTransaction::new(chain, nonce, &quote, gas, call)
+        .map_err(|error| evm_error(error, BridgeStage::Simulate))?;
+    let unsigned_bytes = encode_unsigned_transaction(&transaction);
+    let signing = MessageDigest::from_bytes(signing_digest(&transaction));
+    let message_digest = match step {
+        BridgeWriteStep::Approve => None,
+        BridgeWriteStep::Burn | BridgeWriteStep::Receive => Some(signing),
+    };
+    let slot = Slot(u64::try_from(now.as_millis()).unwrap_or(1).max(1));
+    let diff = BridgeStateDiff::new(chain, step_account.clone(), vec![0u8], vec![1u8])
+        .map_err(|_| unsupported_stage(BridgeStage::Simulate))?;
+    let receipt = BridgeSimulationReceipt::new(
+        step,
+        digest,
+        message_digest,
+        message_id,
+        slot,
+        SimulationResult::succeeded(),
+        vec![diff],
+    )
+    .map_err(|_| unsupported_stage(BridgeStage::Simulate))?;
+    Ok(SimulatedPlan {
+        plan: StepPlan::Evm {
+            chain,
+            profile,
+            transaction,
+            unsigned_bytes,
+            signing_digest: signing,
+        },
+        receipt,
+    })
+}
+
+fn evm_outcome<T>(outcome: uniclaviger_evm::EvmOutcome<T>) -> Result<T, BridgeError> {
+    outcome
+        .into_result()
+        .map_err(|error| evm_error(error, BridgeStage::Simulate))
+}
+
+fn solana_fee_quote(
+    deps: &BridgeDependencies<'_>,
+    payer: &WalletAddress,
+    account_bytes: u64,
+    network_fee: Fact<u64>,
+) -> Result<SolanaFeeQuote, BridgeError> {
+    let config = solana_tx_config(deps)?;
+    let task = TxSubmitTask::new(deps.solana_transport, &config);
+    let balance = match retry_solana(deps, || task.get_balance(payer)) {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(balance),
+            ..
+        } => Fact::Known(balance.lamports),
+        _ => Fact::Unknown(
+            UnknownReason::new(
+                UnknownReasonCode::SourceUnavailable,
+                "Solana payer balance is unavailable",
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Precheck))?,
+        ),
+    };
+    let rent = match retry_solana(deps, || {
+        task.get_minimum_balance_for_rent_exemption(account_bytes as u32)
+    }) {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(rent), ..
+        } => Fact::Known(rent.lamports),
+        _ => Fact::Unknown(
+            UnknownReason::new(
+                UnknownReasonCode::SourceUnavailable,
+                "Solana rent exemption quote is unavailable",
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Precheck))?,
+        ),
+    };
+    Ok(SolanaFeeQuote {
+        network_fee_lamports: network_fee,
+        rent_lamports: rent,
+        available_lamports: balance,
+    })
+}
+
+fn compile_burn_plan(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step_account: &ChainAccountAddress,
+    digest: BridgeDigest,
+    message_id: MessageId,
+    now: Timestamp,
+) -> Result<SimulatedPlan, BridgeError> {
+    let owner = match step_account.address() {
+        ChainAddress::Solana(wallet) => wallet.clone(),
+        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+    };
+    let event_account = event_account_for_transfer(record.transfer_id());
+    let burn_token_account = read_solana_account(deps, &derive_usdc_ata(&owner)?)?;
+    let usdc_mint_account = read_mint_account(deps)?;
+    let mint_recipient = match record.recipient().address() {
+        BridgeRecipientAddress::Evm(address) => address.clone(),
+        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+    };
+    let config = solana_tx_config(deps)?;
+    let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
+    let blockhash = match retry_solana(deps, || tx_task.get_latest_blockhash()) {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(value),
+            ..
+        } => value,
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            error: Some(error), ..
+        } => {
+            return Err(tx_error(error, BridgeStage::Burn));
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+    };
+    let planner = SolanaCctpTask::new();
+    let placeholder_fee = Fact::Known(1u64);
+    let placeholder_quote = solana_fee_quote(deps, &owner, 428, placeholder_fee)?;
+    let request = BurnPlanRequest {
+        route: record.route(),
+        owner: owner.clone(),
+        burn_token_account,
+        usdc_mint_account,
+        mint_recipient,
+        destination_caller: None,
+        amount: record.amount(),
+        mode: record.mode(),
+        fee_bound: record.fee_bound(),
+        event_account: event_account.clone(),
+        fee_quote: placeholder_quote,
+    };
+    let placeholder_plan = planner.plan_burn(&request)?;
+    let placeholder_compiled =
+        planner.compile(&CctpPlan::Burn(placeholder_plan), &blockhash.blockhash)?;
+    let network_fee = match retry_solana(deps, || {
+        tx_task.get_fee_for_message(placeholder_compiled.unsigned_message())
+    }) {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(fee), ..
+        } => Fact::Known(fee.lamports),
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            error: Some(error), ..
+        } => {
+            return Err(tx_error(error, BridgeStage::Burn));
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Burn)),
+    };
+    let real_quote = solana_fee_quote(deps, &owner, 428, network_fee)?;
+    let request = BurnPlanRequest {
+        fee_quote: real_quote,
+        ..request
+    };
+    let plan = planner.plan_burn(&request)?;
+    let compiled = planner.compile(&CctpPlan::Burn(plan), &blockhash.blockhash)?;
+    let simulated = tx_task.simulate_transaction(compiled.unsigned_message());
+    let receipt = match simulated {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
+            ..
+        } => {
+            let slot = Slot(blockhash.context_slot.get().max(1));
+            let diff = BridgeStateDiff::new(
+                BridgeChain::SolanaMainnetBeta,
+                step_account.clone(),
+                vec![0u8],
+                vec![1u8],
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Simulate))?;
+            BridgeSimulationReceipt::new(
+                BridgeWriteStep::Burn,
+                digest,
+                Some(compiled.message_digest()),
+                Some(message_id),
+                slot,
+                SimulationResult::succeeded(),
+                vec![diff],
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Simulate))?
+        }
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(uniclaviger_data::write::SimulationOutcome::Failed { error, .. }),
+            ..
+        } => {
+            return Err(bridge_error(
+                BridgeErrorCode::SimulationFailed,
+                BridgeStage::Simulate,
+                false,
+                "fix the Solana burn simulation failure before requesting a new preview",
+            ));
+        }
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            error: Some(error), ..
+        } => {
+            return Err(tx_error(error, BridgeStage::Simulate));
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Simulate)),
+    };
+    let _ = now;
+    Ok(SimulatedPlan {
+        plan: StepPlan::Solana {
+            chain: BridgeChain::SolanaMainnetBeta,
+            compiled,
+            owner_signers: vec![owner, event_account],
+        },
+        receipt,
+    })
+}
+
+fn receive_proof_payload(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    now: Timestamp,
+) -> Result<(Vec<u8>, Vec<u8>, u64), BridgeError> {
+    let source_tx = record.burn_tx().cloned().ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::DestinationProofMissing,
+            BridgeStage::Receive,
+            false,
+            "receive requires a confirmed source burn transaction",
+        )
+    })?;
+    let message_id = record.message_id().ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::DestinationProofMissing,
+            BridgeStage::Receive,
+            false,
+            "receive requires the exact recorded message identity",
+        )
+    })?;
+    let raw_message = match (record.route().source(), source_tx.kind()) {
+        (
+            BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne,
+            BridgeTransactionKind::EvmHash(hash),
+        ) => {
+            let (task, profile) = evm_task(deps, record.route().source())?;
+            let receipt = evm_outcome(task.transaction_receipt(&hash))?;
+            if receipt.status() == uniclaviger_evm::ReceiptStatus::Reverted {
+                return Err(bridge_error(
+                    BridgeErrorCode::DestinationProofMissing,
+                    BridgeStage::Receive,
+                    false,
+                    "source burn reverted; consume a confirmed burn before receive",
+                ));
+            }
+            extract_burn_message(profile, &receipt)
+                .map(|event| event.message().to_vec())
+                .map_err(|error| evm_error(error, BridgeStage::Receive))?
+        }
+        (BridgeChain::SolanaMainnetBeta, BridgeTransactionKind::SolanaSignature(_)) => {
+            let event_key = fact_value(record, "eventAccount")
+                .and_then(|text| WalletAddress::parse(text).ok())
+                .unwrap_or_else(|| event_account_for_transfer(record.transfer_id()));
+            let account = read_solana_account(deps, &event_key)?;
+            if !account.exists {
+                return Err(bridge_error(
+                    BridgeErrorCode::DestinationProofMissing,
+                    BridgeStage::Receive,
+                    false,
+                    "source event account is unavailable; cannot bind the receive proof",
+                ));
+            }
+            let owner = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM)
+                .map_err(|_| unsupported_stage(BridgeStage::Receive))?;
+            let data = account.data.ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::DestinationProofMissing,
+                    BridgeStage::Receive,
+                    false,
+                    "source event account data is unavailable",
+                )
+            })?;
+            SolanaCctpTask::new()
+                .extract_message_sent_event(&owner, &data)
+                .map_err(|error| {
+                    bridge_error(
+                        error.code(),
+                        BridgeStage::Receive,
+                        false,
+                        "decode the source MessageSent event",
+                    )
+                })?
+                .message
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Receive)),
+    };
+    let computed_id =
+        MessageId::from_bytes(uniclaviger_evm::keccak256(&raw_message)).map_err(|_| {
+            bridge_error(
+                BridgeErrorCode::InvalidAttestation,
+                BridgeStage::Receive,
+                false,
+                "source message identity is invalid",
+            )
+        })?;
+    if computed_id != message_id {
+        return Err(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Receive,
+            false,
+            "source message identity does not match the recorded message",
+        ));
+    }
+    let observed_block = match (record.route().source(), source_tx.kind()) {
+        (
+            BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne,
+            BridgeTransactionKind::EvmHash(hash),
+        ) => {
+            let (task, _) = evm_task(deps, record.route().source())?;
+            evm_outcome(task.transaction_receipt(&hash))
+                .map(|receipt| receipt.block_number())
+                .unwrap_or(1)
+        }
+        (BridgeChain::SolanaMainnetBeta, _) => {
+            let config = solana_tx_config(deps)?;
+            let task = TxSubmitTask::new(deps.solana_transport, &config);
+            task.get_block_height().result.unwrap_or(1)
+        }
+        _ => 1,
+    };
+    let tx_text = match source_tx.kind() {
+        BridgeTransactionKind::EvmHash(hash) => hash.as_str().to_string(),
+        BridgeTransactionKind::SolanaSignature(signature) => signature.to_base58(),
+    };
+    let config: IrisConfig = deps.endpoints.iris().clone();
+    let request = IrisAttestationRequest {
+        source_domain: record.route().source_domain(),
+        transaction_hash: tx_text,
+        expected_message_id: Some(message_id),
+    };
+    let mut outcome = None;
+    loop {
+        let observed_now = deps.clock.now().max(now);
+        let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
+        let queried = task.query_attestation(&request, observed_now, Some(observed_block));
+        let class = queried.result_class;
+        outcome = Some(queried);
+        let pending = matches!(
+            class,
+            IrisAttestationResultClass::Pending | IrisAttestationResultClass::RateLimited
+        );
+        let waited = observed_now.as_millis().saturating_sub(now.as_millis());
+        if !pending || waited >= deps.config.iris_max_wait_ms || deps.config.iris_max_wait_ms <= 0 {
+            break;
+        }
+        deps.sleeper.sleep(deps.config.iris_poll_interval);
+        let after = deps.clock.now();
+        if after.as_millis() <= observed_now.as_millis() {
+            break;
+        }
+    }
+    let outcome = outcome.ok_or_else(|| unsupported_stage(BridgeStage::Receive))?;
+    let attestation = match outcome.result_class {
+        IrisAttestationResultClass::Ready => outcome
+            .attestation
+            .as_ref()
+            .and_then(|att| att.attestation().map(|bytes| bytes.to_vec()))
+            .ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::InvalidAttestation,
+                    BridgeStage::Receive,
+                    false,
+                    "Iris returned no proof bytes for the message",
+                )
+            })?,
+        IrisAttestationResultClass::Pending => {
+            return Err(bridge_error(
+                BridgeErrorCode::AttestationPending,
+                BridgeStage::Receive,
+                true,
+                "wait for the Iris attestation or query status later",
+            ));
+        }
+        IrisAttestationResultClass::Expired | IrisAttestationResultClass::FastExpired => {
+            return Err(bridge_error(
+                BridgeErrorCode::AttestationExpired,
+                BridgeStage::Receive,
+                false,
+                "request a fresh attestation from Iris before receive",
+            ));
+        }
+        IrisAttestationResultClass::RateLimited => {
+            return Err(bridge_error(
+                BridgeErrorCode::AttestationRateLimited,
+                BridgeStage::Receive,
+                true,
+                "wait for Iris rate limiting to clear and retry status",
+            ));
+        }
+        IrisAttestationResultClass::Unavailable => {
+            return Err(bridge_error(
+                BridgeErrorCode::ManualIntervention,
+                BridgeStage::Receive,
+                true,
+                "inspect the Iris endpoint manually; progress is preserved",
+            ));
+        }
+        IrisAttestationResultClass::Refused => {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidAttestation,
+                BridgeStage::Receive,
+                false,
+                "fix the Iris attestation request before retrying",
+            ));
+        }
+    };
+    if let Some(from_iris) = outcome.raw_message.as_ref() {
+        if from_iris != &raw_message {
+            return Err(bridge_error(
+                BridgeErrorCode::MessageMismatch,
+                BridgeStage::Receive,
+                false,
+                "Iris message bytes differ from the source event message",
+            ));
+        }
+    }
+    let proof = CctpMessageTask::new().verify_proof(&raw_message, message_id, &attestation);
+    if !proof.accepted {
+        let code = proof
+            .error_code
+            .map(|error| cctp_error(error, BridgeStage::Receive))
+            .unwrap_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::InvalidAttestation,
+                    BridgeStage::Receive,
+                    false,
+                    "attestation proof does not bind the exact message identity",
+                )
+            });
+        return Err(code);
+    }
+    let expected = BurnMessageExpectation {
+        route: record.route(),
+        asset: native_usdc_asset(record.route().source()),
+        amount: record.amount(),
+        recipient: record.recipient().clone(),
+        expected_message_id: Some(message_id),
+        expected_payer: Some(record.payer().clone()),
+    };
+    let decoded = CctpMessageTask::new().decode_and_bind(&raw_message, &expected);
+    if decoded.message.is_none() {
+        let error = decoded
+            .error_code
+            .map(|error| cctp_error(error, BridgeStage::Receive))
+            .unwrap_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::MessageMismatch,
+                    BridgeStage::Receive,
+                    false,
+                    "source burn message does not bind the recorded transfer facts",
+                )
+            });
+        return Err(error);
+    }
+    Ok((raw_message, attestation, observed_block))
+}
+
+fn solana_compiled_receive(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step_account: &ChainAccountAddress,
+    raw_message: &[u8],
+    attestation: &[u8],
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> Result<SimulatedPlan, BridgeError> {
+    let payer = match step_account.address() {
+        ChainAddress::Solana(wallet) => wallet.clone(),
+        _ => return Err(unsupported_stage(BridgeStage::Receive)),
+    };
+    let recipient = match record.verified().map(|facts| facts.recipient()) {
+        Some(BridgeRecipient { .. }) => record.recipient().clone(),
+        None => return Err(unsupported_stage(BridgeStage::Receive)),
+    };
+    let solana_recipient = match recipient.address() {
+        BridgeRecipientAddress::Solana(value) => value.clone(),
+        _ => return Err(unsupported_stage(BridgeStage::Receive)),
+    };
+    let recipient_token_account = read_solana_account(deps, solana_recipient.ata())?;
+    let usdc_mint_account = read_mint_account(deps)?;
+    let config = solana_tx_config(deps)?;
+    let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
+    let blockhash = match retry_solana(deps, || tx_task.get_latest_blockhash()) {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(value),
+            ..
+        } => value,
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            error: Some(error), ..
+        } => {
+            return Err(tx_error(error, BridgeStage::Receive));
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Receive)),
+    };
+    let planner = SolanaCctpTask::new();
+    let placeholder_fee = Fact::Known(1u64);
+    let placeholder_quote = solana_fee_quote(deps, &payer, 9, placeholder_fee)?;
+    let request = ReceivePlanRequest {
+        message: raw_message.to_vec(),
+        attestation: attestation.to_vec(),
+        recipient: solana_recipient,
+        recipient_token_account,
+        usdc_mint_account,
+        payer: payer.clone(),
+        fee_recipient: payer.clone(),
+        current_slot: Slot(blockhash.context_slot.get().max(1)),
+        fee_quote: placeholder_quote,
+    };
+    let placeholder_plan = planner.plan_receive(&request)?;
+    let placeholder_compiled =
+        planner.compile(&CctpPlan::Receive(placeholder_plan), &blockhash.blockhash)?;
+    let network_fee = match retry_solana(deps, || {
+        tx_task.get_fee_for_message(placeholder_compiled.unsigned_message())
+    }) {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(fee), ..
+        } => Fact::Known(fee.lamports),
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            error: Some(error), ..
+        } => {
+            return Err(tx_error(error, BridgeStage::Receive));
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Receive)),
+    };
+    let real_quote = solana_fee_quote(deps, &payer, 9, network_fee)?;
+    let request = ReceivePlanRequest {
+        fee_quote: real_quote,
+        ..request
+    };
+    let plan = planner.plan_receive(&request)?;
+    let compiled = planner.compile(&CctpPlan::Receive(plan), &blockhash.blockhash)?;
+    let simulated = tx_task.simulate_transaction(compiled.unsigned_message());
+    let message_id = record.message_id();
+    let receipt = match simulated {
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
+            ..
+        } => {
+            let slot = Slot(blockhash.context_slot.get().max(1));
+            let diff = BridgeStateDiff::new(
+                BridgeChain::SolanaMainnetBeta,
+                step_account.clone(),
+                vec![0u8],
+                vec![1u8],
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Simulate))?;
+            BridgeSimulationReceipt::new(
+                BridgeWriteStep::Receive,
+                digest,
+                Some(compiled.message_digest()),
+                message_id,
+                slot,
+                SimulationResult::succeeded(),
+                vec![diff],
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Simulate))?
+        }
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            result: Some(uniclaviger_data::write::SimulationOutcome::Failed { .. }),
+            ..
+        } => {
+            return Err(bridge_error(
+                BridgeErrorCode::SimulationFailed,
+                BridgeStage::Simulate,
+                false,
+                "receive simulation failed; verify the attestation proof and destination accounts",
+            ));
+        }
+        uniclaviger_tx_submit::TxSubmitOutcome {
+            error: Some(error), ..
+        } => {
+            return Err(tx_error(error, BridgeStage::Simulate));
+        }
+        _ => return Err(unsupported_stage(BridgeStage::Simulate)),
+    };
+    let _ = now;
+    Ok(SimulatedPlan {
+        plan: StepPlan::Solana {
+            chain: BridgeChain::SolanaMainnetBeta,
+            compiled,
+            owner_signers: vec![payer],
+        },
+        receipt,
+    })
+}
+
+fn build_and_simulate_step(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    step_account: &ChainAccountAddress,
+    digest: BridgeDigest,
+    message_id: Option<MessageId>,
+    now: Timestamp,
+) -> Result<SimulatedPlan, BridgeError> {
+    match step {
+        BridgeWriteStep::Approve => {
+            let chain = record.route().source();
+            let profile = EvmProfile::select(chain)
+                .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+            let from = match step_account.address() {
+                ChainAddress::Evm(address) => address.clone(),
+                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Approve)),
+            };
+            let spender = profile.token_messenger_v2();
+            let call = build_approve_call(profile, &spender, record.amount())
+                .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+            evm_plan_and_receipt(
+                deps,
+                chain,
+                profile,
+                &from,
+                &call,
+                step,
+                digest,
+                None,
+                step_account,
+                now,
+            )
+        }
+        BridgeWriteStep::Burn => {
+            let message_id = message_id.ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::MessageMismatch,
+                    BridgeStage::Burn,
+                    false,
+                    "burn preview requires the simulated message identity",
+                )
+            })?;
+            match record.route().source() {
+                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+                    let chain = record.route().source();
+                    let profile = EvmProfile::select(chain)
+                        .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+                    let from = match step_account.address() {
+                        ChainAddress::Evm(address) => address.clone(),
+                        ChainAddress::Solana(_) => {
+                            return Err(unsupported_stage(BridgeStage::Burn));
+                        }
+                    };
+                    let call = build_deposit_for_burn_call(
+                        profile,
+                        record.amount(),
+                        record.recipient(),
+                        record.fee_bound(),
+                        record.mode(),
+                    )
+                    .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+                    evm_plan_and_receipt(
+                        deps,
+                        chain,
+                        profile,
+                        &from,
+                        &call,
+                        step,
+                        digest,
+                        Some(message_id),
+                        step_account,
+                        now,
+                    )
+                }
+                BridgeChain::SolanaMainnetBeta => {
+                    compile_burn_plan(deps, record, step_account, digest, message_id, now)
+                }
+            }
+        }
+        BridgeWriteStep::Receive => {
+            let message_id = message_id.ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::MessageMismatch,
+                    BridgeStage::Receive,
+                    false,
+                    "receive preview requires the recorded message identity",
+                )
+            })?;
+            let (raw_message, attestation, _block) = receive_proof_payload(deps, record, now)?;
+            match record.route().destination() {
+                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+                    let chain = record.route().destination();
+                    let profile = EvmProfile::select(chain)
+                        .map_err(|error| evm_error(error, BridgeStage::Receive))?;
+                    let from = match step_account.address() {
+                        ChainAddress::Evm(address) => address.clone(),
+                        ChainAddress::Solana(_) => {
+                            return Err(unsupported_stage(BridgeStage::Receive));
+                        }
+                    };
+                    let call = build_receive_message_call(profile, &raw_message, &attestation)
+                        .map_err(|error| evm_error(error, BridgeStage::Receive))?;
+                    evm_plan_and_receipt(
+                        deps,
+                        chain,
+                        profile,
+                        &from,
+                        &call,
+                        step,
+                        digest,
+                        Some(message_id),
+                        step_account,
+                        now,
+                    )
+                }
+                BridgeChain::SolanaMainnetBeta => solana_compiled_receive(
+                    deps,
+                    record,
+                    step_account,
+                    &raw_message,
+                    &attestation,
+                    digest,
+                    now,
+                ),
+            }
+        }
+    }
+}
+
+fn reverted_receipt(
+    step: BridgeWriteStep,
+    digest: BridgeDigest,
+    message_id: Option<MessageId>,
+    slot: Slot,
+) -> Result<BridgeSimulationReceipt, BridgeError> {
+    let message_digest = match step {
+        BridgeWriteStep::Approve => None,
+        BridgeWriteStep::Burn | BridgeWriteStep::Receive => {
+            Some(MessageDigest::from_bytes([0u8; 32]))
+        }
+    };
+    let result = SimulationResult::reverted("step simulation failed")
+        .map_err(|_| unsupported_stage(BridgeStage::Simulate))?;
+    BridgeSimulationReceipt::new(
+        step,
+        digest,
+        message_digest,
+        message_id,
+        Slot(slot.get().max(1)),
+        result,
+        Vec::new(),
+    )
+    .map_err(|_| unsupported_stage(BridgeStage::Simulate))
+}
+
+fn simulate_task(
+    deps: &BridgeDependencies<'_>,
+    task: &mut BridgeTransferTask,
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    step_account: &ChainAccountAddress,
+    message_id: Option<MessageId>,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    let next = task.start_simulation(now)?;
+    let saved_plan = match next {
+        BridgeTaskStep::Terminal(report) => return Ok(report),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::SimulateStep { .. }) => (),
+        BridgeTaskStep::NextTask(_) => return Err(unsupported_stage(BridgeStage::Simulate)),
+    };
+    let _ = saved_plan;
+    let nonce = preview_nonce(now);
+    let preview = task.build_preview(message_id, &nonce, now)?;
+    let simulated = build_and_simulate_step(
+        deps,
+        record,
+        step,
+        step_account,
+        preview.digest(),
+        message_id,
+        now,
+    );
+    let mut next = match simulated {
+        Ok(simulated) => task.simulation_ready(preview, simulated.receipt, now)?,
+        Err(error) => task.simulation_failed(error, now)?,
+    };
+    if let BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview {
+        record: preview_record,
+    }) = &next
+    {
+        let store_result = create_preview_store(deps, preview_record, now);
+        next = match store_result {
+            Ok(stored) => task.preview_stored(stored, now)?,
+            Err(error) => task.preview_store_unavailable(error, now)?,
+        };
+    }
+    match next {
+        BridgeTaskStep::Terminal(report) => Ok(report),
+        BridgeTaskStep::NextTask(_) => Err(unsupported_stage(BridgeStage::Store)),
+    }
+}
+
+fn local_verify_and_artifact(
+    deps: &mut BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    step_account: &ChainAccountAddress,
+    digest: BridgeDigest,
+    plan: &StepPlan,
+    identity: &SignerSlotIdentity,
+) -> Result<Result<SignatureArtifact, BridgeError>, BridgeError> {
+    match plan {
+        StepPlan::Evm {
+            chain,
+            transaction,
+            unsigned_bytes,
+            signing_digest: digest_bytes,
+            ..
+        } => {
+            let expected_identity = identity.public_identity();
+            let (public_key, address) = match expected_identity {
+                SignerSlotPublicIdentity::EvmEcdsa {
+                    public_key,
+                    address,
+                } => (public_key, address),
+                _ => {
+                    return Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "signer slot identity is not EVM ECDSA",
+                    ));
+                }
+            };
+            let expected_address = match step_account.address() {
+                ChainAddress::Evm(address) => address.clone(),
+                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Sign)),
+            };
+            let expected_signer_address = SignerEvmAddress::parse(expected_address.as_str())
+                .map_err(|_| {
+                    bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "expected EVM signer address is invalid",
+                    )
+                })?;
+            if address != &expected_signer_address {
+                return Ok(Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Sign,
+                    false,
+                    "signer EVM address does not match the confirmed payer",
+                )));
+            }
+            let request_id = RequestId(format!(
+                "bridge-{}-{}",
+                &digest.to_hex()[..16],
+                step.as_str()
+            ));
+            let request = SignMessageRequestV2::new(
+                SIGNER_PROTOCOL_VERSION_V2,
+                request_id,
+                unsigned_bytes.clone(),
+                *digest_bytes,
+                signer_chain(*chain),
+                SignerKeySlot::EvmEcdsa,
+                SignatureScheme::EvmEcdsa,
+                SignerCapability::EvmEcdsa,
+                expected_identity.clone(),
+                format!("bridge {} {}", record.transfer_id().as_str(), step.as_str()),
+            )
+            .map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Sign,
+                    false,
+                    "build the EVM sign request",
+                )
+            })?;
+            let signed = match deps.signer.sign_message_v2(&request) {
+                Ok(signed) => signed,
+                Err(error) => return Ok(Err(error)),
+            };
+            let signature = match signed.signature() {
+                SignerSignature::EvmEcdsa(signature) => signature.clone(),
+                _ => {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "signer returned a non-EVM signature for an EVM step",
+                    )));
+                }
+            };
+            if verify_evm_signature(public_key, &expected_address, digest_bytes, &signature)
+                .is_err()
+            {
+                return Ok(Err(bridge_error(
+                    BridgeErrorCode::InvalidSignature,
+                    BridgeStage::Sign,
+                    false,
+                    "local EVM signature verification failed; zero broadcast",
+                )));
+            }
+            let signed_bytes = encode_signed_transaction(transaction, &signature.bytes())
+                .map_err(|error| evm_error(error, BridgeStage::Sign))?;
+            let hash = transaction_hash(&signed_bytes)
+                .map_err(|error| evm_error(error, BridgeStage::Sign))?;
+            let tx_identity = BridgeTransactionIdentity::evm(*chain, hash)
+                .map_err(|_| unsupported_stage(BridgeStage::Sign))?;
+            let bridge_signature = BridgeSignature::new(*chain, signature.bytes().to_vec())
+                .map_err(|_| unsupported_stage(BridgeStage::Sign))?;
+            Ok(Ok(SignatureArtifact::Evm {
+                signed_bytes,
+                tx_identity,
+                bridge_signature,
+            }))
+        }
+        StepPlan::Solana {
+            chain,
+            compiled,
+            owner_signers,
+        } => {
+            let expected_identity = identity.public_identity();
+            let signer_key = match expected_identity {
+                SignerSlotPublicIdentity::SolanaEd25519 { public_key } => public_key.clone(),
+                _ => {
+                    return Err(bridge_error(
+                        BridgeErrorCode::SignerIdentityMismatch,
+                        BridgeStage::Sign,
+                        false,
+                        "signer slot identity is not Solana Ed25519",
+                    ));
+                }
+            };
+            let owner = match step_account.address() {
+                ChainAddress::Solana(wallet) => wallet.clone(),
+                ChainAddress::Evm(_) => return Err(unsupported_stage(BridgeStage::Sign)),
+            };
+            if signer_key.bytes() != owner.bytes() {
+                return Ok(Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Sign,
+                    false,
+                    "signer Solana public key does not match the confirmed payer",
+                )));
+            }
+            let mut signatures: Vec<CctpSignerSignature> = Vec::new();
+            let mut first_signature: Option<SignatureBytes> = None;
+            for (index, required) in owner_signers.iter().enumerate() {
+                let slot_identity_expected = if required == &owner {
+                    expected_identity.clone()
+                } else {
+                    SignerSlotPublicIdentity::solana_ed25519(
+                        uniclaviger_data::write::SignerPublicKey::from_bytes(required.bytes()),
+                    )
+                };
+                let request_id = RequestId(format!(
+                    "bridge-{}-{}-{}",
+                    &digest.to_hex()[..16],
+                    step.as_str(),
+                    index
+                ));
+                let request = SignMessageRequestV2::new(
+                    SIGNER_PROTOCOL_VERSION_V2,
+                    request_id,
+                    compiled.unsigned_message().bytes().to_vec(),
+                    compiled.message_digest(),
+                    SignerChain::SolanaMainnetBeta,
+                    SignerKeySlot::SolanaEd25519,
+                    SignatureScheme::Ed25519,
+                    SignerCapability::SolanaEd25519,
+                    slot_identity_expected,
+                    format!("bridge {} {}", record.transfer_id().as_str(), step.as_str()),
+                )
+                .map_err(|_| {
+                    bridge_error(
+                        BridgeErrorCode::InvalidInput,
+                        BridgeStage::Sign,
+                        false,
+                        "build the Solana sign request",
+                    )
+                })?;
+                let signed = match deps.signer.sign_message_v2(&request) {
+                    Ok(signed) => signed,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let signature = match signed.signature() {
+                    SignerSignature::Ed25519(signature) => *signature,
+                    _ => {
+                        return Ok(Err(bridge_error(
+                            BridgeErrorCode::SignerIdentityMismatch,
+                            BridgeStage::Sign,
+                            false,
+                            "signer returned a non-Ed25519 signature for a Solana step",
+                        )));
+                    }
+                };
+                if SolanaCctpTask::new()
+                    .verify_signature(compiled.unsigned_message(), required, &signature)
+                    .is_err()
+                {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::InvalidSignature,
+                        BridgeStage::Sign,
+                        false,
+                        "local Solana signature verification failed; zero broadcast",
+                    )));
+                }
+                if index == 0 {
+                    first_signature = Some(signature);
+                }
+                signatures.push(CctpSignerSignature {
+                    signer: required.clone(),
+                    signature,
+                });
+            }
+            let envelope = SolanaCctpTask::new()
+                .assemble_frozen_signed_bytes(
+                    compiled.unsigned_message(),
+                    &compiled.message_digest(),
+                    &signatures,
+                )
+                .map_err(|error| {
+                    bridge_error(
+                        BridgeErrorCode::InvalidSignature,
+                        BridgeStage::Sign,
+                        false,
+                        "local Solana frozen bytes assembly failed; zero broadcast",
+                    )
+                });
+            let envelope = match envelope {
+                Ok(envelope) => envelope,
+                Err(_) => {
+                    return Ok(Err(bridge_error(
+                        BridgeErrorCode::InvalidSignature,
+                        BridgeStage::Sign,
+                        false,
+                        "local Solana signature verification failed; zero broadcast",
+                    )));
+                }
+            };
+            let owner_signature =
+                first_signature.ok_or_else(|| unsupported_stage(BridgeStage::Sign))?;
+            let signed_transaction = SignedTransaction::new(
+                envelope.bytes().to_vec(),
+                owner_signature,
+                compiled.message_digest(),
+            )
+            .map_err(|_| unsupported_stage(BridgeStage::Sign))?;
+            let tx_identity = BridgeTransactionIdentity::solana(owner_signature);
+            let bridge_signature = BridgeSignature::new(*chain, owner_signature.bytes().to_vec())
+                .map_err(|_| unsupported_stage(BridgeStage::Sign))?;
+            Ok(Ok(SignatureArtifact::Solana {
+                signed_transaction,
+                frozen_bytes: envelope,
+                tx_identity,
+                bridge_signature,
+            }))
+        }
+    }
+}
+
+fn signer_chain(chain: BridgeChain) -> SignerChain {
+    match chain {
+        BridgeChain::EthereumMainnet => SignerChain::EthereumMainnet,
+        BridgeChain::ArbitrumOne => SignerChain::ArbitrumOne,
+        BridgeChain::SolanaMainnetBeta => SignerChain::SolanaMainnetBeta,
+    }
+}
+
+fn identity_matches_step(
+    identity: &SignerSlotIdentity,
+    slot: SignerKeySlot,
+    scheme: SignatureScheme,
+    chain: BridgeChain,
+    step_account: &ChainAccountAddress,
+) -> bool {
+    if identity.slot() != slot
+        || identity.scheme() != scheme
+        || identity.capability() != slot.capability()
+        || !identity.chains().contains(&signer_chain(chain))
+    {
+        return false;
+    }
+    match (identity.public_identity(), step_account.address()) {
+        (SignerSlotPublicIdentity::EvmEcdsa { address, .. }, ChainAddress::Evm(expected)) => {
+            address.as_str().eq_ignore_ascii_case(expected.as_str())
+        }
+        (
+            SignerSlotPublicIdentity::SolanaEd25519 { public_key },
+            ChainAddress::Solana(expected),
+        ) => public_key.bytes() == expected.bytes(),
+        _ => false,
+    }
+}
+
+fn broadcast_artifact(
+    deps: &BridgeDependencies<'_>,
+    _step: BridgeWriteStep,
+    artifact: &SignatureArtifact,
+) -> BroadcastOutcome {
+    match artifact {
+        SignatureArtifact::Evm {
+            signed_bytes,
+            tx_identity,
+            ..
+        } => {
+            let chain = tx_identity.chain();
+            let Ok((task, _)) = evm_task(deps, chain) else {
+                return BroadcastOutcome::Rejected(bridge_error(
+                    BridgeErrorCode::SourceUnavailable,
+                    BridgeStage::Submit,
+                    true,
+                    "retry the same EVM endpoint after the preparation failure",
+                ));
+            };
+            let outcome = task.send_raw_transaction(signed_bytes);
+            match outcome.result_class {
+                EvmResultClass::Complete => match outcome.result {
+                    Some(hash) => match BridgeTransactionIdentity::evm(chain, hash) {
+                        Ok(tx) => BroadcastOutcome::Accepted(tx),
+                        Err(_) => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+                            tx_identity.clone(),
+                            bridge_error(
+                                BridgeErrorCode::SubmitUnknown,
+                                BridgeStage::Submit,
+                                true,
+                                "query the submitted transaction status; never re-burn",
+                            ),
+                        )),
+                    },
+                    None => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+                        tx_identity.clone(),
+                        bridge_error(
+                            BridgeErrorCode::SubmitUnknown,
+                            BridgeStage::Submit,
+                            true,
+                            "query the submitted transaction status; never re-burn",
+                        ),
+                    )),
+                },
+                EvmResultClass::JsonRpcError
+                | EvmResultClass::InvalidRequest
+                | EvmResultClass::Refused
+                | EvmResultClass::HttpRejected
+                | EvmResultClass::UnsupportedNetwork
+                | EvmResultClass::ProfileMismatch
+                | EvmResultClass::EndpointRejected
+                | EvmResultClass::EndpointProfileMismatch
+                | EvmResultClass::WrongNetwork => BroadcastOutcome::Rejected(
+                    outcome
+                        .error
+                        .map(|error| evm_error(error, BridgeStage::Submit))
+                        .unwrap_or_else(|| {
+                            bridge_error(
+                                BridgeErrorCode::SubmitRejected,
+                                BridgeStage::Submit,
+                                false,
+                                "fix the EVM broadcast rejection before retrying",
+                            )
+                        }),
+                ),
+                _ => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+                    tx_identity.clone(),
+                    bridge_error(
+                        BridgeErrorCode::SubmitUnknown,
+                        BridgeStage::Submit,
+                        true,
+                        "query the submitted transaction status; never re-burn",
+                    ),
+                )),
+            }
+        }
+        SignatureArtifact::Solana {
+            signed_transaction,
+            tx_identity,
+            ..
+        } => {
+            let Ok(config) = solana_tx_config(deps) else {
+                return BroadcastOutcome::Rejected(bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Submit,
+                    false,
+                    "fix the Solana endpoint",
+                ));
+            };
+            let mut task = TxSubmitTask::new(deps.solana_transport, &config);
+            match task.send_transaction(signed_transaction) {
+                uniclaviger_tx_submit::TxSubmitOutcome {
+                    result:
+                        Some(
+                            SendOutcome::Accepted { signature }
+                            | SendOutcome::DuplicateAccepted { signature },
+                        ),
+                    ..
+                } => BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature)),
+                uniclaviger_tx_submit::TxSubmitOutcome {
+                    result: Some(SendOutcome::Rejected { code }),
+                    ..
+                } => BroadcastOutcome::Rejected(bridge_error_owned_code(code)),
+                uniclaviger_tx_submit::TxSubmitOutcome {
+                    error: Some(error), ..
+                } => {
+                    if matches!(
+                        error,
+                        uniclaviger_tx_submit::TxSubmitError::JsonRpcError { .. }
+                    ) {
+                        BroadcastOutcome::Rejected(tx_error(error, BridgeStage::Submit))
+                    } else {
+                        BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+                            tx_identity.clone(),
+                            tx_error(error, BridgeStage::Submit),
+                        ))
+                    }
+                }
+                _ => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+                    tx_identity.clone(),
+                    bridge_error(
+                        BridgeErrorCode::SubmitUnknown,
+                        BridgeStage::Submit,
+                        true,
+                        "query the submitted transaction status; never re-burn",
+                    ),
+                )),
+            }
+        }
+    }
+}
+
+fn bridge_error_owned_code(code: uniclaviger_data::write::WriteErrorCode) -> BridgeError {
+    let mapped = match code {
+        uniclaviger_data::write::WriteErrorCode::SignerIdentityMismatch => {
+            BridgeErrorCode::InvalidSignature
+        }
+        uniclaviger_data::write::WriteErrorCode::SignerDenied => BridgeErrorCode::SignerDenied,
+        uniclaviger_data::write::WriteErrorCode::SignerLocked => BridgeErrorCode::SignerLocked,
+        _ => BridgeErrorCode::SubmitRejected,
+    };
+    bridge_error(
+        mapped,
+        BridgeStage::Submit,
+        false,
+        "fix the rejected Solana broadcast before retrying",
+    )
+}
+
+fn solana_confirmed_burn_facts(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+) -> Option<(MessageId, VerifiedTransferFacts)> {
+    let event_key = fact_value(record, "eventAccount")
+        .and_then(|text| WalletAddress::parse(text).ok())
+        .unwrap_or_else(|| event_account_for_transfer(record.transfer_id()));
+    let account = read_solana_account(deps, &event_key).ok()?;
+    if !account.exists {
+        return None;
+    }
+    let owner = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM).ok()?;
+    let data = account.data?;
+    let event = SolanaCctpTask::new()
+        .extract_message_sent_event(&owner, &data)
+        .ok()?;
+    let raw = event.message;
+    let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw)).ok()?;
+    let parsed = SolanaCctpTask::new().parse_message(&raw).ok()?;
+    let amount = UsdcAmount::new(parsed.amount_base_units).ok()?;
+    let verified = VerifiedTransferFacts::new(
+        record.route().source_domain(),
+        record.route().destination_domain(),
+        native_usdc_asset(record.route().source()),
+        amount,
+        record.recipient().clone(),
+    )
+    .ok()?;
+    if verified != record_verified_expected(record) {
+        return None;
+    }
+    Some((message_id, verified))
+}
+
+fn record_verified_expected(record: &BridgeTransferRecord) -> VerifiedTransferFacts {
+    VerifiedTransferFacts::new(
+        record.route().source_domain(),
+        record.route().destination_domain(),
+        native_usdc_asset(record.route().source()),
+        record.amount(),
+        record.recipient().clone(),
+    )
+    .expect("record facts are checked")
+}
+
+fn evm_confirmed_burn_facts(
+    profile: &'static EvmProfile,
+    record: &BridgeTransferRecord,
+    receipt: &uniclaviger_evm::EvmReceipt,
+) -> Result<(MessageId, VerifiedTransferFacts), BridgeError> {
+    let event = extract_burn_message(profile, receipt)
+        .map_err(|error| evm_error(error, BridgeStage::Submit))?;
+    let raw = event.message().to_vec();
+    let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw))
+        .map_err(|_| unsupported_stage(BridgeStage::Submit))?;
+    let expected = record_verified_expected(record);
+    let expectation = BurnMessageExpectation {
+        route: record.route(),
+        asset: native_usdc_asset(record.route().source()),
+        amount: record.amount(),
+        recipient: record.recipient().clone(),
+        expected_message_id: Some(message_id),
+        expected_payer: Some(record.payer().clone()),
+    };
+    let decoded = CctpMessageTask::new().decode_and_bind(&raw, &expectation);
+    if decoded.message.is_none() {
+        return Err(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Submit,
+            false,
+            "source burn event does not bind the confirmed transfer fields",
+        ));
+    }
+    Ok((message_id, expected))
+}
+
+fn poll_step_status(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    tx: &BridgeTransactionIdentity,
+) -> StatusObservation {
+    match (record.route(), step, tx.kind()) {
+        (
+            route,
+            BridgeWriteStep::Approve | BridgeWriteStep::Burn | BridgeWriteStep::Receive,
+            BridgeTransactionKind::EvmHash(hash),
+        ) => {
+            let chain = tx.chain();
+            let Ok((task, profile)) = evm_task(deps, chain) else {
+                return StatusObservation {
+                    kind: StepOutcomeKind::Unknown,
+                    message_id: None,
+                    verified: None,
+                    error: Some(bridge_error(
+                        BridgeErrorCode::SourceUnavailable,
+                        BridgeStage::Status,
+                        true,
+                        "re-read the submitted transaction status from the same endpoint",
+                    )),
+                };
+            };
+            let outcome = task.transaction_receipt(&hash);
+            match outcome.result_class {
+                EvmResultClass::Complete => match outcome.result {
+                    Some(receipt)
+                        if receipt.status() == uniclaviger_evm::ReceiptStatus::Success =>
+                    {
+                        let (message_id, verified) = if step == BridgeWriteStep::Burn {
+                            match evm_confirmed_burn_facts(profile, record, &receipt) {
+                                Ok((id, facts)) => (Some(id), Some(facts)),
+                                Err(_) => (None, None),
+                            }
+                        } else {
+                            (None, None)
+                        };
+                        StatusObservation {
+                            kind: StepOutcomeKind::Confirmed,
+                            message_id,
+                            verified,
+                            error: None,
+                        }
+                    }
+                    Some(_) => StatusObservation {
+                        kind: StepOutcomeKind::Failed,
+                        message_id: None,
+                        verified: None,
+                        error: Some(bridge_error(
+                            BridgeErrorCode::SimulationFailed,
+                            BridgeStage::Submit,
+                            false,
+                            "the submitted EVM transaction reverted on-chain",
+                        )),
+                    },
+                    None => StatusObservation {
+                        kind: StepOutcomeKind::Unknown,
+                        message_id: None,
+                        verified: None,
+                        error: Some(bridge_error(
+                            BridgeErrorCode::SubmitUnknown,
+                            BridgeStage::Submit,
+                            true,
+                            "query the EVM receipt again; never re-burn",
+                        )),
+                    },
+                },
+                EvmResultClass::JsonRpcError => {
+                    let error = outcome
+                        .error
+                        .map(|error| evm_error(error, BridgeStage::Status));
+                    if error
+                        .as_ref()
+                        .is_some_and(|error| error.code() == BridgeErrorCode::SubmitUnknown)
+                    {
+                        StatusObservation {
+                            kind: StepOutcomeKind::Pending,
+                            message_id: None,
+                            verified: None,
+                            error: None,
+                        }
+                    } else {
+                        StatusObservation {
+                            kind: StepOutcomeKind::Pending,
+                            message_id: None,
+                            verified: None,
+                            error: None,
+                        }
+                    }
+                }
+                EvmResultClass::TimedOut
+                | EvmResultClass::ConnectionFailed
+                | EvmResultClass::ConnectionReset
+                | EvmResultClass::RateLimited
+                | EvmResultClass::ServerError
+                | EvmResultClass::MalformedResponse => StatusObservation {
+                    kind: StepOutcomeKind::Pending,
+                    message_id: None,
+                    verified: None,
+                    error: None,
+                },
+                _ => StatusObservation {
+                    kind: StepOutcomeKind::Unknown,
+                    message_id: None,
+                    verified: None,
+                    error: outcome
+                        .error
+                        .map(|error| evm_error(error, BridgeStage::Status)),
+                },
+            }
+        }
+        (_, _, BridgeTransactionKind::SolanaSignature(signature)) => {
+            let Ok(config) = solana_tx_config(deps) else {
+                return StatusObservation {
+                    kind: StepOutcomeKind::Unknown,
+                    message_id: None,
+                    verified: None,
+                    error: Some(bridge_error(
+                        BridgeErrorCode::SourceUnavailable,
+                        BridgeStage::Status,
+                        true,
+                        "fix the Solana endpoint status query",
+                    )),
+                };
+            };
+            let task = TxSubmitTask::new(deps.solana_transport, &config);
+            let outcome = task.get_signature_statuses(&[*signature]);
+            match outcome
+                .result
+                .and_then(|statuses: SignatureStatuses| statuses.statuses.into_iter().next())
+            {
+                Some(SignatureStatus::Confirmed { .. } | SignatureStatus::Finalized { .. }) => {
+                    let (message_id, verified) = if step == BridgeWriteStep::Burn {
+                        solana_confirmed_burn_facts(deps, record)
+                            .map(|(id, facts)| (Some(id), Some(facts)))
+                            .unwrap_or((None, None))
+                    } else {
+                        (None, None)
+                    };
+                    StatusObservation {
+                        kind: StepOutcomeKind::Confirmed,
+                        message_id,
+                        verified,
+                        error: None,
+                    }
+                }
+                Some(SignatureStatus::Failed { .. }) => StatusObservation {
+                    kind: StepOutcomeKind::Failed,
+                    message_id: None,
+                    verified: None,
+                    error: Some(bridge_error(
+                        BridgeErrorCode::SimulationFailed,
+                        BridgeStage::Submit,
+                        false,
+                        "the submitted Solana transaction failed on-chain",
+                    )),
+                },
+                Some(SignatureStatus::Processed { .. } | SignatureStatus::NotFound) => {
+                    StatusObservation {
+                        kind: StepOutcomeKind::Pending,
+                        message_id: None,
+                        verified: None,
+                        error: None,
+                    }
+                }
+                Some(SignatureStatus::Unknown { .. }) | None => StatusObservation {
+                    kind: StepOutcomeKind::Unknown,
+                    message_id: None,
+                    verified: None,
+                    error: outcome
+                        .error
+                        .map(|error| tx_error(error, BridgeStage::Status))
+                        .or_else(|| {
+                            Some(bridge_error(
+                                BridgeErrorCode::SubmitUnknown,
+                                BridgeStage::Submit,
+                                true,
+                                "query the Solana signature status again; never re-sign or re-burn",
+                            ))
+                        }),
+                },
+            }
+        }
+        _ => StatusObservation {
+            kind: StepOutcomeKind::Unknown,
+            message_id: None,
+            verified: None,
+            error: Some(unsupported_stage(BridgeStage::Status)),
+        },
+    }
+}
+
+fn fail_preview_load(
+    task: &mut BridgeTransferTask,
+    record: &BridgeTransferRecord,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> Result<BridgeTaskStep, BridgeError> {
+    let step = task.step_kind();
+    let message_id = match step {
+        BridgeWriteStep::Approve => None,
+        BridgeWriteStep::Burn => Some(simulated_burn_message_id(
+            record.transfer_id(),
+            record.amount(),
+            record.mode(),
+            record.fee_bound(),
+        )),
+        BridgeWriteStep::Receive => record.message_id(),
+    };
+    let expires = Timestamp::from_millis(now.as_millis().saturating_add(BRIDGE_PREVIEW_TTL_MILLIS));
+    let placeholder = BridgePreviewRecord::new(
+        digest,
+        record.transfer_id().clone(),
+        record.source_request_id().clone(),
+        step,
+        record.route(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        record.recipient().clone(),
+        message_id,
+        vec![0u8],
+        "missing",
+        now,
+        expires,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    )
+    .map_err(|_| unsupported_stage(BridgeStage::Confirm))?;
+    task.load_preview(placeholder, now)
+}
+
+fn execute_task(
+    deps: &mut BridgeDependencies<'_>,
+    mut task: BridgeTransferTask,
+    record: &BridgeTransferRecord,
+    revision: &mut Revision,
+    step: BridgeWriteStep,
+    step_account: &ChainAccountAddress,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    let mut next = task.start_execution(now)?;
+    let mut plan: Option<StepPlan> = None;
+    let mut identity: Option<SignerSlotIdentity> = None;
+    let mut preview_revision: Option<Revision> = None;
+    let mut preview_message_id: Option<MessageId> = None;
+    let mut artifact: Option<SignatureArtifact> = None;
+    loop {
+        match next {
+            BridgeTaskStep::Terminal(report) => {
+                let updated = task.record().clone();
+                if &updated != record {
+                    save_record(deps, revision, updated)?;
+                }
+                return Ok(report);
+            }
+            BridgeTaskStep::NextTask(requirement) => {
+                let current_now = deps.clock.now().max(now);
+                match requirement {
+                    BridgeTaskRequirement::LoadPreview { digest: pd } => {
+                        match load_preview_store(deps, pd, current_now) {
+                            Ok(preview) => {
+                                preview_message_id = preview.message_id();
+                                preview_revision = Some(preview.revision());
+                                next = task.load_preview(preview, current_now)?;
+                            }
+                            Err(_) => {
+                                let current_record = task.record().clone();
+                                next =
+                                    fail_preview_load(&mut task, &current_record, pd, current_now)?;
+                            }
+                        }
+                    }
+                    BridgeTaskRequirement::ResimulateStep {
+                        step: rstep,
+                        digest: rdigest,
+                    } => {
+                        let expected_message_id = preview_message_id.or_else(|| match rstep {
+                            BridgeWriteStep::Approve => None,
+                            BridgeWriteStep::Burn => Some(simulated_burn_message_id(
+                                task.record().transfer_id(),
+                                task.record().amount(),
+                                task.record().mode(),
+                                task.record().fee_bound(),
+                            )),
+                            BridgeWriteStep::Receive => task.record().message_id(),
+                        });
+                        let simulated = build_and_simulate_step(
+                            deps,
+                            task.record(),
+                            rstep,
+                            step_account,
+                            rdigest,
+                            expected_message_id,
+                            current_now,
+                        );
+                        match simulated {
+                            Ok(simulated) => {
+                                next = task.resimulation_ready(simulated.receipt, current_now)?;
+                                if matches!(
+                                    next,
+                                    BridgeTaskStep::NextTask(
+                                        BridgeTaskRequirement::CheckSignerIdentity { .. }
+                                    )
+                                ) {
+                                    plan = Some(simulated.plan);
+                                }
+                            }
+                            Err(_) => {
+                                let slot = Slot(
+                                    u64::try_from(current_now.as_millis()).unwrap_or(1).max(1),
+                                );
+                                let receipt =
+                                    reverted_receipt(rstep, rdigest, expected_message_id, slot)?;
+                                next = task.resimulation_ready(receipt, current_now)?;
+                            }
+                        }
+                    }
+                    BridgeTaskRequirement::CheckSignerIdentity {
+                        chain,
+                        slot,
+                        scheme,
+                    } => {
+                        let verified = match deps.signer.slot_identity(slot) {
+                            Ok(found) => {
+                                if identity_matches_step(&found, slot, scheme, chain, step_account)
+                                {
+                                    identity = Some(found);
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Err(_) => false,
+                        };
+                        next = if verified {
+                            task.identity_verified(current_now)?
+                        } else {
+                            task.identity_mismatch(current_now)?
+                        };
+                    }
+                    BridgeTaskRequirement::ClaimPreview {
+                        digest: pd,
+                        expected_revision,
+                    } => {
+                        let claimed = claim_preview_store(deps, pd, expected_revision, current_now);
+                        match claimed {
+                            Ok(claimed) => {
+                                preview_revision = Some(claimed.revision());
+                                next = task.claim_preview(true, current_now)?;
+                            }
+                            Err(_) => {
+                                next = task.claim_preview(false, current_now)?;
+                            }
+                        }
+                    }
+                    BridgeTaskRequirement::SignStep {
+                        step: sstep,
+                        digest: sdigest,
+                        chain,
+                        slot,
+                        scheme,
+                    } => {
+                        let _ = (chain, slot, scheme);
+                        let Some(current_plan) = plan.as_ref() else {
+                            next = task.signer_rejected(
+                                bridge_error(
+                                    BridgeErrorCode::SimulationFailed,
+                                    BridgeStage::Sign,
+                                    false,
+                                    "re-simulate the step before signing",
+                                ),
+                                current_now,
+                            )?;
+                            continue;
+                        };
+                        let Some(current_identity) = identity.as_ref() else {
+                            next = task.identity_mismatch(current_now)?;
+                            continue;
+                        };
+                        let attempt = local_verify_and_artifact(
+                            deps,
+                            task.record(),
+                            sstep,
+                            step_account,
+                            sdigest,
+                            current_plan,
+                            current_identity,
+                        )?;
+                        match attempt {
+                            Ok(found) => {
+                                artifact = Some(found);
+                                next = task.signature_verified(current_now)?;
+                            }
+                            Err(error) if error.code() == BridgeErrorCode::InvalidSignature => {
+                                if let Some(rev) = preview_revision {
+                                    if let Ok(closed) = record_preview_outcome(
+                                        deps,
+                                        sdigest,
+                                        rev,
+                                        BridgePreviewOutcome::Failed,
+                                        current_now,
+                                    ) {
+                                        preview_revision = Some(closed.revision());
+                                    }
+                                }
+                                next = task.signature_invalid(current_now)?;
+                            }
+                            Err(error) => {
+                                if let Some(rev) = preview_revision {
+                                    if let Ok(closed) = record_preview_outcome(
+                                        deps,
+                                        sdigest,
+                                        rev,
+                                        BridgePreviewOutcome::Failed,
+                                        current_now,
+                                    ) {
+                                        preview_revision = Some(closed.revision());
+                                    }
+                                }
+                                next = task.signer_rejected(error, current_now)?;
+                            }
+                        }
+                    }
+                    BridgeTaskRequirement::PersistFrozenSignature { digest: pd, .. } => {
+                        let Some(found) = artifact.as_ref() else {
+                            return Err(unsupported_stage(BridgeStage::Store));
+                        };
+                        let bridge_signature = match found {
+                            SignatureArtifact::Evm {
+                                bridge_signature, ..
+                            }
+                            | SignatureArtifact::Solana {
+                                bridge_signature, ..
+                            } => bridge_signature.clone(),
+                        };
+                        let Some(rev) = preview_revision else {
+                            return Err(unsupported_stage(BridgeStage::Store));
+                        };
+                        let signed_record = record_preview_signature(
+                            deps,
+                            pd,
+                            rev,
+                            bridge_signature.clone(),
+                            BridgePreviewSignatureStage::SignedVerified,
+                            current_now,
+                        )?;
+                        preview_revision = Some(signed_record.revision());
+                        next = task.frozen(current_now)?;
+                        if matches!(
+                            next,
+                            BridgeTaskStep::NextTask(BridgeTaskRequirement::BroadcastFrozen { .. })
+                        ) {
+                            let frozen_record = record_preview_signature(
+                                deps,
+                                pd,
+                                preview_revision.unwrap(),
+                                bridge_signature,
+                                BridgePreviewSignatureStage::Frozen,
+                                current_now,
+                            )?;
+                            preview_revision = Some(frozen_record.revision());
+                        }
+                    }
+                    BridgeTaskRequirement::BroadcastFrozen {
+                        step: bstep,
+                        digest: pd,
+                    } => {
+                        let Some(found) = artifact.as_ref() else {
+                            return Err(unsupported_stage(BridgeStage::Submit));
+                        };
+                        match broadcast_artifact(deps, bstep, found) {
+                            BroadcastOutcome::Accepted(tx) => {
+                                let sig = match found {
+                                    SignatureArtifact::Evm {
+                                        bridge_signature, ..
+                                    }
+                                    | SignatureArtifact::Solana {
+                                        bridge_signature, ..
+                                    } => bridge_signature.clone(),
+                                };
+                                let rev = preview_revision
+                                    .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
+                                let submitted = record_preview_signature(
+                                    deps,
+                                    pd,
+                                    rev,
+                                    sig,
+                                    BridgePreviewSignatureStage::Submitted,
+                                    current_now,
+                                )?;
+                                preview_revision = Some(submitted.revision());
+                                next = task.broadcast_accepted(tx, current_now)?;
+                            }
+                            BroadcastOutcome::Rejected(error) => {
+                                let rev = preview_revision
+                                    .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
+                                let closed = record_preview_outcome(
+                                    deps,
+                                    pd,
+                                    rev,
+                                    BridgePreviewOutcome::Failed,
+                                    current_now,
+                                )?;
+                                preview_revision = Some(closed.revision());
+                                next = task.broadcast_rejected(error, current_now)?;
+                            }
+                            BroadcastOutcome::Ambiguous(holder) => {
+                                let rev = preview_revision
+                                    .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
+                                let closed = record_preview_outcome(
+                                    deps,
+                                    pd,
+                                    rev,
+                                    BridgePreviewOutcome::Unknown,
+                                    current_now,
+                                )?;
+                                preview_revision = Some(closed.revision());
+                                next = task.broadcast_ambiguous(holder.0, current_now)?;
+                            }
+                        }
+                    }
+                    BridgeTaskRequirement::CheckStepStatus { step: cstep, tx } => {
+                        let mut attempts = 0usize;
+                        let observation = loop {
+                            let observed = poll_step_status(deps, task.record(), cstep, &tx);
+                            if observed.kind != StepOutcomeKind::Pending {
+                                break observed;
+                            }
+                            attempts += 1;
+                            if attempts >= deps.config.status_max_attempts {
+                                break StatusObservation {
+                                    kind: StepOutcomeKind::Unknown,
+                                    message_id: None,
+                                    verified: None,
+                                    error: Some(bridge_error(
+                                        BridgeErrorCode::SubmitUnknown,
+                                        BridgeStage::Submit,
+                                        true,
+                                        "query the submitted transaction status later; never re-burn",
+                                    )),
+                                };
+                            }
+                            deps.sleeper.sleep(deps.config.status_poll_interval);
+                        };
+                        let current_now = deps.clock.now().max(now);
+                        match observation.kind {
+                            StepOutcomeKind::Confirmed => {
+                                if let (Some(rev), Some(pd)) =
+                                    (preview_revision, find_digest(&tx, &task))
+                                {
+                                    let closed = record_preview_outcome(
+                                        deps,
+                                        pd,
+                                        rev,
+                                        BridgePreviewOutcome::Confirmed { tx: tx.clone() },
+                                        current_now,
+                                    )?;
+                                    preview_revision = Some(closed.revision());
+                                }
+                                next = task.status_confirmed(
+                                    tx,
+                                    observation.message_id,
+                                    observation.verified,
+                                    current_now,
+                                )?;
+                            }
+                            StepOutcomeKind::Failed => {
+                                if let (Some(rev), Some(pd)) =
+                                    (preview_revision, preview_digest_from_record(&task))
+                                {
+                                    let closed = record_preview_outcome(
+                                        deps,
+                                        pd,
+                                        rev,
+                                        BridgePreviewOutcome::Failed,
+                                        current_now,
+                                    )?;
+                                    preview_revision = Some(closed.revision());
+                                }
+                                next = task.status_failed(
+                                    observation.error.unwrap_or_else(|| {
+                                        bridge_error(
+                                            BridgeErrorCode::SimulationFailed,
+                                            BridgeStage::Submit,
+                                            false,
+                                            "the submitted transaction failed on-chain",
+                                        )
+                                    }),
+                                    current_now,
+                                )?;
+                            }
+                            StepOutcomeKind::Unknown => {
+                                if let (Some(rev), Some(pd)) =
+                                    (preview_revision, preview_digest_from_record(&task))
+                                {
+                                    let closed = record_preview_outcome(
+                                        deps,
+                                        pd,
+                                        rev,
+                                        BridgePreviewOutcome::Unknown,
+                                        current_now,
+                                    )?;
+                                    preview_revision = Some(closed.revision());
+                                }
+                                next = task.status_unknown(tx, current_now)?;
+                            }
+                            StepOutcomeKind::Pending => {
+                                next = task.status_pending(tx, current_now)?;
+                            }
+                        }
+                    }
+                    BridgeTaskRequirement::SimulateStep { .. }
+                    | BridgeTaskRequirement::StorePreview { .. } => {
+                        next = task.simulation_failed(
+                            bridge_error(
+                                BridgeErrorCode::SimulationFailed,
+                                BridgeStage::Simulate,
+                                false,
+                                "re-simulate through the simulate-only command first",
+                            ),
+                            current_now,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn preview_digest_from_record(task: &BridgeTransferTask) -> Option<BridgeDigest> {
+    let field = match task.step_kind() {
+        BridgeWriteStep::Approve => task.record().approve().step_digest(),
+        BridgeWriteStep::Burn => task.record().burn().step_digest(),
+        BridgeWriteStep::Receive => task.record().receive().step_digest(),
+    };
+    field
+}
+
+fn find_digest(_tx: &BridgeTransactionIdentity, task: &BridgeTransferTask) -> Option<BridgeDigest> {
+    preview_digest_from_record(task)
+}
+
+fn run_approve(
+    parsed: &ParsedBridgeCommand,
+    deps: &mut BridgeDependencies<'_>,
+    now: Timestamp,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    token: EvmAddress,
+    spender: EvmAddress,
+    allowance: UsdcAmount,
+) -> Result<BridgeReport, BridgeError> {
+    let source = route.source();
+    if source == BridgeChain::SolanaMainnetBeta {
+        return Err(unsupported_stage(BridgeStage::Approve));
+    }
+    let profile =
+        EvmProfile::select(source).map_err(|error| evm_error(error, BridgeStage::Approve))?;
+    profile
+        .verify_native_usdc_address(&token)
+        .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+    profile
+        .verify_spender(&spender)
+        .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+    let recipient = placeholder_approve_recipient(deps, route)?;
+    let transfer_id = transfer_id_for_approve(route, &payer, &token, &spender, allowance);
+    let request_id = source_request_id("approve", transfer_id.as_str());
+    let initial = new_record(
+        transfer_id.clone(),
+        route,
+        request_id,
+        payer.clone(),
+        recipient,
+        allowance,
+        BridgeMode::Standard,
+        UsdcFee::ZERO,
+        BridgeStepState::NotStarted,
+        now,
+    )?;
+    let mode = match parsed.execution() {
+        BridgeExecutionMode::Simulate => {
+            // Observe allowance first: sufficient allowance skips approval.
+            let (task, _) = evm_task(deps, source)?;
+            let _ = evm_outcome(retry_evm(deps, || task.verify_chain_id()))?;
+            let owner = match payer.address() {
+                ChainAddress::Evm(address) => address.clone(),
+                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Approve)),
+            };
+            let (mut revision, existing) = ensure_record(deps, initial, now)?;
+            let decision = evm_outcome(retry_evm(deps, || task.read_allowance(&owner, &spender)));
+            if let Ok(observation) = decision {
+                let classified = uniclaviger_evm::classify_allowance(
+                    profile,
+                    owner,
+                    spender.clone(),
+                    allowance,
+                    observation.allowance(),
+                )
+                .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+                if !classified.approval_required() {
+                    let mut parts = parts_from_record(
+                        BridgeCommand::Approve,
+                        &existing,
+                        BridgeStepResult::Completed,
+                        SubmittedState::False,
+                        now,
+                    );
+                    parts.transfer_status = BridgeTransferStatus::ApproveSkipped;
+                    parts.next_step = Some(BridgeNextStep::Burn);
+                    parts.warnings = vec![
+                        "approval skipped: existing allowance covers the requested amount"
+                            .to_string(),
+                    ];
+                    parts.missing.push((
+                        "confirmationDigest",
+                        "approval skipped; no preview digest is issued",
+                    ));
+                    parts
+                        .missing
+                        .push(("expiresAt", "approval skipped; no preview expiry is issued"));
+                    return seal_report(parts);
+                }
+            }
+            let mut task = BridgeTransferTask::new(
+                existing.clone(),
+                BridgeWriteStep::Approve,
+                payer.clone(),
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "start the approve simulation with explicit authorization",
+                )
+            })?;
+            let report = simulate_task(
+                deps,
+                &mut task,
+                &existing,
+                BridgeWriteStep::Approve,
+                &payer,
+                None,
+                now,
+            )?;
+            let updated = task.record().clone();
+            save_record(deps, &mut revision, updated)?;
+            return Ok(report);
+        }
+        BridgeExecutionMode::Execute(digest) => digest,
+    };
+    let (mut revision, existing) = ensure_record(deps, initial, now)?;
+    let task = BridgeTransferTask::new(
+        existing.clone(),
+        BridgeWriteStep::Approve,
+        payer.clone(),
+        BridgeRequestMode::Execute(mode),
+        BridgeExecutionAuthority::ExplicitlyAuthorized,
+    )
+    .map_err(|error| {
+        bridge_error(
+            error.code(),
+            error.stage(),
+            error.retryable(),
+            "approve execution requires an explicitly simulated preview",
+        )
+    })?;
+    execute_task(
+        deps,
+        task,
+        &existing,
+        &mut revision,
+        BridgeWriteStep::Approve,
+        &payer,
+        mode,
+        now,
+    )
+}
+
+fn run_burn(
+    parsed: &ParsedBridgeCommand,
+    deps: &mut BridgeDependencies<'_>,
+    now: Timestamp,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    recipient: ChainAccountAddress,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+) -> Result<BridgeReport, BridgeError> {
+    let bridge_recipient = recipient_from_input(deps, route, &recipient)?;
+    let precheck = BridgePrecheckRequest::new(
+        route,
+        amount,
+        mode,
+        payer.clone(),
+        bridge_recipient.clone(),
+        fee_bound,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the burn request fields",
+        )
+    })?;
+    let _ = precheck;
+    let approve_state = match route.source() {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+            let profile = EvmProfile::select(route.source())
+                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+            let (task, _) = evm_task(deps, route.source())?;
+            let _ = evm_outcome(retry_evm(deps, || task.verify_chain_id()))?;
+            let owner = match payer.address() {
+                ChainAddress::Evm(address) => address.clone(),
+                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Burn)),
+            };
+            let spender = profile.token_messenger_v2();
+            let observation =
+                evm_outcome(retry_evm(deps, || task.read_allowance(&owner, &spender)));
+            let decision = match observation {
+                Ok(observation) => uniclaviger_evm::classify_allowance(
+                    profile,
+                    owner,
+                    spender,
+                    amount,
+                    observation.allowance(),
+                )
+                .map_err(|error| evm_error(error, BridgeStage::Burn))?,
+                Err(error) => return Err(error),
+            };
+            if decision.approval_required() {
+                return Err(bridge_error(
+                    BridgeErrorCode::ApprovalRequired,
+                    BridgeStage::Burn,
+                    false,
+                    "execute the approve step for the exact spender and amount before burning",
+                ));
+            }
+            BridgeStepState::Skipped
+        }
+        BridgeChain::SolanaMainnetBeta => BridgeStepState::Skipped,
+    };
+    let transfer_id =
+        transfer_id_for_transfer(route, &payer, &bridge_recipient, amount, mode, fee_bound);
+    let request_id = source_request_id("burn", transfer_id.as_str());
+    let initial = new_record(
+        transfer_id.clone(),
+        route,
+        request_id,
+        payer.clone(),
+        bridge_recipient,
+        amount,
+        mode,
+        fee_bound,
+        approve_state,
+        now,
+    )?;
+    let message_id = simulated_burn_message_id(&transfer_id, amount, mode, fee_bound);
+    match parsed.execution() {
+        BridgeExecutionMode::Simulate => {
+            let (mut revision, existing) = ensure_record(deps, initial, now)?;
+            let mut task = BridgeTransferTask::new(
+                existing.clone(),
+                BridgeWriteStep::Burn,
+                payer.clone(),
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "burn simulation prerequisites are not complete",
+                )
+            })?;
+            let report = simulate_task(
+                deps,
+                &mut task,
+                &existing,
+                BridgeWriteStep::Burn,
+                &payer,
+                Some(message_id),
+                now,
+            )?;
+            let updated = task.record().clone();
+            save_record(deps, &mut revision, updated)?;
+            Ok(report)
+        }
+        BridgeExecutionMode::Execute(digest) => {
+            let (mut revision, existing) = ensure_record(deps, initial, now)?;
+            let task = BridgeTransferTask::new(
+                existing.clone(),
+                BridgeWriteStep::Burn,
+                payer.clone(),
+                BridgeRequestMode::Execute(digest),
+                BridgeExecutionAuthority::ExplicitlyAuthorized,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "burn execution requires an explicitly simulated preview",
+                )
+            })?;
+            execute_task(
+                deps,
+                task,
+                &existing,
+                &mut revision,
+                BridgeWriteStep::Burn,
+                &payer,
+                digest,
+                now,
+            )
+        }
+    }
+}
+
+fn run_receive(
+    parsed: &ParsedBridgeCommand,
+    deps: &mut BridgeDependencies<'_>,
+    now: Timestamp,
+    transfer_id: BridgeTransferId,
+    destination: BridgeChain,
+    payer: ChainAccountAddress,
+    message_id: Option<MessageId>,
+) -> Result<BridgeReport, BridgeError> {
+    let (mut revision, record) = load_record_by_id(deps, &transfer_id, now).map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::StoreUnavailable,
+            BridgeStage::Receive,
+            false,
+            "load the durable transfer record before receive",
+        )
+    })?;
+    if record.route().destination() != destination {
+        return Err(bridge_error(
+            BridgeErrorCode::WrongChain,
+            BridgeStage::Receive,
+            false,
+            "receive destination must match the transfer route destination",
+        ));
+    }
+    if payer.chain() != destination {
+        return Err(bridge_error(
+            BridgeErrorCode::WrongChain,
+            BridgeStage::Receive,
+            false,
+            "receive payer must be on the destination chain",
+        ));
+    }
+    let recorded_message = record.message_id().ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::DestinationProofMissing,
+            BridgeStage::Receive,
+            false,
+            "receive requires a confirmed source burn message identity",
+        )
+    })?;
+    if let Some(selected) = message_id {
+        if selected != recorded_message {
+            return Err(bridge_error(
+                BridgeErrorCode::MessageMismatch,
+                BridgeStage::Receive,
+                false,
+                "message-id must match the recorded transfer message",
+            ));
+        }
+    }
+    match parsed.execution() {
+        BridgeExecutionMode::Simulate => {
+            let mut task = BridgeTransferTask::new(
+                record.clone(),
+                BridgeWriteStep::Receive,
+                payer.clone(),
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "receive prerequisites are not complete",
+                )
+            })?;
+            let report = simulate_task(
+                deps,
+                &mut task,
+                &record,
+                BridgeWriteStep::Receive,
+                &payer,
+                Some(recorded_message),
+                now,
+            )?;
+            let updated = task.record().clone();
+            save_record(deps, &mut revision, updated)?;
+            Ok(report)
+        }
+        BridgeExecutionMode::Execute(digest) => {
+            let task = BridgeTransferTask::new(
+                record.clone(),
+                BridgeWriteStep::Receive,
+                payer.clone(),
+                BridgeRequestMode::Execute(digest),
+                BridgeExecutionAuthority::ExplicitlyAuthorized,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "receive execution requires an explicitly simulated preview",
+                )
+            })?;
+            execute_task(
+                deps,
+                task,
+                &record,
+                &mut revision,
+                BridgeWriteStep::Receive,
+                &payer,
+                digest,
+                now,
+            )
+        }
+    }
+}
+
+pub(crate) fn run_write(
+    parsed: &ParsedBridgeCommand,
+    deps: &mut BridgeDependencies<'_>,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    match parsed.input() {
+        BridgeCommandInput::Approve {
+            route,
+            payer,
+            token,
+            spender,
+            allowance,
+        } => run_approve(
+            parsed,
+            deps,
+            now,
+            *route,
+            payer.clone(),
+            token.clone(),
+            spender.clone(),
+            *allowance,
+        ),
+        BridgeCommandInput::Burn {
+            route,
+            payer,
+            recipient,
+            amount,
+            mode,
+            fee_bound,
+        } => run_burn(
+            parsed,
+            deps,
+            now,
+            *route,
+            payer.clone(),
+            recipient.clone(),
+            *amount,
+            *mode,
+            *fee_bound,
+        ),
+        BridgeCommandInput::Receive {
+            transfer_id,
+            destination,
+            payer,
+            message_id,
+        } => run_receive(
+            parsed,
+            deps,
+            now,
+            transfer_id.clone(),
+            *destination,
+            payer.clone(),
+            *message_id,
+        ),
+        _ => Err(unsupported_stage(BridgeStage::Resolve)),
+    }
+}

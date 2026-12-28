@@ -1,0 +1,1256 @@
+//! Cross-chain bridge CLI Host orchestrator.
+//!
+//! The Host owns one bridge invocation: endpoint/profile binding, injected
+//! transports, durable transfer record and preview tasks, signer client v2,
+//! bounded retry/backoff and Iris waiting, and the single sealed
+//! `bridge-output/v1` report. Business decisions stay in the component and
+//! plugin task machines; this module only chooses the next declared task
+//! input and passes typed answers back.
+
+use std::fmt;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+use uniclaviger_component_bridge_transfer::{BridgeTaskStep, BridgeTransferTask};
+use uniclaviger_data::bridge::*;
+use uniclaviger_data::contracts::{OutputMode, ProcessResult};
+use uniclaviger_data::shapes::{RequestId, Timestamp};
+use uniclaviger_data::signer::{
+    EvmPublicKey, EvmSignature, SignMessageRequestV2, SignedMessageV2, SignerKeySlot,
+    SignerSlotIdentity,
+};
+use uniclaviger_evm::{EvmError, ResolvedEndpoint};
+use uniclaviger_signer_client::SignerClientError;
+use uniclaviger_store::LocalStore;
+use uniclaviger_tx_submit::TxSubmitError;
+
+#[path = "bridge_read.rs"]
+mod bridge_read;
+#[path = "bridge_write.rs"]
+mod bridge_write;
+
+use uniclaviger_data::bridge::ChainAddress;
+
+pub use super::endpoint::BridgeEndpoints;
+use super::{HostClock, HostRetryPolicy, HostSleeper};
+
+/// Independent profile endpoint assembly rejected input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeEndpointsError {
+    Evm(EvmError),
+    Bridge(BridgeError),
+}
+
+impl fmt::Display for BridgeEndpointsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Evm(error) => error.fmt(formatter),
+            Self::Bridge(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for BridgeEndpointsError {}
+
+/// Result of one bridge Host invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeHostOutcome {
+    pub report: BridgeReport,
+    pub rendered: uniclaviger_data::contracts::RenderedOutput,
+    pub exit_code: u8,
+}
+
+/// Signer port used by the bridge Host. Production implements it with the
+/// versioned signer-client v2 socket client; offline tests inject a counting
+/// double. It never exposes key paths, passphrases or control messages.
+pub trait BridgeSignerPort {
+    fn slot_identity(&mut self, slot: SignerKeySlot) -> Result<SignerSlotIdentity, BridgeError>;
+    fn sign_message_v2(
+        &mut self,
+        request: &SignMessageRequestV2,
+    ) -> Result<SignedMessageV2, BridgeError>;
+}
+
+/// Production signer port backed by the existing signer socket client.
+pub struct SignerClientPort {
+    client: Option<uniclaviger_signer_client::SignerClient>,
+}
+
+impl SignerClientPort {
+    pub fn from_client(client: uniclaviger_signer_client::SignerClient) -> Self {
+        Self {
+            client: Some(client),
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self { client: None }
+    }
+}
+
+fn signer_error(error: SignerClientError) -> BridgeError {
+    if let Some(protocol) = error.protocol() {
+        use uniclaviger_data::signer::SignerProtocolError as Protocol;
+        let code = match protocol {
+            Protocol::UnsupportedProtocolVersion => BridgeErrorCode::ProtocolVersionUnsupported,
+            Protocol::UnsupportedCapability => BridgeErrorCode::SignerUnavailable,
+            Protocol::SchemeMismatch => BridgeErrorCode::SignerIdentityMismatch,
+            Protocol::ChainMismatch => BridgeErrorCode::SignerIdentityMismatch,
+            Protocol::SlotMismatch => BridgeErrorCode::SignerIdentityMismatch,
+            Protocol::ExpectedIdentityMismatch => BridgeErrorCode::SignerIdentityMismatch,
+            Protocol::InvalidRequest => BridgeErrorCode::InvalidInput,
+            Protocol::SignerLocked => BridgeErrorCode::SignerLocked,
+        };
+        return bridge_error(
+            code,
+            BridgeStage::Sign,
+            false,
+            "resolve the signer identity, lock or protocol refusal before retrying",
+        );
+    }
+    let code = match error.write_code() {
+        Some(uniclaviger_data::write::WriteErrorCode::SignerLocked) => {
+            BridgeErrorCode::SignerLocked
+        }
+        Some(uniclaviger_data::write::WriteErrorCode::SignerDenied) => {
+            BridgeErrorCode::SignerDenied
+        }
+        Some(uniclaviger_data::write::WriteErrorCode::SignerIdentityMismatch) => {
+            BridgeErrorCode::SignerIdentityMismatch
+        }
+        Some(uniclaviger_data::write::WriteErrorCode::SignerUnavailable) => {
+            BridgeErrorCode::SignerUnavailable
+        }
+        Some(uniclaviger_data::write::WriteErrorCode::ContractViolation) => {
+            BridgeErrorCode::SignerUnavailable
+        }
+        Some(_) => BridgeErrorCode::SignerUnavailable,
+        None => BridgeErrorCode::SignerUnavailable,
+    };
+    bridge_error(
+        code,
+        BridgeStage::Sign,
+        false,
+        "check the independent signer slot, unlock state and identity",
+    )
+}
+
+impl BridgeSignerPort for SignerClientPort {
+    fn slot_identity(&mut self, slot: SignerKeySlot) -> Result<SignerSlotIdentity, BridgeError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerUnavailable,
+                BridgeStage::Sign,
+                false,
+                "start the independent signer host and expose its sign socket",
+            ));
+        };
+        client.get_slot_identity(slot).map_err(signer_error)
+    }
+
+    fn sign_message_v2(
+        &mut self,
+        request: &SignMessageRequestV2,
+    ) -> Result<SignedMessageV2, BridgeError> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(bridge_error(
+                BridgeErrorCode::SignerUnavailable,
+                BridgeStage::Sign,
+                false,
+                "start the independent signer host and expose its sign socket",
+            ));
+        };
+        client.sign_message_v2(request).map_err(signer_error)
+    }
+}
+
+/// Host runner retry, status polling and Iris waiting bounds. All scheduling
+/// lives here outside every business state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BridgeRunConfig {
+    pub retry_policy: HostRetryPolicy,
+    pub iris_max_wait_ms: i64,
+    pub iris_poll_interval: Duration,
+    pub status_max_attempts: usize,
+    pub status_poll_interval: Duration,
+}
+
+impl Default for BridgeRunConfig {
+    fn default() -> Self {
+        Self {
+            retry_policy: HostRetryPolicy::standard(),
+            iris_max_wait_ms: 300_000,
+            iris_poll_interval: Duration::from_secs(5),
+            status_max_attempts: 3,
+            status_poll_interval: Duration::from_millis(500),
+        }
+    }
+}
+
+impl BridgeRunConfig {
+    /// Bounded no-wait configuration for deterministic offline tests.
+    pub fn immediate() -> Self {
+        Self {
+            retry_policy: HostRetryPolicy::new(1, Duration::ZERO, Duration::ZERO),
+            iris_max_wait_ms: 0,
+            iris_poll_interval: Duration::ZERO,
+            status_max_attempts: 1,
+            status_poll_interval: Duration::ZERO,
+        }
+    }
+}
+
+/// All injected dependencies for one bridge command Host invocation.
+pub struct BridgeDependencies<'a> {
+    pub clock: &'a dyn HostClock,
+    pub sleeper: &'a dyn HostSleeper,
+    pub endpoints: BridgeEndpoints,
+    pub solana_transport: &'a dyn uniclaviger_tx_submit::SolanaRpcTransport,
+    pub solana_read_transport: &'a dyn uniclaviger_rpc::RpcTransport,
+    pub ethereum_transport: &'a dyn uniclaviger_evm::EvmRpcTransport,
+    pub arbitrum_transport: &'a dyn uniclaviger_evm::EvmRpcTransport,
+    pub iris_transport: &'a dyn uniclaviger_cctp::IrisHttpTransport,
+    pub store: LocalStore,
+    pub signer: &'a mut dyn BridgeSignerPort,
+    pub config: BridgeRunConfig,
+    pub solana_rpc_url: String,
+}
+
+pub(crate) fn bridge_error(
+    code: BridgeErrorCode,
+    stage: BridgeStage,
+    retryable: bool,
+    next_action: &'static str,
+) -> BridgeError {
+    BridgeError::new(code, stage, retryable, next_action).expect("static bridge error is valid")
+}
+
+pub(crate) fn bridge_error_owned(
+    code: BridgeErrorCode,
+    stage: BridgeStage,
+    retryable: bool,
+    next_action: impl Into<String>,
+) -> BridgeError {
+    let next = next_action.into();
+    BridgeError::new(
+        code,
+        stage,
+        retryable,
+        if next.is_empty() {
+            "stop and inspect the bridge state"
+        } else {
+            &next
+        },
+    )
+    .unwrap_or_else(|_| bridge_error(code, stage, retryable, "stop and inspect the bridge state"))
+}
+
+pub(crate) fn from_safe_result<T>(
+    result: ProcessResult<T>,
+    stage: BridgeStage,
+) -> Result<T, BridgeError> {
+    match result {
+        ProcessResult::Completed(value) => Ok(value),
+        ProcessResult::Refused(error)
+        | ProcessResult::Unavailable(error)
+        | ProcessResult::Failed(error) => {
+            let code = BridgeErrorCode::StoreUnavailable;
+            Err(bridge_error(
+                code,
+                stage,
+                true,
+                "inspect the local bridge store and retry",
+            ))
+        }
+    }
+}
+
+pub(crate) fn evm_error(error: EvmError, stage: BridgeStage) -> BridgeError {
+    let (code, retryable, action) = match error {
+        EvmError::UnsupportedNetwork | EvmError::ProfileMismatch => (
+            BridgeErrorCode::UnsupportedNetwork,
+            false,
+            "use the approved Ethereum Mainnet or Arbitrum One profile endpoint",
+        ),
+        EvmError::EndpointRejected
+        | EvmError::EndpointProfileMismatch
+        | EvmError::EndpointSourceNotAllowed => (
+            BridgeErrorCode::InvalidInput,
+            false,
+            "fix the network-specific EVM RPC endpoint and retry",
+        ),
+        EvmError::WrongNetwork => (
+            BridgeErrorCode::WrongChain,
+            false,
+            "verify the RPC chain id matches the selected EVM profile",
+        ),
+        EvmError::WrongAsset | EvmError::SpenderNotAllowed => (
+            BridgeErrorCode::WrongMint,
+            false,
+            "use only the profile native USDC token and designated CCTP spender",
+        ),
+        EvmError::RateLimited => (
+            BridgeErrorCode::RateLimited,
+            true,
+            "wait for the rate limit to clear; keep the selected endpoint",
+        ),
+        EvmError::TimedOut | EvmError::ConnectionFailed | EvmError::ConnectionReset => (
+            BridgeErrorCode::SourceUnavailable,
+            true,
+            "retry the same endpoint after the network failure",
+        ),
+        EvmError::FeeUnavailable
+        | EvmError::FeeBoundExceeded
+        | EvmError::GasEstimateUnavailable
+        | EvmError::NonceUnavailable => (
+            BridgeErrorCode::FeeUnknown,
+            true,
+            "re-read fee and nonce data before simulating the step",
+        ),
+        EvmError::InvalidSignature | EvmError::TransactionMismatch => (
+            BridgeErrorCode::InvalidSignature,
+            false,
+            "discard the invalid EVM signature or transaction and re-simulate",
+        ),
+        EvmError::ReceiptReverted => (
+            BridgeErrorCode::SimulationFailed,
+            false,
+            "fix the reverted EVM call before requesting a new preview",
+        ),
+        EvmError::ReceiptNotFound => (
+            BridgeErrorCode::SubmitUnknown,
+            true,
+            "query the submitted transaction status; never re-burn",
+        ),
+        _ => (
+            BridgeErrorCode::SimulationFailed,
+            false,
+            "fix the EVM request before retrying",
+        ),
+    };
+    bridge_error(code, stage, retryable, action)
+}
+
+pub(crate) fn tx_error(error: TxSubmitError, stage: BridgeStage) -> BridgeError {
+    let (code, retryable, action) = match error {
+        TxSubmitError::UnsupportedNetwork => (
+            BridgeErrorCode::UnsupportedNetwork,
+            false,
+            "use only Solana mainnet-beta",
+        ),
+        TxSubmitError::Timeout
+        | TxSubmitError::ConnectionFailed
+        | TxSubmitError::ConnectionReset
+        | TxSubmitError::ServerError
+        | TxSubmitError::HttpRejected { .. }
+        | TxSubmitError::MalformedResponse => (
+            BridgeErrorCode::SourceUnavailable,
+            true,
+            "retry the same Solana endpoint after the transport failure",
+        ),
+        TxSubmitError::RateLimited => (
+            BridgeErrorCode::RateLimited,
+            true,
+            "wait for the Solana rate limit to clear",
+        ),
+        TxSubmitError::SignatureMismatch => (
+            BridgeErrorCode::InvalidSignature,
+            false,
+            "discard the invalid Solana signature and re-simulate",
+        ),
+        TxSubmitError::FeeExceeded | TxSubmitError::FeeUnavailable => (
+            BridgeErrorCode::FeeExceeded,
+            false,
+            "re-quote and reconfirm the Solana fee before retrying",
+        ),
+        TxSubmitError::RentExceeded => (
+            BridgeErrorCode::InsufficientRent,
+            false,
+            "top up the Solana payer for the refundable rent deposit",
+        ),
+        TxSubmitError::RetryLimitExceeded => (
+            BridgeErrorCode::SubmitUnknown,
+            true,
+            "query the submitted transaction status; never re-sign or re-burn",
+        ),
+        TxSubmitError::BlockhashExpired => (
+            BridgeErrorCode::ConfirmationExpired,
+            true,
+            "re-simulate the Solana step with a fresh blockhash",
+        ),
+        TxSubmitError::JsonRpcError { .. } => (
+            BridgeErrorCode::SimulationFailed,
+            false,
+            "fix the Solana request or check the step prerequisites",
+        ),
+        TxSubmitError::InvalidRequest | TxSubmitError::ResendMismatch => (
+            BridgeErrorCode::InvalidInput,
+            false,
+            "fix the Solana request before retrying",
+        ),
+    };
+    bridge_error(code, stage, retryable, action)
+}
+
+pub(crate) fn cctp_error(
+    error: uniclaviger_cctp::CctpErrorCode,
+    stage: BridgeStage,
+) -> BridgeError {
+    use uniclaviger_cctp::CctpErrorCode as C;
+    let code = match error {
+        C::UnsupportedRoute => BridgeErrorCode::UnsupportedRoute,
+        C::UnsupportedNetwork => BridgeErrorCode::UnsupportedNetwork,
+        C::WrongDomain => BridgeErrorCode::WrongChain,
+        C::WrongAsset => BridgeErrorCode::WrongMint,
+        C::WrongRecipient => BridgeErrorCode::InvalidAddress,
+        C::AmountMismatch => BridgeErrorCode::InvalidAmount,
+        C::InvalidAmount | C::AmountZero | C::AmountNegative | C::AmountOverPrecision => {
+            BridgeErrorCode::InvalidAmount
+        }
+        C::AmountAboveLimit => BridgeErrorCode::AmountOutOfBounds,
+        C::InvalidFee | C::FeeBoundBelowQuotedFee => BridgeErrorCode::InvalidFeeBound,
+        C::NetNotPositive => BridgeErrorCode::NetAmountNotPositive,
+        C::ProtocolFeeUnknown | C::QuoteUnavailable => BridgeErrorCode::QuoteUnavailable,
+        C::FastAllowanceInsufficient => BridgeErrorCode::FeeExceeded,
+        C::RequestedFastActualStandard => BridgeErrorCode::FeeExceeded,
+        C::ProofForDifferentTransfer => BridgeErrorCode::MessageMismatch,
+        C::InvalidAttestationLength | C::InvalidAttestation => BridgeErrorCode::InvalidAttestation,
+        C::AttestationExpired | C::FastAttestationExpired => BridgeErrorCode::AttestationExpired,
+        C::RateLimited => BridgeErrorCode::AttestationRateLimited,
+        C::SourceUnavailable | C::TimedOut => BridgeErrorCode::SourceUnavailable,
+        C::MultipleCandidates => BridgeErrorCode::MultipleCandidates,
+        C::ProtocolVersionUnsupported => BridgeErrorCode::ProtocolVersionUnsupported,
+        C::MessageMismatch => BridgeErrorCode::MessageMismatch,
+        C::UnsupportedHookData
+        | C::UnsupportedMessageVersion
+        | C::InvalidLength
+        | C::InvalidHex => BridgeErrorCode::InvalidInput,
+        C::UnexpectedSender => BridgeErrorCode::InvalidAddress,
+        _ => BridgeErrorCode::InvalidInput,
+    };
+    bridge_error(
+        code,
+        stage,
+        matches!(error, C::RateLimited | C::SourceUnavailable | C::TimedOut),
+        "fix the CCTP input or re-query the same endpoint",
+    )
+}
+
+pub(crate) fn chain_address_text(address: &ChainAddress) -> String {
+    match address {
+        ChainAddress::Evm(value) => value.as_str().to_string(),
+        ChainAddress::Solana(value) => value.as_str().to_string(),
+    }
+}
+
+pub(crate) fn recipient_text(recipient: &BridgeRecipient) -> String {
+    match recipient.address() {
+        BridgeRecipientAddress::Evm(address) => address.as_str().to_string(),
+        BridgeRecipientAddress::Solana(value) => format!(
+            "{}:{}:{}:{}:{}",
+            value.owner().as_str(),
+            value.usdc_mint().0,
+            value.ata().as_str(),
+            value.ata_mint().0,
+            value.ata_owner().as_str()
+        ),
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub(crate) fn sha256_hex(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u32).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hex_bytes(&hasher.finalize())
+}
+
+pub(crate) fn transfer_id_for_transfer(
+    route: BridgeRoute,
+    payer: &ChainAccountAddress,
+    recipient: &BridgeRecipient,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+) -> BridgeTransferId {
+    let digest = sha256_hex(&[
+        "transfer",
+        route.source().as_str(),
+        route.destination().as_str(),
+        payer.chain().as_str(),
+        &chain_address_text(payer.address()),
+        recipient.chain().as_str(),
+        &recipient_text(recipient),
+        &amount.base_units().to_string(),
+        mode.as_str(),
+        &fee_bound.base_units().to_string(),
+    ]);
+    BridgeTransferId::parse(&format!("bridge-{}", &digest[..40]))
+        .expect("deterministic bridge transfer id is valid")
+}
+
+pub(crate) fn transfer_id_for_approve(
+    route: BridgeRoute,
+    payer: &ChainAccountAddress,
+    token: &EvmAddress,
+    spender: &EvmAddress,
+    allowance: UsdcAmount,
+) -> BridgeTransferId {
+    let digest = sha256_hex(&[
+        "approve",
+        route.source().as_str(),
+        route.destination().as_str(),
+        payer.chain().as_str(),
+        &chain_address_text(payer.address()),
+        token.as_str(),
+        spender.as_str(),
+        &allowance.base_units().to_string(),
+    ]);
+    BridgeTransferId::parse(&format!("approve-{}", &digest[..40]))
+        .expect("deterministic approve transfer id is valid")
+}
+
+pub(crate) fn source_request_id(tag: &str, digest_seed: &str) -> RequestId {
+    RequestId(format!(
+        "req-bridge-{}-{}",
+        tag,
+        &sha256_hex(&[tag, digest_seed])[..24]
+    ))
+}
+
+pub(crate) fn simulated_burn_message_id(
+    transfer_id: &BridgeTransferId,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+) -> MessageId {
+    let digest = sha256_hex(&[
+        "simulated-burn-message",
+        transfer_id.as_str(),
+        &amount.base_units().to_string(),
+        mode.as_str(),
+        &fee_bound.base_units().to_string(),
+    ]);
+    let mut bytes = [0u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
+    }
+    if bytes.iter().all(|byte| *byte == 0) {
+        bytes[31] = 1;
+    }
+    MessageId::from_bytes(bytes).expect("non-zero simulated message id")
+}
+
+pub(crate) fn event_account_for_transfer(
+    transfer_id: &BridgeTransferId,
+) -> uniclaviger_data::shapes::WalletAddress {
+    use uniclaviger_data::shapes::WalletAddress;
+    let digest = sha256_hex(&["event-account", transfer_id.as_str()]);
+    let mut bytes = [0u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
+    }
+    bytes[0] |= 1;
+    WalletAddress::from_bytes(bytes)
+}
+
+pub(crate) fn preview_nonce(now: Timestamp) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{:x}-{:x}", now.as_millis(), seq, std::process::id())
+}
+
+/// All fields for one sealed bridge report. Missing fields receive exactly one
+/// reason from the override list or a fixed default reason.
+pub(crate) struct ReportParts {
+    pub command: BridgeCommand,
+    pub step_result: BridgeStepResult,
+    pub submitted: SubmittedState,
+    pub transfer_status: BridgeTransferStatus,
+    pub transfer_id: Option<BridgeTransferId>,
+    pub route: Option<BridgeRoute>,
+    pub mode: Option<BridgeMode>,
+    pub amount: Option<UsdcAmount>,
+    pub quote: Option<BridgeQuote>,
+    pub source_tx: Option<BridgeTransactionIdentity>,
+    pub destination_tx: Option<BridgeTransactionIdentity>,
+    pub message_id: Option<MessageId>,
+    pub attestation: Option<IrisAttestation>,
+    pub confirmation_digest: Option<BridgeDigest>,
+    pub expires_at: Option<Timestamp>,
+    pub next_step: Option<BridgeNextStep>,
+    pub error: Option<BridgeError>,
+    pub warnings: Vec<String>,
+    pub missing: Vec<(&'static str, &'static str)>,
+    pub observed_at: Timestamp,
+}
+
+impl ReportParts {
+    pub(crate) fn new(
+        command: BridgeCommand,
+        step_result: BridgeStepResult,
+        submitted: SubmittedState,
+        transfer_status: BridgeTransferStatus,
+        observed_at: Timestamp,
+    ) -> Self {
+        Self {
+            command,
+            step_result,
+            submitted,
+            transfer_status,
+            transfer_id: None,
+            route: None,
+            mode: None,
+            amount: None,
+            quote: None,
+            source_tx: None,
+            destination_tx: None,
+            message_id: None,
+            attestation: None,
+            confirmation_digest: None,
+            expires_at: None,
+            next_step: None,
+            error: None,
+            warnings: Vec::new(),
+            missing: Vec::new(),
+            observed_at,
+        }
+    }
+}
+
+pub(crate) fn seal_report(parts: ReportParts) -> Result<BridgeReport, BridgeError> {
+    let override_reason = |field: &str| -> Option<&'static str> {
+        parts
+            .missing
+            .iter()
+            .find(|(name, _)| *name == field)
+            .map(|(_, reason)| *reason)
+    };
+    let mut missing_reasons = Vec::new();
+    let fields: [(&'static str, bool); 12] = [
+        ("transferId", parts.transfer_id.is_none()),
+        ("route", parts.route.is_none()),
+        ("mode", parts.mode.is_none()),
+        ("amount", parts.amount.is_none()),
+        ("quote", parts.quote.is_none()),
+        ("sourceTx", parts.source_tx.is_none()),
+        ("destinationTx", parts.destination_tx.is_none()),
+        ("messageId", parts.message_id.is_none()),
+        ("attestation", parts.attestation.is_none()),
+        ("confirmationDigest", parts.confirmation_digest.is_none()),
+        ("expiresAt", parts.expires_at.is_none()),
+        ("nextStep", parts.next_step.is_none()),
+    ];
+    for (field, is_missing) in fields {
+        if is_missing {
+            let reason = override_reason(field).unwrap_or("not present for this result");
+            missing_reasons.push(BridgeFieldReason::new(field, reason).map_err(|_| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Project,
+                    false,
+                    "rebuild the bridge report with valid missing reasons",
+                )
+            })?);
+        }
+    }
+    BridgeReport::new(
+        parts.command,
+        parts.step_result,
+        parts.submitted,
+        parts.transfer_status,
+        parts.transfer_id,
+        parts.route,
+        parts.mode,
+        parts.amount,
+        parts.quote,
+        parts.source_tx,
+        parts.destination_tx,
+        parts.message_id,
+        parts.attestation,
+        parts.confirmation_digest,
+        parts.expires_at,
+        parts.next_step,
+        parts.error,
+        parts.warnings,
+        missing_reasons,
+        parts.observed_at,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Project,
+            false,
+            "rebuild the bridge report with consistent fields",
+        )
+    })
+}
+
+pub(crate) fn parts_from_record(
+    command: BridgeCommand,
+    record: &BridgeTransferRecord,
+    step_result: BridgeStepResult,
+    submitted: SubmittedState,
+    observed_at: Timestamp,
+) -> ReportParts {
+    let source_tx = if record.burn_tx().is_some() {
+        record.burn_tx().cloned()
+    } else {
+        record.approve().tx().cloned()
+    };
+    let destination_tx = record.receive().tx().cloned();
+    let mut parts = ReportParts::new(
+        command,
+        step_result,
+        submitted,
+        record.status(),
+        observed_at,
+    );
+    parts.transfer_id = Some(record.transfer_id().clone());
+    parts.route = Some(record.route());
+    parts.mode = Some(record.mode());
+    parts.amount = Some(record.amount());
+    parts.source_tx = source_tx;
+    parts.destination_tx = destination_tx;
+    parts.message_id = record.message_id();
+    parts.next_step = Some(record.next_step());
+    parts
+}
+
+/// Snapshot of the task outcome: terminal report or next requirement.
+pub(crate) fn expect_terminal(
+    step: Result<BridgeTaskStep, BridgeError>,
+) -> Result<BridgeReport, BridgeError> {
+    match step? {
+        BridgeTaskStep::Terminal(report) => Ok(report),
+        BridgeTaskStep::NextTask(_) => Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Resolve,
+            false,
+            "unexpected task requirement after a terminal bridge step",
+        )),
+    }
+}
+
+// ---- Local secp256k1 ECDSA verification (no OpenSSL dependency) ----
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct U256([u64; 4]); // little-endian limbs
+
+impl U256 {
+    fn zero() -> Self {
+        Self([0; 4])
+    }
+    fn one() -> Self {
+        Self([1, 0, 0, 0])
+    }
+    fn from_be_bytes(bytes: &[u8; 32]) -> Self {
+        let mut limbs = [0u64; 4];
+        for index in 0..4 {
+            let start = 24 - index * 8;
+            limbs[index] = u64::from_be_bytes([
+                bytes[start],
+                bytes[start + 1],
+                bytes[start + 2],
+                bytes[start + 3],
+                bytes[start + 4],
+                bytes[start + 5],
+                bytes[start + 6],
+                bytes[start + 7],
+            ]);
+        }
+        Self(limbs)
+    }
+    fn to_be_bytes(self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for index in 0..4 {
+            let start = 24 - index * 8;
+            out[start..start + 8].copy_from_slice(&self.0[index].to_be_bytes());
+        }
+        out
+    }
+    fn is_zero(self) -> bool {
+        self.0 == [0; 4]
+    }
+    fn bit(self, index: usize) -> bool {
+        (self.0[index / 64] >> (index % 64)) & 1 == 1
+    }
+}
+
+fn cmp_u256(a: U256, b: U256) -> std::cmp::Ordering {
+    for index in (0..4).rev() {
+        match a.0[index].cmp(&b.0[index]) {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn add_u256(a: U256, b: U256) -> (U256, u64) {
+    let mut out = [0u64; 4];
+    let mut carry = 0u128;
+    for index in 0..4 {
+        let sum = u128::from(a.0[index]) + u128::from(b.0[index]) + carry;
+        out[index] = sum as u64;
+        carry = sum >> 64;
+    }
+    (U256(out), carry as u64)
+}
+
+fn sub_u256(a: U256, b: U256) -> (U256, u64) {
+    let mut out = [0u64; 4];
+    let mut borrow = 0u128;
+    for index in 0..4 {
+        let lhs = u128::from(a.0[index]);
+        let rhs = u128::from(b.0[index]) + borrow;
+        if lhs >= rhs {
+            out[index] = (lhs - rhs) as u64;
+            borrow = 0;
+        } else {
+            out[index] = ((1u128 << 64) + lhs - rhs) as u64;
+            borrow = 1;
+        }
+    }
+    (U256(out), borrow as u64)
+}
+
+fn add_mod(a: U256, b: U256, modulus: U256) -> U256 {
+    let (sum, carry) = add_u256(a, b);
+    if carry > 0 || cmp_u256(sum, modulus) != std::cmp::Ordering::Less {
+        sub_u256(sum, modulus).0
+    } else {
+        sum
+    }
+}
+
+fn sub_mod(a: U256, b: U256, modulus: U256) -> U256 {
+    let (diff, borrow) = sub_u256(a, b);
+    if borrow > 0 {
+        add_u256(diff, modulus).0
+    } else {
+        diff
+    }
+}
+
+fn mul_mod(a: U256, b: U256, modulus: U256) -> U256 {
+    let mut prod = [0u64; 8];
+    for i in 0..4 {
+        let mut carry = 0u128;
+        for j in 0..4 {
+            let term = u128::from(a.0[i]) * u128::from(b.0[j]) + u128::from(prod[i + j]) + carry;
+            prod[i + j] = term as u64;
+            carry = term >> 64;
+        }
+        let mut index = i + 4;
+        while carry != 0 && index < 8 {
+            let sum = u128::from(prod[index]) + carry;
+            prod[index] = sum as u64;
+            carry = sum >> 64;
+            index += 1;
+        }
+    }
+    let mut rem = U256::zero();
+    for bit in (0..512).rev() {
+        let limb = prod[bit / 64];
+        let incoming = (limb >> (bit % 64)) & 1;
+        let mut shifted = [0u64; 4];
+        let mut carry = incoming;
+        for (index, slot) in shifted.iter_mut().enumerate() {
+            *slot = (rem.0[index] << 1) | carry;
+            carry = rem.0[index] >> 63;
+        }
+        let shifted = U256(shifted);
+        rem = if carry > 0 || cmp_u256(shifted, modulus) != std::cmp::Ordering::Less {
+            sub_u256(shifted, modulus).0
+        } else {
+            shifted
+        };
+    }
+    rem
+}
+
+fn pow_mod(base: U256, exponent: U256, modulus: U256) -> U256 {
+    let mut result = U256::one();
+    let mut current = base;
+    for bit in 0..256 {
+        if exponent.bit(bit) {
+            result = mul_mod(result, current, modulus);
+        }
+        current = mul_mod(current, current, modulus);
+    }
+    result
+}
+
+fn inv_mod(value: U256, modulus: U256) -> Option<U256> {
+    if value.is_zero() {
+        return None;
+    }
+    let two = U256([2, 0, 0, 0]);
+    let exponent = sub_u256(modulus, two).0;
+    Some(pow_mod(value, exponent, modulus))
+}
+
+fn field_p() -> U256 {
+    let mut bytes = [0xffu8; 32];
+    bytes[27] = 0xfe;
+    bytes[30] = 0xfc;
+    bytes[31] = 0x2f;
+    U256::from_be_bytes(&bytes)
+}
+
+fn order_n() -> U256 {
+    let bytes: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xfe, 0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36,
+        0x41, 0x41,
+    ];
+    U256::from_be_bytes(&bytes)
+}
+
+fn generator() -> (U256, U256) {
+    let gx: [u8; 32] = [
+        0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b,
+        0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8,
+        0x17, 0x98,
+    ];
+    let gy: [u8; 32] = [
+        0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11, 0x08,
+        0xa8, 0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f, 0xfb, 0x10,
+        0xd4, 0xb8,
+    ];
+    (U256::from_be_bytes(&gx), U256::from_be_bytes(&gy))
+}
+
+#[derive(Clone, Copy)]
+struct JacPoint {
+    x: U256,
+    y: U256,
+    z: U256,
+}
+
+impl JacPoint {
+    fn infinity() -> Self {
+        Self {
+            x: U256::zero(),
+            y: U256::one(),
+            z: U256::zero(),
+        }
+    }
+    fn is_infinity(self) -> bool {
+        self.z.is_zero()
+    }
+}
+
+fn point_double(p: JacPoint, modulus: U256) -> JacPoint {
+    if p.is_infinity() || p.y.is_zero() {
+        return JacPoint::infinity();
+    }
+    let a = mul_mod(p.x, p.x, modulus);
+    let b = mul_mod(p.y, p.y, modulus);
+    let c = mul_mod(b, b, modulus);
+    let x_plus_b = add_mod(p.x, b, modulus);
+    let d_raw = mul_mod(x_plus_b, x_plus_b, modulus);
+    let d = {
+        let t = sub_mod(d_raw, a, modulus);
+        let t = sub_mod(t, c, modulus);
+        add_mod(t, t, modulus)
+    };
+    let e = {
+        let two_a = add_mod(a, a, modulus);
+        add_mod(two_a, a, modulus)
+    };
+    let f = mul_mod(e, e, modulus);
+    let two_d = add_mod(d, d, modulus);
+    let x3 = sub_mod(f, two_d, modulus);
+    let c2 = add_mod(c, c, modulus);
+    let c4 = add_mod(c2, c2, modulus);
+    let c8 = add_mod(c4, c4, modulus);
+    let d_minus_x3 = sub_mod(d, x3, modulus);
+    let y3 = sub_mod(mul_mod(e, d_minus_x3, modulus), c8, modulus);
+    let yz = mul_mod(p.y, p.z, modulus);
+    let z3 = add_mod(yz, yz, modulus);
+    JacPoint {
+        x: x3,
+        y: y3,
+        z: z3,
+    }
+}
+
+fn point_add(p: JacPoint, q: JacPoint, modulus: U256) -> JacPoint {
+    if p.is_infinity() {
+        return q;
+    }
+    if q.is_infinity() {
+        return p;
+    }
+    let z1z1 = mul_mod(p.z, p.z, modulus);
+    let z2z2 = mul_mod(q.z, q.z, modulus);
+    let u1 = mul_mod(p.x, z2z2, modulus);
+    let u2 = mul_mod(q.x, z1z1, modulus);
+    let s1 = mul_mod(mul_mod(p.y, q.z, modulus), z2z2, modulus);
+    let s2 = mul_mod(mul_mod(q.y, p.z, modulus), z1z1, modulus);
+    if u1 == u2 {
+        if s1 == s2 {
+            return point_double(p, modulus);
+        }
+        return JacPoint::infinity();
+    }
+    let h = sub_mod(u2, u1, modulus);
+    let h2 = add_mod(h, h, modulus);
+    let i = mul_mod(h2, h2, modulus);
+    let j = mul_mod(h, i, modulus);
+    let r = {
+        let diff = sub_mod(s2, s1, modulus);
+        add_mod(diff, diff, modulus)
+    };
+    let v = mul_mod(u1, i, modulus);
+    let r2 = mul_mod(r, r, modulus);
+    let two_v = add_mod(v, v, modulus);
+    let x3 = sub_mod(sub_mod(r2, j, modulus), two_v, modulus);
+    let s1j = mul_mod(s1, j, modulus);
+    let two_s1j = add_mod(s1j, s1j, modulus);
+    let y3 = sub_mod(
+        mul_mod(r, sub_mod(v, x3, modulus), modulus),
+        two_s1j,
+        modulus,
+    );
+    let z1z2 = mul_mod(p.z, q.z, modulus);
+    let hz = mul_mod(h, z1z2, modulus);
+    JacPoint {
+        x: x3,
+        y: y3,
+        z: add_mod(hz, hz, modulus),
+    }
+}
+
+fn point_mul(scalar: U256, point: JacPoint, modulus: U256) -> JacPoint {
+    let mut acc = JacPoint::infinity();
+    for bit in (0..256).rev() {
+        acc = point_double(acc, modulus);
+        if scalar.bit(bit) {
+            acc = point_add(acc, point, modulus);
+        }
+    }
+    acc
+}
+
+fn to_affine(point: JacPoint, modulus: U256) -> Option<(U256, U256)> {
+    if point.is_infinity() {
+        return None;
+    }
+    let zinv = inv_mod(point.z, modulus)?;
+    let zinv2 = mul_mod(zinv, zinv, modulus);
+    let zinv3 = mul_mod(zinv2, zinv, modulus);
+    Some((
+        mul_mod(point.x, zinv2, modulus),
+        mul_mod(point.y, zinv3, modulus),
+    ))
+}
+
+fn point_from_bytes(x: U256, y: U256, modulus: U256) -> Option<JacPoint> {
+    if cmp_u256(x, modulus) != std::cmp::Ordering::Less
+        || cmp_u256(y, modulus) != std::cmp::Ordering::Less
+    {
+        return None;
+    }
+    let lhs = mul_mod(y, y, modulus);
+    let x3 = mul_mod(mul_mod(x, x, modulus), x, modulus);
+    let rhs = add_mod(x3, U256([7, 0, 0, 0]), modulus);
+    if lhs != rhs {
+        return None;
+    }
+    Some(JacPoint {
+        x,
+        y,
+        z: U256::one(),
+    })
+}
+
+/// Verify an EVM ECDSA signature over the transaction signing digest, check
+/// the signer public key matches the expected address, and reject high-S or
+/// non-canonical signatures. Pure local verification, zero network.
+pub(crate) fn verify_evm_signature(
+    expected_public_key: &EvmPublicKey,
+    expected_address: &uniclaviger_data::bridge::EvmAddress,
+    digest: &uniclaviger_data::write::MessageDigest,
+    signature: &EvmSignature,
+) -> Result<(), BridgeError> {
+    let invalid = || {
+        bridge_error(
+            BridgeErrorCode::InvalidSignature,
+            BridgeStage::Sign,
+            false,
+            "discard the invalid EVM signature; zero broadcast and re-simulate",
+        )
+    };
+    let p = field_p();
+    let n = order_n();
+    let pub_bytes = expected_public_key.bytes();
+    let hash = uniclaviger_evm::keccak256(&pub_bytes);
+    let derived = uniclaviger_data::bridge::EvmAddress::from_bytes(
+        hash[12..32].try_into().map_err(|_| invalid())?,
+    )
+    .map_err(|_| invalid())?;
+    if derived != *expected_address {
+        return Err(invalid());
+    }
+    let gx = U256::from_be_bytes(pub_bytes[..32].try_into().map_err(|_| invalid())?);
+    let gy = U256::from_be_bytes(pub_bytes[32..64].try_into().map_err(|_| invalid())?);
+    let public = point_from_bytes(gx, gy, p).ok_or_else(invalid)?;
+    let r = U256::from_be_bytes(&signature.r());
+    let s = U256::from_be_bytes(&signature.s());
+    if r.is_zero() || s.is_zero() || cmp_u256(r, n) != std::cmp::Ordering::Less {
+        return Err(invalid());
+    }
+    if cmp_u256(s, n) != std::cmp::Ordering::Less {
+        return Err(invalid());
+    }
+    let half_n = {
+        let mut limbs = n.0;
+        let mut carry = 0u64;
+        for index in (0..4).rev() {
+            let next = limbs[index] << 63;
+            limbs[index] = (limbs[index] >> 1) | carry;
+            carry = next;
+        }
+        U256(limbs)
+    };
+    if cmp_u256(s, half_n) == std::cmp::Ordering::Greater {
+        return Err(invalid());
+    }
+    let z = U256::from_be_bytes(&digest.bytes());
+    let w = inv_mod(s, n).ok_or_else(invalid)?;
+    let u1 = mul_mod(z, w, n);
+    let u2 = mul_mod(r, w, n);
+    let g = {
+        let (gx, gy) = generator();
+        JacPoint {
+            x: gx,
+            y: gy,
+            z: U256::one(),
+        }
+    };
+    let result = point_add(point_mul(u1, g, p), point_mul(u2, public, p), p);
+    let Some((x, _y)) = to_affine(result, p) else {
+        return Err(invalid());
+    };
+    let x_reduced = if cmp_u256(x, n) != std::cmp::Ordering::Less {
+        sub_u256(x, n).0
+    } else {
+        x
+    };
+    if x_reduced != r {
+        return Err(invalid());
+    }
+    let _ = signature.v();
+    Ok(())
+}
+
+/// One bridge Host command entry. Parsed input is already syntax-checked.
+pub fn run_bridge_command(
+    parsed: &uniclaviger_terminal::ParsedBridgeCommand,
+    deps: &mut BridgeDependencies<'_>,
+) -> BridgeReport {
+    run_command(parsed, deps)
+}
+
+fn run_command(
+    parsed: &uniclaviger_terminal::ParsedBridgeCommand,
+    deps: &mut BridgeDependencies<'_>,
+) -> BridgeReport {
+    let now = deps.clock.now();
+    let result = match parsed.input() {
+        uniclaviger_terminal::BridgeCommandInput::Routes { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Quote { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Prepare { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Status { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Resume { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Reattest { .. } => {
+            bridge_read::run_read(parsed, deps, now)
+        }
+        uniclaviger_terminal::BridgeCommandInput::Approve { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Burn { .. }
+        | uniclaviger_terminal::BridgeCommandInput::Receive { .. } => {
+            bridge_write::run_write(parsed, deps, now)
+        }
+    };
+    result.unwrap_or_else(|error| {
+        let command = parsed.command();
+        let observed = deps.clock.now();
+        let mut parts = ReportParts::new(
+            command,
+            BridgeStepResult::Failed,
+            SubmittedState::False,
+            BridgeTransferStatus::Failed,
+            if observed.as_millis() > 0 {
+                observed
+            } else {
+                now
+            },
+        );
+        parts.error = Some(error);
+        parts.next_step = Some(BridgeNextStep::FixInput);
+        seal_report(parts).unwrap_or_else(|_| {
+            // Last-resort fixed report; should be unreachable with valid timestamps.
+            let ts = if observed.as_millis() > 0 {
+                observed
+            } else {
+                Timestamp::from_millis(1)
+            };
+            seal_report(ReportParts::new(
+                command,
+                BridgeStepResult::Failed,
+                SubmittedState::False,
+                BridgeTransferStatus::Failed,
+                ts,
+            ))
+            .expect("minimal bridge report is valid")
+        })
+    })
+}
+
+/// Project one sealed report through the terminal plugin and derive the exit
+/// code from the same report. Output mode comes from the parsed command.
+pub fn project_bridge_outcome(
+    report: BridgeReport,
+    mode: OutputMode,
+) -> Result<BridgeHostOutcome, BridgeError> {
+    let rendered = match uniclaviger_terminal::BridgeReportProjectionTask::run(&report, mode) {
+        ProcessResult::Completed(output) => output,
+        ProcessResult::Refused(_) => {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Project,
+                false,
+                "output withheld because sensitive material was detected",
+            ));
+        }
+        ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Project,
+                false,
+                "bridge report projection failed",
+            ));
+        }
+    };
+    let exit_code = uniclaviger_terminal::bridge_report_exit_code(&report);
+    Ok(BridgeHostOutcome {
+        report,
+        rendered,
+        exit_code,
+    })
+}
