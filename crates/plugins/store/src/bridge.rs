@@ -14,8 +14,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use uniclaviger_data::bridge::{
-    BRIDGE_TRANSFER_NAMESPACE, BRIDGE_TRANSFER_SCHEMA_VERSION, BridgeStepRecord, BridgeStepState,
-    BridgeTransferId, BridgeTransferRecord, BridgeTransferStatus, LastKnownFact,
+    BRIDGE_TRANSFER_NAMESPACE, BRIDGE_TRANSFER_SCHEMA_VERSION, BridgePreviewRecord,
+    BridgePreviewReference, BridgePreviewState, BridgeStepRecord, BridgeStepState,
+    BridgeTransferId, BridgeTransferRecord, BridgeTransferStatus, BridgeWriteStep, LastKnownFact,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Revision, SafeError, SafeErrorCode, Timestamp};
@@ -25,6 +26,7 @@ use crate::bridge_fs::{
     FileFault, WriteFault, acquire_lock, ensure_namespace, existing_namespace, read_file,
     write_atomic,
 };
+use crate::bridge_preview::load_preview_snapshot;
 
 const RECORD_STORE_VERSION: &str = "bridge-transfer-record-store/v1";
 const MAX_RECORD_FILE_BYTES: usize = 1024 * 1024;
@@ -119,6 +121,7 @@ impl<'a> BridgeRecordTask<'a> {
             &transfer_id,
             expected_revision,
             now,
+            self.store,
         ) {
             Ok(revision) => revision,
             Err(error) => return ProcessResult::Refused(error),
@@ -287,6 +290,7 @@ fn validate_record_change(
     transfer_id: &BridgeTransferId,
     expected_revision: Revision,
     now: Timestamp,
+    store: &LocalStore,
 ) -> Result<Revision, SafeError> {
     if proposed.transfer_id() != transfer_id {
         return Err(invalid());
@@ -334,8 +338,9 @@ fn validate_record_change(
             {
                 return Err(invalid());
             }
-            validate_progress(&current.record, proposed)?;
-            Ok(current.revision.next())
+            let next_revision = current.revision.next();
+            validate_progress(&current.record, proposed, next_revision, store)?;
+            Ok(next_revision)
         }
     }
 }
@@ -347,6 +352,8 @@ fn invalid() -> SafeError {
 fn validate_progress(
     current: &BridgeTransferRecord,
     proposed: &BridgeTransferRecord,
+    next_revision: Revision,
+    store: &LocalStore,
 ) -> Result<(), SafeError> {
     // Burn identity, message identity and verified facts are one-way durable
     // facts: once recorded they never move to a different transaction/message.
@@ -370,26 +377,78 @@ fn validate_progress(
     {
         return Err(invalid());
     }
-    validate_step_progress(current.approve(), proposed.approve())?;
-    validate_step_progress(current.burn(), proposed.burn())?;
-    validate_step_progress(current.receive(), proposed.receive())?;
+    validate_step_pointer(
+        current,
+        proposed,
+        BridgeWriteStep::Approve,
+        current.approve(),
+        proposed.approve(),
+        next_revision,
+        store,
+    )?;
+    validate_step_pointer(
+        current,
+        proposed,
+        BridgeWriteStep::Burn,
+        current.burn(),
+        proposed.burn(),
+        next_revision,
+        store,
+    )?;
+    validate_step_pointer(
+        current,
+        proposed,
+        BridgeWriteStep::Receive,
+        current.receive(),
+        proposed.receive(),
+        next_revision,
+        store,
+    )?;
     validate_unknown_progress(current, proposed)?;
     validate_last_known(current.last_known(), proposed.last_known())?;
     Ok(())
 }
 
-fn validate_step_progress(
+fn validate_step_pointer(
+    record_current: &BridgeTransferRecord,
+    record_proposed: &BridgeTransferRecord,
+    step: BridgeWriteStep,
     current: &BridgeStepRecord,
     proposed: &BridgeStepRecord,
+    next_revision: Revision,
+    store: &LocalStore,
 ) -> Result<(), SafeError> {
     if proposed.step() != current.step() {
         return Err(invalid());
+    }
+    let current_pointer = current.current_preview_digest();
+    let proposed_pointer = proposed.current_preview_digest();
+    if current_pointer != proposed_pointer {
+        validate_pointer_change(
+            record_current,
+            record_proposed,
+            step,
+            current,
+            proposed,
+            next_revision,
+            store,
+        )?;
+    } else {
+        // Same preview pointer: history is immutable and the preview lifecycle
+        // revision only moves forward.
+        if proposed.preview_history() != current.preview_history()
+            || proposed.preview_revision() < current.preview_revision()
+        {
+            return Err(invalid());
+        }
     }
     match current.state() {
         BridgeStepState::Confirmed => {
             if proposed.state() != BridgeStepState::Confirmed
                 || proposed.tx() != current.tx()
-                || proposed.step_digest() != current.step_digest()
+                || proposed.current_preview_digest() != current.current_preview_digest()
+                || proposed.preview_history() != current.preview_history()
+                || proposed.preview_revision() != current.preview_revision()
             {
                 return Err(invalid());
             }
@@ -397,13 +456,19 @@ fn validate_step_progress(
         BridgeStepState::Skipped => {
             if proposed.state() != BridgeStepState::Skipped
                 || proposed.tx() != current.tx()
-                || proposed.step_digest() != current.step_digest()
+                || proposed.current_preview_digest() != current.current_preview_digest()
+                || proposed.preview_history() != current.preview_history()
+                || proposed.preview_revision() != current.preview_revision()
             {
                 return Err(invalid());
             }
         }
         BridgeStepState::SubmitUnknown => {
-            if proposed.tx() != current.tx() || proposed.step_digest() != current.step_digest() {
+            if proposed.tx() != current.tx()
+                || proposed.current_preview_digest() != current.current_preview_digest()
+                || proposed.preview_history() != current.preview_history()
+                || proposed.preview_revision() < current.preview_revision()
+            {
                 return Err(invalid());
             }
             match proposed.state() {
@@ -419,17 +484,203 @@ fn validate_step_progress(
         BridgeStepState::ManualIntervention => {
             if proposed.state() != BridgeStepState::ManualIntervention
                 || proposed.tx() != current.tx()
-                || proposed.step_digest() != current.step_digest()
+                || proposed.current_preview_digest() != current.current_preview_digest()
+                || proposed.preview_history() != current.preview_history()
+                || proposed.preview_revision() < current.preview_revision()
             {
                 return Err(invalid());
             }
         }
-        // Steps that have not reached a confirmed, skipped, unknown or manual
-        // terminal fact may point at a fresh preview digest after an explicit
-        // re-simulation; immutable preview bytes themselves are never edited.
-        _ => {}
+        BridgeStepState::NotStarted
+        | BridgeStepState::Simulated
+        | BridgeStepState::Failed
+        | BridgeStepState::Rejected => {}
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_pointer_change(
+    record_current: &BridgeTransferRecord,
+    record_proposed: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    current: &BridgeStepRecord,
+    proposed: &BridgeStepRecord,
+    next_revision: Revision,
+    store: &LocalStore,
+) -> Result<(), SafeError> {
+    let old_pointer = current.current_preview_digest();
+    let new_pointer = proposed.current_preview_digest();
+    // Recording provenance on a terminal/unknown step that had no preview
+    // pointer yet is a first binding, not pointer replacement.
+    if old_pointer.is_none()
+        && new_pointer.is_some()
+        && matches!(
+            proposed.state(),
+            BridgeStepState::Confirmed
+                | BridgeStepState::Skipped
+                | BridgeStepState::SubmitUnknown
+                | BridgeStepState::ManualIntervention
+        )
+    {
+        if proposed.preview_history() != current.preview_history() {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
+    // New re-simulation pointer registration.
+    let Some(new_pointer) = new_pointer else {
+        return Err(invalid());
+    };
+    if proposed.state() != BridgeStepState::Simulated
+        || proposed.preview_revision() != Revision::INITIAL
+    {
+        return Err(invalid());
+    }
+    if proposed.record_revision() != next_revision {
+        return Err(invalid());
+    }
+    if !matches!(
+        current.state(),
+        BridgeStepState::NotStarted
+            | BridgeStepState::Simulated
+            | BridgeStepState::Failed
+            | BridgeStepState::Rejected
+    ) {
+        return Err(invalid());
+    }
+    if matches!(
+        record_current.status(),
+        BridgeTransferStatus::Completed
+            | BridgeTransferStatus::ManualIntervention
+            | BridgeTransferStatus::BurnUnknown
+            | BridgeTransferStatus::ReceiveUnknown
+            | BridgeTransferStatus::SubmitUnknown
+    ) {
+        return Err(invalid());
+    }
+    let mut expected_history = current.preview_history().to_vec();
+    match old_pointer {
+        Some(old_digest) => {
+            let old_preview = load_preview_snapshot(store, old_digest).map_err(|_| invalid())?;
+            match old_preview {
+                Some(old_preview) => {
+                    let failed = match old_preview.state() {
+                        BridgePreviewState::Available
+                        | BridgePreviewState::Superseded { .. }
+                        | BridgePreviewState::Stale { .. } => false,
+                        BridgePreviewState::Failed { .. } => true,
+                        BridgePreviewState::Claimed { .. }
+                        | BridgePreviewState::SignedVerified { .. }
+                        | BridgePreviewState::Frozen { .. }
+                        | BridgePreviewState::Submitted { .. }
+                        | BridgePreviewState::Confirmed { .. }
+                        | BridgePreviewState::Unknown { .. } => return Err(invalid()),
+                    };
+                    if current.preview_revision() != Revision::INITIAL {
+                        // Pointer replacement after a claim is allowed only
+                        // for a definite terminal preview failure; claimed,
+                        // signed, broadcast and unknown previews stay history.
+                        if !failed
+                            || !matches!(
+                                current.state(),
+                                BridgeStepState::Failed | BridgeStepState::Rejected
+                            )
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                }
+                None => {
+                    // Missing old preview: only an unclaimed/unstarted step or
+                    // a definitely failed step may move its pointer.
+                    if current.preview_revision() != Revision::INITIAL
+                        && !matches!(
+                            current.state(),
+                            BridgeStepState::Failed | BridgeStepState::Rejected
+                        )
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            expected_history.push(BridgePreviewReference::new(
+                old_digest,
+                current.preview_revision(),
+            ));
+        }
+        None => {
+            if current.preview_revision() != Revision::INITIAL {
+                return Err(invalid());
+            }
+        }
+    }
+    if proposed.preview_history() != expected_history {
+        return Err(invalid());
+    }
+    let new_preview = load_preview_snapshot(store, new_pointer).map_err(|_| invalid())?;
+    let Some(new_preview) = new_preview else {
+        return Err(invalid());
+    };
+    if !matches!(new_preview.state(), BridgePreviewState::Available) {
+        return Err(invalid());
+    }
+    validate_preview_binds_record(record_proposed, step, &new_preview)?;
+    Ok(())
+}
+
+fn validate_preview_binds_record(
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    preview: &BridgePreviewRecord,
+) -> Result<(), SafeError> {
+    if preview.digest()
+        != record_step(record, step)
+            .current_preview_digest()
+            .ok_or_else(invalid)?
+        || preview.transfer_id() != record.transfer_id()
+        || preview.step() != step
+        || preview.source_request_id() != record.source_request_id()
+        || preview.route() != record.route()
+        || preview.amount() != record.amount()
+        || preview.mode() != record.mode()
+        || preview.fee_bound() != record.fee_bound()
+        || preview.recipient() != record.recipient()
+    {
+        return Err(invalid());
+    }
+    match step {
+        BridgeWriteStep::Approve => {
+            if preview.message_id().is_some() {
+                return Err(invalid());
+            }
+        }
+        BridgeWriteStep::Burn => {
+            if preview.message_id().is_none() {
+                return Err(invalid());
+            }
+            if let Some(recorded) = record.message_id() {
+                if preview.message_id() != Some(recorded) {
+                    return Err(invalid());
+                }
+            }
+        }
+        BridgeWriteStep::Receive => {
+            let recorded = record.message_id().ok_or_else(invalid)?;
+            if preview.message_id() != Some(recorded) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record_step(record: &BridgeTransferRecord, step: BridgeWriteStep) -> &BridgeStepRecord {
+    match step {
+        BridgeWriteStep::Approve => record.approve(),
+        BridgeWriteStep::Burn => record.burn(),
+        BridgeWriteStep::Receive => record.receive(),
+    }
 }
 
 fn is_unknown_status(status: BridgeTransferStatus) -> bool {

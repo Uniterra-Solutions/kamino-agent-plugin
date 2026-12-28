@@ -1018,6 +1018,34 @@ impl BridgeTransferTask {
         Ok(())
     }
 
+    fn current_step_record(&self) -> BridgeStepRecord {
+        match self.step {
+            BridgeWriteStep::Approve => self.record.approve().clone(),
+            BridgeWriteStep::Burn => self.record.burn().clone(),
+            BridgeWriteStep::Receive => self.record.receive().clone(),
+        }
+    }
+
+    fn build_step_record(
+        &self,
+        state: BridgeStepState,
+        tx: Option<BridgeTransactionIdentity>,
+        digest: Option<BridgeDigest>,
+    ) -> Result<BridgeStepRecord, BridgeError> {
+        let current = self.current_step_record();
+        let pointer = current.current_preview_digest().or(digest);
+        BridgeStepRecord::with_pointer(
+            self.step,
+            state,
+            tx,
+            pointer,
+            current.preview_revision(),
+            current.record_revision(),
+            current.preview_history().to_vec(),
+        )
+        .map_err(|_| contract_violation())
+    }
+
     fn update_step_record(
         &mut self,
         state: BridgeStepState,
@@ -1027,9 +1055,8 @@ impl BridgeTransferTask {
         next_step: BridgeNextStep,
         now: Timestamp,
     ) -> Result<(), BridgeError> {
+        let step_record = self.build_step_record(state, tx, digest)?;
         let (mut approve, mut burn, mut receive) = self.step_parts();
-        let step_record = BridgeStepRecord::new(self.step, state, tx, digest)
-            .map_err(|_| contract_violation())?;
         match self.step {
             BridgeWriteStep::Approve => approve = step_record,
             BridgeWriteStep::Burn => burn = step_record,
@@ -1038,6 +1065,90 @@ impl BridgeTransferTask {
         self.rebuild_record(
             status,
             next_step,
+            approve,
+            burn,
+            receive,
+            self.record.burn_tx().cloned(),
+            self.record.message_id(),
+            self.record.verified().cloned(),
+            now,
+        )
+    }
+
+    fn update_simulated_pointer(
+        &mut self,
+        digest: BridgeDigest,
+        status: BridgeTransferStatus,
+        next_step: BridgeNextStep,
+        now: Timestamp,
+    ) -> Result<(), BridgeError> {
+        let current = self.current_step_record();
+        let mut history = current.preview_history().to_vec();
+        let same_pointer = current.current_preview_digest() == Some(digest);
+        if let Some(old) = current.current_preview_digest()
+            && old != digest
+            && !history.iter().any(|reference| reference.digest() == old)
+        {
+            history.push(BridgePreviewReference::new(old, current.preview_revision()));
+        }
+        let step_record = BridgeStepRecord::with_pointer(
+            self.step,
+            BridgeStepState::Simulated,
+            None,
+            Some(digest),
+            if same_pointer {
+                current.preview_revision()
+            } else {
+                Revision::INITIAL
+            },
+            current.record_revision(),
+            history,
+        )
+        .map_err(|_| contract_violation())?;
+        let (mut approve, mut burn, mut receive) = self.step_parts();
+        match self.step {
+            BridgeWriteStep::Approve => approve = step_record,
+            BridgeWriteStep::Burn => burn = step_record,
+            BridgeWriteStep::Receive => receive = step_record,
+        }
+        self.rebuild_record(
+            status,
+            next_step,
+            approve,
+            burn,
+            receive,
+            self.record.burn_tx().cloned(),
+            self.record.message_id(),
+            self.record.verified().cloned(),
+            now,
+        )
+    }
+
+    fn advance_preview_revision(
+        &mut self,
+        revision: Revision,
+        now: Timestamp,
+    ) -> Result<(), BridgeError> {
+        let current = self.current_step_record();
+        let step_record = BridgeStepRecord::with_pointer(
+            self.step,
+            current.state(),
+            current.tx().cloned(),
+            current.current_preview_digest(),
+            revision,
+            current.record_revision(),
+            current.preview_history().to_vec(),
+        )
+        .map_err(|_| contract_violation())?;
+        let (mut approve, mut burn, mut receive) = self.step_parts();
+        match self.step {
+            BridgeWriteStep::Approve => approve = step_record,
+            BridgeWriteStep::Burn => burn = step_record,
+            BridgeWriteStep::Receive => receive = step_record,
+        }
+        self.rebuild_record(
+            self.record.status(),
+            self.record.next_step(),
             approve,
             burn,
             receive,
@@ -1342,14 +1453,7 @@ impl BridgeTransferTask {
         self.set_clock(now);
         self.advance_simulation(bridge_step_simulation_flow::Event::SimulationPassed)?;
         let (status, next_step) = simulated_status(self.step);
-        self.update_step_record(
-            BridgeStepState::Simulated,
-            None,
-            Some(preview.digest()),
-            status,
-            next_step,
-            now,
-        )?;
+        self.update_simulated_pointer(preview.digest(), status, next_step, now)?;
         let record = preview.record(Revision::INITIAL, BridgePreviewState::Available)?;
         self.preview_record = Some(record.clone());
         self.preview = Some(preview);
@@ -2109,6 +2213,8 @@ impl BridgeTransferTask {
         }
         self.consumed_digests.insert(digest);
         self.claimed_digest = Some(digest);
+        let next_preview_revision = self.current_step_record().preview_revision().next();
+        self.advance_preview_revision(next_preview_revision, now)?;
         self.advance_execution(bridge_step_execution_flow::Event::ClaimAcquired)?;
         let chain = step_chain(self.record.route(), self.step);
         let (slot, scheme) = slot_and_scheme(chain);
@@ -2390,13 +2496,8 @@ impl BridgeTransferTask {
         let digest = self.requested_digest;
         let (status, next_step) = unknown_status(self.step);
         let (mut approve, mut burn, mut receive) = self.step_parts();
-        let step_record = BridgeStepRecord::new(
-            self.step,
-            BridgeStepState::SubmitUnknown,
-            Some(tx.clone()),
-            digest,
-        )
-        .map_err(|_| contract_violation())?;
+        let step_record =
+            self.build_step_record(BridgeStepState::SubmitUnknown, Some(tx.clone()), digest)?;
         match self.step {
             BridgeWriteStep::Approve => approve = step_record,
             BridgeWriteStep::Burn => burn = step_record,
@@ -2469,13 +2570,8 @@ impl BridgeTransferTask {
         let digest = self.requested_digest;
         let (status, next_step) = confirmed_status(self.step);
         let (mut approve, mut burn, mut receive) = self.step_parts();
-        let step_record = BridgeStepRecord::new(
-            self.step,
-            BridgeStepState::Confirmed,
-            Some(tx.clone()),
-            digest,
-        )
-        .map_err(|_| contract_violation())?;
+        let step_record =
+            self.build_step_record(BridgeStepState::Confirmed, Some(tx.clone()), digest)?;
         match self.step {
             BridgeWriteStep::Approve => approve = step_record,
             BridgeWriteStep::Burn => burn = step_record,
@@ -2580,13 +2676,8 @@ impl BridgeTransferTask {
         let digest = self.requested_digest;
         let (status, next_step) = failed_status(self.step);
         let (mut approve, mut burn, mut receive) = self.step_parts();
-        let step_record = BridgeStepRecord::new(
-            self.step,
-            BridgeStepState::Failed,
-            self.pending_tx.clone(),
-            digest,
-        )
-        .map_err(|_| contract_violation())?;
+        let step_record =
+            self.build_step_record(BridgeStepState::Failed, self.pending_tx.clone(), digest)?;
         match self.step {
             BridgeWriteStep::Approve => approve = step_record,
             BridgeWriteStep::Burn => burn = step_record,
@@ -2669,13 +2760,8 @@ impl BridgeTransferTask {
         let digest = self.requested_digest;
         let (status, next_step) = unknown_status(self.step);
         let (mut approve, mut burn, mut receive) = self.step_parts();
-        let step_record = BridgeStepRecord::new(
-            self.step,
-            BridgeStepState::SubmitUnknown,
-            Some(tx.clone()),
-            digest,
-        )
-        .map_err(|_| contract_violation())?;
+        let step_record =
+            self.build_step_record(BridgeStepState::SubmitUnknown, Some(tx.clone()), digest)?;
         match self.step {
             BridgeWriteStep::Approve => approve = step_record,
             BridgeWriteStep::Burn => burn = step_record,

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::SignatureBytes;
-use uniclaviger_store::BridgeRecordTask;
+use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -933,4 +933,224 @@ fn solana_source_signer_lock_and_event_capability_failures_fail_closed() {
     assert_eq!(value["submitted"], "false");
     assert_eq!(h4.solana.count_method("sendTransaction"), 0);
     assert_eq!(h4.signer.stats().event_sign_calls, 1);
+}
+
+#[test]
+fn resimulation_creates_new_immutable_preview_and_moves_current_pointer() {
+    let mut h = BridgeHarness::new("pointer-resim");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let first: Value = serde_json::from_str(&output).unwrap();
+    let digest1 = BridgeDigest::parse_hex(first["confirmationDigest"].as_str().unwrap()).unwrap();
+    let transfer_id = BridgeTransferId::parse(first["transferId"].as_str().unwrap()).unwrap();
+    let now = h.clock.now();
+    let store = h.root.store();
+    let record_task = BridgeRecordTask::new(&store);
+    let preview_task = BridgePreviewTask::new(&store);
+    let (_, record1) = match record_task.load(&transfer_id, now) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("record load failed: {other:?}"),
+    };
+    assert_eq!(record1.burn().current_preview_digest(), Some(digest1));
+    assert!(record1.burn().preview_history().is_empty());
+    let preview1 = match preview_task.load(digest1, now) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("preview1 load failed: {other:?}"),
+    };
+    let old_payload = preview1.canonical_payload().to_vec();
+    let old_issued = preview1.issued_at();
+    let old_expires = preview1.expires_at();
+    let old_nonce = preview1.nonce().to_string();
+    assert!(matches!(preview1.state(), BridgePreviewState::Available));
+    assert_eq!(preview_file_count(&h), 1);
+
+    h.clock.set(now.as_millis() + 1_000);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let second: Value = serde_json::from_str(&output).unwrap();
+    let digest2 = BridgeDigest::parse_hex(second["confirmationDigest"].as_str().unwrap()).unwrap();
+    assert_ne!(digest1, digest2);
+    let later = h.clock.now();
+    let (_, record2) = match record_task.load(&transfer_id, later) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("record load failed: {other:?}"),
+    };
+    assert_eq!(record2.burn().current_preview_digest(), Some(digest2));
+    assert_eq!(record2.burn().preview_revision(), Revision::INITIAL);
+    assert_eq!(record2.burn().record_revision(), Revision(3));
+    assert_eq!(record2.burn().preview_history().len(), 1);
+    assert_eq!(record2.burn().preview_history()[0].digest(), digest1);
+    assert_eq!(preview_file_count(&h), 2);
+
+    // The old preview keeps its digest, payload, binding and expiry; only its
+    // lifecycle state moves to immutable superseded history.
+    let preview1_after = match preview_task.load(digest1, later) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("old preview must stay as history: {other:?}"),
+    };
+    assert_eq!(preview1_after.digest(), digest1);
+    assert_eq!(preview1_after.canonical_payload(), old_payload.as_slice());
+    assert_eq!(preview1_after.issued_at(), old_issued);
+    assert_eq!(preview1_after.expires_at(), old_expires);
+    assert_eq!(preview1_after.nonce(), old_nonce);
+    assert_eq!(preview1_after.transfer_id(), &transfer_id);
+    assert!(matches!(
+        preview1_after.state(),
+        BridgePreviewState::Superseded { superseded_at } if *superseded_at == later
+    ));
+    let preview2 = match preview_task.load(digest2, later) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("preview2 load failed: {other:?}"),
+    };
+    assert!(matches!(preview2.state(), BridgePreviewState::Available));
+    assert_eq!(preview2.digest(), digest2);
+    assert_ne!(preview2.canonical_payload(), old_payload.as_slice());
+}
+
+#[test]
+fn stale_digest_execute_resimulates_to_needs_preview_with_zero_sign_or_send() {
+    let mut h = BridgeHarness::new("pointer-stale-exec");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let first: Value = serde_json::from_str(&output).unwrap();
+    let digest1 = first["confirmationDigest"].as_str().unwrap().to_string();
+    let transfer_id = BridgeTransferId::parse(first["transferId"].as_str().unwrap()).unwrap();
+    let now = h.clock.now();
+    h.clock.set(now.as_millis() + 1_000);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let second: Value = serde_json::from_str(&output).unwrap();
+    let digest2 = second["confirmationDigest"].as_str().unwrap().to_string();
+    assert_ne!(digest1, digest2);
+
+    h.evm.clear_trace();
+    h.solana.clear_trace();
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    let exec = execute_with_digest(argv.clone(), &digest1);
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 1, "{output}");
+    let report: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["stepResult"], "needs_preview");
+    assert_eq!(report["submitted"], "false");
+    assert_eq!(report["error"]["code"], "confirmation_digest_mismatch");
+    let fresh_digest = report["confirmationDigest"].as_str().unwrap().to_string();
+    assert_ne!(fresh_digest, digest1);
+    assert_ne!(fresh_digest, digest2);
+    assert!(report["expiresAt"].is_number());
+    // The same invocation never signs or broadcasts, even though it persisted
+    // a fresh preview and moved the current pointer inside the record CAS.
+    assert_eq!(h.signer.stats().sign_calls, 0);
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+    assert_eq!(preview_file_count(&h), 3);
+    let later = h.clock.now();
+    let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, later) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("record load failed: {other:?}"),
+    };
+    assert_eq!(
+        record.burn().current_preview_digest(),
+        Some(BridgeDigest::parse_hex(&fresh_digest).unwrap())
+    );
+    let history: Vec<String> = record
+        .burn()
+        .preview_history()
+        .iter()
+        .map(|reference| reference.digest().to_hex())
+        .collect();
+    assert_eq!(history, vec![digest1.clone(), digest2.clone()]);
+    let store = h.root.store();
+    let preview_task = BridgePreviewTask::new(&store);
+    for old in [&digest1, &digest2] {
+        let digest = BridgeDigest::parse_hex(old).unwrap();
+        let record = match preview_task.load(digest, later) {
+            uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+            other => panic!("old preview {old} missing: {other:?}"),
+        };
+        assert!(matches!(
+            record.state(),
+            BridgePreviewState::Superseded { .. }
+        ));
+    }
+}
+
+#[test]
+fn claimed_and_unknown_previews_cannot_be_replaced_by_resimulation() {
+    let mut h = BridgeHarness::new("pointer-claimed");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let first: Value = serde_json::from_str(&output).unwrap();
+    let digest = BridgeDigest::parse_hex(first["confirmationDigest"].as_str().unwrap()).unwrap();
+    let transfer_id = BridgeTransferId::parse(first["transferId"].as_str().unwrap()).unwrap();
+    let now = h.clock.now();
+    assert!(matches!(
+        BridgePreviewTask::new(&h.root.store()).claim(digest, Revision::INITIAL, now),
+        uniclaviger_data::contracts::ProcessResult::Completed(_)
+    ));
+    h.evm.clear_trace();
+    h.solana.clear_trace();
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["error"]["code"], "execution_disabled");
+    assert_eq!(h.evm.count_method("eth_estimateGas"), 0);
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
+    assert_eq!(h.signer.stats().sign_calls, 0);
+    assert_eq!(preview_file_count(&h), 1);
+    let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("record load failed: {other:?}"),
+    };
+    assert_eq!(record.burn().current_preview_digest(), Some(digest));
+
+    // Broadcast-unknown retains its original preview and never creates a
+    // second burn preview.
+    let mut unknown = BridgeHarness::new("pointer-unknown");
+    let recipient2 = unknown.signer.solana_wallet();
+    seed_solana_accounts(&unknown, &recipient2);
+    let argv2 = burn_argv(&unknown, &recipient2);
+    let (code, output) = run_argv(&mut unknown, &argv2);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest_unknown = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let transfer_unknown = BridgeTransferId::parse(sim["transferId"].as_str().unwrap()).unwrap();
+    unknown
+        .evm
+        .push_on(ETH_URL, "eth_sendRawTransaction", rpc::ScriptReply::Timeout);
+    let exec = execute_with_digest(argv2.clone(), &digest_unknown);
+    let (code, output) = run_argv(&mut unknown, &exec);
+    assert_eq!(code, 1, "{output}");
+    let unknown_report: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(unknown_report["transferStatus"], "burn_unknown");
+    let previews_before = preview_file_count(&unknown);
+    unknown.evm.clear_trace();
+    unknown.solana.clear_trace();
+    let (code, output) = run_argv(&mut unknown, &argv2);
+    assert_eq!(code, 1, "{output}");
+    assert_eq!(unknown.evm.count_method("eth_estimateGas"), 0);
+    assert_eq!(unknown.evm.count_method("eth_sendRawTransaction"), 0);
+    assert_eq!(unknown.signer.stats().evm_sign_calls, 1);
+    assert_eq!(preview_file_count(&unknown), previews_before);
+    let now_unknown = unknown.clock.now();
+    let (_, record_unknown) =
+        match BridgeRecordTask::new(&unknown.root.store()).load(&transfer_unknown, now_unknown) {
+            uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+            other => panic!("record load failed: {other:?}"),
+        };
+    assert_eq!(
+        record_unknown
+            .burn()
+            .current_preview_digest()
+            .map(|d| d.to_hex()),
+        Some(digest_unknown)
+    );
 }

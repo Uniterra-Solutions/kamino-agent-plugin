@@ -123,7 +123,12 @@ impl<'a> BridgePreviewTask<'a> {
             return refused(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS);
         }
         if now >= record.expires_at() {
-            if matches!(record.state(), BridgePreviewState::Unknown { .. }) {
+            if matches!(
+                record.state(),
+                BridgePreviewState::Unknown { .. }
+                    | BridgePreviewState::Superseded { .. }
+                    | BridgePreviewState::Stale { .. }
+            ) {
                 return ProcessResult::Completed(record);
             }
             remove_file(&dir, &preview_file_name(digest));
@@ -464,6 +469,18 @@ fn validate_transition(
     let invalid = invalid_transition;
     let current_signature = state_signature(current.state());
     match (current.state(), proposed.state()) {
+        (BridgePreviewState::Available, BridgePreviewState::Superseded { superseded_at }) => {
+            if *superseded_at != now {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        (BridgePreviewState::Available, BridgePreviewState::Stale { stale_at }) => {
+            if *stale_at != now {
+                return Err(invalid());
+            }
+            Ok(())
+        }
         (BridgePreviewState::Available, BridgePreviewState::Claimed { claimed_at }) => {
             if *claimed_at != now || now >= current.expires_at() {
                 return Err(invalid());
@@ -555,7 +572,10 @@ fn validate_transition(
 
 fn state_signature(state: &BridgePreviewState) -> Option<BridgeSignature> {
     match state {
-        BridgePreviewState::Available | BridgePreviewState::Claimed { .. } => None,
+        BridgePreviewState::Available
+        | BridgePreviewState::Superseded { .. }
+        | BridgePreviewState::Stale { .. }
+        | BridgePreviewState::Claimed { .. } => None,
         BridgePreviewState::SignedVerified { signature, .. }
         | BridgePreviewState::Frozen { signature, .. }
         | BridgePreviewState::Submitted { signature, .. }
@@ -568,6 +588,8 @@ fn state_signature(state: &BridgePreviewState) -> Option<BridgeSignature> {
 fn state_timestamp(state: &BridgePreviewState) -> Option<Timestamp> {
     match state {
         BridgePreviewState::Available => None,
+        BridgePreviewState::Superseded { superseded_at } => Some(*superseded_at),
+        BridgePreviewState::Stale { stale_at } => Some(*stale_at),
         BridgePreviewState::Claimed { claimed_at } => Some(*claimed_at),
         BridgePreviewState::SignedVerified { signed_at, .. } => Some(*signed_at),
         BridgePreviewState::Frozen { frozen_at, .. } => Some(*frozen_at),
@@ -600,6 +622,21 @@ fn process_write_setup_fault(fault: FileFault) -> ProcessResult<BridgePreviewRec
             PREVIEW_NOT_PERSISTED,
         )),
     }
+}
+
+/// Read one immutable preview record without changing its namespace. The
+/// transfer-record CAS layer uses this only to verify the pointer target's
+/// checked facts relation and that the previous preview has not been claimed,
+/// signed or broadcast.
+pub(crate) fn load_preview_snapshot(
+    store: &LocalStore,
+    digest: BridgeDigest,
+) -> Result<Option<BridgePreviewRecord>, FileFault> {
+    let dir = match existing_namespace(store, BRIDGE_PREVIEW_NAMESPACE)? {
+        Some(dir) => dir,
+        None => return Ok(None),
+    };
+    read_preview(&dir, digest)
 }
 
 fn read_preview(

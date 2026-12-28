@@ -2493,15 +2493,67 @@ impl TryFrom<RawBridgeSimulationReceipt> for BridgeSimulationReceipt {
 }
 
 data! {
+    /// Immutable reference to one earlier bridge preview digest in a step's
+    /// history. Pointer replacement appends the previous current preview here;
+    /// preview bytes are never rewritten or replaced by a new digest.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", try_from = "RawBridgePreviewReference")]
+    pub struct BridgePreviewReference {
+        digest: BridgeDigest,
+        preview_revision: Revision,
+    }
+}
+
+impl BridgePreviewReference {
+    pub fn new(digest: BridgeDigest, preview_revision: Revision) -> Self {
+        Self {
+            digest,
+            preview_revision,
+        }
+    }
+
+    pub fn digest(&self) -> BridgeDigest {
+        self.digest
+    }
+
+    pub fn preview_revision(&self) -> Revision {
+        self.preview_revision
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawBridgePreviewReference {
+    digest: BridgeDigest,
+    preview_revision: Revision,
+}
+
+impl TryFrom<RawBridgePreviewReference> for BridgePreviewReference {
+    type Error = SafeError;
+
+    fn try_from(raw: RawBridgePreviewReference) -> Result<Self, Self::Error> {
+        Ok(Self::new(raw.digest, raw.preview_revision))
+    }
+}
+
+data! {
     /// Per-step durable state. `Confirmed` and `SubmitUnknown` require a
     /// transaction identity; not-started, skipped and simulated steps do not.
+    /// `current_preview_digest` is a replaceable pointer to the immutable
+    /// current preview, `preview_revision` tracks that preview's lifecycle
+    /// revision, `record_revision` records the record CAS revision that last
+    /// changed this step pointer, and `preview_history` retains earlier
+    /// preview references.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawBridgeStepRecord")]
     pub struct BridgeStepRecord {
         step: BridgeWriteStep,
         state: BridgeStepState,
         tx: Option<BridgeTransactionIdentity>,
-        step_digest: Option<BridgeDigest>,
+        current_preview_digest: Option<BridgeDigest>,
+        preview_revision: Revision,
+        record_revision: Revision,
+        preview_history: Vec<BridgePreviewReference>,
     }
 }
 
@@ -2511,6 +2563,27 @@ impl BridgeStepRecord {
         state: BridgeStepState,
         tx: Option<BridgeTransactionIdentity>,
         step_digest: Option<BridgeDigest>,
+    ) -> Result<Self, SafeError> {
+        Self::with_pointer(
+            step,
+            state,
+            tx,
+            step_digest,
+            Revision::INITIAL,
+            Revision::INITIAL,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pointer(
+        step: BridgeWriteStep,
+        state: BridgeStepState,
+        tx: Option<BridgeTransactionIdentity>,
+        current_preview_digest: Option<BridgeDigest>,
+        preview_revision: Revision,
+        record_revision: Revision,
+        preview_history: Vec<BridgePreviewReference>,
     ) -> Result<Self, SafeError> {
         match state {
             BridgeStepState::NotStarted | BridgeStepState::Skipped | BridgeStepState::Simulated => {
@@ -2531,11 +2604,25 @@ impl BridgeStepRecord {
             | BridgeStepState::Rejected
             | BridgeStepState::ManualIntervention => {}
         }
+        let mut seen = BTreeSet::new();
+        for reference in &preview_history {
+            if !seen.insert(reference.digest()) {
+                return Err(invalid("step preview history contains duplicate digests"));
+            }
+            if current_preview_digest == Some(reference.digest()) {
+                return Err(invalid(
+                    "step preview history must not repeat the current preview digest",
+                ));
+            }
+        }
         Ok(Self {
             step,
             state,
             tx,
-            step_digest,
+            current_preview_digest,
+            preview_revision,
+            record_revision,
+            preview_history,
         })
     }
 
@@ -2551,8 +2638,58 @@ impl BridgeStepRecord {
         self.tx.as_ref()
     }
 
+    pub fn current_preview_digest(&self) -> Option<BridgeDigest> {
+        self.current_preview_digest
+    }
+
+    /// Backward-compatible accessor for the current preview pointer.
     pub fn step_digest(&self) -> Option<BridgeDigest> {
-        self.step_digest
+        self.current_preview_digest
+    }
+
+    pub fn preview_revision(&self) -> Revision {
+        self.preview_revision
+    }
+
+    pub fn record_revision(&self) -> Revision {
+        self.record_revision
+    }
+
+    pub fn preview_history(&self) -> &[BridgePreviewReference] {
+        &self.preview_history
+    }
+
+    pub fn with_record_revision(&self, record_revision: Revision) -> Result<Self, SafeError> {
+        Self::with_pointer(
+            self.step,
+            self.state,
+            self.tx.clone(),
+            self.current_preview_digest,
+            self.preview_revision,
+            record_revision,
+            self.preview_history.clone(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pointer_replacement(
+        &self,
+        state: BridgeStepState,
+        tx: Option<BridgeTransactionIdentity>,
+        current_preview_digest: Option<BridgeDigest>,
+        preview_revision: Revision,
+        record_revision: Revision,
+        preview_history: Vec<BridgePreviewReference>,
+    ) -> Result<Self, SafeError> {
+        Self::with_pointer(
+            self.step,
+            state,
+            tx,
+            current_preview_digest,
+            preview_revision,
+            record_revision,
+            preview_history,
+        )
     }
 }
 
@@ -2593,18 +2730,31 @@ struct RawBridgeStepRecord {
     step: BridgeWriteStep,
     state: BridgeStepState,
     tx: NullableField<BridgeTransactionIdentity>,
-    step_digest: NullableField<BridgeDigest>,
+    #[serde(default)]
+    current_preview_digest: Option<BridgeDigest>,
+    #[serde(default)]
+    step_digest: Option<BridgeDigest>,
+    #[serde(default)]
+    preview_revision: Option<Revision>,
+    #[serde(default)]
+    record_revision: Option<Revision>,
+    #[serde(default)]
+    preview_history: Vec<BridgePreviewReference>,
 }
 
 impl TryFrom<RawBridgeStepRecord> for BridgeStepRecord {
     type Error = SafeError;
 
     fn try_from(raw: RawBridgeStepRecord) -> Result<Self, Self::Error> {
-        Self::new(
+        let current = raw.current_preview_digest.or(raw.step_digest);
+        Self::with_pointer(
             raw.step,
             raw.state,
             raw.tx.into_option(),
-            raw.step_digest.into_option(),
+            current,
+            raw.preview_revision.unwrap_or(Revision::INITIAL),
+            raw.record_revision.unwrap_or(Revision::INITIAL),
+            raw.preview_history,
         )
     }
 }
@@ -3289,6 +3439,41 @@ impl BridgeTransferRecord {
     pub fn updated_at(&self) -> Timestamp {
         self.updated_at
     }
+
+    /// Replace one step record and rebuild the checked transfer record,
+    /// preserving every other durable field. Pointer/history invariants are
+    /// enforced by the store CAS layer.
+    pub fn with_step_record(
+        &self,
+        step_record: BridgeStepRecord,
+        updated_at: Timestamp,
+    ) -> Result<Self, SafeError> {
+        let (approve, burn, receive) = match step_record.step() {
+            BridgeWriteStep::Approve => (step_record, self.burn.clone(), self.receive.clone()),
+            BridgeWriteStep::Burn => (self.approve.clone(), step_record, self.receive.clone()),
+            BridgeWriteStep::Receive => (self.approve.clone(), self.burn.clone(), step_record),
+        };
+        Self::new(
+            self.transfer_id.clone(),
+            self.route,
+            self.source_request_id.clone(),
+            self.payer.clone(),
+            self.recipient.clone(),
+            self.amount,
+            self.mode,
+            self.fee_bound,
+            self.status,
+            self.next_step,
+            self.burn_tx.clone(),
+            self.message_id,
+            self.verified.clone(),
+            approve,
+            burn,
+            receive,
+            self.last_known.clone(),
+            updated_at,
+        )
+    }
 }
 
 fn validate_step_chain(
@@ -3413,6 +3598,12 @@ data! {
     #[serde(rename_all = "snake_case")]
     pub enum BridgePreviewState {
         Available,
+        Superseded {
+            superseded_at: Timestamp,
+        },
+        Stale {
+            stale_at: Timestamp,
+        },
         Claimed {
             claimed_at: Timestamp,
         },
@@ -3544,7 +3735,10 @@ impl BridgePreviewRecord {
         }
         let expected_chain = step_chain(route, step);
         match &state {
-            BridgePreviewState::Available | BridgePreviewState::Claimed { .. } => {}
+            BridgePreviewState::Available
+            | BridgePreviewState::Superseded { .. }
+            | BridgePreviewState::Stale { .. }
+            | BridgePreviewState::Claimed { .. } => {}
             BridgePreviewState::SignedVerified { signature, .. }
             | BridgePreviewState::Frozen { signature, .. }
             | BridgePreviewState::Submitted { signature, .. } => {
@@ -3655,6 +3849,34 @@ impl BridgePreviewRecord {
 
     pub fn state(&self) -> &BridgePreviewState {
         &self.state
+    }
+
+    /// Build a new immutable-content preview record carrying an updated
+    /// lifecycle revision and state. Digest, payload, binding and expiry are
+    /// preserved; transitions are validated by the store layer.
+    pub fn with_state(
+        &self,
+        revision: Revision,
+        state: BridgePreviewState,
+    ) -> Result<Self, SafeError> {
+        Self::new(
+            self.digest,
+            self.transfer_id.clone(),
+            self.source_request_id.clone(),
+            self.step,
+            self.route,
+            self.amount,
+            self.mode,
+            self.fee_bound,
+            self.recipient.clone(),
+            self.message_id,
+            self.canonical_payload.clone(),
+            self.nonce.clone(),
+            self.issued_at,
+            self.expires_at,
+            revision,
+            state,
+        )
     }
 }
 
