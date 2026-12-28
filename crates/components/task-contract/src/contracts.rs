@@ -6,8 +6,16 @@
 //! is the sole task marked [`WriteAuthority::HostExclusiveSharedWrite`]. The v2
 //! position preview record lives in its own namespace and is written only by
 //! [`PreviewStoreTask`] under [`WriteAuthority::HostExclusivePreviewWrite`].
+//! Durable bridge transfer records and single-step bridge previews live in two
+//! further separate namespaces and are written only by [`BridgeRecordTask`]
+//! under [`WriteAuthority::HostExclusiveBridgeRecordWrite`] and
+//! [`BridgePreviewTask`] under
+//! [`WriteAuthority::HostExclusiveBridgePreviewWrite`].
 //! Exact-message signing and frozen-transaction broadcast remain separate
-//! authorities held only by [`SignMessageTask`] and [`SubmitTransactionTask`].
+//! authorities from every host-exclusive store write; the legacy v1 tasks use
+//! [`SignMessageTask`] and [`SubmitTransactionTask`], while the bridge tasks use
+//! [`BridgeSignerCapabilityTask`] and [`BridgeSubmitTask`] with the same
+//! abstract signing and broadcast authority classes.
 //!
 //! Pure data and result shapes live in `uniclaviger-data`; this module keeps
 //! only the task declarations that describe how work is dispatched.
@@ -15,11 +23,14 @@
 use std::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::oracle::*;
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::*;
-use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
+use uniclaviger_data::signer::{
+    SignMessageRequest, SignMessageRequestV2, SignedMessage, SignedMessageV2,
+};
 use uniclaviger_data::write::*;
 use uniclaviger_kernel::data;
 
@@ -37,6 +48,12 @@ data! {
         /// Host-only v2 position preview record store with revision-checked CAS.
         /// It never uses the binding load shape or its namespace.
         HostExclusivePreviewWrite,
+        /// Host-only durable bridge transfer record store in the dedicated
+        /// `bridge-transfers/v1` namespace with revision-checked CAS.
+        HostExclusiveBridgeRecordWrite,
+        /// Host-only single-step bridge preview record store in the dedicated
+        /// `bridge-previews/v1` namespace with revision-checked CAS.
+        HostExclusiveBridgePreviewWrite,
         /// Signs one exact unsigned message digest through the Signer Host
         /// OpenSSL provider task only.
         SignExactDigest,
@@ -109,6 +126,26 @@ data! {
         CheckPositionSignatureStatus,
         /// Projects one v2 position report into text or JSON output.
         ProjectPositionOutput,
+        /// Bridge route, amount, recipient and fee precheck plus quote.
+        BridgePrecheckQuote,
+        /// Bridge approval step simulation and execution.
+        BridgeApprove,
+        /// Bridge burn step simulation and execution.
+        BridgeBurn,
+        /// Bridge attestation lookup and transfer status read.
+        BridgeAttestStatus,
+        /// Bridge transfer resume and explicit reattestation request.
+        BridgeResume,
+        /// Bridge destination receive step simulation and execution.
+        BridgeReceive,
+        /// Capability-bound bridge signer identity and exact-digest signing.
+        BridgeSignerCapability,
+        /// Broadcasts one frozen signed bridge transaction.
+        BridgeSubmit,
+        /// Host-exclusive durable bridge transfer record store task.
+        BridgeRecord,
+        /// Host-exclusive single-step bridge preview record store task.
+        BridgePreview,
     }
 }
 
@@ -504,6 +541,121 @@ impl TaskContract for ProjectPositionOutputTask {
     type Output = ProcessResult<RenderedOutput>;
     const KIND: TaskKind = TaskKind::ProjectPositionOutput;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Prechecks a bridge route, amount, payer, recipient and mode, then produces
+/// its quote without planning or submitting any chain step.
+pub struct BridgePrecheckQuoteTask;
+impl TaskContract for BridgePrecheckQuoteTask {
+    type Input = (
+        BridgeRoute,
+        UsdcAmount,
+        BridgeMode,
+        ChainAccountAddress,
+        BridgeRecipient,
+    );
+    type Output = ProcessResult<BridgeQuote>;
+    const KIND: TaskKind = TaskKind::BridgePrecheckQuote;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Runs the bridge approval step from a checked transfer record and returns the
+/// single sealed step report; simulation is the default and submission requires
+/// the separate preview, signing and broadcast tasks.
+pub struct BridgeApproveTask;
+impl TaskContract for BridgeApproveTask {
+    type Input = BridgeTransferRecord;
+    type Output = ProcessResult<BridgeReport>;
+    const KIND: TaskKind = TaskKind::BridgeApprove;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Runs the bridge burn step from a checked transfer record and returns the
+/// single sealed step report; simulation is the default and submission requires
+/// the separate preview, signing and broadcast tasks.
+pub struct BridgeBurnTask;
+impl TaskContract for BridgeBurnTask {
+    type Input = BridgeTransferRecord;
+    type Output = ProcessResult<BridgeReport>;
+    const KIND: TaskKind = TaskKind::BridgeBurn;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Reads bridge attestation facts and transfer status for one transfer without
+/// signing, submitting or mutating any record.
+pub struct BridgeAttestStatusTask;
+impl TaskContract for BridgeAttestStatusTask {
+    type Input = BridgeTransferId;
+    type Output = ProcessResult<BridgeReport>;
+    const KIND: TaskKind = TaskKind::BridgeAttestStatus;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Resumes one recorded transfer from durable facts and may request a fresh
+/// attestation; it never authorizes or creates a new burn.
+pub struct BridgeResumeTask;
+impl TaskContract for BridgeResumeTask {
+    type Input = BridgeTransferId;
+    type Output = ProcessResult<BridgeReport>;
+    const KIND: TaskKind = TaskKind::BridgeResume;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Runs the bridge destination receive step from the checked transfer record
+/// and verified attestation fact and returns the single sealed step report;
+/// simulation is the default and submission requires the separate preview,
+/// signing and broadcast tasks.
+pub struct BridgeReceiveTask;
+impl TaskContract for BridgeReceiveTask {
+    type Input = (BridgeTransferRecord, IrisAttestation);
+    type Output = ProcessResult<BridgeReport>;
+    const KIND: TaskKind = TaskKind::BridgeReceive;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
+}
+
+/// Verifies one capability-bound bridge signer identity and signs one exact
+/// v2 signer request digest; wrong scheme, chain, slot, capability or expected
+/// public identity is refused by the signer boundary.
+pub struct BridgeSignerCapabilityTask;
+impl TaskContract for BridgeSignerCapabilityTask {
+    type Input = SignMessageRequestV2;
+    type Output = ProcessResult<SignedMessageV2>;
+    const KIND: TaskKind = TaskKind::BridgeSignerCapability;
+    const AUTHORITY: WriteAuthority = WriteAuthority::SignExactDigest;
+}
+
+/// Broadcasts one frozen signed bridge transaction envelope and returns its
+/// public transaction identity; it never signs or rebuilds bytes.
+pub struct BridgeSubmitTask;
+impl TaskContract for BridgeSubmitTask {
+    type Input = FrozenSignedBytes;
+    type Output = ProcessResult<BridgeTransactionIdentity>;
+    const KIND: TaskKind = TaskKind::BridgeSubmit;
+    const AUTHORITY: WriteAuthority = WriteAuthority::ExternalTransactionBroadcast;
+}
+
+/// The only task allowed to write durable bridge transfer records in the
+/// dedicated `bridge-transfers/v1` namespace. The Host injects the exclusive
+/// record write authority and the store task performs create/update/CAS with
+/// the Host-observed timestamp and expected revision.
+pub struct BridgeRecordTask;
+impl TaskContract for BridgeRecordTask {
+    type Input = (BridgeTransferRecord, Revision, Timestamp);
+    type Output = ProcessResult<BridgeTransferRecord>;
+    const KIND: TaskKind = TaskKind::BridgeRecord;
+    const AUTHORITY: WriteAuthority = WriteAuthority::HostExclusiveBridgeRecordWrite;
+}
+
+/// The only task allowed to write single-step bridge previews in the dedicated
+/// `bridge-previews/v1` namespace. The Host injects the exclusive preview write
+/// authority and the store task performs create/load/claim/signature/outcome
+/// CAS with the Host-observed timestamp and expected revision.
+pub struct BridgePreviewTask;
+impl TaskContract for BridgePreviewTask {
+    type Input = (BridgePreviewRecord, Revision, Timestamp);
+    type Output = ProcessResult<BridgePreviewRecord>;
+    const KIND: TaskKind = TaskKind::BridgePreview;
+    const AUTHORITY: WriteAuthority = WriteAuthority::HostExclusiveBridgePreviewWrite;
 }
 
 /// Phantom marker helper for downstream table-driven hosts that need to name
