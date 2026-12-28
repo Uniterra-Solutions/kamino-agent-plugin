@@ -1,24 +1,24 @@
 [package]
-name = "kamino-agent-host-signer"
+name = "uniclaviger-host-signer"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "kamino-signer"
+name = "uniclaviger-signer"
 path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
-kamino-agent-component-task-contract.workspace = true
-kamino-agent-data.workspace = true
-kamino-agent-kernel.workspace = true
-kamino-agent-plugin-openssl-signer.workspace = true
+uniclaviger-component-task-contract.workspace = true
+uniclaviger-data.workspace = true
+uniclaviger-kernel.workspace = true
+uniclaviger-openssl-signer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-kamino-agent-plugin-signer-client.workspace = true
+uniclaviger-signer-client.workspace = true
 openssl.workspace = true

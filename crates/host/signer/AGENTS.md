@@ -1,6 +1,6 @@
 # host-signer
 
-`kamino-agent-host-signer` (binary `kamino-signer`) is the independent Signer Host: `serve`/`unlock`/`lock`/`status`, separated Unix sign socket (`GetIdentity`/`SignMessage`) and control socket (`Unlock`/`Lock`/`Status`), cached unlock state machine (Locked/Unlocked, idle timeout default 300s 1..=86400, explicit lock/SIGTERM/SIGINT/key-file inode/mtime/size change clears EVP_PKEY), unlock failure count and cooldown (default 5 attempts/30s), peer UID check, 0700/0600 socket permissions and audit; does not depend on CLI Host, does not support OS keychain or hardware wallet (provider `hardware` keeps only enum/error codes and fails closed).
+`uniclaviger-host-signer` (binary `uniclaviger-signer`) is the independent Signer Host: `serve`/`unlock`/`lock`/`status`, separated Unix sign socket (`GetIdentity`/`SignMessage`) and control socket (`Unlock`/`Lock`/`Status`), cached unlock state machine (Locked/Unlocked, idle timeout default 300s 1..=86400, explicit lock/SIGTERM/SIGINT/key-file inode/mtime/size change clears EVP_PKEY), unlock failure count and cooldown (default 5 attempts/30s), peer UID check, 0700/0600 socket permissions and audit; does not depend on CLI Host, does not support OS keychain or hardware wallet (provider `hardware` keeps only enum/error codes and fails closed).
 
 ## Entries and contracts
 

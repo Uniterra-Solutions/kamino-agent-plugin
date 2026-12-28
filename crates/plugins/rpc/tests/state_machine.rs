@@ -1,8 +1,8 @@
 //! Bounded exhaustive contract check for the RPC exchange state machine.
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_plugin_rpc::rpc_exchange_flow::{Event, State};
-use kamino_agent_plugin_rpc::{
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_rpc::rpc_exchange_flow::{Event, State};
+use uniclaviger_rpc::{
     RpcCallOutcome, RpcResultClass, RpcTaskOutcome, position_batch_flow, position_read_flow,
     rpc_exchange_flow,
 };
@@ -24,7 +24,7 @@ fn event_by_name(name: &str) -> Event {
 #[test]
 fn every_state_event_cell_matches_the_declared_transition_table() {
     let spec = &rpc_exchange_flow::SPEC;
-    kamino_agent_kernel::validate_machine(spec).unwrap();
+    uniclaviger_kernel::validate_machine(spec).unwrap();
     // Exhaust the full finite state x event product.
     for state in State::ALL {
         for event in Event::ALL {
@@ -228,7 +228,7 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
     use position_batch_flow::{Event as BatchEvent, State as BatchState};
 
     let spec = &position_batch_flow::SPEC;
-    kamino_agent_kernel::validate_machine(spec).unwrap();
+    uniclaviger_kernel::validate_machine(spec).unwrap();
     // Exhaust the full finite state x event product against the declaration.
     for state in BatchState::ALL {
         for event in BatchEvent::ALL {
@@ -336,5 +336,5 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
 
     // The read flow remains valid alongside the batch flow; result classes map
     // to their declared read terminals without overlap confusion.
-    kamino_agent_kernel::validate_machine(&position_read_flow::SPEC).unwrap();
+    uniclaviger_kernel::validate_machine(&position_read_flow::SPEC).unwrap();
 }

@@ -2,15 +2,15 @@
 //! protocol shapes: named constructors, redacted rejections, serde roundtrip
 //! and absence of secret fields.
 
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     AccountId, ExactDecimal, FormatVersion, MintId, Network, SafeErrorCode, Slot, Timestamp,
     WalletAddress,
 };
-use kamino_agent_data::signer::{
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage, SignerIdentity,
     SignerProvider, SignerRequest, SignerResponse, SignerState,
 };
-use kamino_agent_data::write::*;
+use uniclaviger_data::write::*;
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -401,7 +401,7 @@ fn signer_protocol_identity_and_requests_roundtrip_without_secrets() {
     let message = vec![1u8, 2, 3, 4];
     let digest = MessageDigest::from_bytes([8u8; 32]);
     let request = SignMessageRequest::new(
-        kamino_agent_data::shapes::RequestId("req-1".to_string()),
+        uniclaviger_data::shapes::RequestId("req-1".to_string()),
         message.clone(),
         digest,
         Network::MainnetBeta,
@@ -419,7 +419,7 @@ fn signer_protocol_identity_and_requests_roundtrip_without_secrets() {
     );
     assert!(
         SignMessageRequest::new(
-            kamino_agent_data::shapes::RequestId("req-1".to_string()),
+            uniclaviger_data::shapes::RequestId("req-1".to_string()),
             Vec::new(),
             digest,
             Network::MainnetBeta,
@@ -429,7 +429,7 @@ fn signer_protocol_identity_and_requests_roundtrip_without_secrets() {
     );
     assert!(
         SignMessageRequest::new(
-            kamino_agent_data::shapes::RequestId("req-1".to_string()),
+            uniclaviger_data::shapes::RequestId("req-1".to_string()),
             message.clone(),
             digest,
             Network::Devnet,
@@ -440,7 +440,7 @@ fn signer_protocol_identity_and_requests_roundtrip_without_secrets() {
 
     let signature = SignatureBytes::from_bytes([6u8; 64]);
     let signed = SignedMessage::new(
-        kamino_agent_data::shapes::RequestId("req-1".to_string()),
+        uniclaviger_data::shapes::RequestId("req-1".to_string()),
         signature,
         signer.clone(),
     )
@@ -458,14 +458,14 @@ fn signer_protocol_identity_and_requests_roundtrip_without_secrets() {
         SignerResponse::Error(WriteErrorCode::SignerLocked)
             == SignerResponse::Error(WriteErrorCode::SignerLocked)
     );
-    let config = kamino_agent_data::signer::SignerConnectionConfig::new(
+    let config = uniclaviger_data::signer::SignerConnectionConfig::new(
         SignerSocketPath::parse("/tmp/signer.sock").unwrap(),
         MAX_SIGNER_FRAME_BYTES as u32,
     )
     .unwrap();
     assert_eq!(config.max_frame_bytes(), MAX_SIGNER_FRAME_BYTES as u32);
     assert!(
-        kamino_agent_data::signer::SignerConnectionConfig::new(
+        uniclaviger_data::signer::SignerConnectionConfig::new(
             SignerSocketPath::parse("/tmp/signer.sock").unwrap(),
             0,
         )

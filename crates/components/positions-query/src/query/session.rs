@@ -13,9 +13,9 @@ use crate::query::{
     assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal::push_issue,
     seal_dataset,
 };
-use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::shapes::*;
+use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::shapes::*;
 
 /// Input to the query task. The binding read result is injected by the Host;
 /// an unreadable setting is never treated as unbound.

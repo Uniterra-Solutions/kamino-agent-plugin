@@ -42,25 +42,25 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::str::FromStr;
 
 use base64::Engine as _;
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::oracle::{
-    OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleFacts,
-    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, OracleWork,
-};
-use kamino_agent_data::position::{
-    AccountDemand, ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot,
-    PositionAction, PositionBatchInput, PositionChainContext, PositionError, PositionFailure,
-    PositionMode, PositionPlanUsage, PositionPlanningInput, PositionReadInput, PositionRequest,
-    PositionSnapshot, PositionTaskResult, ScanEvidence,
-};
-use kamino_agent_data::shapes::{
-    AccountId, ChainAccount, Network, Scope, Slot, Timestamp, WalletAddress,
-};
 use position_support::{
     Json, common_fixture, fixture_accounts_by_role, load_json, write_pubkey_text, write_u64,
 };
 use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
 use solana_pubkey::Pubkey;
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::oracle::{
+    OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleFacts,
+    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, OracleWork,
+};
+use uniclaviger_data::position::{
+    AccountDemand, ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot,
+    PositionAction, PositionBatchInput, PositionChainContext, PositionError, PositionFailure,
+    PositionMode, PositionPlanUsage, PositionPlanningInput, PositionReadInput, PositionRequest,
+    PositionSnapshot, PositionTaskResult, ScanEvidence,
+};
+use uniclaviger_data::shapes::{
+    AccountId, ChainAccount, Network, Scope, Slot, Timestamp, WalletAddress,
+};
 
 use collateral::snapshot::{
     ObservedSelection, ObservedSelectionRequest, ObservedSnapshotReadRequest,
@@ -1045,7 +1045,7 @@ fn t23_uses_batch_b_values_and_real_chain_oracle_price() {
     )
     .unwrap();
     let quote = match plan.quote() {
-        kamino_agent_data::position::PositionQuote::Deposit(quote) => quote,
+        uniclaviger_data::position::PositionQuote::Deposit(quote) => quote,
         other => panic!("unexpected quote {other:?}"),
     };
     assert_eq!(quote.minted_collateral(), expected_minted);
@@ -1369,7 +1369,7 @@ fn t23_create_new_is_rescanned_at_t_at_least_b() {
 #[test]
 fn t23_result_type_roundtrips_fixed_failure() {
     let failed: PositionTaskResult<u8> = PositionTaskResult::from_result(Err(
-        kamino_agent_data::position::PositionError::SnapshotIncomplete,
+        uniclaviger_data::position::PositionError::SnapshotIncomplete,
     ));
     let failure = failed.failure().unwrap();
     assert_eq!(failure.code(), "SnapshotIncomplete");
@@ -4327,7 +4327,7 @@ fn verified_btu_market_scope_plan_is_execute_allowed_but_unverified_market_stays
             .instructions()
             .iter()
             .any(|instruction| instruction.kind()
-                == kamino_agent_data::write::InstructionKind::RefreshObligation),
+                == uniclaviger_data::write::InstructionKind::RefreshObligation),
         "stale obligation refresh is part of the executable plan"
     );
 

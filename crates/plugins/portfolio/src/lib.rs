@@ -4,7 +4,7 @@
 //! earn, privateCredit, liquidity, staking and withdrawal tickets) through one
 //! injected HTTP GET request against `{base}/portfolio/{wallet}`, and
 //! translates the real response into shared
-//! [`kamino_agent_data::contracts::ExternalEvidence`].
+//! [`uniclaviger_data::contracts::ExternalEvidence`].
 //!
 //! The plugin owns HTTP status/error translation, unsupported-network
 //! reporting, duplicate/conflict preservation and per-section sync evidence.
@@ -15,45 +15,45 @@
 //! private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::reader::PortfolioTask;
+//! use uniclaviger_portfolio::reader::PortfolioTask;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::wire::parse_response;
+//! use uniclaviger_portfolio::wire::parse_response;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::json::parse;
+//! use uniclaviger_portfolio::json::parse;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::http::HttpRequest;
+//! use uniclaviger_portfolio::http::HttpRequest;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::normalize_token;
+//! use uniclaviger_portfolio::normalize_token;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::task::classify_portfolio_outcome;
+//! use uniclaviger_portfolio::task::classify_portfolio_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::task::aggregate_portfolio_outcome;
+//! use uniclaviger_portfolio::task::aggregate_portfolio_outcome;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::PortfolioConfig;
+//! use uniclaviger_portfolio::PortfolioConfig;
 //! let _ = PortfolioConfig { base_url: String::new() };
 //! ```
 //!
 //! ```compile_fail
-//! let config = kamino_agent_plugin_portfolio::PortfolioConfig::new("https://example.test");
+//! let config = uniclaviger_portfolio::PortfolioConfig::new("https://example.test");
 //! let _ = config.base_url;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_portfolio::collect_portfolio;
+//! use uniclaviger_portfolio::collect_portfolio;
 //! ```
 
 mod http;

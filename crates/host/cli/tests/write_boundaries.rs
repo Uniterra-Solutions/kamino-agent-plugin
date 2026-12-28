@@ -44,8 +44,8 @@ fn cli_dependency_tree_and_manifest_exclude_openssl_and_signer_host() {
     let manifest = fs::read_to_string(root.join("crates/host/cli/Cargo.toml")).unwrap();
     for forbidden in [
         "openssl",
-        "kamino-agent-plugin-openssl-signer",
-        "kamino-agent-host-signer",
+        "uniclaviger-openssl-signer",
+        "uniclaviger-host-signer",
         "host-signer",
     ] {
         assert!(
@@ -59,7 +59,7 @@ fn cli_dependency_tree_and_manifest_exclude_openssl_and_signer_host() {
             "--locked",
             "--offline",
             "-p",
-            "kamino-agent-host",
+            "uniclaviger-host",
             "--edges",
             "normal",
             "--prefix",
@@ -93,8 +93,8 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
     let mut files = Vec::new();
     collect_rs(&root.join("crates/host/cli/src"), &mut files);
     let forbidden = [
-        "kamino_agent_plugin_openssl_signer",
-        "kamino_agent_host_signer",
+        "uniclaviger_openssl_signer",
+        "uniclaviger_host_signer",
         "ControlRequest",
         "ControlResponse",
         "PassphraseBytes",
@@ -119,8 +119,8 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
             );
         }
     }
-    let binary_path = PathBuf::from(env!("CARGO_BIN_EXE_kamino-agent"));
-    let binary = fs::read(&binary_path).expect("read kamino-agent binary");
+    let binary_path = PathBuf::from(env!("CARGO_BIN_EXE_uniclaviger"));
+    let binary = fs::read(&binary_path).expect("read uniclaviger binary");
     for token in [
         "PRIVATE KEY",
         "pkeyutl",
@@ -132,12 +132,12 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
         "UnlockRequest",
         "control_socket",
         "control-socket",
-        "kamino-agent-host-signer",
-        "kamino-agent-plugin-openssl-signer",
+        "uniclaviger-host-signer",
+        "uniclaviger-openssl-signer",
     ] {
         assert!(
             !contains_bytes(&binary, token.as_bytes()),
-            "kamino-agent binary contains forbidden symbol/string {token:?}"
+            "uniclaviger binary contains forbidden symbol/string {token:?}"
         );
     }
 }

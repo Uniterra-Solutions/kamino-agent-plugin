@@ -11,7 +11,7 @@ pub(crate) mod farm_layout;
 
 use std::fmt;
 
-use kamino_agent_data::shapes::{AccountFilter, AccountId, WalletAddress};
+use uniclaviger_data::shapes::{AccountFilter, AccountId, WalletAddress};
 
 use super::fixed::ScaledFactor;
 

@@ -16,14 +16,6 @@ mod position_withdraw;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use kamino_agent_data::position::{
-    CollateralN, PositionAction, PositionPolicy, PositionQuote, PositionRiskValues,
-    PositionTargetView, RiskRatioReason, WithdrawAmount,
-};
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
-use kamino_agent_data::write::{
-    FeeBound, InstructionKind, ObligationResolution, RentBound, RentEstimate, WriteErrorCode,
-};
 use position_support::collateral::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote,
 };
@@ -39,6 +31,14 @@ use position_withdraw::{
     WithdrawPlanRequest, WithdrawRentContext, plan_withdraw, plan_withdraw_with_refresh,
 };
 use solana_pubkey::Pubkey;
+use uniclaviger_data::position::{
+    CollateralN, PositionAction, PositionPolicy, PositionQuote, PositionRiskValues,
+    PositionTargetView, RiskRatioReason, WithdrawAmount,
+};
+use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
+use uniclaviger_data::write::{
+    FeeBound, InstructionKind, ObligationResolution, RentBound, RentEstimate, WriteErrorCode,
+};
 
 const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";
 const ATA_PROGRAM: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
@@ -661,7 +661,7 @@ fn assert_accept(
     common: &Json,
     fixture: &Json,
     vector: &Json,
-    plan: &kamino_agent_data::position::PositionPlan,
+    plan: &uniclaviger_data::position::PositionPlan,
     roles: &BTreeMap<String, ChainAccount>,
 ) {
     let expected = vector.get("expected");

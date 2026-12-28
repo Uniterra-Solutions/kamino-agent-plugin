@@ -7,8 +7,8 @@
 
 use std::fmt;
 
-use kamino_agent_data::shapes::{SafeError, SafeErrorCode};
-use kamino_agent_data::write::WriteErrorCode;
+use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
+use uniclaviger_data::write::WriteErrorCode;
 use zeroize::Zeroize;
 
 /// Maximum passphrase length accepted by the signer host.

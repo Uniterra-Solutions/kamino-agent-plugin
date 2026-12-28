@@ -10,8 +10,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-use kamino_agent_kernel::data;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uniclaviger_kernel::data;
 
 use crate::oracle::*;
 use crate::shapes::*;

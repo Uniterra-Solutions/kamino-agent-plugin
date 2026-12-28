@@ -13,19 +13,19 @@ mod execution;
 use std::fs;
 use std::str::FromStr;
 
-use kamino_agent_component_task_contract::contracts::{
+use serde_json::json;
+use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
     SubmitTransactionTask, TaskContract,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{PositionStatus, PreviewState};
-use kamino_agent_data::shapes::{RequestId, Revision, Timestamp};
-use kamino_agent_data::write::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{PositionStatus, PreviewState};
+use uniclaviger_data::shapes::{RequestId, Revision, Timestamp};
+use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, UnsignedMessage,
 };
-use kamino_agent_plugin_store::PreviewStoreTask as StorePreviewTask;
-use kamino_agent_plugin_tx_submit::{SendOutcome, TxSubmitError};
-use serde_json::json;
+use uniclaviger_store::PreviewStoreTask as StorePreviewTask;
+use uniclaviger_tx_submit::{SendOutcome, TxSubmitError};
 
 use position_support::wire::{WireHeader, WireInstruction, WireMessage, WireVersion};
 use position_support::*;
@@ -37,7 +37,7 @@ struct TrackingFixture {
     root: TempRoot,
     key: RuntimeKey,
     signer: FakeSignerServer,
-    store: kamino_agent_plugin_store::LocalStore,
+    store: uniclaviger_store::LocalStore,
     state: execution::PositionExecutionState,
     signed: SignedTransaction,
     digest: ConfirmationDigest,
@@ -76,7 +76,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
     let expires = Timestamp::from_millis(FIXED_NOW_MILLIS + PREVIEW_TTL_MILLIS);
     let digest = ConfirmationDigest::from_bytes([0x55; 32]);
-    let record = kamino_agent_data::position::PreviewRecord::new(
+    let record = uniclaviger_data::position::PreviewRecord::new(
         digest,
         b"canonical-position-payload".to_vec(),
         PREVIEW_NONCE,
@@ -146,7 +146,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
         digest,
         claimed.revision(),
         signed.signature(),
-        kamino_agent_plugin_store::PreviewSignatureStage::SignedVerified,
+        uniclaviger_store::PreviewSignatureStage::SignedVerified,
         now,
         &mut state,
     )
@@ -157,7 +157,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
         digest,
         verified.revision(),
         signed.signature(),
-        kamino_agent_plugin_store::PreviewSignatureStage::Frozen,
+        uniclaviger_store::PreviewSignatureStage::Frozen,
         now,
         &mut state,
     )
@@ -258,8 +258,8 @@ fn run_tracking(
     fixture: &mut TrackingFixture,
     rpc: &ScriptedRpc,
 ) -> (
-    Result<SendOutcome, kamino_agent_data::position::PositionError>,
-    Result<PositionStatus, kamino_agent_data::position::PositionError>,
+    Result<SendOutcome, uniclaviger_data::position::PositionError>,
+    Result<PositionStatus, uniclaviger_data::position::PositionError>,
 ) {
     let transport = rpc.tx_transport();
     let broadcast = execution::broadcast(
@@ -300,7 +300,7 @@ fn signer_unchanged(fixture: &TrackingFixture) {
     let _ = &fixture.key;
 }
 
-fn stored_record(fixture: &TrackingFixture) -> kamino_agent_data::position::PreviewRecord {
+fn stored_record(fixture: &TrackingFixture) -> uniclaviger_data::position::PreviewRecord {
     match StorePreviewTask::new(&fixture.store).load(
         fixture.digest,
         Timestamp::from_millis(FIXED_NOW_MILLIS + 10),
@@ -322,7 +322,7 @@ fn tracking_source_uses_no_runtime_environment_or_test_switch() {
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n");
-    for forbidden in ["std::env", "env::var", "cfg(", "KAMINO_"] {
+    for forbidden in ["std::env", "env::var", "cfg(", "UNICLAVIGER_"] {
         assert!(
             !code.contains(forbidden),
             "execution module must not consult {forbidden}"
@@ -372,8 +372,8 @@ fn wrong_returned_signature_is_contradictory_and_never_resends() {
     );
     assert_eq!(
         broadcast.unwrap_err(),
-        kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::SubmitUnknown
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::SubmitUnknown
         }
     );
     let status = execution::signature_status(
@@ -534,8 +534,8 @@ fn timeout_then_status_resend_budget_is_exactly_zero_one_and_two_same_byte_resen
     let (broadcast, status) = run_tracking(&mut fixture, &rpc);
     assert_eq!(
         broadcast.unwrap_err(),
-        kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::SubmitUnknown
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::SubmitUnknown
         }
     );
     assert_eq!(status.unwrap(), PositionStatus::Confirmed);
@@ -633,7 +633,7 @@ fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
     let other = SignedTransaction::new(
         vec![9u8; fixture.signed.bytes().len()],
         SignatureBytes::from_bytes([0x33; 64]),
-        kamino_agent_data::write::MessageDigest::from_bytes([0x44; 32]),
+        uniclaviger_data::write::MessageDigest::from_bytes([0x44; 32]),
     )
     .unwrap();
     assert_eq!(
@@ -645,8 +645,8 @@ fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
             Some(ENDPOINT),
         )
         .unwrap_err(),
-        kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::ContractViolation
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::ContractViolation
         }
     );
     assert_eq!(rpc.sent_transaction_bytes().len(), 1);
@@ -679,8 +679,8 @@ fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
             Some(ENDPOINT),
         )
         .unwrap_err(),
-        kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::SubmitUnknown
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::SubmitUnknown
         }
     );
     assert_sent_bytes_identical(&rpc, 3, &fixture.signed);
@@ -704,13 +704,13 @@ fn send_timeout_maps_to_submit_unknown_without_extra_send() {
     .unwrap_err();
     assert_eq!(
         error,
-        kamino_agent_data::position::PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::SubmitUnknown
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::SubmitUnknown
         }
     );
     assert_eq!(
         TxSubmitError::Timeout.write_error_code(),
-        kamino_agent_data::write::WriteErrorCode::SubmitUnknown
+        uniclaviger_data::write::WriteErrorCode::SubmitUnknown
     );
     rpc.assert_methods(&["sendTransaction"]);
     assert_sent_bytes_identical(&rpc, 1, &fixture.signed);

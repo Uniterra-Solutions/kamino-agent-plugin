@@ -1,6 +1,6 @@
 # position-reconcile
 
-`kamino-agent-component-position-reconcile` owns position ownership, deduplication, conflicts, field catalog mapping, and the reconciliation task state machine; it does no I/O. It depends on `kernel`, `data`, and `task-contract`.
+`uniclaviger-component-position-reconcile` owns position ownership, deduplication, conflicts, field catalog mapping, and the reconciliation task state machine; it does no I/O. It depends on `kernel`, `data`, and `task-contract`.
 
 ## Entries and contracts
 

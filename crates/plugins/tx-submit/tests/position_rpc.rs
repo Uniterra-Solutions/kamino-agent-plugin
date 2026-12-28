@@ -12,18 +12,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use kamino_agent_data::position::{PositionAccountSnapshot, PositionStatus};
-use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
-use kamino_agent_data::write::{
+use serde_json::{Value, json};
+use uniclaviger_data::position::{PositionAccountSnapshot, PositionStatus};
+use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
+use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
     WriteErrorCode,
 };
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_tx_submit::{
     Commitment, PositionRpcTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError, SendOutcome,
     SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
     TxSubmitTask, WalletBalance,
 };
-use serde_json::{Value, json};
 
 const ENDPOINT: &str = "https://rpc.position-rpc.test/rpc";
 

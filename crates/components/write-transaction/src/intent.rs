@@ -3,10 +3,10 @@
 //!
 //! Every function here is pure and reads only shared data shapes.
 
-use kamino_agent_data::shapes::Network;
-use kamino_agent_data::write::*;
+use uniclaviger_data::shapes::Network;
+use uniclaviger_data::write::*;
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Authorization/confirmation task: draft -> previewed -> confirmed, or an
     /// explicit refusal/cancellation/needs-preview terminal. Non-stage events
     /// keep the current state so the session can record a contract error.

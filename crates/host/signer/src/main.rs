@@ -1,14 +1,14 @@
-//! `kamino-signer` binary: independent Signer Host with `serve`, `unlock`,
+//! `uniclaviger-signer` binary: independent Signer Host with `serve`, `unlock`,
 //! `lock` and `status` subcommands.
 
 use std::path::PathBuf;
 
-use kamino_agent_data::signer::SignerProvider;
-use kamino_agent_data::write::{SignerPublicKey, SignerSocketPath, WriteErrorCode};
-use kamino_agent_host_signer::{
+use uniclaviger_data::signer::SignerProvider;
+use uniclaviger_data::write::{SignerPublicKey, SignerSocketPath, WriteErrorCode};
+use uniclaviger_host_signer::{
     SignerHostConfig, lock_command, serve, signer_unlock_flow, status_command, unlock_command,
 };
-use kamino_agent_plugin_openssl_signer::ControlResponse;
+use uniclaviger_openssl_signer::ControlResponse;
 
 fn fail(code: WriteErrorCode) -> ! {
     eprintln!("{}", code.as_str());
@@ -17,13 +17,13 @@ fn fail(code: WriteErrorCode) -> ! {
 
 fn print_usage() {
     println!(
-        "kamino-signer {}\n\n\
+        "uniclaviger-signer {}\n\n\
          USAGE:\n  \
-         kamino-signer serve --socket <path> --control-socket <path> --key <encrypted-pem> --public-key <base58> [--idle-timeout <secs>] [--provider openssl|hardware] [--openssl-path <path>] [--max-frame-bytes <n>] [--max-unlock-attempts <n>] [--cooldown-secs <n>] [--socket-timeout-secs <n>]\n  \
-         kamino-signer unlock --control-socket <path> [--passphrase-fd <n>]\n  \
-         kamino-signer lock --control-socket <path>\n  \
-         kamino-signer status --control-socket <path>\n  \
-         kamino-signer --version",
+         uniclaviger-signer serve --socket <path> --control-socket <path> --key <encrypted-pem> --public-key <base58> [--idle-timeout <secs>] [--provider openssl|hardware] [--openssl-path <path>] [--max-frame-bytes <n>] [--max-unlock-attempts <n>] [--cooldown-secs <n>] [--socket-timeout-secs <n>]\n  \
+         uniclaviger-signer unlock --control-socket <path> [--passphrase-fd <n>]\n  \
+         uniclaviger-signer lock --control-socket <path>\n  \
+         uniclaviger-signer status --control-socket <path>\n  \
+         uniclaviger-signer --version",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -303,7 +303,7 @@ fn run() -> Result<(), WriteErrorCode> {
     }
     if raw.iter().any(|argument| argument == "--version") {
         println!(
-            "kamino-signer {} ({})",
+            "uniclaviger-signer {} ({})",
             env!("CARGO_PKG_VERSION"),
             signer_unlock_flow::NAME
         );

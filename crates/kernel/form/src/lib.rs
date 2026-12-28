@@ -23,7 +23,7 @@
 //! Missing transition cell:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::machine;
+//! use uniclaviger_kernel::machine;
 //!
 //! machine! {
 //!     pub missing_cell_flow {
@@ -43,7 +43,7 @@
 //! Unreachable state:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::machine;
+//! use uniclaviger_kernel::machine;
 //!
 //! machine! {
 //!     pub unreachable_flow {
@@ -62,7 +62,7 @@
 //! Duplicate transition cell:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::machine;
+//! use uniclaviger_kernel::machine;
 //!
 //! machine! {
 //!     pub duplicate_flow {
@@ -84,7 +84,7 @@
 //! Unsupported boundary type:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::data;
+//! use uniclaviger_kernel::data;
 //!
 //! data! {
 //!     pub struct BadBoundary {
@@ -96,7 +96,7 @@
 //! A hand-written shape is not accepted by the checker:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::BoundaryData;
+//! use uniclaviger_kernel::BoundaryData;
 //!
 //! struct HandWritten {
 //!     pub id: u64,
@@ -112,7 +112,7 @@
 //! A field without a type cannot be declared:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::data;
+//! use uniclaviger_kernel::data;
 //!
 //! data! {
 //!     pub struct MissingType {
@@ -124,10 +124,10 @@
 //! A private field cannot be constructed outside its declaring layer:
 //!
 //! ```compile_fail
-//! use kamino_agent_kernel::data;
+//! use uniclaviger_kernel::data;
 //!
 //! mod inner {
-//!     use kamino_agent_kernel::data;
+//!     use uniclaviger_kernel::data;
 //!
 //!     data! {
 //!         pub struct Guarded {

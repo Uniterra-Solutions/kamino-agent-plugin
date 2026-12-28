@@ -3,9 +3,9 @@
 //! Unknown versions, corrupt content and mismatched scopes are reported
 //! explicitly and never fall back to an unbound binding.
 
-use kamino_agent_data::positions::CONFIG_VERSION;
-use kamino_agent_data::shapes::{Binding, SafeError, SafeErrorCode, Scope};
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::positions::CONFIG_VERSION;
+use uniclaviger_data::shapes::{Binding, SafeError, SafeErrorCode, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredBindingSetting {

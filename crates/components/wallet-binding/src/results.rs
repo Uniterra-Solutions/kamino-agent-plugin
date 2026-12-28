@@ -1,7 +1,7 @@
 //! Crate-internal safe error and process result helpers.
 
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{AffectedItem, Issue, IssueCode, SafeError, SafeErrorCode};
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{AffectedItem, Issue, IssueCode, SafeError, SafeErrorCode};
 
 /// Map a safe error to the stable user-facing issue row.
 pub(crate) fn issue_from_safe_error(error: &SafeError) -> Issue {

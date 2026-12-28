@@ -1,6 +1,6 @@
 //! Form, rejection and upgrade tests for the form-only kernel.
 
-use kamino_agent_kernel::{
+use uniclaviger_kernel::{
     BoundaryData, DataFieldSpec, DataSpec, FieldTypeKind, FieldVisibility, KernelError,
     MachineSpec, Transition, data, machine, validate_data, validate_machine,
     validate_machine_const,

@@ -1,6 +1,6 @@
 # solana-tx
 
-`kamino-agent-plugin-solana-tx` owns canonical Solana transaction compilation: legacy/v0 messages, ALT decompression, complete instruction/account/meta validation, 1,232-byte limit, message digest, signature assembly, and local strict Ed25519 verification; includes compile/decode/assemble task state machines (`src/task.rs` multiple `machine!`). Depends only on `kernel` and `data`.
+`uniclaviger-solana-tx` owns canonical Solana transaction compilation: legacy/v0 messages, ALT decompression, complete instruction/account/meta validation, 1,232-byte limit, message digest, signature assembly, and local strict Ed25519 verification; includes compile/decode/assemble task state machines (`src/task.rs` multiple `machine!`). Depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

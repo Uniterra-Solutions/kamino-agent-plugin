@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ProcessResult, StoreWriteResult,
     WriteConflict,
 };
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::shapes::*;
 
 use crate::setting::encode_binding_config;
 use crate::task::store_write_flow;
@@ -35,7 +35,7 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let name = format!(
-            "kamino-agent-binding-{label}-{}-{}",
+            "uniclaviger-binding-{label}-{}-{}",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
@@ -405,7 +405,7 @@ fn unbind_then_rebind_uses_tombstone_and_freezes_query_target() {
         wallet: bound_b.wallet().unwrap().clone(),
         binding_revision: bound_b.revision,
         read_started_at,
-        page_version: PageVersion::new(kamino_agent_data::positions::PAGE_VERSION),
+        page_version: PageVersion::new(uniclaviger_data::positions::PAGE_VERSION),
     };
     assert_eq!(
         StoreWriteTask::new(&store)
@@ -647,15 +647,15 @@ fn default_config_location_is_absolute_outside_the_working_tree() {
     let home = Path::new("/tmp/fake-home");
     assert_eq!(
         resolve_config_root(Some(xdg), Some(home)).unwrap(),
-        PathBuf::from("/tmp/fake-xdg/kamino-agent-plugin")
+        PathBuf::from("/tmp/fake-xdg/uniclaviger")
     );
     assert_eq!(
         resolve_config_root(None, Some(home)).unwrap(),
-        PathBuf::from("/tmp/fake-home/.config/kamino-agent-plugin")
+        PathBuf::from("/tmp/fake-home/.config/uniclaviger")
     );
     assert_eq!(
         resolve_config_root(Some(Path::new("relative")), Some(home)).unwrap(),
-        PathBuf::from("/tmp/fake-home/.config/kamino-agent-plugin")
+        PathBuf::from("/tmp/fake-home/.config/uniclaviger")
     );
     assert!(
         resolve_config_root(

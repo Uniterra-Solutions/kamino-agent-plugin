@@ -5,8 +5,8 @@
 //! ratio display multiplies by 100 exactly once, and missing values never turn
 //! into numeric zero.
 
-use kamino_agent_data::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::contracts::{OutputMode, OutputRequest, ProcessResult, RenderedOutput};
+use uniclaviger_data::shapes::*;
 
 use super::task::{OutputProjectionOutcome, advance_projection, output_projection_flow};
 

@@ -3,10 +3,10 @@
 //! This test is ignored by default and is never part of `cargo test` or CI.
 //! To run it manually against the default public mainnet endpoints:
 //!
-//! `KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked -p kamino-agent-host --test mainnet_smoke -- --ignored --nocapture`
+//! `UNICLAVIGER_RUN_MAINNET_SMOKE=1 cargo test --locked -p uniclaviger-host --test mainnet_smoke -- --ignored --nocapture`
 //!
 //! The public wallet defaults to the 2026-12-18 contract capture wallet and
-//! can be overridden with `KAMINO_SMOKE_WALLET`. The test only uses a temporary
+//! can be overridden with `UNICLAVIGER_SMOKE_WALLET`. The test only uses a temporary
 //! local setting directory, performs no signature or transaction and does not
 //! require keychain credentials. It asserts a parsed report without setting
 //! error/unbound and without 404/stub endpoint failures; it does not assert
@@ -20,21 +20,21 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::position::PositionStatus;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::write::SimulationOutcome;
-use kamino_agent_host::{
+use solana_pubkey::Pubkey;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::position::PositionStatus;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::write::SimulationOutcome;
+use uniclaviger_host::{
     DEFAULT_CONFIG_ID, DEFAULT_MAINNET_RPC_URL, Host, HostCommand, HostConfig, HostIo, HostRequest,
     HostRetryPolicy, HostSleeper, HostStatus, RealTaskRunner, SystemClock,
 };
-use kamino_agent_plugin_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
-use kamino_agent_plugin_store::LocalStore;
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
+use uniclaviger_store::LocalStore;
+use uniclaviger_tx_submit::{
     RpcHttpRequest as SolRpcRequest, RpcHttpResponse as SolRpcResponse,
     RpcTransportError as SolTransportError, SolanaRpcTransport,
 };
-use solana_pubkey::Pubkey;
 
 #[path = "../src/position_cli.rs"]
 mod position_cli;
@@ -57,7 +57,7 @@ impl TempSmokeDir {
             .expect("system time must be after epoch")
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "kamino-agent-mainnet-smoke-{}-{nanos}-{}",
+            "uniclaviger-mainnet-smoke-{}-{nanos}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -123,7 +123,7 @@ fn run_command(
     io: &mut SmokeIo,
     command: HostCommand,
     request_id: &str,
-) -> kamino_agent_host::HostOutcome {
+) -> uniclaviger_host::HostOutcome {
     let clock: SystemClock = SystemClock;
     let mut tasks = RealTaskRunner::live(store.clone(), config);
     let mut host = Host::new(&mut tasks, &clock, io, config.clone());
@@ -136,22 +136,26 @@ fn run_command(
 }
 
 #[test]
-#[ignore = "requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1"]
+#[ignore = "requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1"]
 fn mainnet_smoke_query_returns_parsed_report_without_stub_failures() {
-    if std::env::var("KAMINO_RUN_MAINNET_SMOKE").ok().as_deref() != Some("1") {
+    if std::env::var("UNICLAVIGER_RUN_MAINNET_SMOKE")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
         println!(
-            "skipping mainnet smoke: set KAMINO_RUN_MAINNET_SMOKE=1 to opt in (requires network)"
+            "skipping mainnet smoke: set UNICLAVIGER_RUN_MAINNET_SMOKE=1 to opt in (requires network)"
         );
         return;
     }
 
-    let wallet_text = std::env::var("KAMINO_SMOKE_WALLET")
+    let wallet_text = std::env::var("UNICLAVIGER_SMOKE_WALLET")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_SMOKE_WALLET.to_string());
     let wallet = WalletAddress::parse(&wallet_text)
-        .expect("KAMINO_SMOKE_WALLET or default smoke wallet must be a public address");
+        .expect("UNICLAVIGER_SMOKE_WALLET or default smoke wallet must be a public address");
     let canonical_wallet = wallet.as_str().to_string();
 
     let temp = TempSmokeDir::new();
@@ -270,14 +274,14 @@ fn mainnet_smoke_query_returns_parsed_report_without_stub_failures() {
 // observation and is not a release gate or a price/latency parity check.
 //
 // Default public example: wallet Cv4Yf4... (market 7u3He... / obligation
-// FWNcAv... / reserve D6q6...). Override with KAMINO_SMOKE_WALLET,
-// KAMINO_SMOKE_MARKET, KAMINO_SMOKE_OBLIGATION, KAMINO_SMOKE_RESERVE and
-// KAMINO_RPC_URL. Optional: KAMINO_SMOKE_OPERATION=deposit|withdraw|repay|borrow
-// (default all four), KAMINO_SMOKE_LIQUIDITY_BASE_UNITS (default 1000),
-// KAMINO_SMOKE_COLLATERAL_BASE_UNITS (default 1000) or KAMINO_SMOKE_ALL=1.
-// T47 examples: KAMINO_SMOKE_OPERATION=withdraw
-// KAMINO_SMOKE_COLLATERAL_BASE_UNITS=1000, or deposit with
-// KAMINO_SMOKE_LIQUIDITY_BASE_UNITS=100. The smoke explicitly checks and
+// FWNcAv... / reserve D6q6...). Override with UNICLAVIGER_SMOKE_WALLET,
+// UNICLAVIGER_SMOKE_MARKET, UNICLAVIGER_SMOKE_OBLIGATION, UNICLAVIGER_SMOKE_RESERVE and
+// UNICLAVIGER_RPC_URL. Optional: UNICLAVIGER_SMOKE_OPERATION=deposit|withdraw|repay|borrow
+// (default all four), UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS (default 1000),
+// UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS (default 1000) or UNICLAVIGER_SMOKE_ALL=1.
+// T47 examples: UNICLAVIGER_SMOKE_OPERATION=withdraw
+// UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS=1000, or deposit with
+// UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS=100. The smoke explicitly checks and
 // prints simulated/exit0/submitted=false/null signature,digest,expiry,
 // nextAction/SimulationOnly/no preview/no signer/send/status; cargo exit 0 is
 // not treated as success evidence and T47 does not run this ignored test.
@@ -434,7 +438,7 @@ fn smoke_argv(
         "withdraw" => "withdraw-collateral",
         "repay" => "repay",
         "borrow" => "borrow",
-        other => panic!("unsupported KAMINO_SMOKE_OPERATION {other:?}"),
+        other => panic!("unsupported UNICLAVIGER_SMOKE_OPERATION {other:?}"),
     };
     let mut argv = vec![
         command.to_string(),
@@ -452,21 +456,21 @@ fn smoke_argv(
     ];
     match operation {
         "deposit" | "repay" | "borrow" => {
-            let text =
-                env_text("KAMINO_SMOKE_LIQUIDITY_BASE_UNITS").unwrap_or_else(|| "1000".to_string());
+            let text = env_text("UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS")
+                .unwrap_or_else(|| "1000".to_string());
             text.parse::<u64>()
-                .expect("KAMINO_SMOKE_LIQUIDITY_BASE_UNITS must be a u64");
+                .expect("UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS must be a u64");
             argv.push("--liquidity-base-units".to_string());
             argv.push(text);
         }
         "withdraw" => {
-            if std::env::var("KAMINO_SMOKE_ALL").ok().as_deref() == Some("1") {
+            if std::env::var("UNICLAVIGER_SMOKE_ALL").ok().as_deref() == Some("1") {
                 argv.push("--all".to_string());
             } else {
-                let text = env_text("KAMINO_SMOKE_COLLATERAL_BASE_UNITS")
+                let text = env_text("UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS")
                     .unwrap_or_else(|| "1000".to_string());
                 text.parse::<u64>()
-                    .expect("KAMINO_SMOKE_COLLATERAL_BASE_UNITS must be a u64");
+                    .expect("UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS must be a u64");
                 argv.push("--collateral-base-units".to_string());
                 argv.push(text);
             }
@@ -477,7 +481,7 @@ fn smoke_argv(
 }
 
 fn smoke_operations() -> Vec<String> {
-    match env_text("KAMINO_SMOKE_OPERATION") {
+    match env_text("UNICLAVIGER_SMOKE_OPERATION") {
         None => vec![
             "deposit".to_string(),
             "withdraw".to_string(),
@@ -499,7 +503,7 @@ fn smoke_operations() -> Vec<String> {
             vec![selected]
         }
         Some(other) => panic!(
-            "KAMINO_SMOKE_OPERATION must be deposit, withdraw, repay, borrow or all, got {other:?}"
+            "UNICLAVIGER_SMOKE_OPERATION must be deposit, withdraw, repay, borrow or all, got {other:?}"
         ),
     }
 }
@@ -524,23 +528,28 @@ fn smoke_preview_file_count(root: &std::path::Path) -> usize {
 }
 
 #[test]
-#[ignore = "requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1"]
+#[ignore = "requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1"]
 fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
-    if std::env::var("KAMINO_RUN_MAINNET_SMOKE").ok().as_deref() != Some("1") {
+    if std::env::var("UNICLAVIGER_RUN_MAINNET_SMOKE")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
         println!(
-            "skipping mainnet simulation smoke: set KAMINO_RUN_MAINNET_SMOKE=1 to opt in (requires network)"
+            "skipping mainnet simulation smoke: set UNICLAVIGER_RUN_MAINNET_SMOKE=1 to opt in (requires network)"
         );
         return;
     }
 
     let wallet_text =
-        env_text("KAMINO_SMOKE_WALLET").unwrap_or_else(|| DEFAULT_SMOKE_WALLET.to_string());
+        env_text("UNICLAVIGER_SMOKE_WALLET").unwrap_or_else(|| DEFAULT_SMOKE_WALLET.to_string());
     let wallet = WalletAddress::parse(&wallet_text)
-        .expect("KAMINO_SMOKE_WALLET or default smoke wallet must be a public address");
-    let market = parse_public_account("KAMINO_SMOKE_MARKET", DEFAULT_SMOKE_MARKET);
-    let obligation = parse_public_account("KAMINO_SMOKE_OBLIGATION", DEFAULT_SMOKE_OBLIGATION);
-    let reserve = parse_public_account("KAMINO_SMOKE_RESERVE", DEFAULT_SMOKE_RESERVE);
-    let rpc_url = env_text("KAMINO_RPC_URL").unwrap_or_else(|| DEFAULT_MAINNET_RPC_URL.to_string());
+        .expect("UNICLAVIGER_SMOKE_WALLET or default smoke wallet must be a public address");
+    let market = parse_public_account("UNICLAVIGER_SMOKE_MARKET", DEFAULT_SMOKE_MARKET);
+    let obligation = parse_public_account("UNICLAVIGER_SMOKE_OBLIGATION", DEFAULT_SMOKE_OBLIGATION);
+    let reserve = parse_public_account("UNICLAVIGER_SMOKE_RESERVE", DEFAULT_SMOKE_RESERVE);
+    let rpc_url =
+        env_text("UNICLAVIGER_RPC_URL").unwrap_or_else(|| DEFAULT_MAINNET_RPC_URL.to_string());
     let rpc_timeout = Duration::from_secs(10);
 
     for operation in smoke_operations() {

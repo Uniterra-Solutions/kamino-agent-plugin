@@ -7,10 +7,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kamino_agent_host::host::machine::{
+use uniclaviger_host::host::machine::{
     host_binding_flow, host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
 };
-use kamino_agent_kernel::validate_machine;
+use uniclaviger_kernel::validate_machine;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -152,13 +152,13 @@ fn host_has_no_direct_pure_function_dependency_edges() {
     assert_absent(
         "crates/host/cli/src",
         &[
-            "kamino_agent_component_wallet_binding::binding::",
-            "kamino_agent_component_positions_query::query::",
-            "kamino_agent_component_task_contract::results::",
-            "kamino_agent_component_wallet_binding::address::",
-            "kamino_agent_component_task_contract::values::",
-            "kamino_agent_component_position_reconcile::requirements::",
-            "kamino_agent_component_position_reconcile::reconcile::",
+            "uniclaviger_component_wallet_binding::binding::",
+            "uniclaviger_component_positions_query::query::",
+            "uniclaviger_component_task_contract::results::",
+            "uniclaviger_component_wallet_binding::address::",
+            "uniclaviger_component_task_contract::values::",
+            "uniclaviger_component_position_reconcile::requirements::",
+            "uniclaviger_component_position_reconcile::reconcile::",
             "decide_binding",
             "answer_confirmation",
             "start_query",
@@ -173,9 +173,9 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "validate_position_intent",
             "validate_position_quote",
             "position_warnings",
-            "kamino_agent_component_write_transaction::position_digest",
-            "kamino_agent_component_write_transaction::position_policy",
-            "kamino_agent_component_write_transaction::position_execution",
+            "uniclaviger_component_write_transaction::position_digest",
+            "uniclaviger_component_write_transaction::position_policy",
+            "uniclaviger_component_write_transaction::position_execution",
             "fn compute_position_digest",
             "fn validate_position_intent",
             "fn validate_position_quote",
@@ -284,7 +284,17 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         assert_absent(
             &format!("{crate_dir}/src"),
             &[
-                "kamino_agent_plugin",
+                "uniclaviger_klend",
+                "uniclaviger_metrics",
+                "uniclaviger_portfolio",
+                "uniclaviger_scope",
+                "uniclaviger_rpc",
+                "uniclaviger_solana_tx",
+                "uniclaviger_tx_submit",
+                "uniclaviger_signer_client",
+                "uniclaviger_openssl_signer",
+                "uniclaviger_store",
+                "uniclaviger_terminal",
                 "LocalStore",
                 "StdioTerminal",
                 "HttpTransport",
@@ -301,7 +311,24 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         );
         let components_cargo =
             fs::read_to_string(workspace_root().join(crate_dir).join("Cargo.toml")).unwrap();
-        assert!(!components_cargo.contains("kamino-agent-plugin"));
+        for forbidden in [
+            "uniclaviger-klend",
+            "uniclaviger-metrics",
+            "uniclaviger-portfolio",
+            "uniclaviger-scope",
+            "uniclaviger-rpc",
+            "uniclaviger-solana-tx",
+            "uniclaviger-tx-submit",
+            "uniclaviger-signer-client",
+            "uniclaviger-openssl-signer",
+            "uniclaviger-store",
+            "uniclaviger-terminal",
+        ] {
+            assert!(
+                !components_cargo.contains(forbidden),
+                "{crate_dir} Cargo.toml names plugin {forbidden}"
+            );
+        }
     }
 
     let plugin_names = [
@@ -322,7 +349,7 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         assert_absent(
             &format!("{crate_dir}/src"),
             &[
-                "kamino_agent_host",
+                "uniclaviger_host",
                 "HostTasks",
                 "HostConfig",
                 "HostRequest",
@@ -332,20 +359,20 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
         );
         let plugins_cargo =
             fs::read_to_string(workspace_root().join(&crate_dir).join("Cargo.toml")).unwrap();
-        assert!(!plugins_cargo.contains("kamino-agent-host"));
+        assert!(!plugins_cargo.contains("uniclaviger-host"));
         for (path, text) in sources(&format!("{crate_dir}/src")) {
             for other in plugin_names {
                 if other == plugin {
                     continue;
                 }
                 assert!(
-                    !text.contains(&format!("kamino_agent_plugin_{other}")),
-                    "{} names another plugin kamino_agent_plugin_{other}",
+                    !text.contains(&format!("uniclaviger_{other}")),
+                    "{} names another plugin uniclaviger_{other}",
                     path.display()
                 );
                 assert!(
-                    !text.contains(&format!("kamino-agent-plugin-{other}")),
-                    "{} names another plugin kamino-agent-plugin-{other}",
+                    !text.contains(&format!("uniclaviger-{other}")),
+                    "{} names another plugin uniclaviger-{other}",
                     path.display()
                 );
             }
@@ -355,8 +382,8 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
                 continue;
             }
             assert!(
-                !plugins_cargo.contains(&format!("kamino-agent-plugin-{other}")),
-                "{crate_dir}/Cargo.toml names another plugin kamino-agent-plugin-{other}"
+                !plugins_cargo.contains(&format!("uniclaviger-{other}")),
+                "{crate_dir}/Cargo.toml names another plugin uniclaviger-{other}"
             );
         }
     }
@@ -365,10 +392,10 @@ fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
 #[test]
 fn final_dependency_direction_and_contract_only_surfaces_hold() {
     let component_impl_crates = [
-        "kamino-agent-component-wallet-binding",
-        "kamino-agent-component-positions-query",
-        "kamino-agent-component-position-reconcile",
-        "kamino-agent-component-write-transaction",
+        "uniclaviger-component-wallet-binding",
+        "uniclaviger-component-positions-query",
+        "uniclaviger-component-position-reconcile",
+        "uniclaviger-component-write-transaction",
     ];
     let component_dirs = [
         "crates/components/task-contract",
@@ -380,22 +407,36 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
     for crate_dir in component_dirs {
         let cargo =
             fs::read_to_string(workspace_root().join(crate_dir).join("Cargo.toml")).unwrap();
+        for forbidden in [
+            "uniclaviger-klend",
+            "uniclaviger-metrics",
+            "uniclaviger-portfolio",
+            "uniclaviger-scope",
+            "uniclaviger-rpc",
+            "uniclaviger-solana-tx",
+            "uniclaviger-tx-submit",
+            "uniclaviger-signer-client",
+            "uniclaviger-openssl-signer",
+            "uniclaviger-store",
+            "uniclaviger-terminal",
+        ] {
+            assert!(
+                !cargo.contains(forbidden),
+                "{crate_dir} names plugin {forbidden}"
+            );
+        }
         assert!(
-            !cargo.contains("kamino-agent-plugin"),
-            "{crate_dir} names a plugin"
-        );
-        assert!(
-            !cargo.contains("kamino-agent-host"),
+            !cargo.contains("uniclaviger-host"),
             "{crate_dir} names host"
         );
         for line in cargo.lines() {
             let line = line.trim();
-            if !line.starts_with("kamino-agent-") {
+            if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("kamino-agent-kernel")
-                || line.starts_with("kamino-agent-data")
-                || line.starts_with("kamino-agent-component-task-contract");
+            let allowed = line.starts_with("uniclaviger-kernel")
+                || line.starts_with("uniclaviger-data")
+                || line.starts_with("uniclaviger-component-task-contract");
             assert!(
                 allowed,
                 "{crate_dir}/Cargo.toml has forbidden dependency edge {line:?}"
@@ -403,17 +444,27 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         }
         for (path, text) in sources(&format!("{crate_dir}/src")) {
             for token in [
-                "kamino_agent_plugin",
-                "kamino_agent_host",
-                "kamino_agent_component_wallet_binding",
-                "kamino_agent_component_positions_query",
-                "kamino_agent_component_position_reconcile",
+                "uniclaviger_klend",
+                "uniclaviger_metrics",
+                "uniclaviger_portfolio",
+                "uniclaviger_scope",
+                "uniclaviger_rpc",
+                "uniclaviger_solana_tx",
+                "uniclaviger_tx_submit",
+                "uniclaviger_signer_client",
+                "uniclaviger_openssl_signer",
+                "uniclaviger_store",
+                "uniclaviger_terminal",
+                "uniclaviger_host",
+                "uniclaviger_component_wallet_binding",
+                "uniclaviger_component_positions_query",
+                "uniclaviger_component_position_reconcile",
             ] {
                 let self_name = crate_dir
                     .strip_prefix("crates/components/")
                     .expect("component crate under crates/components")
                     .replace('-', "_");
-                let self_name = format!("kamino_agent_component_{self_name}");
+                let self_name = format!("uniclaviger_component_{self_name}");
                 if token == self_name.as_str() {
                     continue;
                 }
@@ -444,12 +495,12 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
             fs::read_to_string(workspace_root().join(&crate_dir).join("Cargo.toml")).unwrap();
         for line in cargo.lines() {
             let line = line.trim();
-            if !line.starts_with("kamino-agent-") {
+            if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("kamino-agent-kernel")
-                || line.starts_with("kamino-agent-data")
-                || line.starts_with("kamino-agent-component-task-contract");
+            let allowed = line.starts_with("uniclaviger-kernel")
+                || line.starts_with("uniclaviger-data")
+                || line.starts_with("uniclaviger-component-task-contract");
             assert!(
                 allowed,
                 "{crate_dir}/Cargo.toml has forbidden dependency edge {line:?}"
@@ -532,8 +583,8 @@ fn data_shapes_use_kernel_forms_and_kernel_has_no_business_nouns() {
         assert!(
             !text.contains("impl BoundaryValue")
                 && !text.contains("impl BoundaryData")
-                && !text.contains("impl kamino_agent_kernel::BoundaryValue")
-                && !text.contains("impl kamino_agent_kernel::BoundaryData"),
+                && !text.contains("impl uniclaviger_kernel::BoundaryValue")
+                && !text.contains("impl uniclaviger_kernel::BoundaryData"),
             "{relative} hand-writes a boundary implementation outside kernel"
         );
     }
@@ -731,10 +782,10 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         "openssl-signer",
     ];
     let component_impl_crates = [
-        "kamino-agent-component-wallet-binding",
-        "kamino-agent-component-positions-query",
-        "kamino-agent-component-position-reconcile",
-        "kamino-agent-component-write-transaction",
+        "uniclaviger-component-wallet-binding",
+        "uniclaviger-component-positions-query",
+        "uniclaviger-component-position-reconcile",
+        "uniclaviger-component-write-transaction",
     ];
 
     for crate_dir in component_dirs.iter().chain(plugin_dirs.iter()) {
@@ -743,19 +794,19 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         // Only normal `[dependencies]` are constrained here; section header is
         // explicit so dev-dependencies cannot be mistaken for runtime edges.
         for line in normal_dependency_lines(&cargo) {
-            if !line.starts_with("kamino-agent-") {
+            if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("kamino-agent-kernel")
-                || line.starts_with("kamino-agent-data")
-                || line.starts_with("kamino-agent-component-task-contract");
+            let allowed = line.starts_with("uniclaviger-kernel")
+                || line.starts_with("uniclaviger-data")
+                || line.starts_with("uniclaviger-component-task-contract");
             assert!(
                 allowed,
                 "{crate_dir}/Cargo.toml normal dependency edge is forbidden: {line:?}"
             );
         }
         assert!(
-            !cargo.contains("kamino-agent-host"),
+            !cargo.contains("uniclaviger-host"),
             "{crate_dir}/Cargo.toml must not depend on the host"
         );
         for other in all_plugin_names {
@@ -767,8 +818,8 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
                 continue;
             }
             assert!(
-                !cargo.contains(&format!("kamino-agent-plugin-{other}")),
-                "{crate_dir}/Cargo.toml names another plugin kamino-agent-plugin-{other}"
+                !cargo.contains(&format!("uniclaviger-{other}")),
+                "{crate_dir}/Cargo.toml names another plugin uniclaviger-{other}"
             );
         }
     }
@@ -777,11 +828,21 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         for (path, text) in sources(&format!("{crate_dir}/src")) {
             let code = strip_comments(&text);
             for token in [
-                "kamino_agent_plugin",
-                "kamino_agent_host",
-                "kamino_agent_component_wallet_binding",
-                "kamino_agent_component_positions_query",
-                "kamino_agent_component_position_reconcile",
+                "uniclaviger_klend",
+                "uniclaviger_metrics",
+                "uniclaviger_portfolio",
+                "uniclaviger_scope",
+                "uniclaviger_rpc",
+                "uniclaviger_solana_tx",
+                "uniclaviger_tx_submit",
+                "uniclaviger_signer_client",
+                "uniclaviger_openssl_signer",
+                "uniclaviger_store",
+                "uniclaviger_terminal",
+                "uniclaviger_host",
+                "uniclaviger_component_wallet_binding",
+                "uniclaviger_component_positions_query",
+                "uniclaviger_component_position_reconcile",
             ] {
                 assert!(
                     !code.contains(token),
@@ -800,7 +861,7 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         for (path, text) in sources(&format!("{crate_dir}/src")) {
             let code = strip_comments(&text);
             for token in [
-                "kamino_agent_host",
+                "uniclaviger_host",
                 "HostTasks",
                 "HostConfig",
                 "HostRequest",
@@ -824,7 +885,7 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
                 if other == self_name {
                     continue;
                 }
-                let underscore = format!("kamino_agent_plugin_{}", other.replace('-', "_"));
+                let underscore = format!("uniclaviger_{}", other.replace('-', "_"));
                 assert!(
                     !code.contains(&underscore),
                     "{} names another plugin {underscore}",
@@ -1002,27 +1063,27 @@ fn t30_scope_plugin_is_registered_with_only_kernel_and_data_formal_dependencies(
     let root = workspace_root();
     let workspace = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(
-        workspace.contains("kamino-agent-plugin-scope = { path = \"crates/plugins/scope\" }"),
+        workspace.contains("uniclaviger-scope = { path = \"crates/plugins/scope\" }"),
         "workspace dependencies must register the Scope plugin path"
     );
     let host_manifest = fs::read_to_string(root.join("crates/host/cli/Cargo.toml")).unwrap();
     assert!(
-        host_manifest.contains("kamino-agent-plugin-scope.workspace = true"),
+        host_manifest.contains("uniclaviger-scope.workspace = true"),
         "Host must depend on the Scope plugin at the assembly point"
     );
     let scope_manifest = fs::read_to_string(root.join("crates/plugins/scope/Cargo.toml")).unwrap();
-    assert!(scope_manifest.contains("name = \"kamino-agent-plugin-scope\""));
+    assert!(scope_manifest.contains("name = \"uniclaviger-scope\""));
     let normal = normal_dependency_lines(&scope_manifest);
     let allowed = [
-        "kamino-agent-data.workspace = true",
-        "kamino-agent-kernel.workspace = true",
+        "uniclaviger-data.workspace = true",
+        "uniclaviger-kernel.workspace = true",
     ];
     assert_eq!(
         normal, allowed,
         "Scope formal dependencies must contain only kernel and data"
     );
     for forbidden in [
-        "kamino-agent-host",
+        "uniclaviger-host",
         "anchor-lang",
         "anchor",
         "scope-types",
@@ -1032,14 +1093,14 @@ fn t30_scope_plugin_is_registered_with_only_kernel_and_data_formal_dependencies(
         "hyper",
         "tokio",
         "openssl",
-        "kamino-agent-plugin-klend",
-        "kamino-agent-plugin-rpc",
-        "kamino-agent-plugin-solana-tx",
-        "kamino-agent-plugin-tx-submit",
-        "kamino-agent-plugin-store",
-        "kamino-agent-plugin-terminal",
-        "kamino-agent-plugin-signer-client",
-        "kamino-agent-component-write-transaction",
+        "uniclaviger-klend",
+        "uniclaviger-rpc",
+        "uniclaviger-solana-tx",
+        "uniclaviger-tx-submit",
+        "uniclaviger-store",
+        "uniclaviger-terminal",
+        "uniclaviger-signer-client",
+        "uniclaviger-component-write-transaction",
     ] {
         assert!(
             !scope_manifest.contains(forbidden),
@@ -1048,8 +1109,25 @@ fn t30_scope_plugin_is_registered_with_only_kernel_and_data_formal_dependencies(
     }
     let scope_lib =
         fs::read_to_string(root.join("crates/plugins/scope/src/lib.rs")).expect("read scope shell");
-    assert!(!scope_lib.contains("kamino_agent_plugin"));
-    assert!(!scope_lib.contains("kamino_agent_host"));
+    for forbidden in [
+        "uniclaviger_klend",
+        "uniclaviger_metrics",
+        "uniclaviger_portfolio",
+        "uniclaviger_scope",
+        "uniclaviger_rpc",
+        "uniclaviger_solana_tx",
+        "uniclaviger_tx_submit",
+        "uniclaviger_signer_client",
+        "uniclaviger_openssl_signer",
+        "uniclaviger_store",
+        "uniclaviger_terminal",
+    ] {
+        assert!(
+            !scope_lib.contains(forbidden),
+            "Scope shell must not name {forbidden}"
+        );
+    }
+    assert!(!scope_lib.contains("uniclaviger_host"));
 }
 
 #[test]

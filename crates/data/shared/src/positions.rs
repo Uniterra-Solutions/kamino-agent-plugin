@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use kamino_agent_kernel::data;
 use serde::Deserialize;
+use uniclaviger_kernel::data;
 
 /// Field catalog contract version.
 pub const CONTRACT_VERSION: &str = "wallet-positions/v1";

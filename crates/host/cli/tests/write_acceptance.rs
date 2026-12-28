@@ -25,29 +25,29 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer as _, SigningKey};
-use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::signer::{
+use solana_pubkey::Pubkey;
+use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignatureScheme, SignedMessage, SignerIdentity, SignerProvider,
     SignerState,
 };
-use kamino_agent_data::write::*;
-use kamino_agent_host::{
+use uniclaviger_data::write::*;
+use uniclaviger_host::{
     FixedClock, Host, HostConfig, HostIo, HostRetryPolicy, HostSleeper, HostStatus, RealTaskRunner,
 };
-use kamino_agent_plugin_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
-use kamino_agent_plugin_metrics::MetricTable;
-use kamino_agent_plugin_portfolio::{
+use uniclaviger_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+use uniclaviger_metrics::MetricTable;
+use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
-use kamino_agent_plugin_store::LocalStore;
-use kamino_agent_plugin_terminal::{TerminalIo, WriteConfirmationAnswer};
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_store::LocalStore;
+use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer};
+use uniclaviger_tx_submit::{
     RpcHttpRequest as SolRpcRequest, RpcHttpResponse as SolRpcResponse,
     RpcTransportError as SolTransportError, SolanaRpcTransport,
 };
-use solana_pubkey::Pubkey;
 
 const PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const MARKET_7U3: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -757,7 +757,7 @@ impl TempDir {
     fn new(prefix: &str) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "kamino-{prefix}-{}-{}",
+            "uniclaviger-{prefix}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -857,7 +857,7 @@ struct TickingClock {
     step_millis: i64,
 }
 
-impl kamino_agent_host::HostClock for TickingClock {
+impl uniclaviger_host::HostClock for TickingClock {
     fn now(&self) -> Timestamp {
         let mut now = self.now.borrow_mut();
         let value = *now;
@@ -988,13 +988,13 @@ fn cli_binary_syntax_errors_remain_parse_time_exits() {
     let temp = TempDir::new("cli-write");
     let config_home = temp.path.join("xdg");
     fs::create_dir_all(&config_home).unwrap();
-    let binary = env!("CARGO_BIN_EXE_kamino-agent");
+    let binary = env!("CARGO_BIN_EXE_uniclaviger");
     let run = |args: &[&str]| -> (i32, String, String) {
         let output = Command::new(binary)
             .args(args)
             .env("XDG_CONFIG_HOME", &config_home)
-            .env_remove("KAMINO_SIGNER_SOCKET")
-            .env("KAMINO_RPC_URL", "http://127.0.0.1:1/never-called")
+            .env_remove("UNICLAVIGER_SIGNER_SOCKET")
+            .env("UNICLAVIGER_RPC_URL", "http://127.0.0.1:1/never-called")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

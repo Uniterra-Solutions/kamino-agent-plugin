@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Safely unlock the independent kamino-signer from a macOS Keychain item.
+"""Safely unlock the independent uniclaviger-signer from a macOS Keychain item.
 
 The helper reads one fixed generic-password item with the macOS `security`
 CLI, holds the value only in process memory, and passes it to
-`kamino-signer unlock` through an anonymous pipe inherited as a numeric file
+`uniclaviger-signer unlock` through an anonymous pipe inherited as a numeric file
 descriptor. It never accepts the secret as an argument, environment variable,
 or file, never writes it to disk, and never prints subprocess output.
 
@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-KEYCHAIN_SERVICE = "kamino-signer-unlock"
+KEYCHAIN_SERVICE = "uniclaviger-signer-unlock"
 KEYCHAIN_ACCOUNT = "signer-key-passphrase"
 DEFAULT_TIMEOUT_SECS = 15
 MIN_TIMEOUT_SECS = 1
@@ -55,7 +55,7 @@ def print_usage() -> None:
         "\n"
         "Reads the fixed macOS Keychain generic password "
         f"(service={KEYCHAIN_SERVICE}, account={KEYCHAIN_ACCOUNT}) and sends it once to\n"
-        "`kamino-signer unlock --control-socket <path> --passphrase-fd <fd>` over an\n"
+        "`uniclaviger-signer unlock --control-socket <path> --passphrase-fd <fd>` over an\n"
         "anonymous pipe. Never accepts a passphrase argument, environment variable, or file.\n"
         "On any failure it exits non-zero, does not retry, and does not call lock.\n"
     )
@@ -345,7 +345,7 @@ def main(argv: list[str]) -> int:
         harden_process()
         validate_control_socket(control_socket)
         security_bin = resolve_executable("security", None)
-        signer_bin = resolve_executable("kamino-signer", signer_option)
+        signer_bin = resolve_executable("uniclaviger-signer", signer_option)
         deadline = time.monotonic() + timeout_secs
         passphrase = read_keychain_value(security_bin, deadline)
         try:

@@ -13,82 +13,82 @@
 //! and path helpers stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::plan_conditional_write;
+//! use uniclaviger_store::plan_conditional_write;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::encode_path_component;
+//! use uniclaviger_store::encode_path_component;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::LocalStore::apply_conditional;
+//! use uniclaviger_store::LocalStore::apply_conditional;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::resolve_config_root;
+//! use uniclaviger_store::resolve_config_root;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::default_config_root;
+//! use uniclaviger_store::default_config_root;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::decode_setting;
+//! use uniclaviger_store::decode_setting;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::setting::decode_binding_config;
+//! use uniclaviger_store::setting::decode_binding_config;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::setting::encode_binding_config;
+//! use uniclaviger_store::setting::encode_binding_config;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::setting::ConfigDecodeError;
+//! use uniclaviger_store::setting::ConfigDecodeError;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::task::plan_conditional_write;
+//! use uniclaviger_store::task::plan_conditional_write;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::task::ConditionalWritePlan;
+//! use uniclaviger_store::task::ConditionalWritePlan;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::LocalStore::binding_file_path;
+//! use uniclaviger_store::LocalStore::binding_file_path;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::LocalStore::read_binding;
+//! use uniclaviger_store::LocalStore::read_binding;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::LocalStore::apply_conditional_task;
+//! use uniclaviger_store::LocalStore::apply_conditional_task;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::acquire_lock;
+//! use uniclaviger_store::acquire_lock;
 //! ```
 //!
 //! Preview records live in their own namespace and are reachable only through
 //! the declared preview task; path, encoding, lock and CAS helpers stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::preview::preview_file_path;
+//! use uniclaviger_store::preview::preview_file_path;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::preview::encode_preview_record;
+//! use uniclaviger_store::preview::encode_preview_record;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::preview::acquire_preview_lock;
+//! use uniclaviger_store::preview::acquire_preview_lock;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_store::PreviewStoreTask::apply_proposed;
+//! use uniclaviger_store::PreviewStoreTask::apply_proposed;
 //! ```
 
 use std::fs::{self, File, OpenOptions};
@@ -96,9 +96,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
-use kamino_agent_data::shapes::*;
 use task::{ConditionalWritePlan, plan_conditional_write};
+use uniclaviger_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
+use uniclaviger_data::shapes::*;
 
 mod preview;
 mod setting;
@@ -238,10 +238,8 @@ impl LocalStore {
             }
         };
         let placement_event = match &proposal.change {
-            kamino_agent_data::contracts::BindingChange::Set(_) => {
-                store_write_flow::Event::Replaced
-            }
-            kamino_agent_data::contracts::BindingChange::Clear => {
+            uniclaviger_data::contracts::BindingChange::Set(_) => store_write_flow::Event::Replaced,
+            uniclaviger_data::contracts::BindingChange::Clear => {
                 store_write_flow::Event::ClearedMarkerWritten
             }
         };
@@ -367,13 +365,13 @@ impl<'a> StoreReadTask<'a> {
                 flow = flow
                     .step(store_read_flow::Event::ReadOk)
                     .expect("store_read_flow declares read ok");
-                kamino_agent_data::contracts::ProcessResult::Completed(binding)
+                uniclaviger_data::contracts::ProcessResult::Completed(binding)
             }
             Err(error) => {
                 flow = flow
                     .step(store_read_flow::Event::ReadFailed)
                     .expect("store_read_flow declares read failed");
-                kamino_agent_data::contracts::ProcessResult::Failed(error)
+                uniclaviger_data::contracts::ProcessResult::Failed(error)
             }
         };
         StoreReadOutcome::new(flow, result)
@@ -421,10 +419,10 @@ fn resolve_config_root(
     home: Option<&Path>,
 ) -> Result<PathBuf, SafeError> {
     if let Some(path) = xdg_config_home.filter(|path| path.is_absolute()) {
-        return Ok(path.join("kamino-agent-plugin"));
+        return Ok(path.join("uniclaviger"));
     }
     if let Some(path) = home.filter(|path| path.is_absolute()) {
-        return Ok(path.join(".config").join("kamino-agent-plugin"));
+        return Ok(path.join(".config").join("uniclaviger"));
     }
     Err(SafeError::new(
         SafeErrorCode::SettingUnreadable,

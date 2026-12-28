@@ -1,13 +1,13 @@
 # host-cli
 
-`kamino-agent-host` (binary `kamino-agent`) is the host-layer CLI Host: table-driven Host actor (multiple `machine!` in `host/machine.rs`), sole external clock entry, exclusive shared-setting and preview write authority, reverse-order resource lifecycle, plugin assembly adapters (`RealTaskRunner`, offline/live/`production_d1_b`), and CLI command dispatch (`bind`/`view`/`unbind`/`query`/`positions` plus the four v2 position-management commands). It only coordinates public task contracts, never calls plugin internal helpers, does not read keys, does not link OpenSSL, and does not connect to the signer control socket.
+`uniclaviger-host` (binary `uniclaviger`) is the host-layer CLI Host: table-driven Host actor (multiple `machine!` in `host/machine.rs`), sole external clock entry, exclusive shared-setting and preview write authority, reverse-order resource lifecycle, plugin assembly adapters (`RealTaskRunner`, offline/live/`production_d1_b`), and CLI command dispatch (`bind`/`view`/`unbind`/`query`/`positions` plus the four v2 position-management commands). It only coordinates public task contracts, never calls plugin internal helpers, does not read keys, does not link OpenSSL, and does not connect to the signer control socket.
 
 ## Entries and contracts
 
 - Binary/CLI: `src/main.rs`, `src/position_cli.rs`; Host flow: `host/mod.rs`, `host/position.rs`, `host/write.rs`, `host/tasks*.rs`, `host/lifecycle.rs`.
 - v2 position commands: `deposit-collateral`, `withdraw-collateral`, `repay`, `borrow`. Default/`--simulate-only` only simulate: do not open signer socket, do not send, do not query status; non-allowlisted Scope or stale/Farm restricted plans are `SimulationOnly`, write no preview, no digest/expiresAt, and re-planning into a restricted plan is rejected with `ExecutionDisabled`; the KLend plugin may return `ExecuteAllowed` only for the single verified existing-position Scope market/reserve allowlist, which then uses the same replay/re-simulate/signer/preview gates. `--execute --confirm-digest` authorizes real signing/sending only in the version-reviewed `production_d1_b` constructor; other assemblies return `ExecutionDisabled`. Real mainnet signing/sending is unverified (unsigned simulation only).
 - The original four cases' T48 results described in the project brief (unsigned simulation only): withdraw 1000 collateral and deposit 100 liquidity succeeded; deposit 1000 `InsufficientAmount`, repay 1000 `NoDebt`, borrow 1000 `NetValueRemainingTooSmall`.
-- Signing boundary: the CLI only calls `GetIdentity`/`SignMessage` through the Unix sign socket; `--signer-socket` takes precedence over `KAMINO_SIGNER_SOCKET` and connects only in execute mode.
+- Signing boundary: the CLI only calls `GetIdentity`/`SignMessage` through the Unix sign socket; `--signer-socket` takes precedence over `UNICLAVIGER_SIGNER_SOCKET` and connects only in execute mode.
 - The scanner does not expand this repository's `machine!`; tables retain main branches of CLI parsing, Host dispatch/position flow/simulation/send tracking, pruning some detail helpers.
 
 <!-- study:begin -->
@@ -164,7 +164,7 @@
 | `B592` | "unbind" arm | value matches `"unbind" \| "clear"`; arm yields `HostCommand::Unbind, "query" \| "positions" => HostCommand::Query` | `"unbind" \| "clear"` | `crates/host/cli/src/main.rs:213` | a value like `"unbind" \| "clear"` | pure |
 | `B593` | "query" arm | value matches `"query" \| "positions"`; arm yields `HostCommand::Query` | `"query" \| "positions"` | `crates/host/cli/src/main.rs:214` | a value like `"query" \| "positions"` | pure |
 | `B594` | default arm | value matches `_`; arm yields `return Err("unsupported command"), }; let mut tasks = RealTaskRunner::live(store, &config);` | `_` | `crates/host/cli/src/main.rs:215` | a value like `_` | pure |
-| `B595` | Reported arm | value matches `kamino_agent_host::HostStatus::Reported`; arm yields `match outcome.report` | `kamino_agent_host::HostStatus::Reported` | `crates/host/cli/src/main.rs:233` | a value like `kamino_agent_host::HostStatus::Reported` | pure |
+| `B595` | Reported arm | value matches `uniclaviger_host::HostStatus::Reported`; arm yields `match outcome.report` | `uniclaviger_host::HostStatus::Reported` | `crates/host/cli/src/main.rs:233` | a value like `uniclaviger_host::HostStatus::Reported` | pure |
 | `B596` | Error arm | value matches `Some(report) if report.status == Completeness::Error`; arm yields `1` | `Some(report) if report.status == Completeness::Error` | `crates/host/cli/src/main.rs:234` | a value like `Some(report) if report.status == Completeness::Error` | pure |
 | `B597` | default arm | value matches `_`; arm yields `0, }` | `_` | `crates/host/cli/src/main.rs:235` | a value like `_` | pure |
 | `B598` | default arm | value matches `_`; arm yields `1, }; Ok(ExitCode::from(code)) }` | `_` | `crates/host/cli/src/main.rs:237` | a value like `_` | pure |
@@ -407,7 +407,7 @@ flowchart TD
   B594["B594 default arm"]
   E0 --> P86
   P86 -- "yes" --> B594
-  P87{"kamino_agent_host::HostStatus::Reported<br/>crates/host/cli/src/main.rs:233"}
+  P87{"uniclaviger_host::HostStatus::Reported<br/>crates/host/cli/src/main.rs:233"}
   B595["B595 Reported arm"]
   E0 --> P87
   P87 -- "yes" --> B595

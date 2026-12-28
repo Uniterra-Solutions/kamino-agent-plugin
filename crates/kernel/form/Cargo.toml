@@ -1,5 +1,5 @@
 [package]
-name = "kamino-agent-kernel"
+name = "uniclaviger-kernel"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

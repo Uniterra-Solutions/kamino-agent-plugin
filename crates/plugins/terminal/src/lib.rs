@@ -5,7 +5,7 @@
 //!   explicit rebind confirmations. Address validation belongs to the binding
 //!   component's validation task. Rejected or raw input never appears in a
 //!   prompt, an error or an output stream.
-//! * render projects exactly one [`kamino_agent_data::shapes::Report`] into a
+//! * render projects exactly one [`uniclaviger_data::shapes::Report`] into a
 //!   text document or one parseable JSON document. Text and JSON derive exact
 //!   amounts, field states, reasons and retry hints from the same report.
 //!
@@ -13,55 +13,55 @@
 //! public; input, rendering and pure display helpers stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::input::TerminalIo;
+//! use uniclaviger_terminal::input::TerminalIo;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::input::parse_confirmation_answer;
+//! use uniclaviger_terminal::input::parse_confirmation_answer;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::input::ADDRESS_PROMPT;
+//! use uniclaviger_terminal::input::ADDRESS_PROMPT;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::render::render_report_json;
+//! use uniclaviger_terminal::render::render_report_json;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::render::OutputProjectionTask;
+//! use uniclaviger_terminal::render::OutputProjectionTask;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::format_timestamp;
+//! use uniclaviger_terminal::format_timestamp;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::multiply_decimal_by_100;
+//! use uniclaviger_terminal::multiply_decimal_by_100;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::render_report_text;
+//! use uniclaviger_terminal::render_report_text;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::render_report_json;
+//! use uniclaviger_terminal::render_report_json;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::parse_confirmation_answer;
+//! use uniclaviger_terminal::parse_confirmation_answer;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::ADDRESS_PROMPT;
+//! use uniclaviger_terminal::ADDRESS_PROMPT;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::task::advance_address;
+//! use uniclaviger_terminal::task::advance_address;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::AddressInputOutcome;
+//! use uniclaviger_terminal::AddressInputOutcome;
 //!
 //! fn main() {
 //!     let _ = AddressInputOutcome::new(unreachable!(), unreachable!());
@@ -69,12 +69,12 @@
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::task::advance_write;
+//! use uniclaviger_terminal::task::advance_write;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::OutputWriteTask;
-//! use kamino_agent_plugin_terminal::TerminalIo;
+//! use uniclaviger_terminal::OutputWriteTask;
+//! use uniclaviger_terminal::TerminalIo;
 //!
 //! fn build(io: &mut dyn TerminalIo) {
 //!     let _ = OutputWriteTask { io };
@@ -82,17 +82,17 @@
 //! ```
 
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::position_input::parse_position_argv;
+//! use uniclaviger_terminal::position_input::parse_position_argv;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::position_output::render_position_json;
+//! use uniclaviger_terminal::position_output::render_position_json;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_terminal::ParsedPositionCommand;
+//! use uniclaviger_terminal::ParsedPositionCommand;
 //!
-//! fn build(request: kamino_agent_data::position::PositionRequest, rpc_url: String) {
+//! fn build(request: uniclaviger_data::position::PositionRequest, rpc_url: String) {
 //!     let _ = ParsedPositionCommand { request, rpc_url, output_mode: unreachable!() };
 //! }
 //! ```
@@ -121,7 +121,7 @@ pub use task::{
     write_confirmation_input_flow,
 };
 
-use kamino_agent_data::contracts::{ProcessResult, RenderedOutput};
+use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
 
 /// Write one rendered document to the output stream through the declared
 /// output-write machine. Prompts use a separate stream, so a JSON output

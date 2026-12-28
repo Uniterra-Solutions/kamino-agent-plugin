@@ -1,10 +1,10 @@
 [package]
-name = "kamino-agent-component-wallet-binding"
+name = "uniclaviger-component-wallet-binding"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-kamino-agent-component-task-contract.workspace = true
-kamino-agent-data.workspace = true
-kamino-agent-kernel.workspace = true
+uniclaviger-component-task-contract.workspace = true
+uniclaviger-data.workspace = true
+uniclaviger-kernel.workspace = true

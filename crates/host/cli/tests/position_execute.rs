@@ -27,38 +27,38 @@ use std::fs;
 use std::rc::Rc;
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::{
+use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::{
     PreviewStoreTask, SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
-use kamino_agent_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
-use kamino_agent_component_write_transaction::PositionExecutionAuthority;
-use kamino_agent_data::contracts::{
+use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_write_transaction::PositionExecutionAuthority;
+use uniclaviger_data::contracts::{
     AddressCandidate, ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence,
     KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
     ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
 };
-use kamino_agent_data::position::{
+use uniclaviger_data::position::{
     PlannedPosition, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
     PositionPlanningInput, PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult,
     PreviewState,
 };
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     AccountId, Binding, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
     WalletAddress,
 };
-use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
-use kamino_agent_data::write::{
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
+use uniclaviger_data::write::{
     ConfirmationDigest, MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
     SignerSocketPath, UnsignedMessage,
 };
-use kamino_agent_host::{
+use uniclaviger_host::{
     HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
     PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
-use kamino_agent_plugin_rpc::PositionReadEndpoint;
-use kamino_agent_plugin_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
-use kamino_agent_plugin_tx_submit::SendOutcome;
-use serde_json::{Value, json};
+use uniclaviger_rpc::PositionReadEndpoint;
+use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
+use uniclaviger_tx_submit::SendOutcome;
 
 use position_cli::{
     CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
@@ -265,12 +265,12 @@ impl PositionPlannerPort for ScriptedPlanner {
     fn read_observed(
         &mut self,
         _task: TaskDescriptor,
-        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _request: PositionRequest,
         genesis_hash: AccountId,
         block_time: Option<Timestamp>,
         observed_at: Timestamp,
-        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+        _caller_floor: Option<uniclaviger_data::shapes::Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
         PositionTaskResult::Completed(scripted_observed_snapshot(
             &self.plan,
@@ -285,11 +285,11 @@ impl PositionPlannerPort for ScriptedPlanner {
         _task: TaskDescriptor,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
     ) -> PositionTaskResult<(
-        kamino_agent_data::shapes::Slot,
-        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+        uniclaviger_data::shapes::Slot,
+        Vec<uniclaviger_data::position::PositionAccountSnapshot>,
     )> {
         PositionTaskResult::Completed(scripted_post_accounts(snapshot))
     }
@@ -299,10 +299,10 @@ impl PositionPlannerPort for ScriptedPlanner {
         _task: TaskDescriptor,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
-        receipt: &kamino_agent_data::position::SimulationReceipt,
-    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
+        receipt: &uniclaviger_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> {
         PositionTaskResult::Completed(receipt.clone())
     }
 }
@@ -368,14 +368,14 @@ impl HostTasks for AuthorizedTasks {
     fn query_task(
         &mut self,
         task: TaskDescriptor,
-        input: kamino_agent_component_positions_query::query_task::QueryTaskInput,
-    ) -> kamino_agent_component_positions_query::query_task::QueryTaskOutcome {
+        input: uniclaviger_component_positions_query::query_task::QueryTaskInput,
+    ) -> uniclaviger_component_positions_query::query_task::QueryTaskOutcome {
         self.inner.query_task(task, input)
     }
     fn query_task_intruder(
         &mut self,
         task: TaskDescriptor,
-        reply: kamino_agent_component_positions_query::query_task::QueryReply,
+        reply: uniclaviger_component_positions_query::query_task::QueryReply,
     ) -> SafeError {
         self.inner.query_task_intruder(task, reply)
     }
@@ -436,7 +436,7 @@ impl HostTasks for AuthorizedTasks {
         task: TaskDescriptor,
         digest: ConfirmationDigest,
         now: Timestamp,
-    ) -> Result<kamino_agent_data::position::PreviewRecord, PositionError> {
+    ) -> Result<uniclaviger_data::position::PreviewRecord, PositionError> {
         if !self.enabled() {
             return Err(PositionError::ExecutionDisabled);
         }
@@ -448,7 +448,7 @@ impl HostTasks for AuthorizedTasks {
         digest: ConfirmationDigest,
         expected_revision: Revision,
         now: Timestamp,
-    ) -> Result<kamino_agent_data::position::PreviewRecord, PositionError> {
+    ) -> Result<uniclaviger_data::position::PreviewRecord, PositionError> {
         if !self.enabled() {
             return Err(PositionError::ExecutionDisabled);
         }
@@ -508,9 +508,9 @@ impl HostTasks for AuthorizedTasks {
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
-        stage: kamino_agent_plugin_store::PreviewSignatureStage,
+        stage: uniclaviger_store::PreviewSignatureStage,
         now: Timestamp,
-    ) -> Result<kamino_agent_data::position::PreviewRecord, PositionError> {
+    ) -> Result<uniclaviger_data::position::PreviewRecord, PositionError> {
         if !self.enabled() {
             return Err(PositionError::ExecutionDisabled);
         }
@@ -778,7 +778,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         HostTasks::position_execution_authority(&mut runner),
         PositionExecutionAuthority::Disabled
     );
-    let config = kamino_agent_host::HostConfig::standard()
+    let config = uniclaviger_host::HostConfig::standard()
         .with_rpc_url("https://elevation.invalid/rpc")
         .with_write_attempts(9, 9);
     let mut live = RealTaskRunner::live(root.store(), &config);
@@ -848,7 +848,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     for forbidden in [
         "std::env",
         "env::var",
-        "KAMINO_",
+        "UNICLAVIGER_",
         "cfg(",
         "with_rpc_url",
         "HostConfig",
@@ -866,7 +866,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n");
-    for forbidden in ["std::env", "env::var", "KAMINO_SIGNER", "cfg("] {
+    for forbidden in ["std::env", "env::var", "UNICLAVIGER_SIGNER", "cfg("] {
         assert!(
             !execution_code.contains(forbidden),
             "execution wiring must not consult {forbidden}"
@@ -895,7 +895,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     assert_eq!(
         HostTasks::position_signer_identity(
             &mut runner,
-            kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor()
+            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor()
         )
         .unwrap_err(),
         PositionError::ExecutionDisabled
@@ -903,7 +903,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     assert_eq!(
         HostTasks::position_signer_request(
             &mut runner,
-            kamino_agent_component_task_contract::contracts::PrepareSignRequestTask::descriptor(),
+            uniclaviger_component_task_contract::contracts::PrepareSignRequestTask::descriptor(),
             (
                 message,
                 Rid(FIXED_REQUEST_ID.to_string()),
@@ -916,7 +916,8 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     assert_eq!(
         HostTasks::position_block_height(
             &mut runner,
-            kamino_agent_component_task_contract::contracts::ReadPositionBlockHeightTask::descriptor()
+            uniclaviger_component_task_contract::contracts::ReadPositionBlockHeightTask::descriptor(
+            )
         )
         .unwrap_err(),
         PositionError::ExecutionDisabled
@@ -931,37 +932,37 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     assert_eq!(
         HostTasks::sign_message(
             &mut runner,
-            kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor(),
+            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor(),
             Rid(FIXED_REQUEST_ID.to_string()),
             &UnsignedMessage::new(vec![0x80, 1]).unwrap(),
             "ctx",
             &SignerPublicKey::from_bytes([0x33; 32])
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::submit_transaction(&mut runner, SubmitTransactionTask::descriptor(), &dummy)
             .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::resend_transaction(&mut runner, &dummy).unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::signature_status(
             &mut runner,
-            kamino_agent_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
+            uniclaviger_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
             &SignatureBytes::from_bytes([0x22; 64])
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::assemble_signed_transaction(
             &mut runner,
-            kamino_agent_plugin_solana_tx::AssembleRequest {
+            uniclaviger_solana_tx::AssembleRequest {
                 unsigned_message: UnsignedMessage::new(vec![0x80, 1]).unwrap(),
                 signature: SignatureBytes::from_bytes([0x22; 64]),
                 signer_public_key: SignerPublicKey::from_bytes([0x33; 32]),
@@ -969,7 +970,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
             }
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::signer_identity(
@@ -977,7 +978,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
             &SignerSocketPath::parse("/tmp/t18-never-opened.sock").unwrap()
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     // Even the reviewed production runner keeps the v1 bare sign/submit/
     // resend/status entries fixed refused; v2 only runs through the execution
@@ -985,14 +986,14 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     assert_eq!(
         HostTasks::sign_message(
             &mut production_runner,
-            kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor(),
+            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor(),
             Rid(FIXED_REQUEST_ID.to_string()),
             &UnsignedMessage::new(vec![0x80, 1]).unwrap(),
             "ctx",
             &SignerPublicKey::from_bytes([0x33; 32])
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::submit_transaction(
@@ -1001,20 +1002,20 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
             &dummy
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::resend_transaction(&mut production_runner, &dummy).unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
     assert_eq!(
         HostTasks::signature_status(
             &mut production_runner,
-            kamino_agent_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
+            uniclaviger_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
             &SignatureBytes::from_bytes([0x22; 64])
         )
         .unwrap_err(),
-        kamino_agent_data::write::WriteErrorCode::UnsupportedOperation
+        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
     );
 }
 
@@ -1087,7 +1088,7 @@ fn wrong_identity_key_stops_before_claim_sign_and_send() {
     assert_eq!(
         report.error(),
         Some(PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+            code: uniclaviger_data::write::WriteErrorCode::SignerIdentityMismatch,
         })
     );
     assert_eq!(report.submitted(), Some(false));
@@ -1129,7 +1130,7 @@ fn unsupported_hardware_provider_stops_with_zero_sign_and_send() {
     assert!(
         outcome.errors.iter().any(|error| *error
             == PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::HardwareSignerUnavailable
+                code: uniclaviger_data::write::WriteErrorCode::HardwareSignerUnavailable
             }),
         "expected hardware provider refusal, got {:?}",
         outcome.errors
@@ -1165,13 +1166,13 @@ fn wrong_signature_wrong_signed_key_and_denied_signer_never_broadcast() {
         let expected = match mode {
             SignerMode::WrongSignature => PositionError::InvalidSignature,
             SignerMode::WrongSignedKey => PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::SignerIdentityMismatch,
+                code: uniclaviger_data::write::WriteErrorCode::SignerIdentityMismatch,
             },
             SignerMode::Denied => PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::SignerDenied,
+                code: uniclaviger_data::write::WriteErrorCode::SignerDenied,
             },
             SignerMode::Locked => PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::SignerLocked,
+                code: uniclaviger_data::write::WriteErrorCode::SignerLocked,
             },
             other => panic!("unexpected mode {other:?}"),
         };
@@ -1236,7 +1237,7 @@ fn fee_and_rent_failures_before_signing_contact_no_signer_and_send_nothing() {
     assert!(
         outcome.errors.iter().any(|error| *error
             == PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::BoundsExceeded
+                code: uniclaviger_data::write::WriteErrorCode::BoundsExceeded
             }),
         "expected BoundsExceeded, got {:?}",
         outcome.errors
@@ -1280,7 +1281,7 @@ fn missing_signer_socket_stops_at_identity_with_zero_sign_and_send() {
     assert!(
         outcome.errors.iter().any(|error| *error
             == PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::SignerUnavailable
+                code: uniclaviger_data::write::WriteErrorCode::SignerUnavailable
             }),
         "expected signer unavailable, got {:?}",
         outcome.errors
@@ -1530,7 +1531,7 @@ fn post_signature_expiry_before_broadcast_keeps_signature_and_sends_zero() {
     assert_eq!(
         report.error(),
         Some(PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::BlockhashExpired
+            code: uniclaviger_data::write::WriteErrorCode::BlockhashExpired
         })
     );
     assert_eq!(harness.signer.sign_calls(), 1);
@@ -1554,12 +1555,12 @@ const REPAY_RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
 
 fn real_request(wallet: &WalletAddress, mode: PositionMode) -> PositionRequest {
     PositionRequest::new(
-        Scope::new("default", kamino_agent_data::shapes::Network::MainnetBeta),
+        Scope::new("default", uniclaviger_data::shapes::Network::MainnetBeta),
         Some(wallet.clone()),
         AccountId::new(MARKET_7U3),
         Some(AccountId::new(OBLIGATION_7U3)),
         AccountId::new(REPAY_RESERVE),
-        kamino_agent_data::position::PositionAction::repay(40).unwrap(),
+        uniclaviger_data::position::PositionAction::repay(40).unwrap(),
         mode,
     )
     .unwrap()
@@ -1963,7 +1964,7 @@ fn production_cli_execute_missing_socket_and_missing_socket_file_refuse_with_zer
         assert_eq!(
             report.error(),
             Some(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::SignerUnavailable
+                code: uniclaviger_data::write::WriteErrorCode::SignerUnavailable
             })
         );
         assert_eq!(hosted_exit_code(&outcome), 1);

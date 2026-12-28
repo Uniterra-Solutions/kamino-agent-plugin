@@ -25,11 +25,11 @@ fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     for line in cargo.lines().map(str::trim) {
-        if line.starts_with("kamino-agent-") {
+        if line.starts_with("uniclaviger-") {
             let allowed = [
-                "kamino-agent-data",
-                "kamino-agent-kernel",
-                "kamino-agent-component-task-contract",
+                "uniclaviger-data",
+                "uniclaviger-kernel",
+                "uniclaviger-component-task-contract",
             ];
             assert!(
                 allowed
@@ -45,9 +45,9 @@ fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
         "hyper",
         "rustls",
         "openssl",
-        "kamino-agent-plugin-klend",
-        "kamino-agent-plugin-solana-tx",
-        "kamino-agent-host",
+        "uniclaviger-klend",
+        "uniclaviger-solana-tx",
+        "uniclaviger-host",
     ] {
         assert!(
             !cargo.contains(forbidden),

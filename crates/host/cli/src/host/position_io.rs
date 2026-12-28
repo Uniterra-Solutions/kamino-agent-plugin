@@ -6,17 +6,17 @@
 //! with the KLend plugin; this module never decodes KLend data, reads secrets,
 //! or opens a second endpoint.
 
-use kamino_agent_component_task_contract::contracts::{
+use uniclaviger_component_task_contract::contracts::{
     ReadPositionBatchTask, TaskContract, TaskDescriptor, TaskKind,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{
     ObservedBatch, PositionBatchInput, PositionError, PositionFailure, PositionReadInput,
     PositionRequest, PositionSnapshot, PositionTaskResult,
 };
-use kamino_agent_data::shapes::{Timestamp, WalletAddress};
-use kamino_agent_plugin_klend::KlendBatchSource;
-use kamino_agent_plugin_store::StoreReadTask;
+use uniclaviger_data::shapes::{Timestamp, WalletAddress};
+use uniclaviger_klend::KlendBatchSource;
+use uniclaviger_store::StoreReadTask;
 
 use super::position::PositionPlannerPort;
 use super::rpc::HostPositionTransports;
@@ -25,7 +25,7 @@ use super::rpc::HostPositionTransports;
 /// wins, otherwise the current scope binding is read once. The returned flag
 /// tells the Host whether the binding read task was used.
 pub(super) fn resolve_wallet(
-    store: &kamino_agent_plugin_store::LocalStore,
+    store: &uniclaviger_store::LocalStore,
     request: &PositionRequest,
 ) -> Result<(WalletAddress, bool), PositionError> {
     if let Some(wallet) = PositionRequest::wallet(request) {
@@ -34,7 +34,7 @@ pub(super) fn resolve_wallet(
     let scope = request.scope().clone();
     match StoreReadTask::new(store).run(&scope).result {
         ProcessResult::Completed(binding) => {
-            let wallet = kamino_agent_data::shapes::Binding::wallet(&binding)
+            let wallet = uniclaviger_data::shapes::Binding::wallet(&binding)
                 .cloned()
                 .ok_or(PositionError::UnsupportedConfiguration)?;
             Ok((wallet, true))
@@ -86,7 +86,7 @@ pub(super) fn read_observed(
         Ok(input) => input,
         Err(_) => {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
     };

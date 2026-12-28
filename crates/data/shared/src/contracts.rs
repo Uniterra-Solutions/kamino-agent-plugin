@@ -6,8 +6,8 @@
 
 use std::fmt;
 
-use kamino_agent_kernel::data;
 use serde::{Deserialize, Serialize};
+use uniclaviger_kernel::data;
 
 use crate::shapes::*;
 

@@ -112,8 +112,8 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
 
     // Legacy negative examples remain in the crate root docs.
     for compile_fail in [
-        "use kamino_agent_component_task_contract::results::issue_from_safe_error;",
-        "use kamino_agent_component_task_contract::values::exact_decimal_is_zero;",
+        "use uniclaviger_component_task_contract::results::issue_from_safe_error;",
+        "use uniclaviger_component_task_contract::values::exact_decimal_is_zero;",
     ] {
         assert!(
             lib.contains(compile_fail),
@@ -157,9 +157,9 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
 
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = ["kamino-agent-data", "kamino-agent-kernel"];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
-        if !line.starts_with("kamino-agent-") {
+        if !line.starts_with("uniclaviger-") {
             continue;
         }
         assert!(
@@ -170,8 +170,8 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         );
     }
     for forbidden in [
-        "kamino-agent-plugin",
-        "kamino-agent-host",
+        "uniclaviger-klend",
+        "uniclaviger-host",
         "ureq",
         "reqwest",
         "openssl",

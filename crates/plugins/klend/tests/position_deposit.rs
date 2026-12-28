@@ -13,8 +13,6 @@ mod position_deposit;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use kamino_agent_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAddress};
-use kamino_agent_data::write::*;
 use position_deposit::{
     DepositDiscoveryRequest, DepositPlan, DepositPlanRequest, DepositRentContext,
     VerifiedDepositPosition, discover_deposit_position, plan_deposit, plan_deposit_with_refresh,
@@ -30,6 +28,8 @@ use position_support::{
     patch_bytes, scope_observations, write_u64,
 };
 use solana_pubkey::Pubkey;
+use uniclaviger_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAddress};
+use uniclaviger_data::write::*;
 
 const PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const COMPUTE_BUDGET: &str = "ComputeBudget111111111111111111111111111111";
@@ -217,7 +217,7 @@ impl KlendAccountSource for TestSource {
     fn scan_program_accounts(&mut self, _query: &AccountScanQuery) -> ScanPage {
         self.calls += 1;
         self.pages.pop_front().unwrap_or(ScanPage::Failed {
-            reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+            reason: uniclaviger_data::contracts::StopReason::SourceFailed,
             context_slot: None,
         })
     }
@@ -226,7 +226,7 @@ impl KlendAccountSource for TestSource {
         self.calls += 1;
         if self.failed.contains(address.as_str()) {
             return AccountResponse::Failed {
-                reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+                reason: uniclaviger_data::contracts::StopReason::SourceFailed,
                 context_slot: None,
             };
         }
@@ -448,7 +448,7 @@ fn apply_reject(
             match kind {
                 "discovery_scan_failed" => {
                     let mut source = TestSource::new(accounts).with_pages([ScanPage::Failed {
-                        reason: kamino_agent_data::contracts::StopReason::SourceFailed,
+                        reason: uniclaviger_data::contracts::StopReason::SourceFailed,
                         context_slot: None,
                     }]);
                     let _ = discover_deposit_position(
@@ -1640,7 +1640,7 @@ fn t44_farm_meta_validator_rejects_single_sided_swapped_extra_bad_flags_and_alia
     use farm_metas_t44::{
         FarmMetaError, FarmSide, derive_v2_farm_metas, validate_v2_farm_accounts,
     };
-    use kamino_agent_data::position::PositionAction;
+    use uniclaviger_data::position::PositionAction;
     let klend = parse_pk(PROGRAM);
     let obligation = Pubkey::new_from_array([0x11; 32]);
     let farm_key = Pubkey::new_from_array([0x22; 32]);

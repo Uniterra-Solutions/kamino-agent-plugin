@@ -2,12 +2,12 @@
 
 use std::collections::VecDeque;
 
-use kamino_agent_data::contracts::READ_ONLY_PURPOSE;
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
-use kamino_agent_kernel::{MachineSpec, validate_machine};
-use kamino_agent_plugin_terminal::{
+use uniclaviger_data::contracts::READ_ONLY_PURPOSE;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::{MachineSpec, validate_machine};
+use uniclaviger_terminal::{
     AddressInputTask, ConfirmationInputTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
     address_input_flow, confirmation_input_flow, output_projection_flow, output_write_flow,
 };

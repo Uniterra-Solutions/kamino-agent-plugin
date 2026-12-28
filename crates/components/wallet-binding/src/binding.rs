@@ -11,11 +11,11 @@
 //! and no destination state is computed outside that table.
 
 use crate::address::validate_address_candidate;
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult,
     RebindConfirmation,
 };
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::shapes::*;
 
 /// Whether the binding currently holds a verified public address.
 pub(crate) fn binding_is_bound(binding: &Binding) -> bool {
@@ -28,7 +28,7 @@ fn binding_is_unbound(binding: &Binding) -> bool {
     !binding_is_bound(binding)
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Binding task stages shared with the Host table.
     ///
     /// Intent reaches the read stage explicitly: binding input validation uses
@@ -335,7 +335,7 @@ pub(crate) fn answer_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kamino_agent_data::shapes::{Revision, WalletAddress};
+    use uniclaviger_data::shapes::{Revision, WalletAddress};
 
     const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 
@@ -367,7 +367,7 @@ mod tests {
                 ProcessResult::Refused(error) => {
                     assert_eq!(
                         error.code,
-                        kamino_agent_data::shapes::SafeErrorCode::InvalidInput
+                        uniclaviger_data::shapes::SafeErrorCode::InvalidInput
                     );
                 }
                 other => panic!("invalid candidate must be refused, got {other:?}"),
@@ -376,7 +376,7 @@ mod tests {
                 ProcessResult::Refused(error) => {
                     assert_eq!(
                         error.code,
-                        kamino_agent_data::shapes::SafeErrorCode::InvalidInput
+                        uniclaviger_data::shapes::SafeErrorCode::InvalidInput
                     );
                 }
                 other => panic!("invalid raw input must be refused, got {other:?}"),

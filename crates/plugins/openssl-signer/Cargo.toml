@@ -1,11 +1,11 @@
 [package]
-name = "kamino-agent-plugin-openssl-signer"
+name = "uniclaviger-openssl-signer"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-kamino-agent-data.workspace = true
-kamino-agent-kernel.workspace = true
+uniclaviger-data.workspace = true
+uniclaviger-kernel.workspace = true
 openssl.workspace = true
 zeroize.workspace = true

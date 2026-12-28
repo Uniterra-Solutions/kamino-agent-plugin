@@ -1,7 +1,7 @@
 //! Pure validation of raw address candidates.
 
-use kamino_agent_data::contracts::AddressCandidate;
-use kamino_agent_data::shapes::{AddressError, WalletAddress};
+use uniclaviger_data::contracts::AddressCandidate;
+use uniclaviger_data::shapes::{AddressError, WalletAddress};
 
 /// Validate raw external address text through the single public-address
 /// constructor. Rejection text is fixed and never echoes the candidate.

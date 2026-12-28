@@ -12,25 +12,25 @@ use std::error::Error as StdError;
 use std::io;
 use std::time::Duration;
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::position::{
+use serde_json::{Value, json};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::position::{
     ObservedBatch, PositionBatchInput, PositionError, PositionTaskResult,
 };
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Network, Slot, WalletAddress};
-use kamino_agent_plugin_klend::{
+use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Slot, WalletAddress};
+use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
 };
-use kamino_agent_plugin_rpc::{
+use uniclaviger_rpc::{
     PositionBatchOutcome, PositionBatchTask, PositionReadEndpoint, PositionReadError,
     PositionReadOutcome, PositionReadRequest, PositionReadResultClass, PositionReadTask,
     RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass,
     RpcTask, RpcTransport, RpcTransportError,
 };
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
     RpcTransportError as SolRpcTransportError, SolanaRpcTransport, TxSubmitConfig,
 };
-use serde_json::{Value, json};
 
 use super::{HostRetryPolicy, HostSleeper};
 
@@ -874,8 +874,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
 
-    use kamino_agent_data::shapes::{AccountFilter, ChainAccount, Slot};
-    use kamino_agent_plugin_rpc::RpcTransport;
+    use uniclaviger_data::shapes::{AccountFilter, ChainAccount, Slot};
+    use uniclaviger_rpc::RpcTransport;
 
     use super::*;
 
@@ -1386,10 +1386,8 @@ mod position_tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
 
-    use kamino_agent_plugin_rpc::{
-        PositionReadError, PositionReadRequest, PositionReadResultClass,
-    };
     use serde_json::json;
+    use uniclaviger_rpc::{PositionReadError, PositionReadRequest, PositionReadResultClass};
 
     use super::*;
 

@@ -1,10 +1,10 @@
 //! Contract tests for the metrics plugin task machine.
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_kernel::{MachineSpec, validate_machine};
-use kamino_agent_plugin_metrics::{
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::{MachineSpec, validate_machine};
+use uniclaviger_metrics::{
     MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsReadTask, MetricsSource,
     metrics_read_flow,
 };

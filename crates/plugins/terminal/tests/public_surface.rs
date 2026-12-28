@@ -54,7 +54,7 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub terminal: write_confirmation_input_flow::State,",
     "pub result: ProcessResult<T>,",
     "pub result: ProcessResult<WriteConfirmationAnswer>,",
-    "pub result: ProcessResult<kamino_agent_data::contracts::ConfirmationOutcome>,",
+    "pub result: ProcessResult<uniclaviger_data::contracts::ConfirmationOutcome>,",
     "pub result: ProcessResult<RenderedOutput>,",
     "pub result: ProcessResult<()>,",
     // Declared task handles and terminal I/O port.
@@ -182,9 +182,9 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
 
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = ["kamino-agent-data", "kamino-agent-kernel"];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
-        if !line.starts_with("kamino-agent-") {
+        if !line.starts_with("uniclaviger-") {
             continue;
         }
         assert!(

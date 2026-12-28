@@ -7,12 +7,12 @@
 
 use std::collections::BTreeSet;
 
-use kamino_agent_data::oracle::{
+use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleDecodeInput,
     OracleFacts, OracleFeedView, OraclePriceFact, OraclePriceIndex, SCOPE_PRICE_ENTRY_COUNT,
 };
-use kamino_agent_data::position::PositionPlanUsage;
-use kamino_agent_data::shapes::{Network, Slot};
+use uniclaviger_data::position::PositionPlanUsage;
+use uniclaviger_data::shapes::{Network, Slot};
 
 use crate::layout::{self, HeaderCheck};
 use crate::task::scope_decode_flow::{Event, State};
@@ -28,7 +28,7 @@ fn step(state: State, event: Event) -> State {
 
 fn failure(
     reason: OracleDecodeFailureReason,
-    feed: Option<&kamino_agent_data::shapes::AccountId>,
+    feed: Option<&uniclaviger_data::shapes::AccountId>,
     index: Option<OraclePriceIndex>,
 ) -> OracleDecodeAnswer {
     let failure = match OracleDecodeFailure::new(reason, feed.cloned(), index) {

@@ -2,14 +2,14 @@
 //! illegal domains, units, exact decimal boundaries, constructor-backed
 //! deserialization and preserved v1 compatibility.
 
-use kamino_agent_data::oracle::*;
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::{
+use uniclaviger_data::oracle::*;
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::{
     AccountId, ExactDecimal, FormatVersion, MintId, Network, Revision, Scope, Slot, Timestamp,
     WalletAddress,
 };
-use kamino_agent_data::write::*;
-use kamino_agent_kernel::{BoundaryData, FieldVisibility, validate_data};
+use uniclaviger_data::write::*;
+use uniclaviger_kernel::{BoundaryData, FieldVisibility, validate_data};
 
 const KLEND_PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";
@@ -547,7 +547,7 @@ fn every_position_shape_is_declared_with_private_invariants() {
 
 struct PositionPreviewSpec;
 impl PositionPreviewSpec {
-    const PREVIEW: kamino_agent_kernel::DataSpec = PreviewRecord::DATA_SPEC;
+    const PREVIEW: uniclaviger_kernel::DataSpec = PreviewRecord::DATA_SPEC;
 }
 
 #[test]

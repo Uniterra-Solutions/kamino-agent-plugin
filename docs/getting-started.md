@@ -7,7 +7,7 @@ This guide takes you from a fresh checkout to your first read-only query and you
 - **Rust stable with Rust 2024 edition support**: `rustc >= 1.85` and Cargo (for example via rustup). Also install `rustfmt` and Clippy.
 - **git** for cloning and updating the repository.
 - **A writable bin directory**, normally `~/.local/bin`. No `sudo` is needed.
-- **For `kamino-signer` only**: a C toolchain, `pkg-config`, and OpenSSL 1.1.1 or newer development files with Ed25519 support. `kamino-agent` itself does not link OpenSSL and does not read keys.
+- **For `uniclaviger-signer` only**: a C toolchain, `pkg-config`, and OpenSSL 1.1.1 or newer development files with Ed25519 support. `uniclaviger` itself does not link OpenSSL and does not read keys.
 - **No secrets** are needed for installation, read-only queries, or simulate-only commands. Never place secret keys, seed phrases, or passphrases in CLI arguments, environment variables, or files.
 
 Check the toolchain:
@@ -21,40 +21,40 @@ cargo --version
 ## Clone and build
 
 ```sh
-git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
-cd kamino-agent-plugin
+git clone https://github.com/Uniterra-Solutions/uniclaviger.git
+cd uniclaviger
 ```
 
 ### Install with the installer script
 
 ```sh
-bash skills/kamino-agent-install/scripts/install.sh
+bash skills/uniclaviger-install/scripts/install.sh
 ```
 
-The script checks Rust 2024 support, runs `cargo build --locked --release --bin kamino-agent --bin kamino-signer`, and installs both binaries into `~/.local/bin` without overwriting existing different binaries unless confirmed or `--overwrite` is passed. It never reads keys, passphrases, or OS keychains.
+The script checks Rust 2024 support, runs `cargo build --locked --release --bin uniclaviger --bin uniclaviger-signer`, and installs both binaries into `~/.local/bin` without overwriting existing different binaries unless confirmed or `--overwrite` is passed. It never reads keys, passphrases, or OS keychains.
 
 Useful options:
 
 ```sh
-# Build and install only kamino-agent (no OpenSSL development files needed)
-bash skills/kamino-agent-install/scripts/install.sh --cli-only
+# Build and install only uniclaviger (no OpenSSL development files needed)
+bash skills/uniclaviger-install/scripts/install.sh --cli-only
 
 # Install into a different user-owned prefix
-bash skills/kamino-agent-install/scripts/install.sh --prefix "$HOME/.local/bin"
+bash skills/uniclaviger-install/scripts/install.sh --prefix "$HOME/.local/bin"
 
 # Replace existing different binaries after explicit confirmation
-bash skills/kamino-agent-install/scripts/install.sh --overwrite
+bash skills/uniclaviger-install/scripts/install.sh --overwrite
 ```
 
 ### Manual build
 
 ```sh
-cargo build --locked --release --bin kamino-agent --bin kamino-signer
+cargo build --locked --release --bin uniclaviger --bin uniclaviger-signer
 # CLI only:
-cargo build --locked --release --bin kamino-agent
+cargo build --locked --release --bin uniclaviger
 ```
 
-The release binaries are `target/release/kamino-agent` and `target/release/kamino-signer`. Copy them into a directory on your `PATH` only after confirming destination files may be created or replaced.
+The release binaries are `target/release/uniclaviger` and `target/release/uniclaviger-signer`. Copy them into a directory on your `PATH` only after confirming destination files may be created or replaced.
 
 ## PATH and version verification
 
@@ -62,8 +62,8 @@ If `~/.local/bin` is not on your `PATH`:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-command -v kamino-agent
-command -v kamino-signer
+command -v uniclaviger
+command -v uniclaviger-signer
 ```
 
 Add that `export` line to `~/.zshrc` or `~/.bashrc` to persist it, then open a new shell.
@@ -71,21 +71,21 @@ Add that `export` line to `~/.zshrc` or `~/.bashrc` to persist it, then open a n
 Verify the installation:
 
 ```sh
-kamino-agent --version
-kamino-agent --help
-kamino-agent repay --help
-kamino-signer --version
-kamino-signer --help
+uniclaviger --version
+uniclaviger --help
+uniclaviger repay --help
+uniclaviger-signer --version
+uniclaviger-signer --help
 ```
 
 Expected forms:
 
-- `kamino-agent 0.1.0` (or the current version).
+- `uniclaviger 0.1.0` (or the current version).
 - Root help lists `bind`, `view`, `show`, `unbind`, `clear`, `query`, plus `deposit-collateral`, `withdraw-collateral`, `repay`, and `borrow`.
 - Position command help lists `--market`, `--reserve`, `--json`, `--network`, `--simulate-only`, `--execute --confirm-digest <64 hex>`, and `--signer-socket`.
-- `kamino-signer --version` prints `kamino-signer 0.1.0 (signer_unlock_flow)` (or the current version string), and `kamino-signer --help` lists `serve`, `unlock`, `lock`, and `status`.
+- `uniclaviger-signer --version` prints `uniclaviger-signer 0.1.0 (signer_unlock_flow)` (or the current version string), and `uniclaviger-signer --help` lists `serve`, `unlock`, `lock`, and `status`.
 
-`kamino-agent` with no arguments prints usage to stderr and exits 2. `kamino-agent --help`, `-h`, and `help` exit 0.
+`uniclaviger` with no arguments prints usage to stderr and exits 2. `uniclaviger --help`, `-h`, and `help` exit 0.
 
 ## First read-only steps
 
@@ -94,35 +94,35 @@ Read-only commands use `cli-output/v1` and never sign or submit transactions. Us
 1. Check the local binding scope (defaults: `--config default --network mainnet-beta`):
 
 ```sh
-kamino-agent view --network mainnet-beta --config default --json
+uniclaviger view --network mainnet-beta --config default --json
 ```
 
 2. Bind a public wallet address (read one line from stdin; a rebind asks for an explicit `yes`/`y` confirmation):
 
 ```sh
 printf '%s\n' 'Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r' \
-  | kamino-agent bind --network mainnet-beta --config default --json
+  | uniclaviger bind --network mainnet-beta --config default --json
 ```
 
-`bind` stores only a local read-only query target and does not prove ownership or grant signing authority. Binding files live under `$XDG_CONFIG_HOME/kamino-agent-plugin` (or `$HOME/.config/kamino-agent-plugin`) at `<config-id>/<network>.json`. `show` is an alias for `view`; `clear` is an alias for `unbind`.
+`bind` stores only a local read-only query target and does not prove ownership or grant signing authority. Binding files live under `$XDG_CONFIG_HOME/uniclaviger` (or `$HOME/.config/uniclaviger`) at `<config-id>/<network>.json`. `show` is an alias for `view`; `clear` is an alias for `unbind`.
 
 3. Query the bound wallet:
 
 ```sh
-kamino-agent query --network mainnet-beta --config default
-kamino-agent positions --network mainnet-beta --config default --json
+uniclaviger query --network mainnet-beta --config default
+uniclaviger positions --network mainnet-beta --config default --json
 ```
 
 `query` and `positions` are aliases. A `complete` or `partial` report exits 0; `error` (including an unbound wallet) exits 1. `partial` means some sources failed or were missing and never means empty. To use different read-only endpoints:
 
 ```sh
-kamino-agent query --network mainnet-beta --config default --json \
+uniclaviger query --network mainnet-beta --config default --json \
   --rpc-url https://api.mainnet-beta.solana.com \
   --portfolio-url https://api.kamino.finance \
   --metrics-url https://api.kamino.finance
 ```
 
-Endpoint precedence for read-only commands is CLI flag > environment variable (`KAMINO_RPC_URL`, `KAMINO_PORTFOLIO_URL`, `KAMINO_METRICS_URL`) > built-in defaults. Blank values are skipped. See [docs/cli.md](cli.md) for output fields, gaps, and error handling.
+Endpoint precedence for read-only commands is CLI flag > environment variable (`UNICLAVIGER_RPC_URL`, `UNICLAVIGER_PORTFOLIO_URL`, `UNICLAVIGER_METRICS_URL`) > built-in defaults. Blank values are skipped. See [docs/cli.md](cli.md) for output fields, gaps, and error handling.
 
 ## First simulate-only write commands
 
@@ -150,7 +150,7 @@ Public sample addresses used in the examples below:
 ### Simulate a deposit
 
 ```sh
-kamino-agent deposit-collateral \
+uniclaviger deposit-collateral \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59 \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -164,7 +164,7 @@ kamino-agent deposit-collateral \
 ### Simulate a withdrawal
 
 ```sh
-kamino-agent withdraw-collateral \
+uniclaviger withdraw-collateral \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59 \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -178,7 +178,7 @@ Use `--all` to withdraw all existing collateral base units for that reserve. `--
 ### Simulate a borrow
 
 ```sh
-kamino-agent borrow \
+uniclaviger borrow \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -192,7 +192,7 @@ kamino-agent borrow \
 ### Simulate a repay
 
 ```sh
-kamino-agent repay \
+uniclaviger repay \
   --market 7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF \
   --reserve 37Jk2zkz23vkAYBT66HM2gaqJuNg2nYLsCreQAVt5MWK \
   --obligation FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh \
@@ -221,18 +221,18 @@ There is no `--yes`, TTY, stdin, or environment authorization, no single-flag fo
 
 ## Signer setup next steps
 
-`kamino-agent` never reads key files or passphrases. Real execution uses the independent `kamino-signer` process over a local Unix sign socket:
+`uniclaviger` never reads key files or passphrases. Real execution uses the independent `uniclaviger-signer` process over a local Unix sign socket:
 
 ```sh
-kamino-signer serve \
-  --socket "$HOME/.kamino-signer/sign.sock" \
-  --control-socket "$HOME/.kamino-signer/control.sock" \
-  --key "$HOME/.kamino-signer/key.pem" \
+uniclaviger-signer serve \
+  --socket "$HOME/.uniclaviger-signer/sign.sock" \
+  --control-socket "$HOME/.uniclaviger-signer/control.sock" \
+  --key "$HOME/.uniclaviger-signer/key.pem" \
   --public-key '<base58-ed25519-public-key>' \
   --idle-timeout 300
 
-kamino-signer unlock --control-socket "$HOME/.kamino-signer/control.sock"
-kamino-signer status --control-socket "$HOME/.kamino-signer/control.sock"
+uniclaviger-signer unlock --control-socket "$HOME/.uniclaviger-signer/control.sock"
+uniclaviger-signer status --control-socket "$HOME/.uniclaviger-signer/control.sock"
 ```
 
 Generate the encrypted key and set permissions following [docs/signing/key-generation.md](signing/key-generation.md), and read [docs/signing/signer-host.md](signing/signer-host.md) and [docs/signing/limits.md](signing/limits.md) before using a signer.

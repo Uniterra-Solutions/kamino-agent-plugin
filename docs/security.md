@@ -1,6 +1,6 @@
 # Security model
 
-This document describes the public security model of `kamino-agent` and `kamino-signer`, the explicit confirmation flow, the signer boundary, privacy behavior, and the honest limits of what has been verified. It is not a security audit or a guarantee.
+This document describes the public security model of `uniclaviger` and `uniclaviger-signer`, the explicit confirmation flow, the signer boundary, privacy behavior, and the honest limits of what has been verified. It is not a security audit or a guarantee.
 
 > **Experimental and unaudited software.** Use at your own risk. Mainnet transactions are irreversible. The project makes no investment, financial, or security guarantee.
 
@@ -15,9 +15,9 @@ This document describes the public security model of `kamino-agent` and `kamino-
 ## Simulate-first default
 
 - Running any of `deposit-collateral`, `withdraw-collateral`, `repay`, or `borrow` with no mode flag is fully equivalent to `--simulate-only`.
-- Default and `--simulate-only` read a single RPC endpoint, build the plan, estimate fees and rent, run exactly one `simulateTransaction`, output one `tx-output/v2` document, and finish. They do not sign, do not send, do not connect a signer, and do not open the signer socket (even if `--signer-socket` or `KAMINO_SIGNER_SOCKET` is set). They never call `sendTransaction` or `getSignatureStatuses`.
-- Simulation-only still submits the public wallet address, market/obligation/reserve addresses, and transaction intent to the selected RPC endpoint (default `https://api.mainnet-beta.solana.com`). Users who require RPC privacy should configure their own endpoint; endpoint precedence is `--rpc-url` > `KAMINO_RPC_URL` > the built-in default, with first non-blank invalid candidate failing without fallback.
-- `--portfolio-url`/`KAMINO_PORTFOLIO_URL` and `--metrics-url`/`KAMINO_METRICS_URL` are only for read-only `query`/`positions`; they are not write or simulation endpoints.
+- Default and `--simulate-only` read a single RPC endpoint, build the plan, estimate fees and rent, run exactly one `simulateTransaction`, output one `tx-output/v2` document, and finish. They do not sign, do not send, do not connect a signer, and do not open the signer socket (even if `--signer-socket` or `UNICLAVIGER_SIGNER_SOCKET` is set). They never call `sendTransaction` or `getSignatureStatuses`.
+- Simulation-only still submits the public wallet address, market/obligation/reserve addresses, and transaction intent to the selected RPC endpoint (default `https://api.mainnet-beta.solana.com`). Users who require RPC privacy should configure their own endpoint; endpoint precedence is `--rpc-url` > `UNICLAVIGER_RPC_URL` > the built-in default, with first non-blank invalid candidate failing without fallback.
+- `--portfolio-url`/`UNICLAVIGER_PORTFOLIO_URL` and `--metrics-url`/`UNICLAVIGER_METRICS_URL` are only for read-only `query`/`positions`; they are not write or simulation endpoints.
 
 ## Explicit confirmation flow
 
@@ -33,13 +33,13 @@ Real execution cannot be reached automatically or by a single flag:
 
 ## Signer boundary
 
-`kamino-agent` (CLI Host) and `kamino-signer` (Signer Host) are two independent binaries and processes:
+`uniclaviger` (CLI Host) and `uniclaviger-signer` (Signer Host) are two independent binaries and processes:
 
 - **CLI Host**: handles public parameters, account reads, planning, digests, simulation, explicit execution, and reports. It never reads key files or passphrases, does not accept key paths or passphrases, does not link OpenSSL or a key parser, does not connect to the control socket, and does not touch the OS keychain. In execute mode it connects only to the local Unix sign socket for `GetIdentity` / `SignMessage`.
 - **Signer Host**: owns the encrypted key file, OpenSSL EVP Ed25519 decryption/signing, the in-memory unlocked cache, the control socket, and audit. It does not depend on the CLI Host, does not run queries, does not connect to Portfolio/KLend/the network, and does not send transactions.
-- **Socket separation**: both sockets live in a local 0700 directory with 0600 socket files and peer UID checks; no TCP listener exists. The sign socket accepts only `GetIdentity`/`SignMessage`; the control socket accepts only `Unlock`/`Lock`/`Status`. `kamino-agent` never connects to the control socket.
+- **Socket separation**: both sockets live in a local 0700 directory with 0600 socket files and peer UID checks; no TCP listener exists. The sign socket accepts only `GetIdentity`/`SignMessage`; the control socket accepts only `Unlock`/`Lock`/`Status`. `uniclaviger` never connects to the control socket.
 - **Key file**: regular file (not a symlink), owned by Signer Host effective UID, 0600, absolute path, parent directory 0700, ≤64 KiB; encrypted PKCS#8 v1 PEM containing a single Ed25519 key whose public key matches `--public-key`.
-- **Passphrase**: read only by `kamino-signer unlock` from `/dev/tty` (echo disabled) or an inherited numeric fd; never accepted via argv, environment, or file path; zeroized immediately at both ends after the single control request. No passphrase is ever stored in config, logs, fixtures, or reports. The optional macOS-only helper `skills/kamino-signer/scripts/keychain-unlock.py` may retrieve a fixed Keychain generic password item and pass it to that inherited fd; it does not run inside the CLI or signer binary, prints no secrets, and fails closed on missing/locked Keychain, socket, timeout, or unlock errors.
+- **Passphrase**: read only by `uniclaviger-signer unlock` from `/dev/tty` (echo disabled) or an inherited numeric fd; never accepted via argv, environment, or file path; zeroized immediately at both ends after the single control request. No passphrase is ever stored in config, logs, fixtures, or reports. The optional macOS-only helper `skills/uniclaviger-signer/scripts/keychain-unlock.py` may retrieve a fixed Keychain generic password item and pass it to that inherited fd; it does not run inside the CLI or signer binary, prints no secrets, and fails closed on missing/locked Keychain, socket, timeout, or unlock errors.
 - **Cache lifecycle**: starts `Locked`; explicit lock, idle timeout (default 300 seconds, range 1–86400), SIGTERM/SIGINT, or key-file metadata change drops the key and returns to `Locked`. Only a successful signature resets the idle deadline. Failed unlocks trigger cooldown (default 5 attempts, 30 seconds). The `hardware` provider is reserved and fails closed; no hardware wallet or OS keychain signer provider exists. The optional macOS helper uses Keychain only for passphrase retrieval and does not alter lock state; unlocking still does not authorize a transaction.
 - **Core dumps / mlock**: Signer Host disables core dumps (`RLIMIT_CORE=0`) at startup and attempts best-effort `mlock` on the passphrase buffer.
 
@@ -63,7 +63,7 @@ See [docs/signing/README.md](signing/README.md), [docs/signing/signer-host.md](s
 
 ## Privacy and sensitive data
 
-- Never ask a user to paste secret keys, seed phrases, or passphrases into chat, issues, pull requests, CLI arguments, environment variables, or repository files. Passphrase entry belongs only to `kamino-signer unlock` via `/dev/tty` or an inherited fd, or to the optional macOS Keychain helper in [docs/signing/signer-host.md](signing/signer-host.md), which reads a fixed Keychain item in memory and passes it over an anonymous pipe fd.
+- Never ask a user to paste secret keys, seed phrases, or passphrases into chat, issues, pull requests, CLI arguments, environment variables, or repository files. Passphrase entry belongs only to `uniclaviger-signer unlock` via `/dev/tty` or an inherited fd, or to the optional macOS Keychain helper in [docs/signing/signer-host.md](signing/signer-host.md), which reads a fixed Keychain item in memory and passes it over an anonymous pipe fd.
 - Reports, errors, help, and audit events never contain secret keys, passphrases, RPC credentials, raw RPC bodies, sensitive URL query data, socket paths, or complete signed transactions. Output projection scans for sensitive strings before writing and rejects the whole output on a match.
 - The RPC endpoint sees the public wallet address and transaction intent even in simulation-only mode. Read-only queries send the public wallet address to the configured RPC, Portfolio, and Metrics endpoints. Do not send secrets to endpoints you do not trust.
 - The local binding store contains only public addresses and revisions, never key material.
@@ -74,7 +74,7 @@ See [docs/signing/README.md](signing/README.md), [docs/signing/signer-host.md](s
 
 - Default `cargo test --locked --workspace --all-targets` is fully offline: no network, no real keys, no keychain, no signing, no sending, no `getSignatureStatuses`. It covers binding, read-only query gaps and conflicts, position planning/acceptance, confirmation digest/TTL/preview/claim, single-sign/no-resign execution, sensitive-output scanning, binary/dependency/source boundaries, and block/spend arithmetic using public captures and synthetic replay fixtures.
 - Scope, stale/Farm, and output migration evidence is documented in [docs/position-scope.md](position-scope.md), [docs/position-stale-farm.md](position-stale-farm.md), and [docs/position-output-migration.md](position-output-migration.md). Synthetic replay scripts are explicitly marked `synthetic: true` and never represent mainnet success.
-- The manual mainnet smoke (`KAMINO_RUN_MAINNET_SMOKE=1`, `#[ignore]`) is read-only query and unsigned `simulateTransaction` observation only. It must not be included in CI or a release gate; early refusal is marked `status=incomplete_simulation`, program `err` is `status=simulation_failed`, and only `SimulationOutcome::Passed` prints `status=passed`. It performs no key reads, no signer connection, no signing, no sending; `cargo test` exit 0 itself is not success evidence.
+- The manual mainnet smoke (`UNICLAVIGER_RUN_MAINNET_SMOKE=1`, `#[ignore]`) is read-only query and unsigned `simulateTransaction` observation only. It must not be included in CI or a release gate; early refusal is marked `status=incomplete_simulation`, program `err` is `status=simulation_failed`, and only `SimulationOutcome::Passed` prints `status=passed`. It performs no key reads, no signer connection, no signing, no sending; `cargo test` exit 0 itself is not success evidence.
 
 ### Mainnet observation so far
 
@@ -97,7 +97,7 @@ See [docs/signing/README.md](signing/README.md), [docs/signing/signer-host.md](s
 - **Swap/hibernation/backup**: the project cannot prevent OS swap, hibernation to disk, or user backups of the encrypted key file. Use full-disk encryption, protect backups, and use a strong passphrase.
 - **Encryption parameters not enforced**: no PBKDF2 iteration minimum or specific KDF is enforced; use modern PBES2 (AES-256-CBC/scrypt) with a strong passphrase as described in [docs/signing/key-generation.md](signing/key-generation.md).
 - **OpenSSL dependency**: Signer Host links the system/build OpenSSL (1.1.1+ with Ed25519). Missing or unsupported OpenSSL fails closed.
-- **No hardware wallet or OS keychain signer provider**: `hardware` provider and error codes are reserved and fail closed. No keychain signer provider, TPM, or hardware signer is implemented. The optional macOS Keychain unlock helper only supplies the passphrase to `kamino-signer unlock` over an inherited fd; its Keychain ACL/login-keychain behavior and Python process memory remain same-UID trust-domain risks, and real Keychain prompt/ACL behavior is not covered by default tests (which use a fake `security` shim).
+- **No hardware wallet or OS keychain signer provider**: `hardware` provider and error codes are reserved and fail closed. No keychain signer provider, TPM, or hardware signer is implemented. The optional macOS Keychain unlock helper only supplies the passphrase to `uniclaviger-signer unlock` over an inherited fd; its Keychain ACL/login-keychain behavior and Python process memory remain same-UID trust-domain risks, and real Keychain prompt/ACL behavior is not covered by default tests (which use a fake `security` shim).
 - **Local sockets only**: no TCP listener and no remote signing service. Socket directory 0700, socket files 0600, peer UID checked.
 - **No standalone Farm support**: no stake/unstake/claim/reward commands; Farm V2 sync is only automatic and simulation-only.
 
@@ -111,4 +111,4 @@ See [docs/signing/README.md](signing/README.md), [docs/signing/signer-host.md](s
 
 ## Reporting vulnerabilities
 
-Follow [SECURITY.md](../SECURITY.md). Report signing, key handling, socket isolation, confirmation digest, and transaction authorization vulnerabilities privately through GitHub Security Advisories for `Uniterra-Solutions/kamino-agent-plugin`; do not open public issues.
+Follow [SECURITY.md](../SECURITY.md). Report signing, key handling, socket isolation, confirmation digest, and transaction authorization vulnerabilities privately through GitHub Security Advisories for `Uniterra-Solutions/uniclaviger`; do not open public issues.

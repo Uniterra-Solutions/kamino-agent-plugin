@@ -9,11 +9,11 @@ use crate::{
     ratio_as_percent, request_pricing_compatible, section_for_field, unit_for_catalog,
     unit_matches_catalog,
 };
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ObservationPeriod, PricingBasis, StopReason,
 };
-use kamino_agent_data::positions::field_catalog;
-use kamino_agent_data::shapes::{ExactDecimal, PortfolioSection, Unit};
+use uniclaviger_data::positions::field_catalog;
+use uniclaviger_data::shapes::{ExactDecimal, PortfolioSection, Unit};
 
 const ALL_STOPS: [StopReason; 7] = [
     StopReason::PaginationInterrupted,
@@ -80,7 +80,7 @@ fn metrics_outcome_aggregation_and_classes_are_exhaustive() {
 
 #[test]
 fn ratio_as_percent_golden_table_and_decimal_properties() {
-    let semantics = kamino_agent_data::positions::value_semantics();
+    let semantics = uniclaviger_data::positions::value_semantics();
     assert_eq!(semantics.rate_display.example_input, "-0.0446");
     assert_eq!(semantics.rate_display.example_output, "-4.46%");
     assert!(semantics.rate_display.never_derive_earned_amount_from_apy);

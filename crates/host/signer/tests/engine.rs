@@ -5,13 +5,13 @@ mod support;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use kamino_agent_data::shapes::{Network, RequestId};
-use kamino_agent_data::signer::{SignMessageRequest, SignerProvider, SignerResponse, SignerState};
-use kamino_agent_data::write::{MessageDigest, WriteErrorCode};
-use kamino_agent_host_signer::{LockReason, SignerEngine, SignerHostConfig, signer_unlock_flow};
-use kamino_agent_kernel::validate_machine;
-use kamino_agent_plugin_openssl_signer::{PassphraseBytes, verify_message};
 use support::{DynamicKey, TempDir, config, write_key_file};
+use uniclaviger_data::shapes::{Network, RequestId};
+use uniclaviger_data::signer::{SignMessageRequest, SignerProvider, SignerResponse, SignerState};
+use uniclaviger_data::write::{MessageDigest, WriteErrorCode};
+use uniclaviger_host_signer::{LockReason, SignerEngine, SignerHostConfig, signer_unlock_flow};
+use uniclaviger_kernel::validate_machine;
+use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
 fn request(message: &[u8]) -> SignMessageRequest {
     let digest = {
@@ -92,7 +92,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
     // Wrong passphrase keeps the signer locked and counts the failure.
     assert_eq!(
         engine.unlock(pass(b"wrong"), 10),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
+        uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
     );
     assert!(engine.is_locked());
     assert_eq!(engine.failed_unlock_attempts(), 1);
@@ -101,7 +101,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
     // Correct unlock at t=10s; idle deadline starts at unlock.
     assert_eq!(
         engine.unlock(pass(passphrase), 10_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.state(), signer_unlock_flow::State::Unlocked);
     assert_eq!(engine.unlocked_at_ms(), Some(10_000));
@@ -149,7 +149,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
     // Unlock without a successful sign times out from unlock time.
     assert_eq!(
         engine.unlock(pass(passphrase), 500_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.idle_deadline_ms(), Some(800_000));
     assert!(engine.tick(800_000));
@@ -158,11 +158,11 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
     // Explicit lock clears cache immediately.
     assert_eq!(
         engine.unlock(pass(passphrase), 900_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(
         engine.lock(901_000, LockReason::Explicit),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Locked
+        uniclaviger_openssl_signer::ControlResponse::Locked
     );
     assert!(engine.is_locked());
     assert_eq!(engine.idle_deadline_ms(), None);
@@ -197,9 +197,7 @@ fn failed_unlock_count_cooldown_and_no_reunlock_bypass() {
         let now = u64::from(attempt) * 1_000;
         assert_eq!(
             engine.unlock(pass(b"wrong"), now),
-            kamino_agent_plugin_openssl_signer::ControlResponse::Error(
-                WriteErrorCode::WrongPassphrase
-            )
+            uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
         );
         assert_eq!(engine.failed_unlock_attempts(), attempt + 1);
     }
@@ -207,15 +205,13 @@ fn failed_unlock_count_cooldown_and_no_reunlock_bypass() {
     // Even the correct passphrase is rejected during cooldown without decrypting.
     assert_eq!(
         engine.unlock(pass(passphrase), 31_999),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Error(
-            WriteErrorCode::TooManyUnlockAttempts
-        )
+        uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::TooManyUnlockAttempts)
     );
     assert!(engine.is_locked());
     // After cooldown expires a correct unlock succeeds and resets counters.
     assert_eq!(
         engine.unlock(pass(passphrase), 32_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.failed_unlock_attempts(), 0);
     assert_eq!(engine.cooldown_until_ms(), None);
@@ -224,7 +220,7 @@ fn failed_unlock_count_cooldown_and_no_reunlock_bypass() {
     // Unlock while already unlocked has no key-replacement or timer-reset side effect.
     assert_eq!(
         engine.unlock(pass(b"anything-else"), 40_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.idle_deadline_ms(), deadline);
     assert_eq!(engine.unlocked_at_ms(), unlocked_at);
@@ -246,7 +242,7 @@ fn key_file_change_and_public_key_mismatch_lock_the_cache() {
     let mut engine = SignerEngine::new(cfg, 0).unwrap();
     assert_eq!(
         engine.unlock(pass(original), 0),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
 
     // Re-encrypt the same key with a new passphrase: snapshot changes.
@@ -259,11 +255,11 @@ fn key_file_change_and_public_key_mismatch_lock_the_cache() {
     );
     assert_eq!(
         engine.unlock(pass(original), 3_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
+        uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
     );
     assert_eq!(
         engine.unlock(pass(rotated), 4_000),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Unlocked
+        uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
 
     // Permission drift while unlocked also locks the cache.
@@ -277,9 +273,7 @@ fn key_file_change_and_public_key_mismatch_lock_the_cache() {
     let mut mismatch_engine = SignerEngine::new(mismatch_cfg, 0).unwrap();
     assert_eq!(
         mismatch_engine.unlock(pass(rotated), 0),
-        kamino_agent_plugin_openssl_signer::ControlResponse::Error(
-            WriteErrorCode::SignerIdentityMismatch
-        )
+        uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::SignerIdentityMismatch)
     );
     assert!(mismatch_engine.is_locked());
 }
@@ -315,7 +309,7 @@ fn config_validation_key_permissions_and_provider_reserve() {
     );
 
     // Same sign and control socket paths are rejected.
-    let sign = kamino_agent_data::write::SignerSocketPath::parse(
+    let sign = uniclaviger_data::write::SignerSocketPath::parse(
         dir.path().join("same.sock").to_str().unwrap(),
     )
     .unwrap();
@@ -323,11 +317,11 @@ fn config_validation_key_permissions_and_provider_reserve() {
     assert_eq!(same.validate(), Err(WriteErrorCode::ContractViolation));
 
     // Relative key path is rejected.
-    let rel_sign = kamino_agent_data::write::SignerSocketPath::parse(
+    let rel_sign = uniclaviger_data::write::SignerSocketPath::parse(
         dir.path().join("s.sock").to_str().unwrap(),
     )
     .unwrap();
-    let rel_control = kamino_agent_data::write::SignerSocketPath::parse(
+    let rel_control = uniclaviger_data::write::SignerSocketPath::parse(
         dir.path().join("c.sock").to_str().unwrap(),
     )
     .unwrap();

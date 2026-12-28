@@ -8,30 +8,28 @@
 
 #![allow(dead_code)]
 
-use kamino_agent_component_task_contract::contracts::{
+use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, PreviewStoreTask as PreviewStoreContract,
     ReadPositionBlockHeightTask, SignMessageTask, SubmitTransactionTask, TaskContract,
     TaskDescriptor,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{PositionError, PositionStatus, PreviewRecord, PreviewState};
-use kamino_agent_data::shapes::{Network, Revision, SafeError, SafeErrorCode, Slot, Timestamp};
-use kamino_agent_data::signer::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord, PreviewState};
+use uniclaviger_data::shapes::{Network, Revision, SafeError, SafeErrorCode, Slot, Timestamp};
+use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
     SignerConnectionConfig, SignerProvider, SignerState,
 };
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     ConfirmationDigest, MAX_SIGNER_FRAME_BYTES, SignedTransaction, SignerPublicKey,
     SignerSocketPath, UnsignedMessage, WriteErrorCode,
 };
-use kamino_agent_plugin_signer_client::{
+use uniclaviger_signer_client::{
     PrepareSignRequestTask as SignerPrepareSignRequestTask, SignerClient,
 };
-use kamino_agent_plugin_solana_tx::{TransactionAssembler, TransactionError};
-use kamino_agent_plugin_store::{
-    LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
-};
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_solana_tx::{TransactionAssembler, TransactionError};
+use uniclaviger_store::{LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
+use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
     TxSubmitTask,
 };
@@ -174,7 +172,7 @@ fn require_socket(socket: Option<&SignerSocketPath>) -> Result<&SignerSocketPath
 fn update_record_submitted(
     state: &mut PositionExecutionState,
     store: &LocalStore,
-    signature: kamino_agent_data::write::SignatureBytes,
+    signature: uniclaviger_data::write::SignatureBytes,
 ) {
     let Some(record) = state.record.clone() else {
         return;
@@ -216,7 +214,7 @@ fn record_outcome(state: &mut PositionExecutionState, store: &LocalStore, outcom
     }
 }
 
-fn signature_of_record(record: &PreviewRecord) -> Option<kamino_agent_data::write::SignatureBytes> {
+fn signature_of_record(record: &PreviewRecord) -> Option<uniclaviger_data::write::SignatureBytes> {
     match record.state() {
         PreviewState::SignedVerified { signature, .. }
         | PreviewState::Frozen { signature, .. }
@@ -311,11 +309,7 @@ pub(super) fn signer_identity(
 /// touching the signer socket.
 pub(super) fn prepare_signer_request(
     task: TaskDescriptor,
-    input: (
-        UnsignedMessage,
-        kamino_agent_data::shapes::RequestId,
-        String,
-    ),
+    input: (UnsignedMessage, uniclaviger_data::shapes::RequestId, String),
 ) -> Result<SignMessageRequest, PositionError> {
     let prepared = SignerPrepareSignRequestTask::new().prepare_sign_request(task, input);
     match prepared {
@@ -388,7 +382,7 @@ pub(super) fn record_signature(
     task: TaskDescriptor,
     digest: ConfirmationDigest,
     expected_revision: Revision,
-    signature: kamino_agent_data::write::SignatureBytes,
+    signature: uniclaviger_data::write::SignatureBytes,
     stage: PreviewSignatureStage,
     now: Timestamp,
     state: &mut PositionExecutionState,
@@ -546,7 +540,7 @@ pub(super) fn signature_status(
     state: &mut PositionExecutionState,
     store: &LocalStore,
     task: TaskDescriptor,
-    signature: &kamino_agent_data::write::SignatureBytes,
+    signature: &uniclaviger_data::write::SignatureBytes,
     transport: &dyn SolanaRpcTransport,
     write_rpc_url: Option<&str>,
 ) -> Result<PositionStatus, PositionError> {

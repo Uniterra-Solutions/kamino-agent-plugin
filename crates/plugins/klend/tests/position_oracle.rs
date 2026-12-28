@@ -25,9 +25,9 @@ use collateral::position_risk::{
     ChainClock, OracleKind, OracleObservation, OracleQuote, PriceStatusFlags, RiskError,
     price_to_fraction_sf, reserve_scope_config, resolve_reserve_price, scope_quote,
 };
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::shapes::{ChainAccount, Slot};
 use position_support::{Json, common_fixture, fixture_accounts_by_role, load_json};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::shapes::{ChainAccount, Slot};
 
 fn t33_vectors() -> Json {
     load_json("../../../fixtures/klend/position/scope/oracle/t33_scope_vectors.json")

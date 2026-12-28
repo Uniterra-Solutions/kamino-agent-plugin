@@ -6,8 +6,8 @@
 //! Both consume and produce only shared data shapes; no plugin, host, I/O,
 //! clock or key material is named here.
 
-use kamino_agent_data::shapes::Slot;
-use kamino_agent_data::write::*;
+use uniclaviger_data::shapes::Slot;
+use uniclaviger_data::write::*;
 
 use crate::digest::compute_confirmation_digest;
 use crate::execute::valid_self_transition;

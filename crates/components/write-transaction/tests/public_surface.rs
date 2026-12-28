@@ -118,12 +118,12 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     // support crates (sha2); no plugin, host or sibling component impl crate.
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     let allowed = [
-        "kamino-agent-component-task-contract",
-        "kamino-agent-data",
-        "kamino-agent-kernel",
+        "uniclaviger-component-task-contract",
+        "uniclaviger-data",
+        "uniclaviger-kernel",
     ];
     for line in cargo.lines().map(str::trim) {
-        if !line.starts_with("kamino-agent-") {
+        if !line.starts_with("uniclaviger-") {
             continue;
         }
         assert!(
@@ -138,8 +138,18 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     for path in all_sources {
         let text = fs::read_to_string(&path).expect("read source");
         for token in [
-            "kamino_agent_plugin",
-            "kamino_agent_host",
+            "uniclaviger_klend",
+            "uniclaviger_metrics",
+            "uniclaviger_portfolio",
+            "uniclaviger_scope",
+            "uniclaviger_rpc",
+            "uniclaviger_solana_tx",
+            "uniclaviger_tx_submit",
+            "uniclaviger_signer_client",
+            "uniclaviger_openssl_signer",
+            "uniclaviger_store",
+            "uniclaviger_terminal",
+            "uniclaviger_host",
             "LocalStore",
             "StdioTerminal",
             "std::time",

@@ -6,8 +6,8 @@ use std::error::Error as StdError;
 use std::io;
 use std::time::Duration;
 
-use kamino_agent_plugin_metrics as metrics_plugin;
-use kamino_agent_plugin_portfolio as portfolio_plugin;
+use uniclaviger_metrics as metrics_plugin;
+use uniclaviger_portfolio as portfolio_plugin;
 
 struct UreqGetClient {
     agent: ureq::Agent,

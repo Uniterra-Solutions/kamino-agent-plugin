@@ -6,12 +6,12 @@
 //! revision marker), directory sync and verification. It never overwrites on
 //! failure and reports only the four terminal store answers.
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     BindingChange, ConditionalWriteProposal, StoreWriteResult, WriteConflict,
 };
-use kamino_agent_data::shapes::{Binding, BindingState, Revision};
+use uniclaviger_data::shapes::{Binding, BindingState, Revision};
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Conditional store write: lock -> check revision -> write/clear ->
     /// verify -> applied/conflict/not submitted/uncertain.
     pub store_write_flow {
@@ -72,7 +72,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Read-binding task: accepted -> reading -> completed/error class.
     pub store_read_flow {
         initial: Accepted;
@@ -97,13 +97,13 @@ kamino_agent_kernel::machine! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreReadOutcome {
     pub terminal: store_read_flow::State,
-    pub result: kamino_agent_data::contracts::ProcessResult<Binding>,
+    pub result: uniclaviger_data::contracts::ProcessResult<Binding>,
 }
 
 impl StoreReadOutcome {
     pub fn new(
         terminal: store_read_flow::State,
-        result: kamino_agent_data::contracts::ProcessResult<Binding>,
+        result: uniclaviger_data::contracts::ProcessResult<Binding>,
     ) -> Self {
         Self { terminal, result }
     }

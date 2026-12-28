@@ -10,7 +10,7 @@ use openssl::error::ErrorStack;
 use openssl::pkey::{Id, PKey, Private};
 use openssl::sign::{Signer, Verifier};
 
-use kamino_agent_data::write::{
+use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, SignatureBytes, SignerPublicKey, WriteErrorCode,
 };
 use zeroize::Zeroize;

@@ -10,15 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     BindingChange, ConditionalWriteProposal, ProcessResult, StoreWriteResult,
 };
-use kamino_agent_data::position::{PreviewRecord, PreviewState};
-use kamino_agent_data::shapes::{
+use uniclaviger_data::position::{PreviewRecord, PreviewState};
+use uniclaviger_data::shapes::{
     Network, Revision, SafeErrorCode, Scope, Slot, Timestamp, WalletAddress,
 };
-use kamino_agent_data::write::{ConfirmationDigest, SignatureBytes};
-use kamino_agent_plugin_store::{
+use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
+use uniclaviger_store::{
     LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask, StoreWriteTask,
 };
 
@@ -35,7 +35,7 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
-            "kamino-preview-store-{label}-{}-{}",
+            "uniclaviger-preview-store-{label}-{}-{}",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -861,12 +861,12 @@ fn preview_temp_collision_failure_never_reports_success_or_overwrites() {
 
 #[test]
 fn cross_process_claim_child() {
-    let Ok(root) = std::env::var("KAMINO_PREVIEW_RACE_CHILD_ROOT") else {
+    let Ok(root) = std::env::var("UNICLAVIGER_PREVIEW_RACE_CHILD_ROOT") else {
         return;
     };
-    let digest_text = std::env::var("KAMINO_PREVIEW_RACE_CHILD_DIGEST").unwrap();
-    let ready = std::env::var("KAMINO_PREVIEW_RACE_CHILD_READY").unwrap();
-    let go = std::env::var("KAMINO_PREVIEW_RACE_CHILD_GO").unwrap();
+    let digest_text = std::env::var("UNICLAVIGER_PREVIEW_RACE_CHILD_DIGEST").unwrap();
+    let ready = std::env::var("UNICLAVIGER_PREVIEW_RACE_CHILD_READY").unwrap();
+    let go = std::env::var("UNICLAVIGER_PREVIEW_RACE_CHILD_GO").unwrap();
     let digest = ConfirmationDigest::parse_hex(&digest_text).unwrap();
     let store = LocalStore::new(root);
     let task = PreviewStoreTask::new(&store);
@@ -908,10 +908,10 @@ fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
             .arg("--exact")
             .arg("cross_process_claim_child")
             .arg("--nocapture")
-            .env("KAMINO_PREVIEW_RACE_CHILD_ROOT", &temp.path)
-            .env("KAMINO_PREVIEW_RACE_CHILD_DIGEST", d.to_hex())
-            .env("KAMINO_PREVIEW_RACE_CHILD_READY", ready)
-            .env("KAMINO_PREVIEW_RACE_CHILD_GO", &go)
+            .env("UNICLAVIGER_PREVIEW_RACE_CHILD_ROOT", &temp.path)
+            .env("UNICLAVIGER_PREVIEW_RACE_CHILD_DIGEST", d.to_hex())
+            .env("UNICLAVIGER_PREVIEW_RACE_CHILD_READY", ready)
+            .env("UNICLAVIGER_PREVIEW_RACE_CHILD_GO", &go)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

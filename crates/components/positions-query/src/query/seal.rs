@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kamino_agent_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
-use kamino_agent_data::positions::JSON_SCHEMA_VERSION;
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
+use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
+use uniclaviger_data::shapes::*;
 
 /// Summary of the coverage decision for one dataset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,7 +503,7 @@ fn rekey_conflict(
 }
 
 fn field_is_pending(field: &FieldId) -> bool {
-    let catalog = kamino_agent_data::positions::field_catalog();
+    let catalog = uniclaviger_data::positions::field_catalog();
     match catalog.get(field.as_str()) {
         None => true,
         Some(contract) => {
@@ -954,7 +954,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
         {
             push_issue(&mut issues, issue);
         }
-        let catalog = kamino_agent_data::positions::field_catalog();
+        let catalog = uniclaviger_data::positions::field_catalog();
         match catalog.get(observation.field.as_str()) {
             None => push_issue(
                 &mut issues,

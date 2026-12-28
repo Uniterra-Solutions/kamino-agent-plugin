@@ -4,10 +4,10 @@
 //! invalid identities, missing or elevated usage ceilings and forged JSON
 //! deserialization) run before the legal construction and round-trip evidence.
 
-use kamino_agent_data::oracle::*;
-use kamino_agent_data::position::{MAX_ACCOUNT_DATA_BYTES, PositionPlanUsage};
-use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
-use kamino_agent_kernel::{BoundaryData, FieldVisibility, validate_data};
+use uniclaviger_data::oracle::*;
+use uniclaviger_data::position::{MAX_ACCOUNT_DATA_BYTES, PositionPlanUsage};
+use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
+use uniclaviger_kernel::{BoundaryData, FieldVisibility, validate_data};
 
 const BATCH: u64 = 485_943_898;
 const USDC_FEED: &str = "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH";
@@ -136,7 +136,7 @@ fn negative_oracle_shapes_reject_duplicates_ranges_identity_usage_and_bad_batch(
     let feed = feed_view(vec![index]);
     assert!(matches!(
         OracleDecodeInput::new(Network::Devnet, Slot(BATCH), vec![feed.clone()]),
-        Err(error) if error.code == kamino_agent_data::shapes::SafeErrorCode::UnsupportedSource
+        Err(error) if error.code == uniclaviger_data::shapes::SafeErrorCode::UnsupportedSource
     ));
     assert!(OracleDecodeInput::new(Network::MainnetBeta, Slot(0), vec![feed.clone()]).is_err());
     assert!(OracleDecodeInput::new(Network::MainnetBeta, Slot(BATCH), Vec::new()).is_err());

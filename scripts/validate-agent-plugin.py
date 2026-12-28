@@ -2,7 +2,7 @@
 """Validate the Agent Plugins 1.0.0 + Agent Skills layout of this repository.
 
 Checks:
-- plugin.json has the canonical 1.0.0 schema id, name kamino-agent-plugin, only
+- plugin.json has the canonical 1.0.0 schema id, name uniclaviger, only
   allowed top-level fields, and no custom skills path.
 - .claude-plugin/plugin.json, .claude-plugin/marketplace.json, and
   .agents/plugins/marketplace.json match the root manifest name/version and the
@@ -32,12 +32,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED_PLUGIN_NAME = "kamino-agent-plugin"
+EXPECTED_PLUGIN_NAME = "uniclaviger"
 EXPECTED_VERSION = "0.1.0"
 EXPECTED_LICENSE = "MIT"
 EXPECTED_AUTHOR = "Uniterra Solutions"
-EXPECTED_HOMEPAGE = "https://github.com/Uniterra-Solutions/kamino-agent-plugin"
-EXPECTED_REPOSITORY = "https://github.com/Uniterra-Solutions/kamino-agent-plugin"
+EXPECTED_HOMEPAGE = "https://github.com/Uniterra-Solutions/uniclaviger"
+EXPECTED_REPOSITORY = "https://github.com/Uniterra-Solutions/uniclaviger"
 EXPECTED_ORG_URL = "https://github.com/Uniterra-Solutions"
 EXPECTED_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -64,12 +64,12 @@ ALLOWED_FRONTMATTER_FIELDS = {
     "allowed-tools",
 }
 EXPECTED_SKILLS = {
-    "kamino-agent-install",
-    "kamino-account-binding",
-    "kamino-collateral",
-    "kamino-debt",
-    "kamino-portfolio",
-    "kamino-signer",
+    "uniclaviger-install",
+    "uniclaviger-account-binding",
+    "uniclaviger-collateral",
+    "uniclaviger-debt",
+    "uniclaviger-portfolio",
+    "uniclaviger-signer",
 }
 ALLOWED_MUSE_FIELDS = {
     "schemaVersion",
@@ -644,17 +644,17 @@ def validate_skills(problems: list[str]) -> None:
 
 
 def validate_install_script(problems: list[str]) -> None:
-    script = ROOT / "skills" / "kamino-agent-install" / "scripts" / "install.sh"
+    script = ROOT / "skills" / "uniclaviger-install" / "scripts" / "install.sh"
     if not script.is_file():
-        problems.append("missing skills/kamino-agent-install/scripts/install.sh")
+        problems.append("missing skills/uniclaviger-install/scripts/install.sh")
         return
     if not os.access(script, os.X_OK):
         problems.append("install.sh is not executable")
     text = script.read_text(encoding="utf-8")
     for required in (
         "cargo \"${build_args[@]}\"",
-        "build --locked --release --bin kamino-agent",
-        "--bin kamino-signer",
+        "build --locked --release --bin uniclaviger",
+        "--bin uniclaviger-signer",
         "--version",
     ):
         if required not in text:
@@ -665,12 +665,12 @@ def validate_install_script(problems: list[str]) -> None:
     skills_script = (
         ROOT
         / "skills"
-        / "kamino-agent-install"
+        / "uniclaviger-install"
         / "scripts"
         / "install-skills.sh"
     )
     if not skills_script.is_file():
-        problems.append("missing skills/kamino-agent-install/scripts/install-skills.sh")
+        problems.append("missing skills/uniclaviger-install/scripts/install-skills.sh")
         return
     if not os.access(skills_script, os.X_OK):
         problems.append("install-skills.sh is not executable")
@@ -710,7 +710,7 @@ def validate_install_script(problems: list[str]) -> None:
             ("--agent orca", "orca skills installed", "orca-plugin.json"),
         ),
         (
-            "skills/kamino-agent-install/SKILL.md",
+            "skills/uniclaviger-install/SKILL.md",
             ("--agent orca", "orca skills installed", "orca-plugin.json"),
         ),
     ):

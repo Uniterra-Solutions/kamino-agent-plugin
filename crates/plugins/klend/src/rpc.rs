@@ -5,9 +5,9 @@
 //! callers can return partial results together with unexamined scope. The
 //! account payload uses the shared [`ChainAccount`] boundary shape.
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::position::{ObservedBatch, PositionBatchInput, PositionTaskResult};
-use kamino_agent_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::position::{ObservedBatch, PositionBatchInput, PositionTaskResult};
+use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 
 /// Query for one page of program-owned accounts.
 #[derive(Debug, Clone, PartialEq, Eq)]

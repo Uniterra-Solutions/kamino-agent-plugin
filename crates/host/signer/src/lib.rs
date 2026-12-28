@@ -1,18 +1,18 @@
-//! Independent Signer Host library: unlock cache state machine, `kamino-signer`
+//! Independent Signer Host library: unlock cache state machine, `uniclaviger-signer`
 //! binary contract, sign/control socket servers and control clients.
 //!
 //! The Signer Host depends on data, task-contract, kernel and the
 //! openssl-signer plugin; it never depends on the CLI host:
 //!
 //! ```compile_fail
-//! use kamino_agent_host_signer::host_internal::unlock_key;
+//! use uniclaviger_host_signer::host_internal::unlock_key;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_host::host::Host;
+//! use uniclaviger_host::host::Host;
 //! ```
-use kamino_agent_component_task_contract as _;
-use kamino_agent_plugin_openssl_signer as _;
+use uniclaviger_component_task_contract as _;
+use uniclaviger_openssl_signer as _;
 
 mod engine;
 mod host_internal;
@@ -28,14 +28,14 @@ pub use engine::{
 pub use server::{CONTROL_MAX_FRAME_BYTES, lock_command, serve, status_command, unlock_command};
 
 /// Binary name of the independent Signer Host executable.
-pub const SIGNER_HOST_BINARY: &str = "kamino-signer";
+pub const SIGNER_HOST_BINARY: &str = "uniclaviger-signer";
 
 /// Sign-socket and control-socket task names owned by the Signer Host. The
 /// sign socket accepts only `GetIdentity` and `SignMessage`; the control
 /// socket accepts only `Unlock`, `Lock` and `Status`.
 pub const SIGNER_HOST_TASKS: &[&str] = &["GetIdentity", "SignMessage", "Unlock", "Lock", "Status"];
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Signer Host cached-unlock lifecycle skeleton. Idle timeout is an
     /// external timer event; no scheduling state lives in the table.
     pub signer_unlock_flow {

@@ -1,6 +1,6 @@
 # task-contract
 
-`kamino-agent-component-task-contract` only declares component-layer shared abstract tasks, write authority, and result classification types; it contains no runtime judgement helpers. It depends on `kernel` and `data` and is shared by components crates such as binding/query/reconcile.
+`uniclaviger-component-task-contract` only declares component-layer shared abstract tasks, write authority, and result classification types; it contains no runtime judgement helpers. It depends on `kernel` and `data` and is shared by components crates such as binding/query/reconcile.
 
 ## Entries and contracts
 

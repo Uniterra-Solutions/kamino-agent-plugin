@@ -6,14 +6,14 @@
 
 use std::io::{self, IsTerminal, Write};
 
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::contracts::{
     AddressCandidate, ConfirmationOutcome, ProcessResult, RebindConfirmation,
 };
 #[cfg(test)]
-use kamino_agent_data::shapes::Network;
-use kamino_agent_data::shapes::{SafeError, SafeErrorCode};
-use kamino_agent_data::write::Preview;
+use uniclaviger_data::shapes::Network;
+use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
+use uniclaviger_data::write::Preview;
 
 use super::task::{
     AddressInputOutcome, ConfirmationInputOutcome, WriteConfirmationAnswer,

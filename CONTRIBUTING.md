@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for your interest in improving Kamino Agent Plugin. This repository contains the `kamino-agent` / `kamino-signer` Rust workspace, six Agent Skills, and the Agent Plugins 1.0.0 package metadata.
+Thank you for your interest in improving Uniclaviger. This repository contains the `uniclaviger` / `uniclaviger-signer` Rust workspace, six Agent Skills, and the Agent Plugins 1.0.0 package metadata.
 
 ## Development setup
 
@@ -9,14 +9,14 @@ Prerequisites:
 - Rust stable with Rust 2024 edition support (`rustc >= 1.85`) and Cargo.
 - `rustfmt` and Clippy components (`rustup component add rustfmt clippy`).
 - `git`.
-- For `kamino-signer`: a C toolchain, `pkg-config`, and OpenSSL 1.1.1 or newer development files with Ed25519 support. `kamino-agent` itself does not link OpenSSL.
+- For `uniclaviger-signer`: a C toolchain, `pkg-config`, and OpenSSL 1.1.1 or newer development files with Ed25519 support. `uniclaviger` itself does not link OpenSSL.
 - Python 3 for `scripts/validate-agent-plugin.py`.
 
 Clone the repository and work on a branch:
 
 ```sh
-git clone https://github.com/Uniterra-Solutions/kamino-agent-plugin.git
-cd kamino-agent-plugin
+git clone https://github.com/Uniterra-Solutions/uniclaviger.git
+cd uniclaviger
 ```
 
 No CI service is configured for this repository; run the checks locally before opening a pull request.
@@ -35,7 +35,7 @@ python3 scripts/validate-agent-plugin.py
 ```
 
 - Default tests are fully offline: they use fake signer servers, scripted RPC transports, and synthetic or captured public fixtures. They do not read real keys, do not connect to the network, and do not touch an OS keychain.
-- The two mainnet smoke tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and run only with explicit `KAMINO_RUN_MAINNET_SMOKE=1`. They are manual observation tools only and are not part of CI or a release gate. See [docs/cli.md](docs/cli.md#tests-and-manual-mainnet-smoke).
+- The two mainnet smoke tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore]` and run only with explicit `UNICLAVIGER_RUN_MAINNET_SMOKE=1`. They are manual observation tools only and are not part of CI or a release gate. See [docs/cli.md](docs/cli.md#tests-and-manual-mainnet-smoke).
 - Plugin and skill validation checks the Agent Plugins 1.0.0 manifest, runtime marketplaces, skill frontmatter/content, and installer scripts. See [docs/agent-plugin.md](docs/agent-plugin.md).
 
 ## Documentation changes

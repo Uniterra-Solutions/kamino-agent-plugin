@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the locked release binaries from a kamino-agent-plugin checkout and
+# Build the locked release binaries from a uniclaviger checkout and
 # install them into a user-owned bin directory without overwriting an existing
 # different binary unless the caller confirms it.
 set -euo pipefail
@@ -8,13 +8,13 @@ usage() {
   cat <<'EOF'
 usage: install.sh [--prefix <dir>] [--repo <checkout>] [--cli-only] [--overwrite]
 
-Builds kamino-agent and kamino-signer with:
-  cargo build --locked --release --bin kamino-agent --bin kamino-signer
+Builds uniclaviger and uniclaviger-signer with:
+  cargo build --locked --release --bin uniclaviger --bin uniclaviger-signer
 
 Options:
   --prefix <dir>   Install directory (default: $HOME/.local/bin)
   --repo <dir>     Repository checkout (default: derived from this script)
-  --cli-only       Build and install only kamino-agent (no OpenSSL build needed)
+  --cli-only       Build and install only uniclaviger (no OpenSSL build needed)
   --overwrite      Replace existing different binaries; without this flag the
                    script asks on a TTY or exits 1 without writing anything.
   -h, --help       Show this help.
@@ -68,7 +68,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ ! -f "$repo_dir/Cargo.toml" ] || [ ! -f "$repo_dir/Cargo.lock" ]; then
-  echo "error: not a kamino-agent-plugin checkout (missing Cargo.toml or Cargo.lock): $repo_dir" >&2
+  echo "error: not a uniclaviger checkout (missing Cargo.toml or Cargo.lock): $repo_dir" >&2
   exit 1
 fi
 
@@ -103,19 +103,19 @@ else
   target_dir="$repo_dir/target"
 fi
 
-binaries="kamino-agent"
+binaries="uniclaviger"
 if [ "$cli_only" -eq 0 ]; then
-  binaries="$binaries kamino-signer"
+  binaries="$binaries uniclaviger-signer"
 fi
 
-build_args=(build --locked --release --bin kamino-agent)
+build_args=(build --locked --release --bin uniclaviger)
 if [ "$cli_only" -eq 0 ]; then
-  build_args+=(--bin kamino-signer)
+  build_args+=(--bin uniclaviger-signer)
 fi
 
 echo "Building locked release binaries in $repo_dir ..."
 if ! cargo "${build_args[@]}"; then
-  echo "error: cargo build failed. Check the Rust toolchain, network or Cargo cache access, and (for kamino-signer) OpenSSL development files. Use --cli-only if only kamino-agent is needed." >&2
+  echo "error: cargo build failed. Check the Rust toolchain, network or Cargo cache access, and (for uniclaviger-signer) OpenSSL development files. Use --cli-only if only uniclaviger is needed." >&2
   exit 1
 fi
 
@@ -187,9 +187,9 @@ for name in $binaries; do
     exit 1
   fi
   case "$name:$output" in
-    kamino-agent:kamino-agent\ *)
+    uniclaviger:uniclaviger\ *)
       ;;
-    kamino-signer:kamino-signer\ *)
+    uniclaviger-signer:uniclaviger-signer\ *)
       ;;
     *)
       echo "error: unexpected version output from $installed: $output" >&2
@@ -209,4 +209,4 @@ case ":${PATH:-}:" in
     ;;
 esac
 
-echo "Install complete. Run 'kamino-agent --help' to inspect the CLI."
+echo "Install complete. Run 'uniclaviger --help' to inspect the CLI."

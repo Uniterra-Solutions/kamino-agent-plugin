@@ -4,10 +4,10 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_kernel::{MachineSpec, validate_machine};
-use kamino_agent_plugin_store::{
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::{MachineSpec, validate_machine};
+use uniclaviger_store::{
     LocalStore, StoreReadTask, StoreWriteTask, store_read_flow, store_write_flow,
 };
 
@@ -275,7 +275,7 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
-            "kamino-agent-plugins-contract-{label}-{}-{}",
+            "uniclavigers-contract-{label}-{}-{}",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

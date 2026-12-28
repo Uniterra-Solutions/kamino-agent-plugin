@@ -4,15 +4,15 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 
-use kamino_agent_component_task_contract::contracts::TaskKind;
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{Network, Slot};
-use kamino_agent_data::write::{
+use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{Network, Slot};
+use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
     WriteErrorCode,
 };
-use kamino_agent_kernel::validate_machine;
-use serde_json::{Value, json};
+use uniclaviger_kernel::validate_machine;
 
 use crate::task::TxSubmitResultClass;
 use crate::{
@@ -194,7 +194,7 @@ fn non_mainnet_is_rejected_with_zero_requests_for_every_method() {
             task.get_block_height().error,
             task.get_minimum_balance_for_rent_exemption(1032).error,
             task.get_fee_for_message(&unsigned()).error,
-            task.get_balance(&kamino_agent_data::shapes::WalletAddress::from_bytes(
+            task.get_balance(&uniclaviger_data::shapes::WalletAddress::from_bytes(
                 [7u8; 32],
             ))
             .error,

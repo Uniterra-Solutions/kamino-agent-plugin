@@ -7,7 +7,7 @@
 //! confirmation digest is exactly 64 hex characters, and only the explicit
 //! `--execute --confirm-digest <64 hex>` pair selects execution.
 //!
-//! The RPC endpoint is resolved once from `--rpc-url`, then `KAMINO_RPC_URL`,
+//! The RPC endpoint is resolved once from `--rpc-url`, then `UNICLAVIGER_RPC_URL`,
 //! then the public mainnet-beta default. Each candidate is trimmed; blank
 //! candidates are skipped; the first non-blank candidate must parse as an
 //! `http(s)` URL with a host, no credentials and no fragment. An invalid
@@ -19,19 +19,19 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::position::{
     CollateralN, LiquidityCap, LiquidityN, NetLiquidityN, PositionAction, PositionMode,
     PositionRequest, WithdrawAmount,
 };
-use kamino_agent_data::shapes::{AccountId, Network, Scope, WalletAddress};
-use kamino_agent_data::write::ConfirmationDigest;
+use uniclaviger_data::shapes::{AccountId, Network, Scope, WalletAddress};
+use uniclaviger_data::write::ConfirmationDigest;
 
 const DEFAULT_RPC_URL: &str = "https://api.mainnet-beta.solana.com";
 const DEFAULT_CONFIG_ID: &str = "default";
 
 const HELP_TEXT: &str = "\
-usage: kamino-agent <deposit-collateral|withdraw-collateral|repay|borrow> --market <account> --reserve <account> [options]
+usage: uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow> --market <account> --reserve <account> [options]
 
 commands:
   deposit-collateral  --liquidity-base-units <1..=18446744073709551614>
@@ -62,7 +62,7 @@ mode and privacy:
   flag that skips simulation.
 
 endpoint:
-  --rpc-url, then KAMINO_RPC_URL, then https://api.mainnet-beta.solana.com.
+  --rpc-url, then UNICLAVIGER_RPC_URL, then https://api.mainnet-beta.solana.com.
   Each candidate is trimmed, blank candidates are skipped, and the first
   non-blank candidate must be a valid http(s) URL with a host. An invalid
   non-blank candidate fails immediately and is never replaced by another
@@ -300,7 +300,7 @@ fn valid_rpc_url(raw: &str) -> bool {
 }
 
 /// Parse positional arguments (without the program name) and the
-/// `KAMINO_RPC_URL` environment candidate.
+/// `UNICLAVIGER_RPC_URL` environment candidate.
 ///
 /// Only `deposit-collateral`, `withdraw-collateral`, `repay` and `borrow` pass
 /// through these write-grammar rules; read-only commands are routed elsewhere

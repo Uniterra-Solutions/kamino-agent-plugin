@@ -1,11 +1,11 @@
 [package]
-name = "kamino-agent-plugin-store"
+name = "uniclaviger-store"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-kamino-agent-data.workspace = true
-kamino-agent-kernel.workspace = true
+uniclaviger-data.workspace = true
+uniclaviger-kernel.workspace = true
 serde.workspace = true
 serde_json.workspace = true

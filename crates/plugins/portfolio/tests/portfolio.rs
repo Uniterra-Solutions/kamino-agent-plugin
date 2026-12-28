@@ -6,12 +6,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason,
 };
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::*;
-use kamino_agent_plugin_portfolio::{
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::*;
+use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
 

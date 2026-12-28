@@ -1,16 +1,16 @@
 # CLI reference
 
-This is the complete public reference for the `kamino-agent` binary and a summary of the `kamino-signer` commands. For installation and first steps see [docs/getting-started.md](getting-started.md); for the security model see [docs/security.md](security.md).
+This is the complete public reference for the `uniclaviger` binary and a summary of the `uniclaviger-signer` commands. For installation and first steps see [docs/getting-started.md](getting-started.md); for the security model see [docs/security.md](security.md).
 
 ## Global behavior
 
-`kamino-agent` prints its name and version at startup-form commands and groups its commands into read-only/binding commands and the four position-management commands.
+`uniclaviger` prints its name and version at startup-form commands and groups its commands into read-only/binding commands and the four position-management commands.
 
 ```text
-kamino-agent --version                 # also -V, version
-kamino-agent --help                    # also -h, help
-kamino-agent <bind|view|show|unbind|clear|query|positions> [options]
-kamino-agent <deposit-collateral|withdraw-collateral|repay|borrow> [options]
+uniclaviger --version                 # also -V, version
+uniclaviger --help                    # also -h, help
+uniclaviger <bind|view|show|unbind|clear|query|positions> [options]
+uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow> [options]
 ```
 
 - `--help`, `-h`, and `help` print usage to stdout and exit 0.
@@ -37,8 +37,8 @@ Position-management write flags (`--market`, `--reserve`, `--obligation`, `--wal
 
 Each `--config <id>` + `--network <value>` pair has its own binding file. The local store root is resolved outside the repository:
 
-- if `XDG_CONFIG_HOME` is an absolute path: `$XDG_CONFIG_HOME/kamino-agent-plugin`;
-- otherwise, if `HOME` is absolute: `$HOME/.config/kamino-agent-plugin`.
+- if `XDG_CONFIG_HOME` is an absolute path: `$XDG_CONFIG_HOME/uniclaviger`;
+- otherwise, if `HOME` is absolute: `$HOME/.config/uniclaviger`.
 
 The binding file is `<store-root>/<config-id>/<network>.json` with a sibling `.lock` file. Directories are user-private (0700) and files are 0600. The store contains public addresses and revisions only, never key material. Binding does not prove ownership or grant signing authority.
 
@@ -48,9 +48,9 @@ Read-only query endpoints use `CLI flag > environment variable > built-in defaul
 
 | Source | CLI flag | Environment variable | Built-in default |
 | --- | --- | --- | --- |
-| RPC / KLend account scan | `--rpc-url` | `KAMINO_RPC_URL` | `https://api.mainnet-beta.solana.com` |
-| Portfolio API | `--portfolio-url` | `KAMINO_PORTFOLIO_URL` | `https://api.kamino.finance` |
-| Metrics API | `--metrics-url` | `KAMINO_METRICS_URL` | `https://api.kamino.finance` |
+| RPC / KLend account scan | `--rpc-url` | `UNICLAVIGER_RPC_URL` | `https://api.mainnet-beta.solana.com` |
+| Portfolio API | `--portfolio-url` | `UNICLAVIGER_PORTFOLIO_URL` | `https://api.kamino.finance` |
+| Metrics API | `--metrics-url` | `UNICLAVIGER_METRICS_URL` | `https://api.kamino.finance` |
 
 For read-only commands, each candidate is trimmed; blank (or whitespace-only) flags/environment variables do not override to an empty endpoint and fall through to the next precedence or built-in default. Connection failure, timeout, HTTP 429, truncation, malformed JSON, or bad response becomes a partial or failed gap in the report and never silently switches endpoints.
 
@@ -60,7 +60,7 @@ The four position-management commands use a stricter endpoint rule described und
 
 ### Signer socket selector
 
-`--signer-socket <path>` is execute-only. In execute mode it takes precedence over `KAMINO_SIGNER_SOCKET`. The path must be absolute, length ≤107 bytes, with no whitespace or NUL; duplicates and invalid paths are syntax errors (exit 2). Default/simulate modes do not resolve `KAMINO_SIGNER_SOCKET`, do not open or connect a signer socket, and never contact the signer even if the flag or environment variable is set (an explicitly provided flag must still be a syntactically valid absolute socket path).
+`--signer-socket <path>` is execute-only. In execute mode it takes precedence over `UNICLAVIGER_SIGNER_SOCKET`. The path must be absolute, length ≤107 bytes, with no whitespace or NUL; duplicates and invalid paths are syntax errors (exit 2). Default/simulate modes do not resolve `UNICLAVIGER_SIGNER_SOCKET`, do not open or connect a signer socket, and never contact the signer even if the flag or environment variable is set (an explicitly provided flag must still be a syntactically valid absolute socket path).
 
 The CLI connects only to the independent sign socket for `GetIdentity`/`SignMessage` and never the control socket. It receives no key paths or passphrases, does not read keys or passphrases, does not link OpenSSL, and does not touch the OS keychain. See [docs/signing/README.md](signing/README.md).
 
@@ -77,11 +77,11 @@ The CLI connects only to the independent sign socket for `GetIdentity`/`SignMess
 - Example:
 
 ```sh
-kamino-agent bind --network mainnet-beta --config default
+uniclaviger bind --network mainnet-beta --config default
 printf '%s\n' 'Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r' \
-  | kamino-agent bind --network mainnet-beta --config default --json
+  | uniclaviger bind --network mainnet-beta --config default --json
 printf '%s\nyes\n' '4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a' \
-  | kamino-agent bind --network mainnet-beta --config default --json
+  | uniclaviger bind --network mainnet-beta --config default --json
 ```
 
 ### `view` / `show`
@@ -89,8 +89,8 @@ printf '%s\nyes\n' '4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a' \
 Reads and prints the current binding for the scope. `view` and `show` are aliases. They never modify the binding and never contact a network source.
 
 ```sh
-kamino-agent view --network mainnet-beta --config default
-kamino-agent show --network mainnet-beta --config default --json
+uniclaviger view --network mainnet-beta --config default
+uniclaviger show --network mainnet-beta --config default --json
 ```
 
 ### `unbind` / `clear`
@@ -98,8 +98,8 @@ kamino-agent show --network mainnet-beta --config default --json
 Writes an address-free `cleared` tombstone for the scope and increments its revision. `unbind` and `clear` are aliases. They do not delete other config or network scopes.
 
 ```sh
-kamino-agent unbind --network mainnet-beta --config default --json
-kamino-agent clear --network mainnet-beta --config default --json
+uniclaviger unbind --network mainnet-beta --config default --json
+uniclaviger clear --network mainnet-beta --config default --json
 ```
 
 ### `query` / `positions`
@@ -107,8 +107,8 @@ kamino-agent clear --network mainnet-beta --config default --json
 Reads the bound wallet for the selected scope. `query` and `positions` are aliases. They are strictly read-only: no transaction building, simulation, signing, sending, signer connection, `--execute`, `--confirm-digest`, or `--wallet` option.
 
 ```sh
-kamino-agent query --network mainnet-beta --config default
-kamino-agent positions --network mainnet-beta --config default --json \
+uniclaviger query --network mainnet-beta --config default
+uniclaviger positions --network mainnet-beta --config default --json \
   --rpc-url https://api.mainnet-beta.solana.com \
   --portfolio-url https://api.kamino.finance \
   --metrics-url https://api.kamino.finance
@@ -122,7 +122,7 @@ kamino-agent positions --network mainnet-beta --config default --json \
 
 - **Portfolio API**: a single `GET /portfolio/{wallet}` returning all eight sections in one response (`lending`, `multiply`, `leverage`, `earn`, `privateCredit`, `liquidity`, `staking`, `withdrawTickets`); no pagination or cursor. HTTP failures, 404, 429, bad JSON, section errors, and stream-held sections remain partial or failed gaps and never become empty sets.
 - **RPC / KLend**: JSON-RPC POST with bounded timeout; scans KLend accounts and reserves. Connection failure, timeout, 429, truncation, and missing context remain gaps and never switch endpoints.
-- **Metrics API**: five read-only `GET` endpoints (base is `https://api.kamino.finance` or the `--metrics-url`/`KAMINO_METRICS_URL` override):
+- **Metrics API**: five read-only `GET` endpoints (base is `https://api.kamino.finance` or the `--metrics-url`/`UNICLAVIGER_METRICS_URL` override):
   - obligation PnL: `/v2/kamino-market/{market}/obligations/{obligation}/pnl`
   - vault PnL: `/kvaults/users/{wallet}/vaults/{vault}/pnl`
   - vault metrics: `/kvaults/vaults/{vault}/metrics`
@@ -152,13 +152,13 @@ The four position-management commands are `deposit-collateral`, `withdraw-collat
 ### Command syntax
 
 ```text
-kamino-agent deposit-collateral  --market <account> --reserve <account> --liquidity-base-units <N> [options]
-kamino-agent withdraw-collateral --market <account> --reserve <account> (--collateral-base-units <N> | --all) [options]
-kamino-agent repay               --market <account> --reserve <account> --liquidity-base-units <N> [options]
-kamino-agent borrow              --market <account> --reserve <account> --liquidity-base-units <N> [options]
+uniclaviger deposit-collateral  --market <account> --reserve <account> --liquidity-base-units <N> [options]
+uniclaviger withdraw-collateral --market <account> --reserve <account> (--collateral-base-units <N> | --all) [options]
+uniclaviger repay               --market <account> --reserve <account> --liquidity-base-units <N> [options]
+uniclaviger borrow              --market <account> --reserve <account> --liquidity-base-units <N> [options]
 ```
 
-Shared options: `--obligation <account>`, `--wallet <address>`, `--json`, `--network <mainnet-beta>` (only `mainnet-beta` is supported), `--config <id>` (default `default`), `--rpc-url <url>`, `--signer-socket <path>` (execute-only Unix signer socket; overrides `KAMINO_SIGNER_SOCKET`), `--simulate-only`, `--execute --confirm-digest <64 hex>`, `--help`/`-h` (`help` also works). Running any position command with `--help`, `-h`, or `help` prints the position-management help text and exits 0.
+Shared options: `--obligation <account>`, `--wallet <address>`, `--json`, `--network <mainnet-beta>` (only `mainnet-beta` is supported), `--config <id>` (default `default`), `--rpc-url <url>`, `--signer-socket <path>` (execute-only Unix signer socket; overrides `UNICLAVIGER_SIGNER_SOCKET`), `--simulate-only`, `--execute --confirm-digest <64 hex>`, `--help`/`-h` (`help` also works). Running any position command with `--help`, `-h`, or `help` prints the position-management help text and exits 0.
 
 - When `--wallet` is omitted, only the current scope binding is read as the wallet address; position-management commands do not modify binding. An explicit `--wallet` takes precedence and does not change binding. A write command with neither fails before signing.
 - `--help`/`-h`/`help` output lists the four commands, modes, digest flags, single-endpoint precedence, and the privacy note that the RPC endpoint sees the public wallet address and transaction intent.
@@ -184,14 +184,14 @@ Shared options: `--obligation <account>`, `--wallet <address>`, `--json`, `--net
 
 ### Position-management RPC endpoint and privacy
 
-- **RPC precedence**: `--rpc-url` > `KAMINO_RPC_URL` > built-in default `https://api.mainnet-beta.solana.com`. Each layer is trimmed; blank candidates are skipped; **the first non-empty candidate, if invalid, fails immediately (exit 2) without falling back to lower precedence or the default**. URLs must be `http(s)`, have a valid host/port, and contain no fragment, embedded credentials, backslash, or control characters.
+- **RPC precedence**: `--rpc-url` > `UNICLAVIGER_RPC_URL` > built-in default `https://api.mainnet-beta.solana.com`. Each layer is trimmed; blank candidates are skipped; **the first non-empty candidate, if invalid, fails immediately (exit 2) without falling back to lower precedence or the default**. URLs must be `http(s)`, have a valid host/port, and contain no fragment, embedded credentials, backslash, or control characters.
 - Only `mainnet-beta` is supported; other networks are rejected before I/O. Account scan, account batch, fee, rent, blockhash, simulation, send, and status lookup all share the same immutable endpoint, never silently switching or retrying to another endpoint.
-- `--portfolio-url`/`KAMINO_PORTFOLIO_URL` and `--metrics-url`/`KAMINO_METRICS_URL` are only for read-only `query`/`positions` and do not participate in the four position-management commands, nor act as write or simulation endpoints.
+- `--portfolio-url`/`UNICLAVIGER_PORTFOLIO_URL` and `--metrics-url`/`UNICLAVIGER_METRICS_URL` are only for read-only `query`/`positions` and do not participate in the four position-management commands, nor act as write or simulation endpoints.
 - Simulation-only still submits the public wallet address, market/obligation/reserve addresses, and transaction intent to the selected RPC; the default RPC is the public mainnet endpoint `https://api.mainnet-beta.solana.com`. Help, errors, and reports never output RPC credentials, raw RPC bodies, socket paths, or complete signed transactions.
 
 ### Default simulation, explicit execution, and confirmation digest
 
-- No mode flag is fully equivalent to `--simulate-only`: read a single RPC, build the plan, estimate fees/rent, call `simulateTransaction` (complete v0 transaction including placeholder signatures, `sigVerify:false`, `replaceRecentBlockhash:false`, commitment `confirmed`), output `tx-output/v2` with `status=simulated` (`submitted=false`, `signature=null`) and finish. It never prompts on a TTY (identical behavior for pipes and JSON), **do not sign, do not send**, **never reads or opens the signer socket (even if `--signer-socket` or `KAMINO_SIGNER_SOCKET` is set)**, and never calls `sendTransaction` or `getSignatureStatuses`.
+- No mode flag is fully equivalent to `--simulate-only`: read a single RPC, build the plan, estimate fees/rent, call `simulateTransaction` (complete v0 transaction including placeholder signatures, `sigVerify:false`, `replaceRecentBlockhash:false`, commitment `confirmed`), output `tx-output/v2` with `status=simulated` (`submitted=false`, `signature=null`) and finish. It never prompts on a TTY (identical behavior for pipes and JSON), **do not sign, do not send**, **never reads or opens the signer socket (even if `--signer-socket` or `UNICLAVIGER_SIGNER_SOCKET` is set)**, and never calls `sendTransaction` or `getSignatureStatuses`.
 - **Only send syntax**: re-run with exactly the same parameters plus both `--execute --confirm-digest <64 hex>`. Providing only one, mixing with `--simulate-only`, legacy TTY confirmation, `--yes`, stdin, or environment authorization is rejected at parse time (exit 2). There is no skip-simulation switch. The legacy TTY confirmation and single `--confirm-digest` (old digest) flows are invalid, and old v1 digests are no longer valid.
 - The confirmation digest domain is `kamino-write-confirmation/v2`, a SHA-256 of the canonical v2 payload; the payload has a fixed field order and length prefixes, fixed-width big-endian integers, raw address bytes, and binds policy version `2`, operation, network/scope, wallet/expected signer/payer, market, obligation or Vanilla creation details, reserve, mint/decimals/token programs, unit and amount (including resolving `--all` to the actual number), payment/receipt/fee/rent accounts and caps, each program/meta/flags/data, quote, risk values and bounds, deadline, and nonce. Observed slot, blockhash, request id, RPC credentials, and output format are not authorization fields.
 - On each successful simulation the Host injects `issuedAt`, a random nonce, and `expiresAt = issuedAt + 300000 ms`; **TTL is fixed at 300000 ms (300 seconds)**, expires at the full 300 seconds (`now >= expiresAt`), and rejects **clock regression (backward time)** whenever `now < issuedAt`. Reports output `expiresAt` as RFC3339 UTC milliseconds and warn with `PreviewExpiresIn300Seconds`; if persistence fails, it still returns `simulated` but with no usable digest and a `PreviewUnavailable` warning, and execution must refuse. Re-running execution does not reset the TTL or change the nonce (`no TTL reset`).
@@ -255,31 +255,31 @@ Fail closed (fixed error code, no sign, no send) covers:
 
 ## Signer commands summary
 
-`kamino-signer` is an independent process and does not depend on the CLI Host:
+`uniclaviger-signer` is an independent process and does not depend on the CLI Host:
 
 ```text
-kamino-signer serve --socket <path> --control-socket <path> --key <encrypted-pem> --public-key <base58> [--idle-timeout <secs>] [--provider openssl|hardware] [--openssl-path <path>] [--max-frame-bytes <n>] [--max-unlock-attempts <n>] [--cooldown-secs <n>] [--socket-timeout-secs <n>]
-kamino-signer unlock --control-socket <path> [--passphrase-fd <n>]
-kamino-signer lock --control-socket <path>
-kamino-signer status --control-socket <path>
-kamino-signer --version
+uniclaviger-signer serve --socket <path> --control-socket <path> --key <encrypted-pem> --public-key <base58> [--idle-timeout <secs>] [--provider openssl|hardware] [--openssl-path <path>] [--max-frame-bytes <n>] [--max-unlock-attempts <n>] [--cooldown-secs <n>] [--socket-timeout-secs <n>]
+uniclaviger-signer unlock --control-socket <path> [--passphrase-fd <n>]
+uniclaviger-signer lock --control-socket <path>
+uniclaviger-signer status --control-socket <path>
+uniclaviger-signer --version
 ```
 
 - `serve` starts in `Locked` state and does not read or decrypt the key until `unlock`; it creates separated sign and control Unix sockets in a 0700 directory with 0600 socket files and peer UID checks. `GetIdentity` returns the configured public identity/provider/state; `SignMessage` returns `SignerLocked` while locked.
-- `unlock` reads one passphrase line from `/dev/tty` (echo disabled) or an inherited numeric fd and sends one `Unlock` control request; both ends zeroize the passphrase buffer immediately. No passphrase string via argv, environment, or file path is accepted. `lock` locks explicitly; `status` prints `locked` or `unlocked`. For owner-authorized macOS automation, the optional helper `skills/kamino-signer/scripts/keychain-unlock.py` reads a fixed macOS Keychain generic password item in memory and passes it to that inherited fd; it is outside the CLI and Signer Host binaries and fails closed on Keychain/socket/timeout/unlock errors. See [docs/signing/signer-host.md](signing/signer-host.md).
+- `unlock` reads one passphrase line from `/dev/tty` (echo disabled) or an inherited numeric fd and sends one `Unlock` control request; both ends zeroize the passphrase buffer immediately. No passphrase string via argv, environment, or file path is accepted. `lock` locks explicitly; `status` prints `locked` or `unlocked`. For owner-authorized macOS automation, the optional helper `skills/uniclaviger-signer/scripts/keychain-unlock.py` reads a fixed macOS Keychain generic password item in memory and passes it to that inherited fd; it is outside the CLI and Signer Host binaries and fails closed on Keychain/socket/timeout/unlock errors. See [docs/signing/signer-host.md](signing/signer-host.md).
 - While unlocked, only a successful signature resets the idle deadline (default 300 seconds, allowed range 1–86400 seconds). Explicit lock, idle timeout, SIGTERM/SIGINT, or key-file metadata changes drop the cached key and return to `Locked`. Failed unlocks (default 5) trigger cooldown (default 30 seconds, `TooManyUnlockAttempts`). `hardware` provider is reserved and fails closed (`HardwareSignerUnavailable`); no OS keychain signer provider or hardware wallet integration exists. Unlocking through the optional helper does not bypass simulation or the `--execute --confirm-digest <64 hex>` gate.
 - Key file requirements: regular file (not symlink), owned by Signer Host effective UID, 0600, absolute path, parent directory 0700, ≤64 KiB; encrypted PKCS#8 v1 PEM containing a single Ed25519 key matching `--public-key`. Full operation, key generation, format, and limits are in [docs/signing/README.md](signing/README.md), [docs/signing/signer-host.md](signing/signer-host.md), [docs/signing/key-generation.md](signing/key-generation.md), and [docs/signing/limits.md](signing/limits.md).
 
 ## Tests and manual mainnet smoke
 
 - Default tests are fully offline: fake signer servers (keys generated at runtime), scripted RPC/time/sleeper transports, and synthetic or captured public fixtures under `fixtures/klend/`, `fixtures/rpc/`, and `fixtures/transactions/`. They do not read real keys, do not connect to the network, and do not touch an OS keychain. Acceptance lives in `crates/host/cli/tests/` (`position_cli`, `position_modes`, `position_flow`, `position_execute`, `position_replay`, `position_tracking`, `position_endpoint`, `position_scope_cli`, `position_scope_capture`, `position_docs`, `write_acceptance`, `write_wiring`, `write_boundaries`, `signer_boundary_audit`, `mainnet_smoke`, etc.), `crates/plugins/terminal/tests/`, and each plugin's own tests. `write_boundaries.rs` and `signer_boundary_audit.rs` assert the CLI does not read keys, dependency-tree boundaries, and binary-symbol boundaries.
-- Mainnet smoke: both tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore = "requires network; opt in with KAMINO_RUN_MAINNET_SMOKE=1"]`. **They run only when manually setting `KAMINO_RUN_MAINNET_SMOKE=1`, and print a skip message when unset**; manual smoke **must not be included in CI or a release gate**. Default `cargo test` does not run them and CI does not run them.
+- Mainnet smoke: both tests in `crates/host/cli/tests/mainnet_smoke.rs` are `#[ignore = "requires network; opt in with UNICLAVIGER_RUN_MAINNET_SMOKE=1"]`. **They run only when manually setting `UNICLAVIGER_RUN_MAINNET_SMOKE=1`, and print a skip message when unset**; manual smoke **must not be included in CI or a release gate**. Default `cargo test` does not run them and CI does not run them.
 
   ```sh
-  KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --ignored --exact mainnet_smoke_query_returns_parsed_report_without_stub_failures --nocapture
-  KAMINO_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p kamino-agent-host --test mainnet_smoke -- --ignored --exact mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing --nocapture
+  UNICLAVIGER_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p uniclaviger-host --test mainnet_smoke -- --ignored --exact mainnet_smoke_query_returns_parsed_report_without_stub_failures --nocapture
+  UNICLAVIGER_RUN_MAINNET_SMOKE=1 cargo test --locked --offline -p uniclaviger-host --test mainnet_smoke -- --ignored --exact mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing --nocapture
   ```
 
-  - The read-only query smoke uses a temporary config directory, public wallet `KAMINO_SMOKE_WALLET` (default `Cv4Yf4…9zo9r`), read-only access, no signing, no sending, no keychain credentials, and only checks that the report parses without old URL/404/auth/stub failures (no market-value or latency parity threshold).
-  - The collateral simulation smoke uses only the public simulation capability: it reads public mainnet accounts, builds a canonical v0 transaction, and calls `simulateTransaction` (`sigVerify:false`, `replaceRecentBlockhash:false`) through a recording transport that forbids `sendTransaction` and `getSignatureStatuses`. **No key reads, no signer connection, no signing, no sending.** Public parameters can be overridden with `KAMINO_SMOKE_WALLET`, `KAMINO_SMOKE_MARKET`, `KAMINO_SMOKE_OBLIGATION`, `KAMINO_SMOKE_RESERVE`, `KAMINO_SMOKE_OPERATION=deposit|withdraw|repay|borrow` (default `deposit`), `KAMINO_SMOKE_LIQUIDITY_BASE_UNITS` (default `1000000`), `KAMINO_SMOKE_COLLATERAL_BASE_UNITS`, `KAMINO_SMOKE_ALL=1`, and `KAMINO_RPC_URL`.
+  - The read-only query smoke uses a temporary config directory, public wallet `UNICLAVIGER_SMOKE_WALLET` (default `Cv4Yf4…9zo9r`), read-only access, no signing, no sending, no keychain credentials, and only checks that the report parses without old URL/404/auth/stub failures (no market-value or latency parity threshold).
+  - The collateral simulation smoke uses only the public simulation capability: it reads public mainnet accounts, builds a canonical v0 transaction, and calls `simulateTransaction` (`sigVerify:false`, `replaceRecentBlockhash:false`) through a recording transport that forbids `sendTransaction` and `getSignatureStatuses`. **No key reads, no signer connection, no signing, no sending.** Public parameters can be overridden with `UNICLAVIGER_SMOKE_WALLET`, `UNICLAVIGER_SMOKE_MARKET`, `UNICLAVIGER_SMOKE_OBLIGATION`, `UNICLAVIGER_SMOKE_RESERVE`, `UNICLAVIGER_SMOKE_OPERATION=deposit|withdraw|repay|borrow` (default `deposit`), `UNICLAVIGER_SMOKE_LIQUIDITY_BASE_UNITS` (default `1000000`), `UNICLAVIGER_SMOKE_COLLATERAL_BASE_UNITS`, `UNICLAVIGER_SMOKE_ALL=1`, and `UNICLAVIGER_RPC_URL`.
   - Observation labels: early refusal is marked `status=incomplete_simulation`; an RPC program simulation `err` is marked `status=simulation_failed`; **only `SimulationOutcome::Passed` prints `status=passed`** and `mainnet simulation smoke ok:`. Results are manual observation only, do not block release, and `cargo test` exit 0 itself is not success evidence.

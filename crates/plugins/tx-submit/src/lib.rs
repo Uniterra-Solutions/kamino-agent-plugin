@@ -10,26 +10,26 @@
 //! Wire, JSON and classification helpers stay crate private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::rpc::SolanaRpcTransport;
+//! use uniclaviger_tx_submit::rpc::SolanaRpcTransport;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::rpc::submit_frozen_bytes;
+//! use uniclaviger_tx_submit::rpc::submit_frozen_bytes;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::rpc::encode_request;
+//! use uniclaviger_tx_submit::rpc::encode_request;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::rpc::parse_simulation;
+//! use uniclaviger_tx_submit::rpc::parse_simulation;
 //! ```
 //!
 //! Private handle fields cannot be constructed from outside the crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::{TxSubmitTask, TxSubmitConfig};
-//! fn main(transport: &dyn kamino_agent_plugin_tx_submit::SolanaRpcTransport, config: &TxSubmitConfig) {
+//! use uniclaviger_tx_submit::{TxSubmitTask, TxSubmitConfig};
+//! fn main(transport: &dyn uniclaviger_tx_submit::SolanaRpcTransport, config: &TxSubmitConfig) {
 //!     let _ = TxSubmitTask { transport, config, frozen: None };
 //! }
 //! ```
@@ -38,23 +38,23 @@
 //! result shapes are re-exported:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::position::PositionRpcTask;
+//! use uniclaviger_tx_submit::position::PositionRpcTask;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_tx_submit::{PositionRpcTask, SolanaRpcTransport, TxSubmitConfig};
+//! use uniclaviger_tx_submit::{PositionRpcTask, SolanaRpcTransport, TxSubmitConfig};
 //! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
 //!     let _ = PositionRpcTask { transport, config, frozen: None };
 //! }
 //! ```
 
-use kamino_agent_component_task_contract::contracts::{
+use uniclaviger_component_task_contract::contracts::{
     CheckSignatureStatusTask, SimulateTransactionTask, SubmitTransactionTask, TaskContract,
     TaskKind,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::shapes::{Network, SafeError, SafeErrorCode, Slot, WalletAddress};
-use kamino_agent_data::write::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{Network, SafeError, SafeErrorCode, Slot, WalletAddress};
+use uniclaviger_data::write::{
     SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage, WriteErrorCode,
 };
 

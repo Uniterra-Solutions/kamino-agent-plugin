@@ -6,18 +6,18 @@
 //! and the declared request/outcome shapes only.
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::{
+use sha2::{Digest, Sha256};
+use uniclaviger_component_task_contract::contracts::{
     CompilePositionPlanTask, CompileTransactionTask, TaskContract, TaskKind,
 };
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::{PositionExecution, PositionPlan};
-use kamino_agent_data::shapes::{AccountId, SafeError, SafeErrorCode};
-use kamino_agent_data::write::{
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{PositionExecution, PositionPlan};
+use uniclaviger_data::shapes::{AccountId, SafeError, SafeErrorCode};
+use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey, TransactionPlan,
     UnsignedMessage, WriteErrorCode,
 };
-use kamino_agent_kernel::machine;
-use sha2::{Digest, Sha256};
+use uniclaviger_kernel::machine;
 
 use crate::codec::encode_message;
 use crate::compile::{check_signed_size, compile_prepared, validate_request};

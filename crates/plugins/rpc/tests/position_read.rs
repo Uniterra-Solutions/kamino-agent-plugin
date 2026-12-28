@@ -4,19 +4,19 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::position::{
+use serde_json::{Value, json};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::position::{
     AccountDemand, MAX_ACCOUNT_DATA_BYTES, PositionBatchInput, ScanEvidence,
 };
-use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
-use kamino_agent_kernel::{MachineSpec, validate_machine};
-use kamino_agent_plugin_rpc::{
+use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
+use uniclaviger_kernel::{MachineSpec, validate_machine};
+use uniclaviger_rpc::{
     PositionBatchOutcome, PositionBatchTask, PositionReadEndpoint, PositionReadError,
     PositionReadOutcome, PositionReadRequest, PositionReadResultClass, PositionReadTask,
     RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, position_batch_flow,
     position_read_flow,
 };
-use serde_json::{Value, json};
 
 const MAINNET_URL: &str = "https://rpc.position-test.invalid/rpc";
 const KLEND_PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -1382,7 +1382,7 @@ fn run_batch(
         assert!(outcome.stop_reason.is_some());
         assert!(matches!(
             outcome.task_result(),
-            kamino_agent_data::position::PositionTaskResult::Failed(_)
+            uniclaviger_data::position::PositionTaskResult::Failed(_)
         ));
     } else {
         assert!(outcome.error.is_none());
@@ -1490,7 +1490,7 @@ fn t31_final_batch_fixture_preserves_order_nulls_executable_owner_lamports_and_b
     assert!(token.data().is_empty());
     assert_eq!(
         outcome.task_result(),
-        kamino_agent_data::position::PositionTaskResult::Completed(batch.clone())
+        uniclaviger_data::position::PositionTaskResult::Completed(batch.clone())
     );
 
     // Exactly one final getMultipleAccounts packet, confirmed at minContextSlot=F.
@@ -1761,7 +1761,7 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
     assert_eq!(too_many.context_slot, None);
     assert!(matches!(
         too_many.task_result(),
-        kamino_agent_data::position::PositionTaskResult::Failed(_)
+        uniclaviger_data::position::PositionTaskResult::Failed(_)
     ));
 }
 
@@ -1792,8 +1792,8 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
     assert_eq!(transport.calls()[0].url, endpoint.as_str());
     assert!(matches!(
         timeout.task_result(),
-        kamino_agent_data::position::PositionTaskResult::Failed(failure)
-            if failure.error() == kamino_agent_data::position::PositionError::SnapshotIncomplete
+        uniclaviger_data::position::PositionTaskResult::Failed(failure)
+            if failure.error() == uniclaviger_data::position::PositionError::SnapshotIncomplete
                 && failure.retryable()
     ));
 
@@ -1896,9 +1896,9 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
     assert_ne!(unavailable.result_class, unsupported.result_class);
     assert_eq!(
         unsupported.task_result(),
-        kamino_agent_data::position::PositionTaskResult::Failed(
-            kamino_agent_data::position::PositionFailure::new(
-                kamino_agent_data::position::PositionError::UnsupportedConfiguration
+        uniclaviger_data::position::PositionTaskResult::Failed(
+            uniclaviger_data::position::PositionFailure::new(
+                uniclaviger_data::position::PositionError::UnsupportedConfiguration
             )
         )
     );

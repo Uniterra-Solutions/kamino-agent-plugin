@@ -1,6 +1,6 @@
 # rpc
 
-`kamino-agent-plugin-rpc` is the generic JSON-RPC and single-endpoint position read plugin: URL validation, bounded HTTP/timeout, base64 encode/decode, JSON-RPC error/HTTP classification and retry stop reasons, KLend account scan (getProgramAccounts + context slot) and single-batch `getMultipleAccounts`, and the `rpc_exchange_flow` task state machine. Depends only on `kernel` and `data`.
+`uniclaviger-rpc` is the generic JSON-RPC and single-endpoint position read plugin: URL validation, bounded HTTP/timeout, base64 encode/decode, JSON-RPC error/HTTP classification and retry stop reasons, KLend account scan (getProgramAccounts + context slot) and single-batch `getMultipleAccounts`, and the `rpc_exchange_flow` task state machine. Depends only on `kernel` and `data`.
 
 ## Entries and contracts
 

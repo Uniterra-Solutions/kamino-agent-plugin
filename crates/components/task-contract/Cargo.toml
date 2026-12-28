@@ -1,12 +1,12 @@
 [package]
-name = "kamino-agent-component-task-contract"
+name = "uniclaviger-component-task-contract"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-kamino-agent-data.workspace = true
-kamino-agent-kernel.workspace = true
+uniclaviger-data.workspace = true
+uniclaviger-kernel.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

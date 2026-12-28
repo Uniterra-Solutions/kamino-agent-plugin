@@ -9,10 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_data::contracts::{
+use uniclaviger_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason, UnexaminedScope,
 };
-use kamino_agent_data::shapes::{
+use uniclaviger_data::shapes::{
     AccountEvidence, AccountId, AffectedItem, AssetLine, Direction, EquityKind, ExactDecimal,
     FieldId, Issue, IssueCode, MarketId, MintId, MissingReason, Observation, ObservationValue,
     PositionKey, Slot, SlotRange, SourceOrigin, SourceRef, Timestamp, Unit,
@@ -28,7 +28,7 @@ use super::query_read::{
     stop_missing_reason, stop_reason_label,
 };
 use super::rpc::{AccountResponse, KlendAccountSource};
-use kamino_agent_data::shapes::ChainAccount;
+use uniclaviger_data::shapes::ChainAccount;
 
 const DEPOSIT_FIELD: &str = "borrowing.deposit_quantity";
 const BORROW_FIELD: &str = "borrowing.borrow_quantity";

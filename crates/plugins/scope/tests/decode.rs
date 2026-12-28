@@ -4,15 +4,15 @@
 //! edge vectors come from the synthetic layout fixture. Raw field offsets in
 //! these tests are computed independently rather than through the decoder.
 
-use kamino_agent_data::oracle::{
+use serde_json::Value;
+use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeFailureReason, OracleDecodeInput, OracleFacts, OracleFeedView,
     OraclePriceFact, OraclePriceIndex, SCOPE_PRICE_ENTRY_BYTES, SCOPE_PRICE_ENTRY_COUNT,
     SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_HEADER_BYTES,
 };
-use kamino_agent_data::position::PositionPlanUsage;
-use kamino_agent_data::shapes::{AccountId, Network, Slot, WalletAddress};
-use kamino_agent_plugin_scope::DecodeScopePricesTask;
-use serde_json::Value;
+use uniclaviger_data::position::PositionPlanUsage;
+use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
+use uniclaviger_scope::DecodeScopePricesTask;
 
 const EXPECTED_JSON: &str =
     include_str!("../../../../fixtures/rpc/position-scope-mainnet/expected-corrected.json");

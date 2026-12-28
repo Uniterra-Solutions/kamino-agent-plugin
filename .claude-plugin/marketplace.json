@@ -1,17 +1,17 @@
 {
-  "name": "kamino-agent-plugin",
+  "name": "uniclaviger",
   "owner": {
     "name": "Uniterra Solutions",
     "url": "https://github.com/Uniterra-Solutions"
   },
   "metadata": {
-    "description": "Kamino Agent Plugin skills for Claude Code and compatible plugin hosts"
+    "description": "Uniclaviger skills for Claude Code and compatible plugin hosts"
   },
   "plugins": [
     {
-      "name": "kamino-agent-plugin",
+      "name": "uniclaviger",
       "source": "./",
-      "description": "Agent skills for installing and operating the kamino-agent CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent kamino-signer host, with simulate-first defaults and explicit confirmation.",
+      "description": "Uniclaviger is an agent crypto wallet and protocol interaction toolkit. Agent skills for installing and operating the uniclaviger CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent uniclaviger-signer host, with simulate-first defaults and explicit confirmation.",
       "version": "0.1.0",
       "category": "finance",
       "tags": [

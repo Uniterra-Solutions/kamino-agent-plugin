@@ -201,9 +201,9 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
 fn layer_dependencies_are_allowlisted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = ["kamino-agent-data", "kamino-agent-kernel"];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
-        if !line.starts_with("kamino-agent-") {
+        if !line.starts_with("uniclaviger-") {
             continue;
         }
         assert!(
@@ -216,17 +216,17 @@ fn layer_dependencies_are_allowlisted() {
 }
 
 fn minimal_registry_inputs(
-    action: kamino_agent_data::position::PositionAction,
+    action: uniclaviger_data::position::PositionAction,
 ) -> (
-    kamino_agent_data::position::PositionRequest,
-    kamino_agent_data::position::PositionSnapshot,
+    uniclaviger_data::position::PositionRequest,
+    uniclaviger_data::position::PositionSnapshot,
 ) {
-    use kamino_agent_data::position::{
+    use solana_pubkey::Pubkey;
+    use uniclaviger_data::position::{
         PositionAccountSnapshot, PositionChainContext, PositionCompletenessEvidence, PositionMode,
         PositionRequest, PositionSnapshot,
     };
-    use kamino_agent_data::shapes::{AccountId, Network, Scope, Slot, Timestamp, WalletAddress};
-    use solana_pubkey::Pubkey;
+    use uniclaviger_data::shapes::{AccountId, Network, Scope, Slot, Timestamp, WalletAddress};
 
     fn account_id(bytes: [u8; 32]) -> AccountId {
         AccountId::new(Pubkey::new_from_array(bytes).to_string())
@@ -301,8 +301,8 @@ fn minimal_registry_inputs(
 
 #[test]
 fn all_four_position_actions_are_registered_and_never_return_unsupported_operation() {
-    use kamino_agent_data::position::PositionAction;
-    use kamino_agent_plugin_klend::PositionPlannerTask;
+    use uniclaviger_data::position::PositionAction;
+    use uniclaviger_klend::PositionPlannerTask;
 
     for action in [
         PositionAction::deposit(40).unwrap(),
@@ -324,13 +324,13 @@ fn all_four_position_actions_are_registered_and_never_return_unsupported_operati
 
 #[test]
 fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
-    use kamino_agent_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
-    use kamino_agent_data::position::{
+    use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+    use uniclaviger_data::position::{
         ObservedBatch, PlannedPosition, PositionBatchInput, PositionPlanUsage,
         PositionPlanningInput, PositionReadInput, PositionSnapshot, PositionTaskResult,
     };
-    use kamino_agent_data::shapes::{AccountId, Timestamp};
-    use kamino_agent_plugin_klend::{KlendAccountSource, KlendBatchSource, PositionPlannerTask};
+    use uniclaviger_data::shapes::{AccountId, Timestamp};
+    use uniclaviger_klend::{KlendAccountSource, KlendBatchSource, PositionPlannerTask};
 
     let _: fn(
         &PositionPlannerTask,
@@ -342,7 +342,7 @@ fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
     ) -> PositionTaskResult<PositionSnapshot> = PositionPlannerTask::read_position_snapshot;
     let _: fn(
         &PositionPlannerTask,
-        &kamino_agent_data::position::PositionRequest,
+        &uniclaviger_data::position::PositionRequest,
         &PositionSnapshot,
     ) -> PositionTaskResult<OracleWork> = PositionPlannerTask::describe_position_oracles;
     let _: fn(&PositionPlannerTask, PositionPlanningInput) -> PositionTaskResult<PlannedPosition> =

@@ -2,11 +2,11 @@
 
 use std::collections::VecDeque;
 
-use kamino_agent_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::write::*;
-use kamino_agent_plugin_terminal::{
+use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::write::*;
+use uniclaviger_terminal::{
     OutputWriteTask, PositionReportProjectionTask, TerminalIo, WriteConfirmationAnswer,
     WriteConfirmationInputTask, WritePreviewProjectionTask, WriteReportProjectionTask,
     output_write_flow, position_report_exit_code, write_confirmation_input_flow,
@@ -870,8 +870,8 @@ fn assert_sensitive_scan_free(content: &str) {
         "seed phrase",
         "passphrase",
         "keychain",
-        "kamino_signer_socket",
-        "kamino_rpc_url",
+        "uniclaviger_signer_socket",
+        "uniclaviger_rpc_url",
         "http://",
         "https://",
         "api-key=",
@@ -1345,7 +1345,7 @@ fn position_output_withholds_sensitive_material_in_text_and_json() {
         "https://user:pass@rpc.example/path?api-key=topsecret",
         "PRIVATE KEY material",
         "wallet passphrase material",
-        "/tmp/kamino-signer.sock socket",
+        "/tmp/uniclaviger-signer.sock socket",
     ] {
         let report = position_report(
             PositionMode::Simulate,
@@ -1398,11 +1398,11 @@ fn v1_write_projection_source_stays_v1_only_and_v2_lives_in_position_output() {
     assert!(input.contains("--simulate-only"));
     assert!(input.contains("--execute"));
     assert!(input.contains("--confirm-digest"));
-    assert!(input.contains("KAMINO_RPC_URL"));
+    assert!(input.contains("UNICLAVIGER_RPC_URL"));
     // Read-only query/binding output stays on cli-output/v1 and never picks
     // up the position-management v2 schema.
     assert_eq!(
-        kamino_agent_data::positions::JSON_SCHEMA_VERSION,
+        uniclaviger_data::positions::JSON_SCHEMA_VERSION,
         "cli-output/v1"
     );
     let query_render = std::fs::read_to_string(root.join("src/render.rs")).unwrap();

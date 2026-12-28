@@ -7,16 +7,16 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
-use kamino_agent_component_task_contract::contracts::{
-    CompilePositionPlanTask, TaskContract, TaskKind,
-};
-use kamino_agent_data::contracts::ProcessResult;
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::{AccountId, ExactDecimal, MintId, Network, Scope, WalletAddress};
-use kamino_agent_data::write::*;
-use kamino_agent_plugin_solana_tx::*;
 use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
+use uniclaviger_component_task_contract::contracts::{
+    CompilePositionPlanTask, TaskContract, TaskKind,
+};
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Network, Scope, WalletAddress};
+use uniclaviger_data::write::*;
+use uniclaviger_solana_tx::*;
 
 const KLEND_PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";

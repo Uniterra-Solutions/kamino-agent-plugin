@@ -1,6 +1,6 @@
 # positions-query
 
-`kamino-agent-component-positions-query` owns the query task state machine, coverage reduction, report sealing, and gap codes; it only consumes replies from sources injected by the Host and does no I/O. It depends on `kernel`, `data`, and `task-contract`.
+`uniclaviger-component-positions-query` owns the query task state machine, coverage reduction, report sealing, and gap codes; it only consumes replies from sources injected by the Host and does no I/O. It depends on `kernel`, `data`, and `task-contract`.
 
 ## Entries and contracts
 

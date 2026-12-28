@@ -6,18 +6,18 @@ mod position_support;
 
 use std::time::Duration;
 
-use kamino_agent_component_task_contract::contracts::{CollectKlendTask, TaskContract};
-use kamino_agent_data::contracts::{EvidenceOutcome, KlendReadRequest};
-use kamino_agent_data::positions::PAGE_VERSION;
-use kamino_agent_data::shapes::{
+use serde_json::json;
+use uniclaviger_component_task_contract::contracts::{CollectKlendTask, TaskContract};
+use uniclaviger_data::contracts::{EvidenceOutcome, KlendReadRequest};
+use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::shapes::{
     AccountId, Network, PageVersion, RequestId, Revision, Scope, Slot, Timestamp, WalletAddress,
 };
-use kamino_agent_host::{HostConfig, HostRetryPolicy, HostTasks, RealTaskRunner};
-use kamino_agent_plugin_rpc::{
+use uniclaviger_host::{HostConfig, HostRetryPolicy, HostTasks, RealTaskRunner};
+use uniclaviger_rpc::{
     PositionReadEndpoint, PositionReadError, PositionReadRequest, PositionReadResultClass,
     PositionReadTask,
 };
-use serde_json::json;
 
 use position_support::*;
 
@@ -25,7 +25,7 @@ const READ_ENDPOINT: &str = "https://rpc.position-endpoint.invalid/rpc";
 
 fn klend_request(wallet: &str) -> KlendReadRequest {
     KlendReadRequest {
-        target: kamino_agent_data::shapes::QueryTarget {
+        target: uniclaviger_data::shapes::QueryTarget {
             request_id: RequestId("req-position-endpoint".to_string()),
             scope: Scope::new("default", Network::MainnetBeta),
             wallet: WalletAddress::parse(wallet).unwrap(),

@@ -1,6 +1,6 @@
 # data-shared
 
-`kamino-agent-data` is the cross-boundary pure data layer: it only declares shapes and checked construction, with no judgement methods or policy. It contains `shapes` (identifiers, amounts, exact decimals, slots, evidence, reports), `contracts` (request/result/gap contracts), `positions` (embedded field catalog and version loading), `write` (legacy v1 collateral write intent/preview/report shapes), `position` (frozen v2 position-management request, error codes, plan, receipts, `tx-output/v2` report), `oracle` (Scope price facts and `SimulationOnly` usage ceiling), and `signer` (CLI-visible signer protocol data). Depends only on `kernel`.
+`uniclaviger-data` is the cross-boundary pure data layer: it only declares shapes and checked construction, with no judgement methods or policy. It contains `shapes` (identifiers, amounts, exact decimals, slots, evidence, reports), `contracts` (request/result/gap contracts), `positions` (embedded field catalog and version loading), `write` (legacy v1 collateral write intent/preview/report shapes), `position` (frozen v2 position-management request, error codes, plan, receipts, `tx-output/v2` report), `oracle` (Scope price facts and `SimulationOnly` usage ceiling), and `signer` (CLI-visible signer protocol data). Depends only on `kernel`.
 
 ## Entries and contracts
 

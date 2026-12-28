@@ -5,16 +5,16 @@
 //! misplaced exclusive writers and illegal boundary shapes are rejected first,
 //! then the frozen declaration set is proven to satisfy the same rules.
 
-use kamino_agent_component_task_contract::contracts::*;
-use kamino_agent_data::contracts::{ProcessResult, RenderedOutput};
-use kamino_agent_data::oracle::*;
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::{
+use uniclaviger_component_task_contract::contracts::*;
+use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
+use uniclaviger_data::oracle::*;
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::{
     AccountId, ExactDecimal, MintId, Network, RequestId, Revision, SafeError, Scope, Slot,
     Timestamp, WalletAddress,
 };
-use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
-use kamino_agent_data::write::{
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
+use uniclaviger_data::write::{
     AccountMetaPlan, ConfirmationDigest, FeeBound, InstructionKind, InstructionPlan, MessageDigest,
     PolicyVersion, QuoteBounds, RentBound, RentEstimate, SignatureBytes, SignedTransaction,
     SignerPublicKey, SimulationOutcome, TransactionPlan, UnsignedMessage, WriteErrorCode,
@@ -116,7 +116,7 @@ fn deposit_plan(rent: u64) -> PositionPlan {
         addr(3),
         mint(),
         PositionAction::deposit(100).unwrap(),
-        kamino_agent_data::write::ObligationResolution::use_existing(addr(2)).unwrap(),
+        uniclaviger_data::write::ObligationResolution::use_existing(addr(2)).unwrap(),
         vec![instruction(InstructionKind::DepositCollateralV2)],
         400_000,
         vec![RentEstimate::new(rent, 3_344, Slot(42)).unwrap()],
@@ -572,7 +572,7 @@ fn negative_boundary_shapes_are_rejected_before_they_can_cross_tasks() {
             addr(3),
             mint(),
             PositionAction::deposit(100).unwrap(),
-            kamino_agent_data::write::ObligationResolution::use_existing(addr(2)).unwrap(),
+            uniclaviger_data::write::ObligationResolution::use_existing(addr(2)).unwrap(),
             vec![instruction(InstructionKind::DepositCollateralV2)],
             400_000,
             Vec::new(),

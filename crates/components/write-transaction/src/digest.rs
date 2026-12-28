@@ -5,8 +5,8 @@
 //! create_user_metadata decision, amount, fee/rent/quote bounds, signer public
 //! key and policy version.
 
-use kamino_agent_data::write::*;
 use sha2::{Digest, Sha256};
+use uniclaviger_data::write::*;
 
 fn feed(hasher: &mut Sha256, label: &[u8], value: &[u8]) {
     hasher.update((label.len() as u64).to_be_bytes());

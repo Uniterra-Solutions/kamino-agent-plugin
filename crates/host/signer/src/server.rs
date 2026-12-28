@@ -10,11 +10,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use kamino_agent_data::shapes::{Network, RequestId, SafeErrorCode};
-use kamino_agent_data::signer::{SignMessageRequest, SignerProvider, SignerResponse};
-use kamino_agent_data::write::{MessageDigest, SignerSocketPath, WriteErrorCode};
-use kamino_agent_plugin_openssl_signer::{ControlResponse, PassphraseBytes, harden_process};
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
+use uniclaviger_data::signer::{SignMessageRequest, SignerProvider, SignerResponse};
+use uniclaviger_data::write::{MessageDigest, SignerSocketPath, WriteErrorCode};
+use uniclaviger_openssl_signer::{ControlResponse, PassphraseBytes, harden_process};
 use zeroize::Zeroizing;
 
 use crate::engine::{LockReason, SignerEngine, SignerHostConfig};
@@ -396,7 +396,7 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
     let socket_timeout = Duration::from_secs(config.socket_timeout_secs());
     let mut printed_audit = 0usize;
 
-    println!("kamino-signer ready");
+    println!("uniclaviger-signer ready");
     let _ = std::io::stdout().flush();
 
     loop {

@@ -10,39 +10,39 @@
 //! are public; digest construction, validation and helpers stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::digest::compute_confirmation_digest;
+//! use uniclaviger_component_write_transaction::digest::compute_confirmation_digest;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::intent::validate_intent;
+//! use uniclaviger_component_write_transaction::intent::validate_intent;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::intent::preview_warnings;
+//! use uniclaviger_component_write_transaction::intent::preview_warnings;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::intent::instruction_summary;
+//! use uniclaviger_component_write_transaction::intent::instruction_summary;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::execute::valid_self_transition;
+//! use uniclaviger_component_write_transaction::execute::valid_self_transition;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::position_digest::canonical_payload;
+//! use uniclaviger_component_write_transaction::position_digest::canonical_payload;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::position_policy::validate_plan;
+//! use uniclaviger_component_write_transaction::position_policy::validate_plan;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::position_execution::valid_execution_self_transition;
+//! use uniclaviger_component_write_transaction::position_execution::valid_execution_self_transition;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::PositionTask;
+//! use uniclaviger_component_write_transaction::PositionTask;
 //! let _ = PositionTask {
 //!     request: unreachable!(),
 //!     policy: unreachable!(),
@@ -50,7 +50,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_write_transaction::write_task::ConfirmationTask;
+//! use uniclaviger_component_write_transaction::write_task::ConfirmationTask;
 //! let _ = ConfirmationTask {
 //!     state: unreachable!(),
 //!     intent: None,
@@ -60,7 +60,7 @@
 //! };
 //! ```
 
-use kamino_agent_component_task_contract as _;
+use uniclaviger_component_task_contract as _;
 
 mod digest;
 mod execute;

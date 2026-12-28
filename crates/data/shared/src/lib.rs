@@ -7,39 +7,39 @@
 //! components crate.
 //!
 //! Judgement methods are intentionally absent from data shapes; callers use
-//! pure functions in `kamino-agent-components` instead:
+//! pure functions in `uniclaviger-components` instead:
 //!
 //! ```compile_fail
-//! use kamino_agent_data::shapes::ExactDecimal;
+//! use uniclaviger_data::shapes::ExactDecimal;
 //! let value = ExactDecimal::parse("0").unwrap();
 //! let _ = value.is_zero();
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::shapes::ExactDecimal;
+//! use uniclaviger_data::shapes::ExactDecimal;
 //! let value = ExactDecimal::parse("-0.0446").unwrap();
 //! let _ = value.is_negative();
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::shapes::{Slot, SlotRange};
+//! use uniclaviger_data::shapes::{Slot, SlotRange};
 //! let _ = SlotRange::new(None, None).matches(Slot(1));
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::shapes::{Binding, Revision};
+//! use uniclaviger_data::shapes::{Binding, Revision};
 //! let _ = Binding::unbound(Revision::INITIAL).is_bound();
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::contracts::ProcessResult;
+//! use uniclaviger_data::contracts::ProcessResult;
 //! let result: ProcessResult<u64> = ProcessResult::Completed(1);
 //! let _ = result.class();
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_data::contracts::{FieldRequirement, FieldRequirementStatus};
-//! use kamino_agent_data::positions::load_field_catalog;
+//! use uniclaviger_data::contracts::{FieldRequirement, FieldRequirementStatus};
+//! use uniclaviger_data::positions::load_field_catalog;
 //! let catalog = load_field_catalog().unwrap();
 //! let _ = FieldRequirement::from_contract(catalog.get("common.wallet").unwrap());
 //! ```

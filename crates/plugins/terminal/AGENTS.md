@@ -1,6 +1,6 @@
 # terminal
 
-`kamino-agent-plugin-terminal` is the terminal interface layer: v2 position-management argv parsing and strict input validation (amount canonical decimal 1..=18446744073709551614, mutually exclusive mode and digest, only mainnet-beta allowed, RPC URL validation), text/JSON output projection (single `tx-output/v2` and query/binding `cli-output/v1`), exit codes, sensitive-string scanning, and terminal I/O task. Depends only on `kernel` and `data`; does no network or signing.
+`uniclaviger-terminal` is the terminal interface layer: v2 position-management argv parsing and strict input validation (amount canonical decimal 1..=18446744073709551614, mutually exclusive mode and digest, only mainnet-beta allowed, RPC URL validation), text/JSON output projection (single `tx-output/v2` and query/binding `cli-output/v1`), exit codes, sensitive-string scanning, and terminal I/O task. Depends only on `kernel` and `data`; does no network or signing.
 
 ## Entries and contracts
 

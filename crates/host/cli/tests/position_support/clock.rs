@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kamino_agent_data::shapes::Timestamp;
-use kamino_agent_host::{HostClock, HostSleeper};
+use uniclaviger_data::shapes::Timestamp;
+use uniclaviger_host::{HostClock, HostSleeper};
 
 pub const FIXED_NOW_MILLIS: i64 = 1_700_000_000_000;
 pub const FIXED_SLOT: u64 = 483_058_428;

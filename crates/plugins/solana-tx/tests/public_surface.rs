@@ -23,11 +23,11 @@ fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     for line in cargo.lines().map(str::trim) {
-        if line.starts_with("kamino-agent-") {
+        if line.starts_with("uniclaviger-") {
             let allowed = [
-                "kamino-agent-data",
-                "kamino-agent-kernel",
-                "kamino-agent-component-task-contract",
+                "uniclaviger-data",
+                "uniclaviger-kernel",
+                "uniclaviger-component-task-contract",
             ];
             assert!(
                 allowed
@@ -43,9 +43,9 @@ fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
         "hyper",
         "rustls",
         "openssl",
-        "kamino-agent-plugin-klend",
-        "kamino-agent-plugin-tx-submit",
-        "kamino-agent-host",
+        "uniclaviger-klend",
+        "uniclaviger-tx-submit",
+        "uniclaviger-host",
     ] {
         assert!(
             !cargo.contains(forbidden),
@@ -254,12 +254,12 @@ fn public_surface_declarations_and_v2_exports_are_allowlisted() {
     // Negative compile_fail docs retain every private path including the new
     // v2 position module helper.
     for compile_fail in [
-        "use kamino_agent_plugin_solana_tx::compile::compile_message;",
-        "use kamino_agent_plugin_solana_tx::decode::decode_transaction;",
-        "use kamino_agent_plugin_solana_tx::codec::encode_message;",
-        "use kamino_agent_plugin_solana_tx::sign::verify_signature;",
-        "use kamino_agent_plugin_solana_tx::task::TransactionCompiler;",
-        "use kamino_agent_plugin_solana_tx::position::compile_position_plan;",
+        "use uniclaviger_solana_tx::compile::compile_message;",
+        "use uniclaviger_solana_tx::decode::decode_transaction;",
+        "use uniclaviger_solana_tx::codec::encode_message;",
+        "use uniclaviger_solana_tx::sign::verify_signature;",
+        "use uniclaviger_solana_tx::task::TransactionCompiler;",
+        "use uniclaviger_solana_tx::position::compile_position_plan;",
     ] {
         assert!(
             lib.contains(compile_fail),

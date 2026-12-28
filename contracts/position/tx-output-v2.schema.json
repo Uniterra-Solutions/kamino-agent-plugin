@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://kamino-agent.local/contracts/position/tx-output-v2.schema.json",
-  "title": "Kamino agent position management tx-output/v2",
+  "$id": "https://uniclaviger.local/contracts/position/tx-output-v2.schema.json",
+  "title": "Uniclaviger position management tx-output/v2",
   "description": "Single text/JSON output contract for the four v2 position-management commands. All documented keys are required. Amounts, bounds, fees, rent, slots, timestamps, rates and big integers are exact decimal strings. Unknown nullable fields are null and each null/empty field has a unique missingReasons entry. A non-refused report requires the full plan identity (wallet, expectedSigner, market, action, reserve, mint, amount); status=refused may omit plan identity before any plan exists. error carries a fixed code and nextAction carries an actionable fixed next step.",
   "type": "object",
   "additionalProperties": false,

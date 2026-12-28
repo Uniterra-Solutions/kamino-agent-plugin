@@ -15,9 +15,9 @@
 //! cursor is only read from provider response fields (`nextCursor` /
 //! `next_cursor`), never invented.
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 use serde_json::{Map, Value, json};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 
 use crate::task::{RpcResultClass, RpcTaskOutcome, rpc_exchange_flow};
 use crate::{

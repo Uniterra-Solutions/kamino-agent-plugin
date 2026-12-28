@@ -195,9 +195,9 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
 fn layer_dependencies_are_allowlisted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = ["kamino-agent-data", "kamino-agent-kernel"];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
-        if !line.starts_with("kamino-agent-") {
+        if !line.starts_with("uniclaviger-") {
             continue;
         }
         assert!(

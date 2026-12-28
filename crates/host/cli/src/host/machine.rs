@@ -14,7 +14,7 @@
 //! * lifecycle: resource acquisition and reverse-order release are driven by
 //!   `host_lifecycle_flow` and the HostLifecycle stack.
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Command routing: one exclusive host command chooses exactly one route.
     pub host_command_flow {
         initial: Received;
@@ -33,7 +33,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Binding-task advancement driven only by component task outcome classes.
     pub host_binding_flow {
         initial: Start;
@@ -112,7 +112,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Query-task advancement: read binding -> freeze target -> dispatch
     /// collect -> accept replies -> seal -> report, with interruption/cancel
     /// terminating without a report.
@@ -166,7 +166,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Output task and termination: projection then write, success or failure.
     pub host_output_flow {
         initial: Projection;
@@ -191,7 +191,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// v2 position Host flow: lower task/machine answers advance one step,
     /// a terminal decision report moves to projection, and one rendered
     /// document is written exactly once.
@@ -236,7 +236,7 @@ kamino_agent_kernel::machine! {
     }
 }
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Lifecycle resource stack: acquisition, one-by-one release, and
     /// reverse-order shutdown on start failure, interruption or shutdown.
     pub host_lifecycle_flow {

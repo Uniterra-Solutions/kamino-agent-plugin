@@ -6,7 +6,7 @@
 //! mutually exclusive terminal states. It contains no waiting, network,
 //! clock, retry, persistence or shared mutable state.
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// One Scope OraclePrices decode round over a single observed batch.
     pub scope_decode_flow {
         initial: Accepted;

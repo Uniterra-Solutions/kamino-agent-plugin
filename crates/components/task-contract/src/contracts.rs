@@ -9,19 +9,19 @@
 //! Exact-message signing and frozen-transaction broadcast remain separate
 //! authorities held only by [`SignMessageTask`] and [`SubmitTransactionTask`].
 //!
-//! Pure data and result shapes live in `kamino-agent-data`; this module keeps
+//! Pure data and result shapes live in `uniclaviger-data`; this module keeps
 //! only the task declarations that describe how work is dispatched.
 
 use std::marker::PhantomData;
 
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::oracle::*;
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::*;
-use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
-use kamino_agent_data::write::*;
-use kamino_agent_kernel::data;
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::oracle::*;
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::*;
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
+use uniclaviger_data::write::*;
+use uniclaviger_kernel::data;
 
 data! {
     /// Who may perform a task's write side effect.

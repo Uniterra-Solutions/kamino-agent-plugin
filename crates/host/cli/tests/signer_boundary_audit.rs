@@ -175,16 +175,16 @@ fn cli_and_signer_client_dependency_trees_exclude_openssl_key_parsers_and_contro
         "openssl-signer",
         "signer-host",
     ];
-    assert_no_forbidden_packages("kamino-agent-host", &cli_forbidden);
-    assert_no_forbidden_packages("kamino-agent-plugin-signer-client", &cli_forbidden);
+    assert_no_forbidden_packages("uniclaviger-host", &cli_forbidden);
+    assert_no_forbidden_packages("uniclaviger-signer-client", &cli_forbidden);
     // The independent Signer Host is expected to link OpenSSL; only that
     // package may carry the OpenSSL dependency edge.
-    let signer_packages = cargo_tree_packages("kamino-agent-host-signer");
+    let signer_packages = cargo_tree_packages("uniclaviger-host-signer");
     assert!(
         signer_packages.iter().any(|name| name == "openssl"),
         "Signer Host must be the process that links OpenSSL"
     );
-    let client_packages = cargo_tree_packages("kamino-agent-plugin-signer-client");
+    let client_packages = cargo_tree_packages("uniclaviger-signer-client");
     assert!(
         !client_packages.iter().any(|name| name == "openssl"),
         "signer-client must not link OpenSSL"
@@ -314,8 +314,8 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
 
 #[test]
 fn cli_binary_symbols_contain_no_key_parsing_control_or_signer_host_symbols() {
-    let binary_path = PathBuf::from(env!("CARGO_BIN_EXE_kamino-agent"));
-    let binary = fs::read(&binary_path).expect("read kamino-agent binary");
+    let binary_path = PathBuf::from(env!("CARGO_BIN_EXE_uniclaviger"));
+    let binary = fs::read(&binary_path).expect("read uniclaviger binary");
     let contains = |needle: &str| {
         let needle = needle.as_bytes();
         binary.windows(needle.len()).any(|window| window == needle)
@@ -334,13 +334,14 @@ fn cli_binary_symbols_contain_no_key_parsing_control_or_signer_host_symbols() {
         "UnlockRequest",
         "control_socket",
         "control-socket",
-        "kamino-signer",
-        "kamino-agent-host-signer",
-        "kamino-agent-plugin-openssl-signer",
+        "uniclaviger-signer serve",
+        "uniclaviger-signer unlock",
+        "uniclaviger-host-signer",
+        "uniclaviger-openssl-signer",
     ] {
         assert!(
             !contains(forbidden),
-            "kamino-agent binary contains forbidden symbol/string {forbidden:?}"
+            "uniclaviger binary contains forbidden symbol/string {forbidden:?}"
         );
     }
 }

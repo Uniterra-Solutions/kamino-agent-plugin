@@ -7,41 +7,41 @@
 //! crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::requirements::field_requirement_from_contract;
+//! use uniclaviger_component_position_reconcile::requirements::field_requirement_from_contract;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::requirements::field_requirement_from_contract;
+//! use uniclaviger_component_position_reconcile::reconcile::requirements::field_requirement_from_contract;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::reconcile;
+//! use uniclaviger_component_position_reconcile::reconcile::reconcile;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::reconcile_task;
+//! use uniclaviger_component_position_reconcile::reconcile::reconcile_task;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::map_field;
+//! use uniclaviger_component_position_reconcile::reconcile::map_field;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::unit_matches_catalog;
+//! use uniclaviger_component_position_reconcile::reconcile::unit_matches_catalog;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::validate_field_catalog;
+//! use uniclaviger_component_position_reconcile::reconcile::validate_field_catalog;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::session::ReconcileSession;
+//! use uniclaviger_component_position_reconcile::reconcile::session::ReconcileSession;
 //! ```
 //!
 //! A session cannot be constructed by naming its internal fields:
 //!
 //! ```compile_fail
-//! use kamino_agent_component_position_reconcile::reconcile::ReconcileSession;
+//! use uniclaviger_component_position_reconcile::reconcile::ReconcileSession;
 //!
 //! fn main() {
 //!     let _ = ReconcileSession {

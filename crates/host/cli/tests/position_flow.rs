@@ -16,30 +16,30 @@ use std::fs;
 use std::rc::Rc;
 
 use base64::Engine as _;
-use kamino_agent_component_task_contract::contracts::{
+use serde_json::{Value, json};
+use uniclaviger_component_task_contract::contracts::{
     PositionPlannerTask, PreviewStoreTask, TaskContract, TaskDescriptor, TaskKind,
 };
-use kamino_agent_component_write_transaction::PositionExecutionAuthority;
-use kamino_agent_data::contracts::{OutputMode, ProcessResult};
-use kamino_agent_data::position::{
+use uniclaviger_component_write_transaction::PositionExecutionAuthority;
+use uniclaviger_data::contracts::{OutputMode, ProcessResult};
+use uniclaviger_data::position::{
     PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanUsage,
     PositionPlanningInput, PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult,
     PreviewState,
 };
-use kamino_agent_data::shapes::{AccountId, RequestId, Revision, Scope, Timestamp, WalletAddress};
-use kamino_agent_data::signer::{SignMessageRequest, SignedMessage};
-use kamino_agent_data::write::{
+use uniclaviger_data::shapes::{AccountId, RequestId, Revision, Scope, Timestamp, WalletAddress};
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
+use uniclaviger_data::write::{
     ConfirmationDigest, MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
     UnsignedMessage,
 };
-use kamino_agent_host::{
+use uniclaviger_host::{
     Host, HostCommand, HostConfig, HostPositionSession, HostRequest, HostRetryPolicy, HostStatus,
     HostTasks, PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
-use kamino_agent_plugin_rpc::{PositionReadEndpoint, PositionReadResultClass, PositionReadTask};
-use kamino_agent_plugin_store::PreviewStoreTask as StorePreviewTask;
-use kamino_agent_plugin_terminal::PositionReportProjectionTask;
-use serde_json::{Value, json};
+use uniclaviger_rpc::{PositionReadEndpoint, PositionReadResultClass, PositionReadTask};
+use uniclaviger_store::PreviewStoreTask as StorePreviewTask;
+use uniclaviger_terminal::PositionReportProjectionTask;
 
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
 use position_support::*;
@@ -94,7 +94,7 @@ fn compilable_plan() -> PositionPlan {
 fn request_for(
     plan: &PositionPlan,
     wallet: Option<WalletAddress>,
-    mode: kamino_agent_data::position::PositionMode,
+    mode: uniclaviger_data::position::PositionMode,
 ) -> PositionRequest {
     PositionRequest::new(
         plan.scope().clone(),
@@ -194,7 +194,7 @@ fn push_full_happy_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent
 
 #[derive(Default)]
 struct PlannerLog {
-    descriptors: Vec<kamino_agent_component_task_contract::contracts::TaskDescriptor>,
+    descriptors: Vec<uniclaviger_component_task_contract::contracts::TaskDescriptor>,
     requests: Vec<PositionRequest>,
     snapshots: Vec<PositionSnapshot>,
 }
@@ -218,7 +218,7 @@ impl ScriptedPlanner {
         Self {
             plan,
             failure: Some(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }),
             log: Rc::new(RefCell::new(PlannerLog::default())),
         }
@@ -253,13 +253,13 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn read_observed(
         &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        _source: &mut dyn kamino_agent_plugin_klend::KlendAccountSource,
+        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _request: PositionRequest,
         genesis_hash: AccountId,
         block_time: Option<Timestamp>,
         observed_at: Timestamp,
-        _caller_floor: Option<kamino_agent_data::shapes::Slot>,
+        _caller_floor: Option<uniclaviger_data::shapes::Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
         PositionTaskResult::Completed(scripted_observed_snapshot(
             &self.plan,
@@ -271,27 +271,27 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn simulation_post_accounts(
         &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
     ) -> PositionTaskResult<(
-        kamino_agent_data::shapes::Slot,
-        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+        uniclaviger_data::shapes::Slot,
+        Vec<uniclaviger_data::position::PositionAccountSnapshot>,
     )> {
         PositionTaskResult::Completed(scripted_post_accounts(snapshot))
     }
 
     fn validate_simulation(
         &mut self,
-        _task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
-        _selection_review_slot: Option<kamino_agent_data::shapes::Slot>,
-        _blockhash_context_slot: kamino_agent_data::shapes::Slot,
-        receipt: &kamino_agent_data::position::SimulationReceipt,
-    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
+        _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
+        _blockhash_context_slot: uniclaviger_data::shapes::Slot,
+        receipt: &uniclaviger_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> {
         PositionTaskResult::Completed(receipt.clone())
     }
 }
@@ -325,7 +325,7 @@ fn run_session(
     output_mode: OutputMode,
     planner: &mut ScriptedPlanner,
 ) -> (
-    kamino_agent_host::PositionHostOutcome,
+    uniclaviger_host::PositionHostOutcome,
     ScriptedHostIo,
     FixedNonce,
 ) {
@@ -376,7 +376,7 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
         RequestId(FIXED_REQUEST_ID.to_string()),
         message.bytes().to_vec(),
         MessageDigest::from_bytes([0x44; 32]),
-        kamino_agent_data::shapes::Network::MainnetBeta,
+        uniclaviger_data::shapes::Network::MainnetBeta,
         "context",
     )
     .unwrap();
@@ -453,7 +453,7 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
             digest,
             Revision::INITIAL,
             signature,
-            kamino_agent_plugin_store::PreviewSignatureStage::SignedVerified,
+            uniclaviger_store::PreviewSignatureStage::SignedVerified,
             now,
         )
         .unwrap_err(),
@@ -492,8 +492,8 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
 // exposing any extra production surface.
 struct SignMessageTaskDescriptor;
 impl SignMessageTaskDescriptor {
-    fn get() -> kamino_agent_component_task_contract::contracts::TaskDescriptor {
-        kamino_agent_component_task_contract::contracts::SignMessageTask::descriptor()
+    fn get() -> uniclaviger_component_task_contract::contracts::TaskDescriptor {
+        uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor()
     }
 }
 
@@ -506,7 +506,7 @@ fn unauthorized_execute_stops_before_compile_sign_store_and_outputs_once() {
     let request = request_for(
         &plan,
         Some(plan.wallet().clone()),
-        kamino_agent_data::position::PositionMode::Execute(ConfirmationDigest::from_bytes(
+        uniclaviger_data::position::PositionMode::Execute(ConfirmationDigest::from_bytes(
             [0x5a; 32],
         )),
     );
@@ -548,7 +548,7 @@ fn planner_failure_stops_before_tx_transport_or_store() {
     let request = request_for(
         &plan,
         Some(plan.wallet().clone()),
-        kamino_agent_data::position::PositionMode::Simulate,
+        uniclaviger_data::position::PositionMode::Simulate,
     );
     let mut planner = ScriptedPlanner::failing(plan.clone());
     let (outcome, io, nonce) =
@@ -561,7 +561,7 @@ fn planner_failure_stops_before_tx_transport_or_store() {
     assert_eq!(
         report.error(),
         Some(PositionError::Write {
-            code: kamino_agent_data::write::WriteErrorCode::ContractViolation
+            code: uniclaviger_data::write::WriteErrorCode::ContractViolation
         })
     );
     assert_eq!(nonce.calls, 0);
@@ -593,8 +593,8 @@ fn mismatched_plan_action_fails_through_the_decision_machine_with_zero_tx_calls(
         plan.market().clone(),
         plan.obligation().cloned(),
         plan.reserve().clone(),
-        kamino_agent_data::position::PositionAction::repay(41).unwrap(),
-        kamino_agent_data::position::PositionMode::Simulate,
+        uniclaviger_data::position::PositionAction::repay(41).unwrap(),
+        uniclaviger_data::position::PositionMode::Simulate,
     )
     .unwrap();
     let mut planner = ScriptedPlanner::new(plan.clone());
@@ -645,7 +645,7 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
     let request = request_for(
         &plan,
         Some(plan.wallet().clone()),
-        kamino_agent_data::position::PositionMode::Simulate,
+        uniclaviger_data::position::PositionMode::Simulate,
     );
     let mut planner = ScriptedPlanner::new(plan.clone());
     let (outcome, io, nonce) =
@@ -688,7 +688,7 @@ fn preview_store_failure_reports_simulated_with_no_usable_digest() {
     let request = request_for(
         &plan,
         Some(plan.wallet().clone()),
-        kamino_agent_data::position::PositionMode::Simulate,
+        uniclaviger_data::position::PositionMode::Simulate,
     );
     let mut planner = ScriptedPlanner::new(plan.clone());
     let (outcome, io, _nonce) =
@@ -742,7 +742,7 @@ fn read_path_never_activates_position_tasks() {
     let mut io = ScriptedHostIo::new();
     let request = HostRequest {
         request_id: RequestId("req-read-path".to_string()),
-        scope: Scope::new("default", kamino_agent_data::shapes::Network::MainnetBeta),
+        scope: Scope::new("default", uniclaviger_data::shapes::Network::MainnetBeta),
         command: HostCommand::View,
         mode: OutputMode::Json,
     };
@@ -785,7 +785,7 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     let scope = plan.scope().clone();
     assert!(matches!(
         bind_wallet(&root, &scope, Revision::INITIAL, &bound_wallet),
-        kamino_agent_data::contracts::StoreWriteResult::Applied(_)
+        uniclaviger_data::contracts::StoreWriteResult::Applied(_)
     ));
     let rpc = ScriptedRpc::empty(ENDPOINT);
     push_full_happy_script(&rpc, &plan, 5_000, 2_000_000);
@@ -793,7 +793,7 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     let request = request_for(
         &plan,
         None,
-        kamino_agent_data::position::PositionMode::Simulate,
+        uniclaviger_data::position::PositionMode::Simulate,
     );
     let mut planner = ScriptedPlanner::new(plan.clone());
     let log = planner.log();
@@ -849,7 +849,7 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
         assert_eq!(snapshot.accounts().len(), 3);
         assert_eq!(
             snapshot.chain().slot(),
-            kamino_agent_data::shapes::Slot(FIXED_SLOT)
+            uniclaviger_data::shapes::Slot(FIXED_SLOT)
         );
         assert_eq!(snapshot.evidence().accounts_read(), 3);
         assert_eq!(snapshot.accounts()[0].lamports(), 7_000);
@@ -1011,9 +1011,9 @@ fn scripted_read_task_compatibility_remains_complete() {
         200,
         json!({"context": {"slot": FIXED_SLOT}, "value": before_account_json(&plan)}),
     );
-    let request = kamino_agent_plugin_rpc::PositionReadRequest::new(
+    let request = uniclaviger_rpc::PositionReadRequest::new(
         PositionReadEndpoint::parse(ENDPOINT).unwrap(),
-        kamino_agent_data::shapes::Network::MainnetBeta,
+        uniclaviger_data::shapes::Network::MainnetBeta,
         plan.wallet().clone(),
         plan.market().clone(),
         batch_addresses(&plan),
@@ -1027,6 +1027,6 @@ fn scripted_read_task_compatibility_remains_complete() {
     assert_eq!(outcome.batch_accounts.len(), 3);
     assert_eq!(
         outcome.context_slot,
-        Some(kamino_agent_data::shapes::Slot(FIXED_SLOT))
+        Some(uniclaviger_data::shapes::Slot(FIXED_SLOT))
     );
 }

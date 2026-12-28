@@ -22,8 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use base64::Engine;
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::shapes::{AccountId, ChainAccount, Slot};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::shapes::{AccountId, ChainAccount, Slot};
 
 /// Minimal ordered JSON value used by the offline KLend position fixtures.
 #[derive(Debug, Clone, PartialEq)]

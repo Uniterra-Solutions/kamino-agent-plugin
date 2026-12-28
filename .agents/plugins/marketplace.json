@@ -1,12 +1,12 @@
 {
-  "name": "kamino-agent-plugin",
+  "name": "uniclaviger",
   "owner": {
     "name": "Uniterra Solutions",
     "url": "https://github.com/Uniterra-Solutions"
   },
   "plugins": [
     {
-      "name": "kamino-agent-plugin",
+      "name": "uniclaviger",
       "source": {
         "source": "local",
         "path": "./"

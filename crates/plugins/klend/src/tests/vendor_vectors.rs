@@ -1,9 +1,9 @@
 //! Offline fixed vectors and property/roundtrip checks derived from the
 //! vendored KLend release/v1.28.1 seed and account-layout logic.
 
-use kamino_agent_data::shapes::WalletAddress;
 use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
+use uniclaviger_data::shapes::WalletAddress;
 
 use crate::collateral::{
     ReservePdaScheme, derive_lending_market_authority, derive_referrer_token_state,

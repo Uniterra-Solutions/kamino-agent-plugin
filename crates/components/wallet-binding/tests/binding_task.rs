@@ -5,12 +5,12 @@
 //! (applied/conflict/not submitted/uncertain), error issue mapping and report
 //! construction. The Host tests only script the outcome classes below.
 
-use kamino_agent_component_wallet_binding::binding_task::{
+use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
 };
-use kamino_agent_data::contracts::*;
-use kamino_agent_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -40,7 +40,7 @@ fn candidate(raw: &str) -> ProcessResult<AddressCandidate> {
 
 fn report(
     outcome: BindingTaskOutcome,
-) -> kamino_agent_component_wallet_binding::binding_task::BindingTaskReport {
+) -> uniclaviger_component_wallet_binding::binding_task::BindingTaskReport {
     match outcome {
         BindingTaskOutcome::ReportReady(report) => report,
         other => panic!("expected report ready, got {other:?}"),
@@ -478,7 +478,7 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
 
 #[test]
 fn address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_without_echo() {
-    use kamino_agent_component_wallet_binding::AddressValidationTask;
+    use uniclaviger_component_wallet_binding::AddressValidationTask;
 
     for valid in [WALLET_A, WALLET_B, WALLET_C] {
         let result = AddressValidationTask::run(AddressCandidate::from_input(valid.to_string()));

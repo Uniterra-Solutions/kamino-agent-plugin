@@ -4,9 +4,9 @@
 //! and checks the response sections, then reaches a terminal class. There is
 //! no continuation state.
 
-use kamino_agent_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
+use uniclaviger_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Portfolio read task: accepted -> requesting -> translating -> terminal.
     pub portfolio_read_flow {
         initial: Accepted;

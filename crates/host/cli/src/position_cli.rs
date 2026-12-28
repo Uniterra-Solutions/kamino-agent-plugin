@@ -12,35 +12,35 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use kamino_agent_component_task_contract::contracts::{
+use uniclaviger_component_task_contract::contracts::{
     DecodeScopePricesTask as DecodeDescriptor, DescribePositionOraclesTask as DescribeDescriptor,
     PositionPlannerTask as PlannerDescriptor, ReadPositionBatchTask as BatchDescriptor,
     ReadPositionSnapshotTask as ReadDescriptor, TaskContract,
 };
-use kamino_agent_data::contracts::OutputMode;
-use kamino_agent_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, OracleWork};
-use kamino_agent_data::position::{
+use uniclaviger_data::contracts::OutputMode;
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, OracleWork};
+use uniclaviger_data::position::{
     PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanningInput,
     PositionReadInput, PositionRequest, PositionSnapshot, PositionTaskResult,
 };
-use kamino_agent_data::shapes::{AccountId, RequestId, Slot, Timestamp};
-use kamino_agent_data::write::SignerSocketPath;
-use kamino_agent_host::{
+use uniclaviger_data::shapes::{AccountId, RequestId, Slot, Timestamp};
+use uniclaviger_data::write::SignerSocketPath;
+use uniclaviger_host::{
     HostClock, HostIo, HostPositionSession, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
     PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
     RealTaskRunner, SystemClock, TerminalHostIo,
 };
-use kamino_agent_plugin_klend::{KlendAccountSource, PositionPlannerTask as KlendPlannerTask};
-use kamino_agent_plugin_rpc::{
+use uniclaviger_klend::{KlendAccountSource, PositionPlannerTask as KlendPlannerTask};
+use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError,
 };
-use kamino_agent_plugin_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
-use kamino_agent_plugin_store::LocalStore;
-use kamino_agent_plugin_terminal::{
+use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
+use uniclaviger_store::LocalStore;
+use uniclaviger_terminal::{
     ParsedPositionCommand, PositionParseOutcome, StdioTerminal, parse_position_argv,
     position_help_text, position_report_exit_code,
 };
-use kamino_agent_plugin_tx_submit::{
+use uniclaviger_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
     RpcTransportError as TxTransportError, SolanaRpcTransport,
 };
@@ -116,7 +116,7 @@ enum ParsedCli {
     },
 }
 
-const SIGNER_SOCKET_HELP: &str = "  --signer-socket <path>          execute-only Unix signer socket (overrides KAMINO_SIGNER_SOCKET)";
+const SIGNER_SOCKET_HELP: &str = "  --signer-socket <path>          execute-only Unix signer socket (overrides UNICLAVIGER_SIGNER_SOCKET)";
 
 fn position_help_output() -> String {
     let mut text = position_help_text().trim_end().to_string();
@@ -205,7 +205,7 @@ fn parse_invocation(
         }
     } else {
         // Simulate/default never resolves or opens a signer socket, even when
-        // the flag or KAMINO_SIGNER_SOCKET is set.
+        // the flag or UNICLAVIGER_SIGNER_SOCKET is set.
         None
     };
     ParsedCli::Ready {
@@ -364,12 +364,12 @@ pub(super) struct KlendPlannerAdapter;
 impl PositionPlannerPort for KlendPlannerAdapter {
     fn plan_position_input(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         if task != PlannerDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
         KlendPlannerTask.plan_position_input(input)
@@ -377,17 +377,17 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn read_position_snapshot(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
-        batch_task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        batch_task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         source: &mut dyn KlendAccountSource,
-        batch_source: &mut dyn kamino_agent_plugin_klend::KlendBatchSource,
+        batch_source: &mut dyn uniclaviger_klend::KlendBatchSource,
         input: PositionReadInput,
         genesis_hash: AccountId,
         observed_at: Timestamp,
     ) -> PositionTaskResult<PositionSnapshot> {
         if task != ReadDescriptor::descriptor() || batch_task != BatchDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
         KlendPlannerTask.read_position_snapshot(
@@ -401,13 +401,13 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn describe_oracles(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<OracleWork> {
         if task != DescribeDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
         KlendPlannerTask.describe_position_oracles(request, snapshot)
@@ -415,12 +415,12 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn decode_scope_prices(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         input: OracleDecodeInput,
     ) -> PositionTaskResult<OracleDecodeAnswer> {
         if task != DecodeDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
         PositionTaskResult::Completed(ScopeDecodePricesTask.run(&input))
@@ -428,18 +428,18 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn simulation_post_accounts(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
         blockhash_context_slot: Slot,
     ) -> PositionTaskResult<(
         Slot,
-        Vec<kamino_agent_data::position::PositionAccountSnapshot>,
+        Vec<uniclaviger_data::position::PositionAccountSnapshot>,
     )> {
-        if task != kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor() {
+        if task != uniclaviger_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
         let evidence = match KlendPlannerTask.build_simulation_evidence(
@@ -461,16 +461,16 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn validate_simulation(
         &mut self,
-        task: kamino_agent_component_task_contract::contracts::TaskDescriptor,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
         blockhash_context_slot: Slot,
-        receipt: &kamino_agent_data::position::SimulationReceipt,
-    ) -> PositionTaskResult<kamino_agent_data::position::SimulationReceipt> {
-        if task != kamino_agent_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor() {
+        receipt: &uniclaviger_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> {
+        if task != uniclaviger_component_task_contract::contracts::SimulatePositionTransactionTask::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: kamino_agent_data::write::WriteErrorCode::ContractViolation,
+                code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
         let evidence = match KlendPlannerTask.build_simulation_evidence(
@@ -499,7 +499,7 @@ impl ProductionNonce {
 }
 
 impl PositionNonceSource for ProductionNonce {
-    fn next_nonce(&mut self, now: kamino_agent_data::shapes::Timestamp) -> String {
+    fn next_nonce(&mut self, now: uniclaviger_data::shapes::Timestamp) -> String {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         self.counter = self.counter.wrapping_add(1);
@@ -600,8 +600,8 @@ impl SolanaRpcTransport for UreqTxTransport {
 /// the shared argv -> Host entry exactly once.
 pub(super) fn run_from_env() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let env_rpc = std::env::var("KAMINO_RPC_URL").ok();
-    let env_signer_socket = std::env::var("KAMINO_SIGNER_SOCKET").ok();
+    let env_rpc = std::env::var("UNICLAVIGER_RPC_URL").ok();
+    let env_signer_socket = std::env::var("UNICLAVIGER_SIGNER_SOCKET").ok();
     let parsed = match parse_invocation(&argv, env_rpc.as_deref(), env_signer_socket.as_deref()) {
         ParsedCli::Help => {
             print!("{}", position_help_output());

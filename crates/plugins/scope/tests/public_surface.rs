@@ -226,8 +226,18 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "anchor",
             "scope_types",
             "scope-types",
-            "kamino_agent_plugin",
-            "kamino_agent_host",
+            "uniclaviger_klend",
+            "uniclaviger_metrics",
+            "uniclaviger_portfolio",
+            "uniclaviger_scope",
+            "uniclaviger_rpc",
+            "uniclaviger_solana_tx",
+            "uniclaviger_tx_submit",
+            "uniclaviger_signer_client",
+            "uniclaviger_openssl_signer",
+            "uniclaviger_store",
+            "uniclaviger_terminal",
+            "uniclaviger_host",
             "LocalStore",
             "SignMessageTask",
             "SubmitTransactionTask",
@@ -254,16 +264,16 @@ fn scope_formal_dependencies_are_only_kernel_and_data_and_contract_types_compile
     assert_eq!(
         normal,
         vec![
-            "kamino-agent-data.workspace = true",
-            "kamino-agent-kernel.workspace = true",
+            "uniclaviger-data.workspace = true",
+            "uniclaviger-kernel.workspace = true",
         ],
         "Scope formal dependencies must contain only kernel and data"
     );
     for forbidden in [
-        "kamino-agent-host",
-        "kamino-agent-plugin-klend",
-        "kamino-agent-plugin-rpc",
-        "kamino-agent-component-handler",
+        "uniclaviger-host",
+        "uniclaviger-klend",
+        "uniclaviger-rpc",
+        "uniclaviger-component-handler",
         "anchor-lang",
         "scope-types =",
         "ureq",
@@ -273,12 +283,12 @@ fn scope_formal_dependencies_are_only_kernel_and_data_and_contract_types_compile
         assert!(!cargo.contains(forbidden), "manifest names {forbidden}");
     }
 
-    use kamino_agent_data::oracle::{OracleDecodeAnswer, OracleDecodeInput};
-    use kamino_agent_plugin_scope::DecodeScopePricesTask;
+    use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput};
+    use uniclaviger_scope::DecodeScopePricesTask;
     // The task method accepts the frozen T30 input and returns its frozen answer.
     let _: fn(&DecodeScopePricesTask, &OracleDecodeInput) -> OracleDecodeAnswer =
         DecodeScopePricesTask::run;
-    let machine = &kamino_agent_plugin_scope::scope_decode_flow::SPEC;
+    let machine = &uniclaviger_scope::scope_decode_flow::SPEC;
     assert!(machine.terminal.contains(&"Decoded"));
     assert!(machine.terminal.contains(&"InvalidRequest"));
     assert!(machine.terminal.contains(&"Incomplete"));

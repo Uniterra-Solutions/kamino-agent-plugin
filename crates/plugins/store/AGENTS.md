@@ -1,6 +1,6 @@
 # store
 
-`kamino-agent-plugin-store` manages local persistence: read-only config `config-v2`, cross-process exclusive lock and revision-guarded conditional writes for shared settings, `position-previews/v2/<digest>.json` preview records (0700 directory, 0600 file, symlink/owner checks, atomic rename + fsync, revision CAS, load/claim/record signature one-time states), and the store task state machine. It does not depend on host or other plugins; depends only on `kernel`, `data`, and `task-contract`.
+`uniclaviger-store` manages local persistence: read-only config `config-v2`, cross-process exclusive lock and revision-guarded conditional writes for shared settings, `position-previews/v2/<digest>.json` preview records (0700 directory, 0600 file, symlink/owner checks, atomic rename + fsync, revision CAS, load/claim/record signature one-time states), and the store task state machine. It does not depend on host or other plugins; depends only on `kernel`, `data`, and `task-contract`.
 
 ## Entries and contracts
 
@@ -26,8 +26,8 @@
 | `B10` | NoOp arm | value matches `ConditionalWritePlan::NoOp(revision)`; arm updates: flow = advance_state(flow, store_write_flow::Event::UnchangedNoop) | `ConditionalWritePlan::NoOp(revision)` | `crates/plugins/store/src/lib.rs:227` | a value like `ConditionalWritePlan::NoOp(revision)` | impure ; partial: helper plan_conditional_write |
 | `B11` | Conflict arm | value matches `ConditionalWritePlan::Conflict(conflict)`; arm updates: flow = advance_state(flow, store_write_flow::Event::RevisionConflict) | `ConditionalWritePlan::Conflict(conflict)` | `crates/plugins/store/src/lib.rs:231` | a value like `ConditionalWritePlan::Conflict(conflict)` | impure ; partial: helper plan_conditional_write |
 | `B12` | Write arm | value matches `ConditionalWritePlan::Write(next)`; arm updates: flow = advance_state(flow, store_write_flow::Event::RevisionCurrent) | `ConditionalWritePlan::Write(next)` | `crates/plugins/store/src/lib.rs:235` | a value like `ConditionalWritePlan::Write(next)` | impure ; partial: helper plan_conditional_write |
-| `B13` | Set arm | value matches `kamino_agent_data::contracts::BindingChange::Set(_)`; enters this arm and continues | `kamino_agent_data::contracts::BindingChange::Set(_)` | `crates/plugins/store/src/lib.rs:241` | a value like `kamino_agent_data::contracts::BindingChange::Set(_)` | pure |
-| `B14` | Clear arm | value matches `kamino_agent_data::contracts::BindingChange::Clear`; enters this arm and continues | `kamino_agent_data::contracts::BindingChange::Clear` | `crates/plugins/store/src/lib.rs:244` | a value like `kamino_agent_data::contracts::BindingChange::Clear` | pure |
+| `B13` | Set arm | value matches `uniclaviger_data::contracts::BindingChange::Set(_)`; enters this arm and continues | `uniclaviger_data::contracts::BindingChange::Set(_)` | `crates/plugins/store/src/lib.rs:241` | a value like `uniclaviger_data::contracts::BindingChange::Set(_)` | pure |
+| `B14` | Clear arm | value matches `uniclaviger_data::contracts::BindingChange::Clear`; enters this arm and continues | `uniclaviger_data::contracts::BindingChange::Clear` | `crates/plugins/store/src/lib.rs:244` | a value like `uniclaviger_data::contracts::BindingChange::Clear` | pure |
 | `B15` | Ok arm | value matches `Ok(bytes)`; arm updates: flow = advance_state(flow, store_write_flow::Event::Encoded) | `Ok(bytes)` | `crates/plugins/store/src/lib.rs:250` | a value like `Ok(bytes)` | impure ; partial: helper encode_binding_config |
 | `B16` | Err arm | value matches `Err(error)`; arm updates: flow = advance_state(flow, store_write_flow::Event::EncodeFailed) | `Err(error)` | `crates/plugins/store/src/lib.rs:254` | a value like `Err(error)` | impure ; partial: helper encode_binding_config |
 | `B22` | Some arm | value matches `Some(next)`; arm yields `next` | `Some(next)` | `crates/plugins/store/src/lib.rs:362` | a value like `Some(next)` | impure ; partial: helper step |
@@ -176,11 +176,11 @@ flowchart TD
   B12["B12 Write arm"]
   E0 --> P8
   P8 -- "yes" --> B12
-  P9{"kamino_agent_data::contracts::BindingChange::Set(_)<br/>crates/plugins/store/src/lib.rs:241"}
+  P9{"uniclaviger_data::contracts::BindingChange::Set(_)<br/>crates/plugins/store/src/lib.rs:241"}
   B13["B13 Set arm"]
   E0 --> P9
   P9 -- "yes" --> B13
-  P10{"kamino_agent_data::contracts::BindingChange::Clear<br/>crates/plugins/store/src/lib.rs:244"}
+  P10{"uniclaviger_data::contracts::BindingChange::Clear<br/>crates/plugins/store/src/lib.rs:244"}
   B14["B14 Clear arm"]
   E0 --> P10
   P10 -- "yes" --> B14

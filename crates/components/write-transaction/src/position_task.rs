@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use kamino_agent_data::position::*;
-use kamino_agent_data::shapes::{AccountId, MintId, Revision, Slot, Timestamp};
-use kamino_agent_data::write::{
+use uniclaviger_data::position::*;
+use uniclaviger_data::shapes::{AccountId, MintId, Revision, Slot, Timestamp};
+use uniclaviger_data::write::{
     AccountMetaPlan, ConfirmationDigest, PolicyVersion, SignatureBytes, SignerPublicKey,
     SimulationOutcome, WriteErrorCode,
 };
@@ -37,7 +37,7 @@ pub const MAX_PRE_SIGN_REBUILDS: u32 = 2;
 /// Maximum extra same-bytes resends after the initial broadcast.
 pub const MAX_SAME_BYTES_RESENDS: u32 = 2;
 
-kamino_agent_kernel::machine! {
+uniclaviger_kernel::machine! {
     /// Preview, confirmation and original-record validation flow.
     /// This machine has no signer, submit or status event: a simulated
     /// request can only reach terminal `Simulated` or failure.
@@ -1250,7 +1250,7 @@ impl PositionTask {
         if let Some(plan) = &self.plan {
             if matches!(
                 plan.obligation_resolution(),
-                kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+                uniclaviger_data::write::ObligationResolution::CreateNew { .. }
             ) {
                 warnings.push("ObligationWillBeCreated".to_string());
             }
@@ -1269,7 +1269,7 @@ impl PositionTask {
         if let Some(plan) = &self.plan {
             if matches!(
                 plan.obligation_resolution(),
-                kamino_agent_data::write::ObligationResolution::CreateNew { .. }
+                uniclaviger_data::write::ObligationResolution::CreateNew { .. }
             ) {
                 warnings.push("ObligationWillBeCreated".to_string());
             }

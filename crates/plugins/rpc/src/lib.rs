@@ -8,21 +8,21 @@
 //! exchange internals stay private:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_rpc::exchange::RpcTask;
+//! use uniclaviger_rpc::exchange::RpcTask;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_rpc::exchange::run_exchange;
+//! use uniclaviger_rpc::exchange::run_exchange;
 //! ```
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_rpc::RpcTaskOutcome::new;
+//! use uniclaviger_rpc::RpcTaskOutcome::new;
 //! ```
 //!
 //! Private handle fields cannot be constructed from outside the crate:
 //!
 //! ```compile_fail
-//! use kamino_agent_plugin_rpc::{RpcTask, RpcTransport};
+//! use uniclaviger_rpc::{RpcTask, RpcTransport};
 //!
 //! fn main(transport: &dyn RpcTransport) {
 //!     let _ = RpcTask { transport };
@@ -33,12 +33,12 @@
 //! its checked request/result declarations and the read machine are exported:
 
 //! ```compile_fail
-//! use kamino_agent_plugin_rpc::position_read::PositionReadTask;
+//! use uniclaviger_rpc::position_read::PositionReadTask;
 //! ```
 
 //! ```compile_fail
-//! use kamino_agent_plugin_rpc::PositionReadRequest;
-//! use kamino_agent_data::shapes::AccountId;
+//! use uniclaviger_rpc::PositionReadRequest;
+//! use uniclaviger_data::shapes::AccountId;
 //!
 //! fn main() {
 //!     let _ = PositionReadRequest {
@@ -58,10 +58,10 @@ mod position_read;
 /// RPC exchange task state machine, result classes and terminal outcome.
 pub mod task;
 
-use kamino_agent_data::contracts::StopReason;
-use kamino_agent_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
-use kamino_agent_kernel::data;
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
+use uniclaviger_kernel::data;
 
 pub use exchange::RpcTask;
 pub use position_read::{

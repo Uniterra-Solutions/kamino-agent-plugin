@@ -5,8 +5,8 @@
 //! duplicate cursor/limit/interrupted/failed partial outcomes and explicit
 //! unexamined scope. Only `KlendAccountSource::scan_program_accounts` is used.
 
-use kamino_agent_data::contracts::{EvidenceOutcome, StopReason, UnexaminedScope};
-use kamino_agent_data::shapes::{
+use uniclaviger_data::contracts::{EvidenceOutcome, StopReason, UnexaminedScope};
+use uniclaviger_data::shapes::{
     AccountId, AffectedItem, ChainAccount, Issue, IssueCode, MissingReason, WalletAddress,
 };
 

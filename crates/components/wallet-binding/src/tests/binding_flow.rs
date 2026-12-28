@@ -12,8 +12,8 @@ use crate::binding::{
     BindingDecision, BindingIntent, PendingRebind, answer_confirmation, binding_flow,
     decide_binding,
 };
-use kamino_agent_data::contracts::{BindingChange, ConfirmationOutcome, ProcessResult};
-use kamino_agent_data::shapes::*;
+use uniclaviger_data::contracts::{BindingChange, ConfirmationOutcome, ProcessResult};
+use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
