@@ -332,6 +332,13 @@ pub(crate) fn compile_legacy_message(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedInstruction {
+    pub(crate) program_index: u8,
+    pub(crate) account_indices: Vec<u8>,
+    pub(crate) data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedLegacyMessage {
     pub(crate) num_required_signatures: u8,
     pub(crate) num_readonly_signed_accounts: u8,
@@ -339,6 +346,7 @@ pub(crate) struct ParsedLegacyMessage {
     pub(crate) account_keys: Vec<[u8; 32]>,
     pub(crate) recent_blockhash: [u8; 32],
     pub(crate) instruction_count: usize,
+    pub(crate) instructions: Vec<ParsedInstruction>,
 }
 
 struct Reader<'a> {
@@ -455,23 +463,34 @@ pub(crate) fn parse_legacy_message(bytes: &[u8]) -> Result<ParsedLegacyMessage, 
     if instruction_count == 0 || instruction_count > 256 {
         return Err(invalid_input("Solana instruction count is invalid"));
     }
+    let mut instructions = Vec::with_capacity(instruction_count);
     for _ in 0..instruction_count {
-        let program_index = usize::from(reader.read_u8()?);
-        if program_index >= key_count || program_index < usize::from(num_required_signatures) {
+        let program_index = reader.read_u8()?;
+        let program_index_usize = usize::from(program_index);
+        if program_index_usize >= key_count
+            || program_index_usize < usize::from(num_required_signatures)
+        {
             return Err(invalid_input("invalid program index"));
         }
         let accounts_len = reader.read_shortvec()?;
         if accounts_len > 256 {
             return Err(invalid_input("too many instruction accounts"));
         }
+        let mut account_indices = Vec::with_capacity(accounts_len);
         for _ in 0..accounts_len {
-            let index = usize::from(reader.read_u8()?);
-            if index >= key_count {
+            let index = reader.read_u8()?;
+            if usize::from(index) >= key_count {
                 return Err(invalid_input("invalid instruction account index"));
             }
+            account_indices.push(index);
         }
         let data_len = reader.read_shortvec()?;
-        let _ = reader.read_bytes(data_len)?;
+        let data = reader.read_bytes(data_len)?.to_vec();
+        instructions.push(ParsedInstruction {
+            program_index,
+            account_indices,
+            data,
+        });
     }
     reader.finish()?;
     Ok(ParsedLegacyMessage {
@@ -481,7 +500,110 @@ pub(crate) fn parse_legacy_message(bytes: &[u8]) -> Result<ParsedLegacyMessage, 
         account_keys,
         recent_blockhash,
         instruction_count,
+        instructions,
     })
+}
+
+pub(crate) fn validate_burn_message_layout(
+    parsed: &ParsedLegacyMessage,
+    owner: &Pubkey,
+    event_account: &Pubkey,
+    message_account: &Pubkey,
+) -> Result<(), BridgeError> {
+    if usize::from(parsed.num_required_signatures) != 2
+        || parsed.instructions.len() != 1
+        || parsed.instruction_count != 1
+    {
+        return Err(bridge_error(
+            BridgeErrorCode::SignerIdentityMismatch,
+            BridgeStage::Sign,
+            false,
+            "burn transaction must contain exactly two signers and one CCTP instruction",
+        ));
+    }
+    let instruction = &parsed.instructions[0];
+    let key_of = |index: u8| -> Result<[u8; 32], BridgeError> {
+        parsed
+            .account_keys
+            .get(usize::from(index))
+            .copied()
+            .ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Sign,
+                    false,
+                    "burn instruction account index is out of range",
+                )
+            })
+    };
+    let program_key = parsed
+        .account_keys
+        .get(usize::from(instruction.program_index))
+        .copied()
+        .ok_or_else(|| {
+            bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Sign,
+                false,
+                "burn instruction program index is out of range",
+            )
+        })?;
+    if program_key != program::token_messenger_minter_v2_program().to_bytes() {
+        return Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Sign,
+            false,
+            "burn transaction instruction is not TokenMessengerMinterV2",
+        ));
+    }
+    if instruction.account_indices.len() != 18
+        || instruction.data.len() < 8
+        || instruction.data[..8] != DEPOSIT_FOR_BURN_DISCRIMINATOR
+    {
+        return Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Sign,
+            false,
+            "burn transaction instruction is not deposit_for_burn",
+        ));
+    }
+    let owner_bytes = owner.to_bytes();
+    let event_bytes = event_account.to_bytes();
+    let message_bytes = message_account.to_bytes();
+    if key_of(instruction.account_indices[0])? != owner_bytes
+        || key_of(instruction.account_indices[1])? != owner_bytes
+        || key_of(instruction.account_indices[11])? != event_bytes
+        || key_of(instruction.account_indices[12])? != message_bytes
+    {
+        return Err(bridge_error(
+            BridgeErrorCode::SignerIdentityMismatch,
+            BridgeStage::Sign,
+            false,
+            "burn transaction owner, event account or message account does not match",
+        ));
+    }
+    let event_index = instruction.account_indices[11];
+    let readonly_signed_start =
+        parsed.num_required_signatures - parsed.num_readonly_signed_accounts;
+    if event_index == 0 || event_index >= readonly_signed_start || event_index < 1 {
+        return Err(bridge_error(
+            BridgeErrorCode::SignerIdentityMismatch,
+            BridgeStage::Sign,
+            false,
+            "burn event account must be a writable signer",
+        ));
+    }
+    if key_of(instruction.account_indices[13])?
+        != program::token_messenger_minter_v2_program().to_bytes()
+    {
+        return Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Sign,
+            false,
+            "burn transaction token messenger account does not match",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn signed_transaction_size(message_bytes: usize, signatures: usize) -> usize {

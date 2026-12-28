@@ -540,3 +540,397 @@ fn invalid_attestation_proof_is_rejected_at_ethereum_receive_simulate_with_zero_
     assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
     assert_eq!(h.evm.count_method("eth_getTransactionReceipt"), 0);
 }
+
+fn solana_burn_argv(h: &BridgeHarness, payer_wallet: &WalletAddress) -> Vec<String> {
+    vec![
+        "burn".into(),
+        "--source".into(),
+        "solana-mainnet-beta".into(),
+        "--destination".into(),
+        "ethereum-mainnet".into(),
+        "--payer".into(),
+        payer_wallet.as_str().into(),
+        "--recipient".into(),
+        PAYER_EVM_OTHER.into(),
+        "--amount".into(),
+        "100".into(),
+        "--fee-bound".into(),
+        "0.5".into(),
+        "--json".into(),
+    ]
+}
+
+fn solana_burn_raw_for(payer_wallet: &WalletAddress) -> Vec<u8> {
+    build_burn_message(
+        BridgeChain::SolanaMainnetBeta,
+        BridgeChain::EthereumMainnet,
+        100_000_000,
+        evm_word(PAYER_EVM_OTHER),
+        payer_wallet.bytes(),
+        [0x5au8; 32],
+        2000,
+        2000,
+        0,
+        500_000,
+        400_000_000,
+    )
+}
+
+fn prepare_solana_burn_harness(h: &BridgeHarness) -> (WalletAddress, WalletAddress, Vec<u8>) {
+    let payer_wallet = h.signer.solana_wallet();
+    seed_solana_accounts(h, &payer_wallet);
+    let raw = solana_burn_raw_for(&payer_wallet);
+    h.solana
+        .set_default_account_value(Some(message_sent_account_value(&raw, &payer_wallet)));
+    (payer_wallet, h.signer.solana_wallet(), raw)
+}
+
+fn collect_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_files(&path, out);
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn solana_source_burn_execute_uses_main_slot_and_event_account_two_signatures() {
+    let mut h = BridgeHarness::new("sol-burn-exec");
+    let (payer_wallet, _, raw) = prepare_solana_burn_harness(&h);
+    let message_id = message_id_of(&raw);
+    let argv = solana_burn_argv(&h, &payer_wallet);
+
+    // Simulate-only never contacts the signer and never allocates an event
+    // capability; it compiles with the simulation-only event address.
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(sim["stepResult"], "simulated");
+    assert_eq!(sim["submitted"], "false");
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let transfer_id = sim["transferId"].as_str().unwrap().to_string();
+    assert_eq!(h.signer.stats().identity_calls, 0);
+    assert_eq!(h.signer.stats().sign_calls, 0);
+    assert_eq!(h.signer.stats().event_allocate_calls, 0);
+    assert_eq!(h.signer.stats().event_sign_calls, 0);
+    assert_eq!(h.solana.count_method("simulateTransaction"), 1);
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+
+    // Execute re-simulates with a freshly allocated one-time event account,
+    // checks the separate main slot identity, signs both identities and
+    // broadcasts the frozen two-signature bytes once.
+    let exec = execute_with_digest(argv, &digest);
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 0, "{output}");
+    let done: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(done["stepResult"], "confirmed");
+    assert_eq!(done["transferStatus"], "burn_confirmed");
+    assert_eq!(done["submitted"], "true");
+    assert_eq!(done["messageId"], message_id.to_hex());
+    assert_eq!(done["nextStep"], "wait_for_attestation");
+    let stats = h.signer.stats();
+    assert_eq!(stats.identity_calls, 1);
+    assert_eq!(stats.event_allocate_calls, 1);
+    assert_eq!(stats.event_sign_calls, 1);
+    assert_eq!(stats.solana_sign_calls, 1);
+    assert_eq!(stats.sign_calls, 2);
+    assert_eq!(stats.event_wipe_calls, 1);
+    assert_eq!(stats.event_retire_calls, 0);
+    assert_eq!(h.solana.count_method("sendTransaction"), 1);
+    let sent = h.solana.sent_transactions();
+    assert_eq!(sent.len(), 1);
+    let event_wallet = h.signer.last_event_public_key().unwrap();
+    assert_eq!(sent[0][0], 2, "two signatures in the frozen transaction");
+
+    // Verify the frozen bytes bind both public identities and the message.
+    use sha2::{Digest, Sha256};
+    use uniclaviger_data::write::MessageDigest;
+    let message_offset = 1 + 2 * 64;
+    let message_digest = {
+        let hash = Sha256::digest(&sent[0][message_offset..]);
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&hash);
+        MessageDigest::from_bytes(bytes)
+    };
+    let envelope = FrozenSignedBytes::new(
+        BridgeChain::SolanaMainnetBeta,
+        sent[0].clone(),
+        message_digest,
+    )
+    .unwrap();
+    let verified = uniclaviger_solana_cctp::SolanaCctpTask::new()
+        .verify_frozen_signed_bytes(&envelope, &[payer_wallet.clone(), event_wallet.clone()])
+        .expect("both owner and event signatures verify over frozen bytes");
+    assert_eq!(verified.signatures().len(), 2);
+
+    // Record carries only public key, event signature and frozen bytes (never
+    // any signing secret), and the preview carries only the owner signature.
+    let now = h.clock.now();
+    let record = match BridgeRecordTask::new(&h.root.store())
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+    {
+        uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
+        other => panic!("record load failed: {other:?}"),
+    };
+    let fact = |key: &str| {
+        record
+            .last_known()
+            .iter()
+            .find(|fact| fact.key() == key)
+            .map(|fact| fact.value().to_string())
+    };
+    assert_eq!(
+        fact("eventAccount"),
+        Some(event_wallet.as_str().to_string())
+    );
+    assert!(fact("eventSignature").is_some());
+    assert!(fact("eventAccountDigest").is_some());
+    let frozen_b64 = fact("eventFrozenSignedBytes").expect("frozen bytes fact");
+    use base64::Engine as _;
+    let decoded_frozen = base64::engine::general_purpose::STANDARD
+        .decode(&frozen_b64)
+        .unwrap();
+    assert_eq!(decoded_frozen, sent[0]);
+
+    let secret_hex = h.signer.last_event_secret_hex().unwrap();
+    let mut files = Vec::new();
+    collect_files(&h.root.path().join("store"), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(!text.contains(&secret_hex), "secret leaked into {:?}", file);
+        assert!(!text.to_ascii_lowercase().contains("private key"));
+        assert!(!text.to_ascii_lowercase().contains(&secret_hex));
+    }
+    let output_lower = output.to_ascii_lowercase();
+    assert!(!output_lower.contains(&secret_hex));
+    assert!(!output_lower.contains("private key"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() {
+    let mut h = BridgeHarness::new("sol-burn-unknown");
+    let (payer_wallet, _, raw) = prepare_solana_burn_harness(&h);
+    let argv = solana_burn_argv(&h, &payer_wallet);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let transfer_id = sim["transferId"].as_str().unwrap().to_string();
+    let _ = raw;
+
+    // Ambiguous send retains the local frozen bytes and never retires the
+    // capability silently.
+    h.solana.push("sendTransaction", rpc::ScriptReply::Timeout);
+    let exec = execute_with_digest(argv.clone(), &digest);
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 1, "{output}");
+    let unknown: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(unknown["stepResult"], "unknown");
+    assert_eq!(unknown["submitted"], "unknown");
+    assert_eq!(unknown["transferStatus"], "burn_unknown");
+    let stats = h.signer.stats();
+    assert_eq!(stats.event_allocate_calls, 1);
+    assert_eq!(stats.event_sign_calls, 1);
+    assert_eq!(stats.event_retire_calls, 0);
+    let sent_bytes = h.solana.sent_transactions();
+    assert_eq!(sent_bytes.len(), 1);
+    let event_account = h.signer.last_event_public_key().unwrap();
+    let now = h.clock.now();
+    let record_before = match BridgeRecordTask::new(&h.root.store())
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+    {
+        uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
+        other => panic!("record load failed: {other:?}"),
+    };
+    let frozen_before = record_before
+        .last_known()
+        .iter()
+        .find(|fact| fact.key() == "eventFrozenSignedBytes")
+        .unwrap()
+        .value()
+        .to_string();
+
+    // Re-running the same execute never rebuilds the event account or
+    // re-burns; status/resume also never re-send.
+    h.solana.clear_trace();
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 1, "{output}");
+    let refused: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(refused["stepResult"], "failed", "{output}");
+    assert_eq!(refused["error"]["code"], "submit_unknown", "{output}");
+    assert_eq!(refused["submitted"], "false", "{output}");
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+    assert_eq!(h.signer.stats().event_allocate_calls, 1);
+    assert_eq!(h.signer.stats().event_sign_calls, 1);
+    assert_eq!(h.signer.stats().event_retire_calls, 0);
+    h.solana.push(
+        "getSignatureStatuses",
+        rpc::ScriptReply::Result(rpc::signature_statuses_value(vec![
+            rpc::signature_status_processed(),
+        ])),
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "unknown");
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+    assert_eq!(h.signer.stats().event_allocate_calls, 1);
+    assert_eq!(h.signer.stats().event_retire_calls, 0);
+    let record_after = match BridgeRecordTask::new(&h.root.store())
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+    {
+        uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
+        other => panic!("record load failed: {other:?}"),
+    };
+    assert_eq!(
+        record_after
+            .last_known()
+            .iter()
+            .find(|fact| fact.key() == "eventFrozenSignedBytes")
+            .unwrap()
+            .value(),
+        frozen_before
+    );
+    assert_eq!(
+        record_after
+            .last_known()
+            .iter()
+            .find(|fact| fact.key() == "eventAccount")
+            .unwrap()
+            .value(),
+        event_account.as_str()
+    );
+
+    // Separate transfer: a definite pre-broadcast rejection retires the old
+    // capability; the next explicit re-simulation/confirmation allocates a
+    // fresh event account and never reuses the retired one.
+    let mut second = BridgeHarness::new("sol-burn-retire");
+    let (payer2, _, _) = prepare_solana_burn_harness(&second);
+    let argv2 = solana_burn_argv(&second, &payer2);
+    let (code, output) = run_argv(&mut second, &argv2);
+    assert_eq!(code, 0, "{output}");
+    let sim2: Value = serde_json::from_str(&output).unwrap();
+    let digest2 = sim2["confirmationDigest"].as_str().unwrap().to_string();
+    second.solana.push(
+        "sendTransaction",
+        rpc::ScriptReply::error(-32002, "rejected locally"),
+    );
+    let exec2 = execute_with_digest(argv2.clone(), &digest2);
+    let (code, output) = run_argv(&mut second, &exec2);
+    assert_eq!(code, 1, "{output}");
+    let rejected: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(rejected["stepResult"], "rejected");
+    assert_eq!(rejected["submitted"], "false");
+    assert_eq!(second.signer.stats().event_retire_calls, 1);
+    let retired_event = second.signer.last_event_public_key().unwrap();
+
+    // Explicit new simulation and confirmation creates a new event account.
+    let (code, output) = run_argv(&mut second, &argv2);
+    assert_eq!(code, 0, "{output}");
+    let sim3: Value = serde_json::from_str(&output).unwrap();
+    let digest3 = sim3["confirmationDigest"].as_str().unwrap().to_string();
+    let exec3 = execute_with_digest(argv2, &digest3);
+    let (code, output) = run_argv(&mut second, &exec3);
+    assert_eq!(code, 0, "{output}");
+    let confirmed: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(confirmed["stepResult"], "confirmed");
+    assert_eq!(second.signer.stats().event_allocate_calls, 2);
+    let fresh_event = second.signer.last_event_public_key().unwrap();
+    assert_ne!(fresh_event, retired_event);
+}
+
+#[test]
+fn solana_source_signer_lock_and_event_capability_failures_fail_closed() {
+    // Main slot locked: event capability never authorizes main and the Host
+    // fails before allocating, signing or broadcasting.
+    let mut h = BridgeHarness::new("sol-burn-locked");
+    let (payer, _, _) = prepare_solana_burn_harness(&h);
+    let argv = solana_burn_argv(&h, &payer);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    let (code, output) = run_argv(&mut h, &execute_with_digest(argv.clone(), &digest));
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "failed");
+    assert_eq!(value["error"]["code"], "signer_locked");
+    assert_eq!(h.signer.stats().event_allocate_calls, 0);
+    assert_eq!(h.signer.stats().event_sign_calls, 0);
+    assert_eq!(h.signer.stats().solana_sign_calls, 0);
+    assert_eq!(h.solana.count_method("sendTransaction"), 0);
+
+    // Main slot unlocked but event capability denied: never falls back to
+    // the main slot or skips the event signature.
+    let mut h2 = BridgeHarness::new("sol-burn-event-denied");
+    let (payer2, _, _) = prepare_solana_burn_harness(&h2);
+    let argv2 = solana_burn_argv(&h2, &payer2);
+    let (code, output) = run_argv(&mut h2, &argv2);
+    assert_eq!(code, 0, "{output}");
+    let sim2: Value = serde_json::from_str(&output).unwrap();
+    let digest2 = sim2["confirmationDigest"].as_str().unwrap().to_string();
+    h2.signer.set_mode(signer::FakeSignerMode::EventDenied);
+    let (code, output) = run_argv(&mut h2, &execute_with_digest(argv2.clone(), &digest2));
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "failed");
+    assert_eq!(value["submitted"], "false");
+    assert_eq!(h2.signer.stats().solana_sign_calls, 0);
+    assert_eq!(h2.signer.stats().event_sign_calls, 0);
+    assert_eq!(h2.solana.count_method("sendTransaction"), 0);
+
+    // Wrong event signature is rejected locally with zero broadcast.
+    let mut h3 = BridgeHarness::new("sol-burn-event-bad-sig");
+    let (payer3, _, _) = prepare_solana_burn_harness(&h3);
+    let argv3 = solana_burn_argv(&h3, &payer3);
+    let (code, output) = run_argv(&mut h3, &argv3);
+    assert_eq!(code, 0, "{output}");
+    let sim3: Value = serde_json::from_str(&output).unwrap();
+    let digest3 = sim3["confirmationDigest"].as_str().unwrap().to_string();
+    h3.signer
+        .set_mode(signer::FakeSignerMode::EventWrongSignature);
+    let (code, output) = run_argv(&mut h3, &execute_with_digest(argv3, &digest3));
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "failed");
+    assert_eq!(value["error"]["code"], "invalid_signature");
+    assert_eq!(value["submitted"], "false");
+    assert_eq!(h3.solana.count_method("sendTransaction"), 0);
+    assert_eq!(h3.signer.stats().event_sign_calls, 1);
+
+    // A signer reply bound to a different transfer identity is rejected
+    // locally with zero broadcast; the main slot or arbitrary digest is never
+    // substituted for the event capability.
+    let mut h4 = BridgeHarness::new("sol-burn-event-bind-mismatch");
+    let (payer4, _, _) = prepare_solana_burn_harness(&h4);
+    let argv4 = solana_burn_argv(&h4, &payer4);
+    let (code, output) = run_argv(&mut h4, &argv4);
+    assert_eq!(code, 0, "{output}");
+    let sim4: Value = serde_json::from_str(&output).unwrap();
+    let digest4 = sim4["confirmationDigest"].as_str().unwrap().to_string();
+    h4.signer
+        .set_mode(signer::FakeSignerMode::EventBindingMismatch);
+    let (code, output) = run_argv(&mut h4, &execute_with_digest(argv4, &digest4));
+    assert_eq!(code, 1, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "rejected");
+    assert_eq!(value["error"]["code"], "signer_identity_mismatch");
+    assert_eq!(value["submitted"], "false");
+    assert_eq!(h4.solana.count_method("sendTransaction"), 0);
+    assert_eq!(h4.signer.stats().event_sign_calls, 1);
+}

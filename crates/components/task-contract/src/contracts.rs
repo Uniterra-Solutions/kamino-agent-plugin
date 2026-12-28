@@ -29,7 +29,8 @@ use uniclaviger_data::oracle::*;
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::signer::{
-    SignMessageRequest, SignMessageRequestV2, SignedMessage, SignedMessageV2,
+    SignMessageRequest, SignMessageRequestV2, SignedMessage, SignedMessageV2, SignerRequestV2,
+    SignerResponseV2,
 };
 use uniclaviger_data::write::*;
 use uniclaviger_kernel::data;
@@ -140,6 +141,9 @@ data! {
         BridgeReceive,
         /// Capability-bound bridge signer identity and exact-digest signing.
         BridgeSignerCapability,
+        /// Controlled one-time event-account capability management and exact
+        /// burn-transaction digest signing.
+        BridgeEventAccountCapability,
         /// Broadcasts one frozen signed bridge transaction.
         BridgeSubmit,
         /// Host-exclusive durable bridge transfer record store task.
@@ -621,6 +625,17 @@ impl TaskContract for BridgeSignerCapabilityTask {
     type Input = SignMessageRequestV2;
     type Output = ProcessResult<SignedMessageV2>;
     const KIND: TaskKind = TaskKind::BridgeSignerCapability;
+    const AUTHORITY: WriteAuthority = WriteAuthority::SignExactDigest;
+}
+
+/// Manages one controlled one-time event-account capability (allocation,
+/// exact burn-transaction digest signing and retirement) through the signer
+/// protocol. It is not an unlockable slot and never declares a store write.
+pub struct BridgeEventAccountCapabilityTask;
+impl TaskContract for BridgeEventAccountCapabilityTask {
+    type Input = SignerRequestV2;
+    type Output = ProcessResult<SignerResponseV2>;
+    const KIND: TaskKind = TaskKind::BridgeEventAccountCapability;
     const AUTHORITY: WriteAuthority = WriteAuthority::SignExactDigest;
 }
 

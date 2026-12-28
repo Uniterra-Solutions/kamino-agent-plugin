@@ -20,7 +20,8 @@ use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
 use uniclaviger_data::position::{PositionReport, PreviewRecord};
 use uniclaviger_data::shapes::{Revision, Timestamp};
 use uniclaviger_data::signer::{
-    SignMessageRequest, SignMessageRequestV2, SignedMessage, SignedMessageV2,
+    SignMessageRequest, SignMessageRequestV2, SignedMessage, SignedMessageV2, SignerRequestV2,
+    SignerResponseV2,
 };
 use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, UnsignedMessage,
@@ -79,6 +80,7 @@ fn bridge_tasks() -> Vec<TaskDescriptor> {
         BridgeResumeTask::descriptor(),
         BridgeReceiveTask::descriptor(),
         BridgeSignerCapabilityTask::descriptor(),
+        BridgeEventAccountCapabilityTask::descriptor(),
         BridgeSubmitTask::descriptor(),
         BridgeRecordTask::descriptor(),
         BridgePreviewTask::descriptor(),
@@ -145,7 +147,11 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
         .map(|task| task.kind)
         .collect();
     signer_kinds.sort_by_key(|kind| format!("{kind:?}"));
-    let mut expected_signer = vec![TaskKind::BridgeSignerCapability, TaskKind::SignMessage];
+    let mut expected_signer = vec![
+        TaskKind::BridgeSignerCapability,
+        TaskKind::BridgeEventAccountCapability,
+        TaskKind::SignMessage,
+    ];
     expected_signer.sort_by_key(|kind| format!("{kind:?}"));
     if signer_kinds != expected_signer {
         return Err(format!(
@@ -176,6 +182,7 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
                 | TaskKind::BridgePreview
                 | TaskKind::SignMessage
                 | TaskKind::BridgeSignerCapability
+                | TaskKind::BridgeEventAccountCapability
                 | TaskKind::SubmitTransaction
                 | TaskKind::BridgeSubmit
         );
@@ -198,6 +205,7 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
                 | TaskKind::BridgeResume
                 | TaskKind::BridgeReceive
                 | TaskKind::BridgeSignerCapability
+                | TaskKind::BridgeEventAccountCapability
                 | TaskKind::BridgeSubmit
                 | TaskKind::BridgeRecord
                 | TaskKind::BridgePreview
@@ -389,7 +397,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 49);
+    assert_eq!(seen.len(), 50);
 
     // All read-only bridge operation tasks stay read-only.
     for task in [
@@ -433,6 +441,8 @@ fn positive_bridge_task_io_matches_frozen_data_and_capability_shapes() {
         ProcessResult<BridgeReport>,
     >();
     assert_io::<BridgeSignerCapabilityTask, SignMessageRequestV2, ProcessResult<SignedMessageV2>>();
+    assert_io::<BridgeEventAccountCapabilityTask, SignerRequestV2, ProcessResult<SignerResponseV2>>(
+    );
     assert_io::<BridgeSubmitTask, FrozenSignedBytes, ProcessResult<BridgeTransactionIdentity>>();
     assert_io::<
         BridgeRecordTask,
@@ -493,6 +503,15 @@ fn positive_bridge_task_io_matches_frozen_data_and_capability_shapes() {
     assert!(signer.input_type.contains("SignMessageRequestV2"));
     assert!(signer.output_type.contains("SignedMessageV2"));
 
+    let event_capability = BridgeEventAccountCapabilityTask::descriptor();
+    assert_eq!(
+        event_capability.kind,
+        TaskKind::BridgeEventAccountCapability
+    );
+    assert_eq!(event_capability.authority, WriteAuthority::SignExactDigest);
+    assert!(event_capability.input_type.contains("SignerRequestV2"));
+    assert!(event_capability.output_type.contains("SignerResponseV2"));
+
     let submit = BridgeSubmitTask::descriptor();
     assert_eq!(submit.kind, TaskKind::BridgeSubmit);
     assert_eq!(
@@ -546,6 +565,10 @@ fn positive_task_and_authority_names_roundtrip_without_renaming_legacy_values() 
         (
             TaskKind::BridgeSignerCapability,
             "\"bridge_signer_capability\"",
+        ),
+        (
+            TaskKind::BridgeEventAccountCapability,
+            "\"bridge_event_account_capability\"",
         ),
         (TaskKind::BridgeSubmit, "\"bridge_submit\""),
         (TaskKind::BridgeRecord, "\"bridge_record\""),

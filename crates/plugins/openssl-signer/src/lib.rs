@@ -28,7 +28,7 @@ mod task;
 pub mod control;
 
 pub use control::{ControlRequest, ControlResponse, PassphraseBytes};
-pub use key_store::{KeyFileSnapshot, UnlockedEvmKey, UnlockedKey};
+pub use key_store::{EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey};
 pub use task::{MIN_OPENSSL_NUMBER, OpenSslCapabilities};
 
 /// Probe the linked OpenSSL library for version and Ed25519 capability support.
@@ -139,4 +139,26 @@ pub fn verify_evm_digest(
     signature: &EvmSignature,
 ) -> Result<(), WriteErrorCode> {
     task::verify_evm_digest_task(public_key, address, digest, signature)
+}
+
+/// Generate one one-time Ed25519 key pair in memory using the OpenSSL CSPRNG
+/// for a controlled ephemeral Solana CCTP event account. It is not a slot and
+/// has no file or serialization representation.
+pub fn generate_event_account_key() -> Result<EphemeralEventKey, WriteErrorCode> {
+    task::generate_ephemeral_event_key_task()
+}
+
+/// Sign one complete unsigned Solana transaction message with the ephemeral
+/// event-account key.
+pub fn sign_event_account_message(
+    key: &EphemeralEventKey,
+    message: &[u8],
+) -> Result<SignatureBytes, WriteErrorCode> {
+    task::sign_ephemeral_event_message_task(key, message)
+}
+
+/// Generate an opaque CSPRNG-backed one-time event-account handle. The handle
+/// is public metadata and carries no key material.
+pub fn random_event_account_handle() -> Result<String, WriteErrorCode> {
+    task::random_event_account_handle_task()
 }

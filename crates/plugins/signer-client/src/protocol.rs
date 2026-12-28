@@ -15,8 +15,9 @@ use base64::Engine as _;
 use serde::Serialize;
 use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_data::signer::{
-    SignMessageRequest, SignMessageRequestV2, SignerGetIdentityRequestV2, SignerRequestV2,
-    SignerResponseV2,
+    SignMessageRequest, SignMessageRequestV2, SignerAllocateEventAccountRequest,
+    SignerGetIdentityRequestV2, SignerRequestV2, SignerResponseV2, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest,
 };
 use uniclaviger_data::write::MessageDigest;
 
@@ -24,9 +25,15 @@ pub(crate) const FRAME_VERSION: u16 = 1;
 pub(crate) const FRAME_VERSION_V2: u16 = 2;
 pub(crate) const KIND_GET_IDENTITY: u8 = 1;
 pub(crate) const KIND_SIGN_MESSAGE: u8 = 2;
+pub(crate) const KIND_ALLOCATE_EVENT_ACCOUNT: u8 = 3;
+pub(crate) const KIND_SIGN_EVENT_ACCOUNT: u8 = 4;
+pub(crate) const KIND_RETIRE_EVENT_ACCOUNT: u8 = 5;
 pub(crate) const KIND_IDENTITY: u8 = 1;
 pub(crate) const KIND_SIGNED: u8 = 2;
 pub(crate) const KIND_ERROR: u8 = 3;
+pub(crate) const KIND_EVENT_ACCOUNT_ALLOCATED: u8 = 4;
+pub(crate) const KIND_EVENT_ACCOUNT_SIGNED: u8 = 5;
+pub(crate) const KIND_EVENT_ACCOUNT_RETIRED: u8 = 6;
 
 #[derive(Debug)]
 pub(crate) struct Frame {
@@ -75,6 +82,27 @@ pub(crate) fn encode_sign_request_v2(
         .map_err(|_| ClientFailure::Protocol)
 }
 
+pub(crate) fn encode_allocate_event_account_request(
+    request: &SignerAllocateEventAccountRequest,
+) -> Result<Vec<u8>, ClientFailure> {
+    serde_json::to_vec(&SignerRequestV2::AllocateEventAccount(request.clone()))
+        .map_err(|_| ClientFailure::Protocol)
+}
+
+pub(crate) fn encode_sign_event_account_request(
+    request: &SignerSignEventAccountRequest,
+) -> Result<Vec<u8>, ClientFailure> {
+    serde_json::to_vec(&SignerRequestV2::SignEventAccountDigest(request.clone()))
+        .map_err(|_| ClientFailure::Protocol)
+}
+
+pub(crate) fn encode_retire_event_account_request(
+    request: &SignerRetireEventAccountRequest,
+) -> Result<Vec<u8>, ClientFailure> {
+    serde_json::to_vec(&SignerRequestV2::RetireEventAccount(request.clone()))
+        .map_err(|_| ClientFailure::Protocol)
+}
+
 pub(crate) fn decode_response_v2(body: &[u8]) -> Result<SignerResponseV2, ClientFailure> {
     serde_json::from_slice(body).map_err(|_| ClientFailure::Protocol)
 }
@@ -84,6 +112,9 @@ pub(crate) fn response_v2_kind(response: &SignerResponseV2) -> u8 {
         SignerResponseV2::Identity(_) => KIND_IDENTITY,
         SignerResponseV2::Signed(_) => KIND_SIGNED,
         SignerResponseV2::Error(_) => KIND_ERROR,
+        SignerResponseV2::EventAccountAllocated(_) => KIND_EVENT_ACCOUNT_ALLOCATED,
+        SignerResponseV2::EventAccountSigned(_) => KIND_EVENT_ACCOUNT_SIGNED,
+        SignerResponseV2::EventAccountRetired(_) => KIND_EVENT_ACCOUNT_RETIRED,
     }
 }
 

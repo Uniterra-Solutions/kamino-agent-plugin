@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "fixtureSet": "transactions",
+  "source": "synthetic offline signer event-account capability vectors (public keys, handles, digests and signatures only); no secret material",
+  "secretMaterial": false,
+  "protocolVersion": 2,
+  "capability": "solana_burn_event_ed25519",
+  "allocateRequest": {
+    "protocol_version": 2,
+    "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+    "step": "burn",
+    "chain": "solana_mainnet_beta",
+    "capability": "solana_burn_event_ed25519"
+  },
+  "allocation": {
+    "protocol_version": 2,
+    "handle": "event-0123456789abcdef0123456789abcdef",
+    "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+    "step": "burn",
+    "chain": "solana_mainnet_beta",
+    "capability": "solana_burn_event_ed25519",
+    "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+    "capability_expires_at_ms": 300000
+  },
+  "signRequest": {
+    "protocol_version": 2,
+    "request_id": "req-event-burn-1",
+    "handle": "event-0123456789abcdef0123456789abcdef",
+    "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+    "step": "burn",
+    "chain": "solana_mainnet_beta",
+    "capability": "solana_burn_event_ed25519",
+    "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+    "message_bytes": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "message_digest": "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a"
+  },
+  "eventSignature": {
+    "protocol_version": 2,
+    "request_id": "req-event-burn-1",
+    "handle": "event-0123456789abcdef0123456789abcdef",
+    "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+    "step": "burn",
+    "chain": "solana_mainnet_beta",
+    "capability": "solana_burn_event_ed25519",
+    "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+    "message_digest": "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a",
+    "signature": "7z8GcFcMNwCGuiNX7AzpkXrzhnqenSpYoA6hdHqfmbKSezHczNJCuakboR7M9FVPVsC9XxpKe8W99CuWRMYdMH7",
+    "capability_expires_at_ms": 300000
+  },
+  "retireRequest": {
+    "protocol_version": 2,
+    "handle": "event-0123456789abcdef0123456789abcdef",
+    "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+    "step": "burn",
+    "chain": "solana_mainnet_beta",
+    "capability": "solana_burn_event_ed25519",
+    "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+  },
+  "retirement": {
+    "protocol_version": 2,
+    "handle": "event-0123456789abcdef0123456789abcdef",
+    "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+    "step": "burn",
+    "chain": "solana_mainnet_beta",
+    "capability": "solana_burn_event_ed25519",
+    "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+    "retired": true
+  },
+  "requestEnvelopes": {
+    "allocateEventAccount": {
+      "allocate_event_account": {
+        "protocol_version": 2,
+        "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+        "step": "burn",
+        "chain": "solana_mainnet_beta",
+        "capability": "solana_burn_event_ed25519"
+      }
+    },
+    "signEventAccountDigest": {
+      "sign_event_account_digest": {
+        "protocol_version": 2,
+        "request_id": "req-event-burn-1",
+        "handle": "event-0123456789abcdef0123456789abcdef",
+        "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+        "step": "burn",
+        "chain": "solana_mainnet_beta",
+        "capability": "solana_burn_event_ed25519",
+        "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "message_bytes": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "message_digest": "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a"
+      }
+    },
+    "retireEventAccount": {
+      "retire_event_account": {
+        "protocol_version": 2,
+        "handle": "event-0123456789abcdef0123456789abcdef",
+        "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+        "step": "burn",
+        "chain": "solana_mainnet_beta",
+        "capability": "solana_burn_event_ed25519",
+        "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY"
+      }
+    }
+  },
+  "responseEnvelopes": {
+    "eventAccountAllocated": {
+      "event_account_allocated": {
+        "protocol_version": 2,
+        "handle": "event-0123456789abcdef0123456789abcdef",
+        "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+        "step": "burn",
+        "chain": "solana_mainnet_beta",
+        "capability": "solana_burn_event_ed25519",
+        "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "capability_expires_at_ms": 300000
+      }
+    },
+    "eventAccountSigned": {
+      "event_account_signed": {
+        "protocol_version": 2,
+        "request_id": "req-event-burn-1",
+        "handle": "event-0123456789abcdef0123456789abcdef",
+        "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+        "step": "burn",
+        "chain": "solana_mainnet_beta",
+        "capability": "solana_burn_event_ed25519",
+        "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "message_digest": "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a",
+        "signature": "7z8GcFcMNwCGuiNX7AzpkXrzhnqenSpYoA6hdHqfmbKSezHczNJCuakboR7M9FVPVsC9XxpKe8W99CuWRMYdMH7",
+        "capability_expires_at_ms": 300000
+      }
+    },
+    "eventAccountRetired": {
+      "event_account_retired": {
+        "protocol_version": 2,
+        "handle": "event-0123456789abcdef0123456789abcdef",
+        "transfer_id": "bridge-0123456789abcdef0123456789abcdef01234567",
+        "step": "burn",
+        "chain": "solana_mainnet_beta",
+        "capability": "solana_burn_event_ed25519",
+        "event_public_key": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+        "retired": true
+      }
+    }
+  }
+}

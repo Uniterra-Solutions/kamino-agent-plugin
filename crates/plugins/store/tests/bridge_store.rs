@@ -1715,3 +1715,135 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
         ProcessResult::Unavailable(_)
     ));
 }
+
+#[test]
+fn uncommitted_simulated_step_digest_pointer_may_change_after_failure_but_unknown_is_immutable() {
+    let temp = TempDir::new("record-pointer");
+    let store = temp.store();
+    let task = BridgeRecordTask::new(&store);
+    let id = transfer_id("transfer-pointer");
+    let route = eth_to_sol();
+    let amount = UsdcAmount::new(100_000_000).unwrap();
+    let record_with = |burn_state: BridgeStepState, status, burn_digest: BridgeDigest, at: i64| {
+        BridgeTransferRecord::new(
+            id.clone(),
+            route,
+            RequestId("request-0001".to_string()),
+            payer_for(route),
+            recipient_for(route),
+            amount,
+            BridgeMode::Standard,
+            UsdcFee::ZERO,
+            status,
+            BridgeNextStep::Burn,
+            None,
+            None,
+            None,
+            step_record(
+                BridgeWriteStep::Approve,
+                BridgeStepState::Skipped,
+                None,
+                None,
+            ),
+            BridgeStepRecord::new(BridgeWriteStep::Burn, burn_state, None, Some(burn_digest))
+                .unwrap(),
+            step_record(
+                BridgeWriteStep::Receive,
+                BridgeStepState::NotStarted,
+                None,
+                None,
+            ),
+            Vec::new(),
+            timestamp(at),
+        )
+        .unwrap()
+    };
+    let simulated = record_with(
+        BridgeStepState::Simulated,
+        BridgeTransferStatus::BurnSimulated,
+        digest(0x01),
+        NOW,
+    );
+    assert!(matches!(
+        task.run(simulated, Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(_)
+    ));
+    // Failed/rejected step may point to a fresh preview digest after explicit
+    // re-simulation; preview files themselves stay immutable.
+    let rejected = record_with(
+        BridgeStepState::Rejected,
+        BridgeTransferStatus::BurnFailed,
+        digest(0x01),
+        NOW + 10,
+    );
+    assert!(matches!(
+        task.run(rejected, Revision(1), now(NOW + 10)),
+        ProcessResult::Completed(_)
+    ));
+    let resimulated = record_with(
+        BridgeStepState::Simulated,
+        BridgeTransferStatus::BurnSimulated,
+        digest(0x02),
+        NOW + 20,
+    );
+    assert!(matches!(
+        task.run(resimulated, Revision(2), now(NOW + 20)),
+        ProcessResult::Completed(_)
+    ));
+    let (_, loaded) = match task.load(&id, now(NOW + 20)) {
+        ProcessResult::Completed(value) => value,
+        other => panic!("load failed: {other:?}"),
+    };
+    assert_eq!(loaded.burn().step_digest(), Some(digest(0x02)));
+
+    // Unknown keeps its original digest immutable.
+    let unknown = burn_unknown_record("transfer-pointer-unknown", NOW);
+    let unknown_id = transfer_id("transfer-pointer-unknown");
+    assert!(matches!(
+        task.run(unknown, Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(_)
+    ));
+    let route = eth_to_sol();
+    let changed_unknown = BridgeTransferRecord::new(
+        unknown_id.clone(),
+        route,
+        RequestId("request-0001".to_string()),
+        payer_for(route),
+        recipient_for(route),
+        UsdcAmount::new(100_000_000).unwrap(),
+        BridgeMode::Standard,
+        UsdcFee::ZERO,
+        BridgeTransferStatus::BurnUnknown,
+        BridgeNextStep::CheckStatus,
+        Some(evm_tx(route.source(), 6)),
+        None,
+        None,
+        step_record(
+            BridgeWriteStep::Approve,
+            BridgeStepState::NotStarted,
+            None,
+            None,
+        ),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::SubmitUnknown,
+            Some(evm_tx(route.source(), 6)),
+            Some(digest(0x03)),
+        ),
+        step_record(
+            BridgeWriteStep::Receive,
+            BridgeStepState::NotStarted,
+            None,
+            None,
+        ),
+        burn_unknown_record("transfer-pointer-unknown", NOW)
+            .last_known()
+            .to_vec(),
+        timestamp(NOW + 10),
+    )
+    .unwrap();
+    assert_refused_record(
+        task.run(changed_unknown, Revision(1), now(NOW + 10)),
+        SafeErrorCode::ContractViolation,
+    );
+}

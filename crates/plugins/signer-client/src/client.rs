@@ -19,8 +19,10 @@ use uniclaviger_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use uniclaviger_data::signer::{
     MAX_SIGNER_V2_MESSAGE_BYTES, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
     SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage, SignedMessageV2,
-    SignerConnectionConfig, SignerGetIdentityRequestV2, SignerIdentity, SignerKeySlot,
-    SignerProtocolError, SignerResponseV2, SignerSlotIdentity,
+    SignerAllocateEventAccountRequest, SignerConnectionConfig, SignerEventAccountAllocation,
+    SignerEventAccountRetirement, SignerEventAccountSignature, SignerGetIdentityRequestV2,
+    SignerIdentity, SignerKeySlot, SignerProtocolError, SignerResponseV2,
+    SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSlotIdentity,
 };
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage,
@@ -28,9 +30,11 @@ use uniclaviger_data::write::{
 };
 
 use crate::protocol::{
-    ClientFailure, FRAME_VERSION, FRAME_VERSION_V2, Frame, KIND_ERROR, KIND_GET_IDENTITY,
-    KIND_IDENTITY, KIND_SIGN_MESSAGE, KIND_SIGNED, decode_response_v2,
-    encode_get_identity_request_v2, encode_sign_request, encode_sign_request_v2, read_frame,
+    ClientFailure, FRAME_VERSION, FRAME_VERSION_V2, Frame, KIND_ALLOCATE_EVENT_ACCOUNT, KIND_ERROR,
+    KIND_GET_IDENTITY, KIND_IDENTITY, KIND_RETIRE_EVENT_ACCOUNT, KIND_SIGN_EVENT_ACCOUNT,
+    KIND_SIGN_MESSAGE, KIND_SIGNED, decode_response_v2, encode_allocate_event_account_request,
+    encode_get_identity_request_v2, encode_retire_event_account_request,
+    encode_sign_event_account_request, encode_sign_request, encode_sign_request_v2, read_frame,
     response_v2_kind, write_frame,
 };
 
@@ -448,9 +452,7 @@ impl SignerClient {
                 Ok(identity)
             }
             SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
-            SignerResponseV2::Signed(_) => {
-                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
-            }
+            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
     }
 
@@ -486,9 +488,136 @@ impl SignerClient {
                 Ok(signed)
             }
             SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
-            SignerResponseV2::Identity(_) => {
-                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+        }
+    }
+
+    fn validate_event_allocation(
+        request: &SignerAllocateEventAccountRequest,
+        allocation: &SignerEventAccountAllocation,
+    ) -> Result<(), SignerProtocolError> {
+        if allocation.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
+            || allocation.protocol_version() != request.protocol_version()
+        {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        if allocation.transfer_id() != request.transfer_id()
+            || allocation.step() != request.step()
+            || allocation.chain() != request.chain()
+            || allocation.capability() != request.capability()
+        {
+            return Err(SignerProtocolError::EventAccountBindingMismatch);
+        }
+        if allocation
+            .event_public_key()
+            .bytes()
+            .iter()
+            .all(|b| *b == 0)
+            || allocation.capability_expires_at_ms() == 0
+        {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        Ok(())
+    }
+
+    fn validate_event_sign_request(
+        request: &SignerSignEventAccountRequest,
+    ) -> Result<(), SignerProtocolError> {
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        let digest = Sha256::digest(request.message_bytes());
+        let mut expected = [0u8; 32];
+        expected.copy_from_slice(&digest);
+        if request.message_digest().bytes() != expected {
+            return Err(SignerProtocolError::InvalidRequest);
+        }
+        Ok(())
+    }
+
+    /// Allocate one controlled one-time Solana burn event-account capability.
+    /// The reply carries only public key, handle and capability expiry, and is
+    /// strictly bound to the requested transfer, burn step and chain.
+    pub fn allocate_event_account(
+        &self,
+        request: &SignerAllocateEventAccountRequest,
+    ) -> Result<SignerEventAccountAllocation, SignerClientError> {
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerClientError::Protocol(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            ));
+        }
+        let body = encode_allocate_event_account_request(request)
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        let frame = self.exchange_v2(KIND_ALLOCATE_EVENT_ACCOUNT, &body)?;
+        match Self::decode_v2_response(&frame)? {
+            SignerResponseV2::EventAccountAllocated(allocation) => {
+                Self::validate_event_allocation(request, &allocation)
+                    .map_err(SignerClientError::Protocol)?;
+                Ok(allocation)
             }
+            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+        }
+    }
+
+    /// Request one signature over the exact frozen burn transaction bytes from
+    /// the one-time event-account capability. Wrong transfer, step, chain,
+    /// public key, digest, retired/used handle or locked/unavailable capability
+    /// is refused; there is no fallback to the main key slot.
+    pub fn sign_event_account_digest(
+        &self,
+        request: &SignerSignEventAccountRequest,
+    ) -> Result<SignerEventAccountSignature, SignerClientError> {
+        Self::validate_event_sign_request(request).map_err(SignerClientError::Protocol)?;
+        let body = encode_sign_event_account_request(request)
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        let frame = self.exchange_v2(KIND_SIGN_EVENT_ACCOUNT, &body)?;
+        match Self::decode_v2_response(&frame)? {
+            SignerResponseV2::EventAccountSigned(signed) => {
+                signed
+                    .validate_against_request(request)
+                    .map_err(SignerClientError::Protocol)?;
+                Ok(signed)
+            }
+            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+        }
+    }
+
+    /// Retire one controlled event-account capability after a confirmed source
+    /// failure proven not broadcast. Retired handles never sign again.
+    pub fn retire_event_account(
+        &self,
+        request: &SignerRetireEventAccountRequest,
+    ) -> Result<SignerEventAccountRetirement, SignerClientError> {
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            return Err(SignerClientError::Protocol(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            ));
+        }
+        let body = encode_retire_event_account_request(request)
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
+        let frame = self.exchange_v2(KIND_RETIRE_EVENT_ACCOUNT, &body)?;
+        match Self::decode_v2_response(&frame)? {
+            SignerResponseV2::EventAccountRetired(retired) => {
+                if retired.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
+                    || retired.handle() != request.handle()
+                    || retired.transfer_id() != request.transfer_id()
+                    || retired.step() != request.step()
+                    || retired.chain() != request.chain()
+                    || retired.capability() != request.capability()
+                    || retired.event_public_key() != request.event_public_key()
+                    || !retired.retired()
+                {
+                    return Err(SignerClientError::Protocol(
+                        SignerProtocolError::EventAccountBindingMismatch,
+                    ));
+                }
+                Ok(retired)
+            }
+            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
     }
 }

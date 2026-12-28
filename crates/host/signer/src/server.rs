@@ -16,13 +16,16 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
 use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
 use uniclaviger_data::signer::{
-    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignerCapability, SignerChain,
+    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignerAllocateEventAccountRequest,
+    SignerCapability, SignerChain, SignerEventAccountCapability, SignerEventAccountHandle,
     SignerGetIdentityRequestV2, SignerKeySlot, SignerProtocolError, SignerProvider, SignerResponse,
-    SignerResponseV2, SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
+    SignerResponseV2, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
+    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
-use uniclaviger_data::write::{MessageDigest, SignerSocketPath, WriteErrorCode};
+use uniclaviger_data::write::{MessageDigest, SignerPublicKey, SignerSocketPath, WriteErrorCode};
 use uniclaviger_openssl_signer::{ControlResponse, PassphraseBytes, harden_process};
 use zeroize::Zeroizing;
 
@@ -39,10 +42,16 @@ pub const SIGN_FRAME_VERSION_V2: u16 = 2;
 /// Sign-socket request kinds.
 pub const SIGN_KIND_GET_IDENTITY: u8 = 1;
 pub const SIGN_KIND_SIGN_MESSAGE: u8 = 2;
+pub const SIGN_KIND_ALLOCATE_EVENT_ACCOUNT: u8 = 3;
+pub const SIGN_KIND_SIGN_EVENT_ACCOUNT: u8 = 4;
+pub const SIGN_KIND_RETIRE_EVENT_ACCOUNT: u8 = 5;
 /// Sign-socket response kinds.
 pub const SIGN_KIND_IDENTITY: u8 = 1;
 pub const SIGN_KIND_SIGNED: u8 = 2;
 pub const SIGN_KIND_ERROR: u8 = 3;
+pub const SIGN_KIND_EVENT_ACCOUNT_ALLOCATED: u8 = 4;
+pub const SIGN_KIND_EVENT_ACCOUNT_SIGNED: u8 = 5;
+pub const SIGN_KIND_EVENT_ACCOUNT_RETIRED: u8 = 6;
 /// Control-socket request/response kinds use a distinct namespace so a control
 /// frame can never be accepted by the sign socket and vice versa.
 pub const CONTROL_FRAME_VERSION: u16 = 1;
@@ -197,6 +206,9 @@ fn write_sign_response_v2(
         SignerResponseV2::Identity(_) => SIGN_KIND_IDENTITY,
         SignerResponseV2::Signed(_) => SIGN_KIND_SIGNED,
         SignerResponseV2::Error(_) => SIGN_KIND_ERROR,
+        SignerResponseV2::EventAccountAllocated(_) => SIGN_KIND_EVENT_ACCOUNT_ALLOCATED,
+        SignerResponseV2::EventAccountSigned(_) => SIGN_KIND_EVENT_ACCOUNT_SIGNED,
+        SignerResponseV2::EventAccountRetired(_) => SIGN_KIND_EVENT_ACCOUNT_RETIRED,
     };
     let body = serde_json::to_vec(response).map_err(|_| FrameError::Protocol)?;
     write_frame(stream, max_frame_bytes, SIGN_FRAME_VERSION_V2, kind, &body)
@@ -247,6 +259,9 @@ fn write_control_identity_v2(
 enum SignerRequestV2Wire {
     GetIdentity(SignerGetIdentityRequestV2Wire),
     SignMessage(SignMessageRequestV2Wire),
+    AllocateEventAccount(SignerAllocateEventAccountRequestWire),
+    SignEventAccountDigest(SignerSignEventAccountRequestWire),
+    RetireEventAccount(SignerRetireEventAccountRequestWire),
 }
 
 #[derive(Deserialize)]
@@ -272,9 +287,49 @@ struct SignMessageRequestV2Wire {
     context: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerAllocateEventAccountRequestWire {
+    protocol_version: u16,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerSignEventAccountRequestWire {
+    protocol_version: u16,
+    request_id: RequestId,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+    message_bytes: Vec<u8>,
+    message_digest: MessageDigest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerRetireEventAccountRequestWire {
+    protocol_version: u16,
+    handle: SignerEventAccountHandle,
+    transfer_id: BridgeTransferId,
+    step: BridgeWriteStep,
+    chain: SignerChain,
+    capability: SignerEventAccountCapability,
+    event_public_key: SignerPublicKey,
+}
+
 enum DecodedRequestV2 {
     GetIdentity(SignerGetIdentityRequestV2),
     SignMessage(SignMessageRequestV2),
+    AllocateEventAccount(SignerAllocateEventAccountRequest),
+    SignEventAccountDigest(SignerSignEventAccountRequest),
+    RetireEventAccount(SignerRetireEventAccountRequest),
 }
 
 fn decode_request_v2(kind: u8, body: &[u8]) -> Result<DecodedRequestV2, SignerProtocolError> {
@@ -300,6 +355,43 @@ fn decode_request_v2(kind: u8, body: &[u8]) -> Result<DecodedRequestV2, SignerPr
                 wire.context,
             )?;
             Ok(DecodedRequestV2::SignMessage(request))
+        }
+        (SIGN_KIND_ALLOCATE_EVENT_ACCOUNT, SignerRequestV2Wire::AllocateEventAccount(wire)) => {
+            let request = SignerAllocateEventAccountRequest::new(
+                wire.protocol_version,
+                wire.transfer_id,
+                wire.step,
+                wire.chain,
+                wire.capability,
+            )?;
+            Ok(DecodedRequestV2::AllocateEventAccount(request))
+        }
+        (SIGN_KIND_SIGN_EVENT_ACCOUNT, SignerRequestV2Wire::SignEventAccountDigest(wire)) => {
+            let request = SignerSignEventAccountRequest::new(
+                wire.protocol_version,
+                wire.request_id,
+                wire.handle,
+                wire.transfer_id,
+                wire.step,
+                wire.chain,
+                wire.capability,
+                wire.event_public_key,
+                wire.message_bytes,
+                wire.message_digest,
+            )?;
+            Ok(DecodedRequestV2::SignEventAccountDigest(request))
+        }
+        (SIGN_KIND_RETIRE_EVENT_ACCOUNT, SignerRequestV2Wire::RetireEventAccount(wire)) => {
+            let request = SignerRetireEventAccountRequest::new(
+                wire.protocol_version,
+                wire.handle,
+                wire.transfer_id,
+                wire.step,
+                wire.chain,
+                wire.capability,
+                wire.event_public_key,
+            )?;
+            Ok(DecodedRequestV2::RetireEventAccount(request))
         }
         _ => Err(SignerProtocolError::InvalidRequest),
     }
@@ -396,6 +488,15 @@ fn handle_sign_connection_v2(
             Err(error) => SignerResponseV2::Error(error),
         },
         Ok(DecodedRequestV2::SignMessage(request)) => engine.sign_v2(&request, now_ms),
+        Ok(DecodedRequestV2::AllocateEventAccount(request)) => {
+            engine.allocate_event_account(&request, now_ms)
+        }
+        Ok(DecodedRequestV2::SignEventAccountDigest(request)) => {
+            engine.sign_event_account(&request, now_ms)
+        }
+        Ok(DecodedRequestV2::RetireEventAccount(request)) => {
+            engine.retire_event_account(&request, now_ms)
+        }
         Err(error) => SignerResponseV2::Error(error),
     };
     let _ = write_sign_response_v2(&mut stream, max_frame_bytes, &response);
@@ -709,13 +810,22 @@ fn flush_audit(engine: &SignerEngine, printed: &mut usize) {
     let events = engine.audit_events();
     while *printed < events.len() {
         let event = &events[*printed];
-        eprintln!(
-            "audit event={} time_ms={} detail={} slot={}",
-            event.event(),
-            event.time_ms(),
-            event.detail(),
-            event.slot().as_str()
-        );
+        if event.is_event_account() {
+            eprintln!(
+                "audit event={} time_ms={} detail={} capability=event_account",
+                event.event(),
+                event.time_ms(),
+                event.detail()
+            );
+        } else {
+            eprintln!(
+                "audit event={} time_ms={} detail={} slot={}",
+                event.event(),
+                event.time_ms(),
+                event.detail(),
+                event.slot().as_str()
+            );
+        }
         *printed += 1;
     }
 }

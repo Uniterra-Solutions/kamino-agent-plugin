@@ -385,24 +385,25 @@ fn validate_step_progress(
     if proposed.step() != current.step() {
         return Err(invalid());
     }
-    if let Some(current_digest) = current.step_digest() {
-        if proposed.step_digest() != Some(current_digest) {
-            return Err(invalid());
-        }
-    }
     match current.state() {
         BridgeStepState::Confirmed => {
-            if proposed.state() != BridgeStepState::Confirmed || proposed.tx() != current.tx() {
+            if proposed.state() != BridgeStepState::Confirmed
+                || proposed.tx() != current.tx()
+                || proposed.step_digest() != current.step_digest()
+            {
                 return Err(invalid());
             }
         }
         BridgeStepState::Skipped => {
-            if proposed.state() != BridgeStepState::Skipped || proposed.tx() != current.tx() {
+            if proposed.state() != BridgeStepState::Skipped
+                || proposed.tx() != current.tx()
+                || proposed.step_digest() != current.step_digest()
+            {
                 return Err(invalid());
             }
         }
         BridgeStepState::SubmitUnknown => {
-            if proposed.tx() != current.tx() {
+            if proposed.tx() != current.tx() || proposed.step_digest() != current.step_digest() {
                 return Err(invalid());
             }
             match proposed.state() {
@@ -418,10 +419,14 @@ fn validate_step_progress(
         BridgeStepState::ManualIntervention => {
             if proposed.state() != BridgeStepState::ManualIntervention
                 || proposed.tx() != current.tx()
+                || proposed.step_digest() != current.step_digest()
             {
                 return Err(invalid());
             }
         }
+        // Steps that have not reached a confirmed, skipped, unknown or manual
+        // terminal fact may point at a fresh preview digest after an explicit
+        // re-simulation; immutable preview bytes themselves are never edited.
         _ => {}
     }
     Ok(())

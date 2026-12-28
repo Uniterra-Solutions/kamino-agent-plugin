@@ -787,6 +787,83 @@ fn verify_secp256k1_digest(
     Ok(())
 }
 
+/// Opaque one-time Ed25519 key pair generated inside Signer Host memory for
+/// one controlled ephemeral Solana CCTP event account. It exists only in
+/// process memory, has no serialization or file path, never exposes key bytes
+/// and is simply dropped/wiped by its owner after the single use. It is
+/// deliberately distinct from [`UnlockedKey`] and is not an unlockable slot.
+pub struct EphemeralEventKey {
+    key: PKey<Private>,
+    public_key: SignerPublicKey,
+}
+
+impl EphemeralEventKey {
+    pub fn public_key(&self) -> &SignerPublicKey {
+        &self.public_key
+    }
+
+    /// Sign one complete unsigned Solana transaction message with the
+    /// ephemeral key. The message length is bounded by the Solana transaction
+    /// message limit.
+    pub fn sign_message(&self, message: &[u8]) -> Result<SignatureBytes, WriteErrorCode> {
+        if message.is_empty() || message.len() > MAX_TRANSACTION_BYTES {
+            return Err(WriteErrorCode::SignerDenied);
+        }
+        let mut signer =
+            Signer::new_without_digest(&self.key).map_err(|_| WriteErrorCode::SignerUnavailable)?;
+        let signature = signer
+            .sign_oneshot_to_vec(message)
+            .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+        let bytes: [u8; 64] = signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| WriteErrorCode::SignerDenied)?;
+        Ok(SignatureBytes::from_bytes(bytes))
+    }
+
+    /// Consume and drop the key so OpenSSL frees its private material at the
+    /// call site.
+    pub fn wipe(self) {
+        drop(self);
+    }
+}
+
+impl fmt::Debug for EphemeralEventKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EphemeralEventKey")
+            .field("public_key", &self.public_key)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn generate_ephemeral_event_key() -> Result<EphemeralEventKey, WriteErrorCode> {
+    // OpenSSL PKey::generate_ed25519 uses the library CSPRNG.
+    let key = PKey::generate_ed25519().map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    if key.id() != Id::ED25519 {
+        return Err(WriteErrorCode::OpenSslUnavailable);
+    }
+    let raw = key
+        .raw_public_key()
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let bytes: [u8; 32] = raw
+        .try_into()
+        .map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let public_key = SignerPublicKey::from_bytes(bytes);
+    Ok(EphemeralEventKey { key, public_key })
+}
+
+pub(crate) fn random_event_account_handle() -> Result<String, WriteErrorCode> {
+    let mut bytes = [0u8; 16];
+    openssl::rand::rand_bytes(&mut bytes).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
+    let mut out = String::with_capacity(6 + 32);
+    out.push_str("event-");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
 /// Opaque unlocked secp256k1 key cached only in Signer Host memory. It is
 /// deliberately distinct from [`UnlockedKey`] so one slot's key can never be
 /// used to sign for the other slot. It never exposes private key bytes or a
