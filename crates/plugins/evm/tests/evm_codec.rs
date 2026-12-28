@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeMode, BridgeRecipient, EvmAddress, EvmTransactionHash, SolanaUsdcRecipient,
     UsdcAmount, UsdcFee,
@@ -22,17 +23,28 @@ const BURN_MESSAGES: &str = include_str!("../../../../fixtures/bridge/messages/b
 
 struct FakeTransport {
     requests: RefCell<Vec<EvmHttpRequest>>,
-    response: Result<EvmHttpResponse, EvmTransportError>,
+    responses: RefCell<VecDeque<Result<EvmHttpResponse, EvmTransportError>>>,
 }
 
 impl FakeTransport {
     fn ok(result: Value) -> Self {
+        Self::sequence(vec![result])
+    }
+
+    fn sequence(results: Vec<Value>) -> Self {
+        let responses = results
+            .into_iter()
+            .map(|result| {
+                Ok(EvmHttpResponse {
+                    status: 200,
+                    body: serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": result})
+                        .to_string(),
+                })
+            })
+            .collect();
         Self {
             requests: RefCell::new(Vec::new()),
-            response: Ok(EvmHttpResponse {
-                status: 200,
-                body: serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": result}).to_string(),
-            }),
+            responses: RefCell::new(responses),
         }
     }
 
@@ -44,7 +56,12 @@ impl FakeTransport {
 impl EvmRpcTransport for FakeTransport {
     fn post(&self, request: &EvmHttpRequest) -> Result<EvmHttpResponse, EvmTransportError> {
         self.requests.borrow_mut().push(request.clone());
-        self.response.clone()
+        let mut responses = self.responses.borrow_mut();
+        if responses.len() > 1 {
+            responses.pop_front().expect("queued response")
+        } else {
+            responses.front().cloned().expect("FakeTransport response")
+        }
     }
 }
 
@@ -645,16 +662,39 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
         serde_json::json!([owner().as_str(), "pending"])
     );
 
-    let transport = FakeTransport::ok(Value::String("0x3b9aca00".to_string()));
+    let transport = FakeTransport::sequence(vec![
+        serde_json::json!({"baseFeePerGas": "0x3b9aca00"}),
+        Value::String("0x1a".to_string()),
+    ]);
     let task = EvmTask::new(&transport, eth, endpoint.clone()).unwrap();
     let outcome = task.read_fee_quote();
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     let quote = outcome.result.unwrap();
-    assert_eq!(quote.max_fee_per_gas(), 1_000_000_000);
-    assert_eq!(quote.max_priority_fee_per_gas(), 1_000_000_000);
-    let body: Value = serde_json::from_str(&transport.requests()[0].body).unwrap();
-    assert_eq!(body["method"], "eth_gasPrice");
+    assert_eq!(quote.max_fee_per_gas(), 2_000_000_026);
+    assert_eq!(quote.max_priority_fee_per_gas(), 26);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["method"], "eth_getBlockByNumber");
+    assert_eq!(body["params"], serde_json::json!(["latest", false]));
+    let body: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(body["method"], "eth_maxPriorityFeePerGas");
     assert_eq!(body["params"], serde_json::json!([]));
+
+    // Arbitrum One may report a zero priority fee; maxFee still carries 2x
+    // base-fee headroom so a following block's base fee cannot stale-reject it.
+    let arb = EvmProfile::arbitrum_one();
+    let arb_endpoint = resolve_endpoint(arb, None, None).unwrap();
+    let transport = FakeTransport::sequence(vec![
+        serde_json::json!({"baseFeePerGas": "0x1312d00"}),
+        Value::String("0x0".to_string()),
+    ]);
+    let task = EvmTask::new(&transport, arb, arb_endpoint).unwrap();
+    let outcome = task.read_fee_quote();
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    let quote = outcome.result.unwrap();
+    assert_eq!(quote.max_priority_fee_per_gas(), 0);
+    assert_eq!(quote.max_fee_per_gas(), 40_000_000);
 
     let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
     let transport = FakeTransport::ok(Value::String("0x5208".to_string()));

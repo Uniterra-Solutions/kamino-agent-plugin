@@ -292,6 +292,11 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     let outcome = task.verify_chain_id();
     assert_eq!(outcome.result_class, EvmResultClass::JsonRpcError);
     assert_eq!(outcome.error, Some(EvmError::JsonRpcError { code: -32005 }));
+    let detail = outcome.error_detail.clone().expect("rpc error detail");
+    assert_eq!(detail.rpc_code, Some(-32005));
+    assert_eq!(detail.http_status, None);
+    assert_eq!(detail.message.as_deref(), Some("rate limited"));
+    assert_eq!(detail.data, None);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
 
@@ -321,10 +326,39 @@ fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
 
     let transport = FakeTransport::status(403);
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint).unwrap();
+    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
     let outcome = task.verify_chain_id();
     assert_eq!(outcome.result_class, EvmResultClass::HttpRejected);
     assert_eq!(outcome.error, Some(EvmError::HttpRejected { status: 403 }));
+    let detail = outcome.error_detail.clone().expect("http error detail");
+    assert_eq!(detail.http_status, Some(403));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
+
+    let transport = FakeTransport::new(Ok(EvmHttpResponse {
+        status: 200,
+        body: serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {
+                "code": -32000,
+                "message": "max fee per gas less than block base fee",
+                "data": {"reason": "fee_cap_below_base_fee"}
+            }
+        })
+        .to_string(),
+    }));
+    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint).unwrap();
+    let outcome = task.verify_chain_id();
+    assert_eq!(outcome.result_class, EvmResultClass::JsonRpcError);
+    let detail = outcome.error_detail.unwrap();
+    assert_eq!(detail.rpc_code, Some(-32000));
+    assert_eq!(
+        detail.message.as_deref(),
+        Some("max fee per gas less than block base fee")
+    );
+    assert_eq!(
+        detail.data.as_deref(),
+        Some("{\"reason\":\"fee_cap_below_base_fee\"}")
+    );
 }

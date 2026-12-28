@@ -59,6 +59,7 @@ fn finish<T>(
         result_class,
         result,
         error,
+        diagnostic: None,
     }
 }
 
@@ -134,6 +135,24 @@ pub(crate) fn call_simulation(
     call_with_diagnostic(transport, config, build, parse_simulation, |root| {
         extract_simulation_diagnostic(root)
     })
+}
+
+/// Send call preserving bounded raw RPC error code/message/data on the
+/// unchanged fixed outcome classification.
+pub(crate) fn call_send(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    build: impl FnOnce() -> Result<(&'static str, Value), TxSubmitError>,
+    parse: impl FnOnce(&Value) -> Result<SendOutcome, TxSubmitError>,
+) -> TxSubmitOutcome<SendOutcome> {
+    call_with_diagnostic(
+        transport,
+        config,
+        build,
+        parse,
+        extract_simulation_diagnostic,
+    )
+    .0
 }
 
 fn call_with_diagnostic<T>(
@@ -226,15 +245,17 @@ fn call_with_diagnostic<T>(
             match parse(&root) {
                 Ok(result) => {
                     state = step(state, tx_submit_flow::Event::DecodeOk);
-                    (
-                        finish(state, TxSubmitResultClass::Complete, Some(result), None),
-                        diagnostic,
-                    )
+                    let mut outcome =
+                        finish(state, TxSubmitResultClass::Complete, Some(result), None);
+                    outcome.diagnostic = diagnostic.clone();
+                    (outcome, diagnostic)
                 }
                 Err(error) => {
                     state = step(state, tx_submit_flow::Event::DecodeFailed);
                     let class = class_for_error(error);
-                    (finish(state, class, None, Some(error)), diagnostic)
+                    let mut outcome = finish(state, class, None, Some(error));
+                    outcome.diagnostic = diagnostic.clone();
+                    (outcome, diagnostic)
                 }
             }
         }
@@ -548,12 +569,20 @@ fn extract_simulation_diagnostic(root: &Value) -> Option<SimulationDiagnostic> {
             .get("message")
             .and_then(Value::as_str)
             .map(str::to_string);
-        if rpc_error_code.is_none() && rpc_error_message.is_none() {
+        let rpc_error_data = error
+            .get("data")
+            .filter(|value| !value.is_null())
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+        if rpc_error_code.is_none() && rpc_error_message.is_none() && rpc_error_data.is_none() {
             return None;
         }
         return Some(SimulationDiagnostic {
             rpc_error_code,
             rpc_error_message,
+            rpc_error_data,
             simulation_err: None,
             logs: Vec::new(),
             units_consumed: None,
@@ -582,6 +611,7 @@ fn extract_simulation_diagnostic(root: &Value) -> Option<SimulationDiagnostic> {
     Some(SimulationDiagnostic {
         rpc_error_code: None,
         rpc_error_message: None,
+        rpc_error_data: None,
         simulation_err,
         logs,
         units_consumed,

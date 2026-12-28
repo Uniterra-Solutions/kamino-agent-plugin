@@ -720,6 +720,12 @@ fn bridge_output_and_persisted_data_never_contain_secrets_and_event_key_is_ephem
     ] {
         assert!(!lowered.contains(marker), "bridge output leaked {marker:?}");
     }
+    use base64::Engine as _;
+    let sent_b64 = base64::engine::general_purpose::STANDARD.encode(&sent[0]);
+    let sent_hex = sent[0]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     let mut files = Vec::new();
     collect_files(&h.root.path().join("store"), &mut files);
     assert!(!files.is_empty());
@@ -730,6 +736,14 @@ fn bridge_output_and_persisted_data_never_contain_secrets_and_event_key_is_ephem
             !text.contains(&event_secret),
             "event secret persisted in {file:?}"
         );
+        assert!(
+            !text.contains(&sent_b64),
+            "complete signed transaction base64 persisted in {file:?}"
+        );
+        assert!(
+            !lower.contains(&sent_hex),
+            "complete signed transaction hex persisted in {file:?}"
+        );
         for marker in [
             "passphrase",
             "private key",
@@ -737,6 +751,7 @@ fn bridge_output_and_persisted_data_never_contain_secrets_and_event_key_is_ephem
             "seed phrase",
             ".sock",
             "://",
+            "eventfrozensignedbytes",
         ] {
             assert!(
                 !lower.contains(marker),
@@ -779,6 +794,7 @@ fn bridge_output_and_persisted_data_never_contain_secrets_and_event_key_is_ephem
     );
     assert!(fact("eventSignature").is_some());
     assert!(fact("eventAccountDigest").is_some());
+    assert!(fact("eventFrozenSignedBytes").is_none());
 
     // EVM-source burn output/store also stays secret-free.
     let mut evm_h = BridgeHarness::new("compat-secrets-evm");

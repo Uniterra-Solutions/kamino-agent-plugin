@@ -4023,6 +4023,7 @@ const BRIDGE_REPORT_REASON_FIELDS: &[&str] = &[
 ];
 
 pub const BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS: usize = 256;
+pub const BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS: usize = 256;
 pub const BRIDGE_DIAGNOSTIC_MAX_LOGS: usize = 8;
 pub const BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS: usize = 256;
 pub const BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS: usize = 1_024;
@@ -4034,9 +4035,15 @@ data! {
     #[serde(rename_all = "snake_case")]
     pub enum BridgeSimulationDiagnosticCategory {
         RpcRequestError,
+        RpcRejected,
+        HttpRejected,
+        TransportError,
+        Timeout,
+        LocalValidation,
         Precondition,
         ProgramRejected,
         RpcUnavailable,
+        MalformedResponse,
         IrisTransportError,
         IrisHttpError,
         IrisNonJsonResponse,
@@ -4049,9 +4056,15 @@ impl BridgeSimulationDiagnosticCategory {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RpcRequestError => "rpc_request_error",
+            Self::RpcRejected => "rpc_rejected",
+            Self::HttpRejected => "http_rejected",
+            Self::TransportError => "transport_error",
+            Self::Timeout => "timeout",
+            Self::LocalValidation => "local_validation",
             Self::Precondition => "precondition",
             Self::ProgramRejected => "program_rejected",
             Self::RpcUnavailable => "rpc_unavailable",
+            Self::MalformedResponse => "malformed_response",
             Self::IrisTransportError => "iris_transport_error",
             Self::IrisHttpError => "iris_http_error",
             Self::IrisNonJsonResponse => "iris_non_json_response",
@@ -4071,6 +4084,8 @@ data! {
         category: BridgeSimulationDiagnosticCategory,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rpc_error_code: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rpc_error_data: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         http_status: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4119,6 +4134,7 @@ impl BridgeSimulationDiagnostics {
         Ok(Self {
             category,
             rpc_error_code,
+            rpc_error_data: None,
             http_status: None,
             message,
             logs,
@@ -4126,10 +4142,26 @@ impl BridgeSimulationDiagnostics {
         })
     }
 
-    /// Attach the HTTP status observed for an Iris failure (for example 403)
-    /// without changing any fixed error field or older diagnostic fields.
+    /// Attach the HTTP status observed for an Iris or EVM RPC failure (for
+    /// example 403 or 429) without changing any fixed error field or older
+    /// diagnostic fields.
     pub fn with_http_status(mut self, status: u16) -> Self {
         self.http_status = Some(status);
+        self
+    }
+
+    /// Attach bounded, sanitized RPC error `data` text without changing any
+    /// fixed error field or older diagnostic fields.
+    pub fn with_rpc_error_data(mut self, data: String) -> Self {
+        let clean: String = data
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS)
+            .collect();
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() {
+            self.rpc_error_data = Some(trimmed.to_string());
+        }
         self
     }
 
@@ -4139,6 +4171,10 @@ impl BridgeSimulationDiagnostics {
 
     pub fn rpc_error_code(&self) -> Option<i64> {
         self.rpc_error_code
+    }
+
+    pub fn rpc_error_data(&self) -> Option<&str> {
+        self.rpc_error_data.as_deref()
     }
 
     pub fn http_status(&self) -> Option<u16> {
@@ -4165,6 +4201,8 @@ struct RawBridgeSimulationDiagnostics {
     #[serde(default)]
     rpc_error_code: Option<i64>,
     #[serde(default)]
+    rpc_error_data: Option<String>,
+    #[serde(default)]
     http_status: Option<u16>,
     #[serde(default)]
     message: Option<String>,
@@ -4185,6 +4223,17 @@ impl TryFrom<RawBridgeSimulationDiagnostics> for BridgeSimulationDiagnostics {
             raw.logs,
             raw.units_consumed,
         )?;
+        let diagnostics = match raw.rpc_error_data {
+            Some(data) => {
+                if data.chars().count() > BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS
+                    || data.chars().any(char::is_control)
+                {
+                    return Err(invalid("bridge diagnostic RPC error data is invalid"));
+                }
+                diagnostics.with_rpc_error_data(data)
+            }
+            None => diagnostics,
+        };
         Ok(match raw.http_status {
             Some(status) => diagnostics.with_http_status(status),
             None => diagnostics,

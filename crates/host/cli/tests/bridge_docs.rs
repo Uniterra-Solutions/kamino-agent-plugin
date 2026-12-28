@@ -687,6 +687,38 @@ fn bridge_schema_constants_fixture_and_exit_codes_match_docs() {
         );
     }
 
+    // Submit/simulation diagnostics stay additively synchronized between the
+    // schema, public docs and the real read-only EVM fixture validator.
+    let diagnostic_props = &schema["$defs"]["simulationDiagnostics"]["properties"];
+    for category in [
+        "rpc_rejected",
+        "http_rejected",
+        "transport_error",
+        "timeout",
+        "local_validation",
+        "precondition",
+        "program_rejected",
+        "malformed_response",
+    ] {
+        assert!(
+            diagnostic_props["category"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == category),
+            "schema missing diagnostic category {category}"
+        );
+        assert!(
+            docs.contains(category),
+            "bridge docs missing diagnostic category {category}"
+        );
+    }
+    assert!(diagnostic_props.get("rpcErrorData").is_some());
+    assert!(docs.contains("rpcErrorData"));
+    assert!(docs.contains("validate_evm_submit_fixtures.py"));
+    assert!(docs.contains("eventFrozenSignedBytes"));
+    assert!(docs.contains("submit_rejected"));
+
     // Old tx-output/v2 schema remains unchanged and independent.
     let position_schema = read_json("contracts/position/tx-output-v2.schema.json");
     assert_eq!(

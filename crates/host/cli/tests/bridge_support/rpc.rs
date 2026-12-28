@@ -186,6 +186,12 @@ impl ScriptedEvm {
                 ScriptReply::Result(Value::String(format!("0x{chain_id:x}")))
             }
             "eth_getTransactionCount" => ScriptReply::Result(Value::String("0x0".to_string())),
+            "eth_getBlockByNumber" => ScriptReply::Result(json!({
+                "baseFeePerGas": "0x3b9aca00"
+            })),
+            "eth_maxPriorityFeePerGas" => {
+                ScriptReply::Result(Value::String("0x3b9aca00".to_string()))
+            }
             "eth_gasPrice" => ScriptReply::Result(Value::String("0x3b9aca00".to_string())),
             "eth_estimateGas" => ScriptReply::Result(Value::String("0x186a0".to_string())),
             "eth_call" => {

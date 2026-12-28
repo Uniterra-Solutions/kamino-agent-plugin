@@ -24,7 +24,8 @@ use crate::endpoint::{ResolvedEndpoint, resolve_endpoint};
 use crate::nonce_gas::EvmFeeQuote;
 use crate::receipt::{EvmReceipt, parse_receipt};
 use crate::{
-    EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmRpcTransport, EvmTransportError,
+    EvmError, EvmErrorDetail, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmRpcTransport,
+    EvmTransportError,
 };
 
 const RPC_ID: u64 = 1;
@@ -201,6 +202,7 @@ pub struct EvmOutcome<T> {
     pub progress: EvmProgress,
     pub result: Option<T>,
     pub error: Option<EvmError>,
+    pub error_detail: Option<EvmErrorDetail>,
 }
 
 impl<T> EvmOutcome<T> {
@@ -347,6 +349,7 @@ fn finish<T>(
     progress: EvmProgress,
     result: Option<T>,
     error: Option<EvmError>,
+    error_detail: Option<EvmErrorDetail>,
 ) -> EvmOutcome<T> {
     let terminal = step(finalizing, reach_event(class));
     debug_assert_eq!(terminal, class.terminal_state());
@@ -357,6 +360,59 @@ fn finish<T>(
         progress,
         result,
         error,
+        error_detail,
+    }
+}
+
+fn clone_failure_outcome<T, U>(outcome: &EvmOutcome<T>) -> EvmOutcome<U> {
+    EvmOutcome {
+        terminal: outcome.terminal,
+        result_class: outcome.result_class,
+        chain: outcome.chain,
+        progress: outcome.progress,
+        result: None,
+        error: outcome.error,
+        error_detail: outcome.error_detail.clone(),
+    }
+}
+
+const MAX_ERROR_DETAIL_CHARS: usize = 512;
+
+fn bounded_error_text(text: &str) -> Option<String> {
+    let clean: String = text
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_ERROR_DETAIL_CHARS)
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn local_validation_detail(error: EvmError) -> Option<EvmErrorDetail> {
+    if matches!(
+        error,
+        EvmError::InvalidRequest
+            | EvmError::InvalidSignature
+            | EvmError::DecodeFailed
+            | EvmError::UnsupportedCall
+            | EvmError::InvalidCalldata
+            | EvmError::ProfileMismatch
+            | EvmError::WrongNetwork
+            | EvmError::EndpointRejected
+            | EvmError::EndpointProfileMismatch
+            | EvmError::UnsupportedNetwork
+            | EvmError::Refused
+    ) {
+        Some(EvmErrorDetail {
+            message: Some(error.to_string()),
+            ..EvmErrorDetail::default()
+        })
+    } else {
+        None
     }
 }
 
@@ -443,18 +499,68 @@ impl<'a> EvmTask<'a> {
         )
     }
 
-    /// Read the current `eth_gasPrice` fee quote.
+    /// Read the latest block base fee and priority fee and apply EIP-1559
+    /// headroom (`maxFeePerGas = 2 * baseFee + priorityFee`). This avoids
+    /// submitting a transaction whose fee cap is already below the next block
+    /// base fee on chains such as Arbitrum One where `eth_gasPrice` can lag or
+    /// sit below the current base fee.
     pub fn read_fee_quote(&self) -> EvmOutcome<EvmFeeQuote> {
-        self.run_call(
-            || Ok(("eth_gasPrice", json!([]))),
+        let base = self.run_call(
+            || Ok(("eth_getBlockByNumber", json!(["latest", false]))),
+            |result| {
+                let object = result.as_object().ok_or(EvmError::MalformedResponse)?;
+                let text = object
+                    .get("baseFeePerGas")
+                    .and_then(Value::as_str)
+                    .ok_or(EvmError::MalformedResponse)?;
+                parse_hex_quantity_u128(text)
+            },
+            |base| {
+                if base == 0 {
+                    Err(EvmError::FeeUnavailable)
+                } else {
+                    Ok(base)
+                }
+            },
+            EvmProgress::Decoded,
+        );
+        if base.result_class != EvmResultClass::Complete {
+            return clone_failure_outcome(&base);
+        }
+        let base_fee = base.result.unwrap_or(0);
+        let priority = self.run_call(
+            || Ok(("eth_maxPriorityFeePerGas", json!([]))),
             |result| {
                 let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                let price = parse_hex_quantity_u128(text)?;
-                EvmFeeQuote::from_gas_price(price)
+                parse_hex_quantity_u128(text)
             },
-            |quote| Ok(quote),
+            Ok,
             EvmProgress::Decoded,
-        )
+        );
+        if priority.result_class != EvmResultClass::Complete {
+            return clone_failure_outcome(&priority);
+        }
+        let priority_fee = priority.result.unwrap_or(0);
+        match EvmFeeQuote::from_base_fee_and_priority(base_fee, priority_fee) {
+            Ok(quote) => finish(
+                evm_rpc_flow::State::Finalizing,
+                EvmResultClass::Complete,
+                self.profile.chain(),
+                EvmProgress::Decoded,
+                Some(quote),
+                None,
+                None,
+            ),
+            Err(error) => finish(
+                evm_rpc_flow::State::Finalizing,
+                EvmResultClass::Failed,
+                self.profile.chain(),
+                EvmProgress::Decoded,
+                None,
+                Some(error),
+                None,
+            ),
+        }
     }
 
     /// Estimate gas for one fixed bridge call from one owner address.
@@ -590,6 +696,7 @@ impl<'a> EvmTask<'a> {
                     EvmProgress::Accepted,
                     None,
                     Some(error),
+                    local_validation_detail(error),
                 );
             }
         };
@@ -620,14 +727,28 @@ impl<'a> EvmTask<'a> {
                     ),
                 };
                 state = step(state, event);
-                return finish(state, class, chain, progress, None, Some(mapped));
+                return finish(state, class, chain, progress, None, Some(mapped), None);
             }
         };
         state = step(state, evm_rpc_flow::Event::Dispatch);
         let mut progress = EvmProgress::ResponseReceived;
         if let Some((event, class, error)) = classify_http_status(&response) {
             state = step(state, event);
-            return finish(state, class, chain, progress, None, Some(error));
+            let detail = EvmErrorDetail {
+                rpc_code: None,
+                http_status: Some(response.status),
+                message: bounded_error_text(&response.body),
+                data: None,
+            };
+            return finish(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(detail),
+            );
         }
         state = step(state, evm_rpc_flow::Event::Receive);
         let root: Value = match serde_json::from_str(&response.body) {
@@ -641,15 +762,19 @@ impl<'a> EvmTask<'a> {
                     progress,
                     None,
                     Some(EvmError::MalformedResponse),
+                    Some(EvmErrorDetail {
+                        message: Some("RPC response is not valid JSON".to_string()),
+                        ..EvmErrorDetail::default()
+                    }),
                 );
             }
         };
-        let result = match extract_jsonrpc_result(&root) {
+        let result = match extract_jsonrpc_result_detailed(&root) {
             Ok(result) => result,
-            Err(error) => {
+            Err((error, detail)) => {
                 state = step(state, evm_rpc_flow::Event::DecodeFailed);
                 let class = class_for_error(error);
-                return finish(state, class, chain, progress, None, Some(error));
+                return finish(state, class, chain, progress, None, Some(error), detail);
             }
         };
         let parsed = match parse(result) {
@@ -657,7 +782,15 @@ impl<'a> EvmTask<'a> {
             Err(error) => {
                 state = step(state, evm_rpc_flow::Event::DecodeFailed);
                 let class = class_for_error(error);
-                return finish(state, class, chain, progress, None, Some(error));
+                return finish(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
             }
         };
         progress = EvmProgress::Decoded;
@@ -671,7 +804,15 @@ impl<'a> EvmTask<'a> {
                 };
                 state = step(state, event);
                 let class = class_for_error(error);
-                return finish(state, class, chain, progress, None, Some(error));
+                return finish(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
             }
         };
         state = step(state, evm_rpc_flow::Event::DecodeOk);
@@ -681,6 +822,7 @@ impl<'a> EvmTask<'a> {
             chain,
             success_progress,
             Some(validated),
+            None,
             None,
         )
     }
@@ -709,13 +851,17 @@ fn classify_http_status(
     }
 }
 
-fn extract_jsonrpc_result(root: &Value) -> Result<&Value, EvmError> {
-    let object = root.as_object().ok_or(EvmError::MalformedResponse)?;
+fn extract_jsonrpc_result_detailed(
+    root: &Value,
+) -> Result<&Value, (EvmError, Option<EvmErrorDetail>)> {
+    let object = root
+        .as_object()
+        .ok_or((EvmError::MalformedResponse, None))?;
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(EvmError::MalformedResponse);
+        return Err((EvmError::MalformedResponse, None));
     }
     if object.get("id").and_then(Value::as_u64) != Some(RPC_ID) {
-        return Err(EvmError::MalformedResponse);
+        return Err((EvmError::MalformedResponse, None));
     }
     if let Some(error) = object.get("error")
         && !error.is_null()
@@ -723,8 +869,30 @@ fn extract_jsonrpc_result(root: &Value) -> Result<&Value, EvmError> {
         let code = error
             .get("code")
             .and_then(Value::as_i64)
-            .ok_or(EvmError::MalformedResponse)?;
-        return Err(EvmError::JsonRpcError { code });
+            .ok_or((EvmError::MalformedResponse, None))?;
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .and_then(bounded_error_text);
+        let data =
+            error
+                .get("data")
+                .filter(|value| !value.is_null())
+                .and_then(|value| match value {
+                    Value::String(text) => bounded_error_text(text),
+                    other => bounded_error_text(&other.to_string()),
+                });
+        return Err((
+            EvmError::JsonRpcError { code },
+            Some(EvmErrorDetail {
+                rpc_code: Some(code),
+                http_status: None,
+                message,
+                data,
+            }),
+        ));
     }
-    object.get("result").ok_or(EvmError::MalformedResponse)
+    object
+        .get("result")
+        .ok_or((EvmError::MalformedResponse, None))
 }

@@ -273,6 +273,94 @@ fn status_distinguishes_source_pending_failed_unknown_with_locked_signer() {
 }
 
 #[test]
+fn status_load_triggers_legacy_record_migration_without_losing_facts_or_revision() {
+    let mut h = BridgeHarness::new("status-legacy-migration");
+    h.signer.set_mode(signer::FakeSignerMode::Locked);
+    let now = h.clock.now();
+    let mut spec = base_spec("status-legacy-migration");
+    spec.last_known = vec![
+        LastKnownFact::new("sourceRequest", "request-legacy", now).unwrap(),
+        LastKnownFact::new("eventAccount", "event-account-public-key", now).unwrap(),
+        LastKnownFact::new("eventSignature", "event-signature-public", now).unwrap(),
+        LastKnownFact::new(
+            "eventAccountDigest",
+            "5dddc147f89721daf507f2bb53b5039528a7c45f2afa91398d2b278fa66c2255",
+            now,
+        )
+        .unwrap(),
+        LastKnownFact::new(
+            "attestedMessageId",
+            "13e52cb24603a6849166b6bc24b611a0069cd5b22ae9b1d71a77b6077a8aec6d",
+            now,
+        )
+        .unwrap(),
+    ];
+    let transfer_id = insert_record(&h, spec, now);
+    let path = h
+        .root
+        .path()
+        .join("store")
+        .join("bridge-transfers")
+        .join("v1")
+        .join(format!("{transfer_id}.json"));
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let legacy_value = "bGVnYWN5LXNpZ25lZC10cmFuc2FjdGlvbi1zZW50aW5lbA==";
+    document["record"]["lastKnown"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "key": "eventFrozenSignedBytes",
+            "value": legacy_value,
+            "observedAt": now.as_millis(),
+        }));
+    std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("eventFrozenSignedBytes")
+    );
+
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionReceipt",
+        rpc::ScriptReply::Result(Value::Null),
+    );
+    let (code, output) = run_argv(
+        &mut h,
+        &["status", "--transfer-id", transfer_id.as_str(), "--json"]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "pending");
+    h.signer.assert_zero_contact();
+
+    let persisted = std::fs::read_to_string(&path).unwrap();
+    assert!(!persisted.contains("eventFrozenSignedBytes"));
+    assert!(!persisted.contains(legacy_value));
+    for key in [
+        "sourceRequest",
+        "eventAccount",
+        "eventSignature",
+        "eventAccountDigest",
+        "attestedMessageId",
+    ] {
+        assert!(persisted.contains(key), "migration dropped fact {key}");
+    }
+    let migrated: Value = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(migrated["revision"], 1);
+    assert_eq!(
+        migrated["storageVersion"],
+        "bridge-transfer-record-store/v1"
+    );
+    assert_eq!(migrated["record"]["schemaVersion"], "bridge-transfer/v1");
+    assert_eq!(migrated["record"]["lastKnown"].as_array().unwrap().len(), 5);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn status_distinguishes_attestation_pending_expired_ready() {
     let mut h = BridgeHarness::new("status-attestation");

@@ -263,8 +263,11 @@ fn bounded_host_retry_recovers_transient_read_rate_limit() {
     let mut h = BridgeHarness::new("endpoint-retry");
     h.config.retry_policy =
         HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
-    h.evm
-        .push_on(ETH_URL, "eth_gasPrice", rpc::ScriptReply::http(429, "{}"));
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getBlockByNumber",
+        rpc::ScriptReply::http(429, "{}"),
+    );
     let (code, output) = run_env(
         &mut h,
         &[
@@ -284,7 +287,7 @@ fn bounded_host_retry_recovers_transient_read_rate_limit() {
     assert_eq!(code, 0, "{output}");
     let value: Value = serde_json::from_str(&output).unwrap();
     assert!(value["quote"]["sourceNativeFee"]["kind"] == "known");
-    assert_eq!(h.evm.count_method("eth_gasPrice"), 3);
+    assert_eq!(h.evm.count_method("eth_getBlockByNumber"), 3);
     assert_eq!(h.sleeper.count(), 1);
     assert_eq!(h.sleeper.sleeps()[0], Duration::from_millis(100));
     h.signer.assert_zero_contact();

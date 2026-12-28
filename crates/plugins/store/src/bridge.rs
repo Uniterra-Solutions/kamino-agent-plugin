@@ -30,6 +30,10 @@ use crate::bridge_preview::load_preview_snapshot;
 
 const RECORD_STORE_VERSION: &str = "bridge-transfer-record-store/v1";
 const MAX_RECORD_FILE_BYTES: usize = 1024 * 1024;
+/// Legacy complete-signed-transaction fact keys removed from older records.
+/// They are dropped on load and before any accepted atomic write while all
+/// other facts, fields and the stored revision remain unchanged.
+const LEGACY_SIGNED_TRANSACTION_FACT_KEYS: &[&str] = &["eventFrozenSignedBytes"];
 
 const RECORD_UNAVAILABLE: &str = "bridge transfer record is unavailable";
 const RECORD_UNREADABLE: &str = "bridge transfer record could not be read";
@@ -51,6 +55,11 @@ struct StoredBridgeTransferRecord {
     storage_version: String,
     revision: Revision,
     record: BridgeTransferRecord,
+}
+
+struct DecodedBridgeTransferRecord {
+    stored: StoredBridgeTransferRecord,
+    legacy_cleaned: bool,
 }
 
 /// Host-exclusive durable transfer record task: load a record for status or
@@ -81,10 +90,15 @@ impl<'a> BridgeRecordTask<'a> {
             Ok(lock) => lock,
             Err(fault) => return process_fault(fault),
         };
-        let stored = match read_record(&dir, transfer_id) {
-            Ok(Some(stored)) => stored,
+        let decoded = match read_record(&dir, transfer_id) {
+            Ok(Some(decoded)) => decoded,
             Ok(None) => return unavailable(RECORD_UNAVAILABLE),
             Err(fault) => return process_fault(fault),
+        };
+        let stored = if decoded.legacy_cleaned {
+            persist_legacy_cleanup(&dir, transfer_id, &decoded)
+        } else {
+            decoded.stored
         };
         if now < stored.record.updated_at() {
             return refused(SafeErrorCode::ContractViolation, RECORD_BACKWARDS);
@@ -112,8 +126,13 @@ impl<'a> BridgeRecordTask<'a> {
         };
         let transfer_id = record.transfer_id().clone();
         let current = match read_record(&dir, &transfer_id) {
-            Ok(current) => current,
+            Ok(current) => current.map(|decoded| decoded.stored),
             Err(fault) => return run_fault(fault),
+        };
+        let record = match sanitize_legacy_record(&record) {
+            Ok(Some(cleaned)) => cleaned,
+            Ok(None) => record,
+            Err(error) => return ProcessResult::Refused(error),
         };
         let next_revision = match validate_record_change(
             current.as_ref(),
@@ -229,12 +248,75 @@ fn run_write_setup_fault(fault: FileFault) -> ProcessResult<BridgeTransferRecord
 fn read_record(
     dir: &std::path::Path,
     transfer_id: &BridgeTransferId,
-) -> Result<Option<StoredBridgeTransferRecord>, FileFault> {
+) -> Result<Option<DecodedBridgeTransferRecord>, FileFault> {
     let bytes = match read_file(dir, &record_file_name(transfer_id), MAX_RECORD_FILE_BYTES)? {
         Some(bytes) => bytes,
         None => return Ok(None),
     };
     decode_record(transfer_id, &bytes).map(Some)
+}
+
+fn persist_legacy_cleanup(
+    dir: &std::path::Path,
+    transfer_id: &BridgeTransferId,
+    decoded: &DecodedBridgeTransferRecord,
+) -> StoredBridgeTransferRecord {
+    let Ok(bytes) = encode_record(&decoded.stored) else {
+        return decoded.stored.clone();
+    };
+    // The stored revision, update time and every non-legacy field are
+    // unchanged; the rewrite only removes the legacy signed-transaction fact.
+    // Cleanup is best-effort on a read so status/read paths keep working even
+    // when the store is temporarily unwritable; the sanitized record is still
+    // returned and every later accepted write persists the clean form.
+    let _ = write_atomic(
+        dir,
+        &record_file_name(transfer_id),
+        transfer_id.as_str(),
+        &bytes,
+        false,
+        MAX_RECORD_FILE_BYTES,
+    );
+    decoded.stored.clone()
+}
+
+fn sanitize_legacy_record(
+    record: &BridgeTransferRecord,
+) -> Result<Option<BridgeTransferRecord>, SafeError> {
+    let mut kept = Vec::with_capacity(record.last_known().len());
+    let mut removed = false;
+    for fact in record.last_known() {
+        if LEGACY_SIGNED_TRANSACTION_FACT_KEYS.contains(&fact.key()) {
+            removed = true;
+            continue;
+        }
+        kept.push(fact.clone());
+    }
+    if !removed {
+        return Ok(None);
+    }
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        record.status(),
+        record.next_step(),
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        record.approve().clone(),
+        record.burn().clone(),
+        record.receive().clone(),
+        kept,
+        record.updated_at(),
+    )
+    .map(Some)
+    .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, RECORD_INVALID))
 }
 
 fn encode_record(stored: &StoredBridgeTransferRecord) -> Result<Vec<u8>, SafeError> {
@@ -253,7 +335,7 @@ fn encode_record(stored: &StoredBridgeTransferRecord) -> Result<Vec<u8>, SafeErr
 fn decode_record(
     transfer_id: &BridgeTransferId,
     bytes: &[u8],
-) -> Result<StoredBridgeTransferRecord, FileFault> {
+) -> Result<DecodedBridgeTransferRecord, FileFault> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| FileFault::Corrupt)?;
     let storage_version = value
         .get("storageVersion")
@@ -270,7 +352,7 @@ fn decode_record(
     if schema_version != BRIDGE_TRANSFER_SCHEMA_VERSION {
         return Err(FileFault::InvalidVersion);
     }
-    let stored: StoredBridgeTransferRecord =
+    let mut stored: StoredBridgeTransferRecord =
         serde_json::from_value(value).map_err(|_| FileFault::Corrupt)?;
     if stored.storage_version != RECORD_STORE_VERSION {
         return Err(FileFault::InvalidVersion);
@@ -281,7 +363,18 @@ fn decode_record(
     if stored.record.transfer_id() != transfer_id {
         return Err(FileFault::Corrupt);
     }
-    Ok(stored)
+    let legacy_cleaned = match sanitize_legacy_record(&stored.record) {
+        Ok(Some(cleaned)) => {
+            stored.record = cleaned;
+            true
+        }
+        Ok(None) => false,
+        Err(_) => return Err(FileFault::Corrupt),
+    };
+    Ok(DecodedBridgeTransferRecord {
+        stored,
+        legacy_cleaned,
+    })
 }
 
 fn validate_record_change(

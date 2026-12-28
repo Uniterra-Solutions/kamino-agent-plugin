@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://uniclaviger.local/contracts/bridge/bridge-output-v1.schema.json",
   "title": "Uniclaviger cross-chain bridge bridge-output/v1",
-  "description": "Independent single text/JSON output contract for bridge commands. All documented keys are required. USDC amounts, fee bounds and debits are exact decimal strings; timestamps are Unix milliseconds and native fee/rent base units are integers. Nullable fields are null and each covered null field has exactly one missingReasons entry. submitted is the three-way string false/true/unknown. stepResult is the current step result and transferStatus is the whole-transfer status, kept separate; both sourceTx and destinationTx transaction identities and nextStep are always projected. This is never tx-output/v2. Optional diagnostics may accompany a fixed error with bounded, de-identified simulation or Iris HTTP/response details (including iris_http_error/iris_non_json_response/iris_shape_mismatch/iris_transport_error and optional httpStatus); old consumers that ignore it remain compatible.",
+  "description": "Independent single text/JSON output contract for bridge commands. All documented keys are required. USDC amounts, fee bounds and debits are exact decimal strings; timestamps are Unix milliseconds and native fee/rent base units are integers. Nullable fields are null and each covered null field has exactly one missingReasons entry. submitted is the three-way string false/true/unknown. stepResult is the current step result and transferStatus is the whole-transfer status, kept separate; both sourceTx and destinationTx transaction identities and nextStep are always projected. This is never tx-output/v2. Optional diagnostics may accompany a fixed error with bounded, de-identified simulation, submit or Iris HTTP/response details (including rpc_rejected/http_rejected/transport_error/timeout/local_validation/precondition/program_rejected/rpc_unavailable/malformed_response and iris_http_error/iris_non_json_response/iris_shape_mismatch/iris_transport_error, optional rpcErrorCode/rpcErrorData/httpStatus); old consumers that ignore it remain compatible.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -798,9 +798,15 @@
         "category": {
           "enum": [
             "rpc_request_error",
+            "rpc_rejected",
+            "http_rejected",
+            "transport_error",
+            "timeout",
+            "local_validation",
             "precondition",
             "program_rejected",
             "rpc_unavailable",
+            "malformed_response",
             "iris_transport_error",
             "iris_http_error",
             "iris_non_json_response",
@@ -813,6 +819,13 @@
             "integer",
             "null"
           ]
+        },
+        "rpcErrorData": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
         },
         "httpStatus": {
           "type": [

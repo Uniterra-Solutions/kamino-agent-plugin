@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Bridge signed-after-submit diagnostics: definite EVM/Solana JSON-RPC or HTTP rejections after signing now report `submit_rejected` at stage `submit` (instead of generic `simulation_failed`) with bounded, de-identified `diagnostics` categories `rpc_rejected`/`http_rejected`/`transport_error`/`timeout`/`local_validation`/`precondition`/`malformed_response`, preserving RPC error code, message, bounded `rpcErrorData`, and HTTP status; transport/timeout still follow `submit_unknown` and simulation failures keep their fixed paths. EVM fee planning now uses latest block `baseFeePerGas` + `eth_maxPriorityFeePerGas` with 2x base-fee headroom to avoid Arbitrum `eth_gasPrice`-below-base-fee submit rejections.
+- Bridge transfer records no longer persist complete signed transactions: the `eventFrozenSignedBytes` last-known fact was removed from the write path (only public event-account identity/signature and message digest remain), with record/preview signed-transaction and secret scans added. Legacy records are migrated backward-compatibly on load (sanitized in memory and atomically rewritten at the same revision when writable) and before any accepted CAS write, preserving other facts, immutable fields and revision semantics. Added real de-identified read-only Arbitrum RPC captures/validator under `fixtures/rpc/evm-bridge-submit/` and submit-diagnostic replay tests.
+
 ## [0.2.0-beta.1] - 2026-12-29
 
 First beta of the 0.2 series: Circle CCTP V2 native-USDC cross-chain bridge between Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta; dual-slot Solana/EVM signer; and project rename from kamino-agent-plugin to uniclaviger.
