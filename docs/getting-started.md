@@ -80,10 +80,10 @@ uniclaviger-signer --help
 
 Expected forms:
 
-- `uniclaviger 0.2.0-beta.1` (or the current version).
+- `uniclaviger 0.2.0` (or the current version).
 - Root help lists `bind`, `view`, `show`, `unbind`, `clear`, `query`, plus `deposit-collateral`, `withdraw-collateral`, `repay`, and `borrow`.
 - Position command help lists `--market`, `--reserve`, `--json`, `--network`, `--simulate-only`, `--execute --confirm-digest <64 hex>`, and `--signer-socket`.
-- `uniclaviger-signer --version` prints `uniclaviger-signer 0.2.0-beta.1 (signer_unlock_flow)` (or the current version string), and `uniclaviger-signer --help` lists `serve`, `unlock`, `lock`, and `status`, including the optional `--evm-key`/`--evm-public-key`/`--evm-address` EVM slot flags and `--slot solana_ed25519|evm_ecdsa` control option.
+- `uniclaviger-signer --version` prints `uniclaviger-signer 0.2.0 (signer_unlock_flow)` (or the current version string), and `uniclaviger-signer --help` lists `serve`, `unlock`, `lock`, and `status`, including the optional `--evm-key`/`--evm-public-key`/`--evm-address` EVM slot flags and `--slot solana_ed25519|evm_ecdsa` control option.
 - Bridge command help (`uniclaviger routes --help`, `uniclaviger burn --help`) lists the nine bridge commands, endpoint keys, mode/digest syntax, and public RPC disclosure.
 
 `uniclaviger` with no arguments prints usage to stderr and exits 2. `uniclaviger --help`, `-h`, and `help` exit 0.

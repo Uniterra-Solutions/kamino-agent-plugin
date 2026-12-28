@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires the uniclaviger CLI on PATH. Signed execution additionally requires an unlocked independent uniclaviger-signer."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0-beta.1"
+  version: "0.2.0"
   tags: "uniclaviger, collateral, deposit, withdraw, solana, simulate-only"
   related-skills: "uniclaviger-account-binding, uniclaviger-debt, uniclaviger-signer, uniclaviger-portfolio"
 ---

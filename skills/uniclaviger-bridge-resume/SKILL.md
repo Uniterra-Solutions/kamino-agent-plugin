@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires the uniclaviger CLI on PATH. No signer is needed for resume or reattest."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0-beta.1"
+  version: "0.2.0"
   tags: "uniclaviger, bridge, cctp, resume, reattest, recovery, read-only"
   related-skills: "uniclaviger-bridge-status, uniclaviger-bridge-burn, uniclaviger-bridge-receive, uniclaviger-signer"
 ---
