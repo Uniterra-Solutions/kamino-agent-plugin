@@ -10,6 +10,8 @@ mod collateral;
 mod fixed;
 #[path = "../src/layout.rs"]
 mod layout;
+#[path = "../src/observed.rs"]
+mod observed;
 #[path = "../src/position_repay.rs"]
 mod position_repay;
 #[path = "../src/rpc.rs"]

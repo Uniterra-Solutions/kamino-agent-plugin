@@ -13,6 +13,8 @@ pub(crate) mod collateral;
 pub(crate) mod fixed;
 #[path = "../../src/layout.rs"]
 pub(crate) mod layout;
+#[path = "../../src/observed.rs"]
+pub(crate) mod observed;
 #[path = "../../src/rpc.rs"]
 pub(crate) mod rpc;
 
