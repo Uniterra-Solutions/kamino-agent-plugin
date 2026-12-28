@@ -1,1 +1,63 @@
-//! Solana CCTP plugin skeleton.
+//! Solana CCTP V2 plugin: program/account layout, native USDC mint and ATA
+//! checks, CCTP message/event extraction, burn/receive instruction planning,
+//! explicit fee/rent checks, canonical legacy Solana message encoding, local
+//! Ed25519 verification over frozen bytes and the chain-neutral
+//! `FrozenSignedBytes` envelope.
+//!
+//! The plugin never signs, broadcasts, creates an associated token account,
+//! spawns or funds a destination payer, accepts another mint, calls the network
+//! directly or touches the KLend-only `solana-tx` enum/compile path.
+//!
+//! Only the task machine, task handle and declared boundary types are public;
+//! program, ATA, message, instruction, event and fee helpers stay internal:
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::program::deposit_for_burn;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::ata::derive_associated_token_address;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::message::parse_message;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::instruction::compile_legacy_message;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::event::parse_message_sent_account;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::fee::assess_fee_quote;
+//! ```
+//!
+//! Private plan fields cannot be constructed from outside the crate:
+//!
+//! ```compile_fail
+//! use uniclaviger_solana_cctp::BurnPlan;
+//!
+//! fn main() {
+//!     let _plan = BurnPlan { owner: unreachable!() };
+//! }
+//! ```
+
+mod ata;
+mod event;
+mod fee;
+mod instruction;
+mod message;
+mod program;
+
+/// Solana CCTP V2 task machine and declared boundary types.
+pub mod task;
+
+pub use task::{
+    BurnPlan, BurnPlanRequest, CctpAccountMeta, CctpInstructionView, CctpPlan, CctpSignerSignature,
+    CompiledCctpTransaction, ExtractedCctpMessage, MessageReceivedEvent, MessageSentEvent,
+    ObservedSolanaAccount, ReceivePlan, ReceivePlanRequest, SolanaCctpTask, SolanaFeeAssessment,
+    SolanaFeeQuote, VerifiedSolanaTransaction, solana_cctp_flow,
+};

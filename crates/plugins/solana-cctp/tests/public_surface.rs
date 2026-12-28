@@ -1,0 +1,400 @@
+//! Dependency, source-boundary and public-surface checks for the solana-cctp plugin.
+use std::fs;
+use std::path::{Path, PathBuf};
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+        .map(|entry| entry.expect("read directory entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+#[test]
+fn dependency_edges_are_allowlisted_and_no_network_signing_or_key_crates_are_used() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    for line in cargo.lines().map(str::trim) {
+        if line.starts_with("uniclaviger-") {
+            let allowed = [
+                "uniclaviger-data",
+                "uniclaviger-kernel",
+                "uniclaviger-component-task-contract",
+            ];
+            assert!(
+                allowed
+                    .iter()
+                    .any(|allowed| line.starts_with(&format!("{allowed}.workspace"))),
+                "forbidden dependency edge: {line}"
+            );
+        }
+    }
+    for forbidden in [
+        "ureq",
+        "reqwest",
+        "hyper",
+        "rustls",
+        "openssl",
+        "uniclaviger-klend",
+        "uniclaviger-solana-tx",
+        "uniclaviger-tx-submit",
+        "uniclaviger-host",
+    ] {
+        assert!(
+            !cargo.contains(forbidden),
+            "solana-cctp must not depend on {forbidden}"
+        );
+    }
+    let src = root.join("src");
+    let mut files = Vec::new();
+    rust_sources(&src, &mut files);
+    for path in files {
+        let source = fs::read_to_string(&path).expect("read source");
+        for forbidden in [
+            "std::net",
+            "std::process",
+            "std::fs",
+            "SigningKey",
+            "SecretKey",
+            "Keypair",
+            "solana_tx",
+            "tx_submit",
+            "sendTransaction",
+            "create_associated_token",
+            "CreateIdempotent",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "source {} must not contain {forbidden}",
+                path.display()
+            );
+        }
+    }
+}
+#[test]
+fn private_modules_hold_no_public_declarations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for module in [
+        "ata.rs",
+        "event.rs",
+        "fee.rs",
+        "instruction.rs",
+        "message.rs",
+        "program.rs",
+    ] {
+        let source = fs::read_to_string(root.join(module)).expect("read private module");
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            assert!(
+                !tokens.contains(&"pub"),
+                "private module {module} must not expose raw pub declarations: {trimmed}"
+            );
+        }
+    }
+    let mut files = Vec::new();
+    rust_sources(&root, &mut files);
+    let relative: Vec<String> = files
+        .iter()
+        .map(|file| {
+            file.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        relative,
+        vec![
+            "ata.rs",
+            "event.rs",
+            "fee.rs",
+            "instruction.rs",
+            "lib.rs",
+            "message.rs",
+            "program.rs",
+            "task.rs",
+        ],
+        "only the frozen solana-cctp source files exist"
+    );
+}
+
+const ALLOWED_PUBLIC_DECLARATIONS: &[(&str, &str)] = &[
+    ("lib.rs", "pub mod task;"),
+    ("lib.rs", "pub use task::{"),
+    ("task.rs", "pub account_bytes: u64,"),
+    ("task.rs", "pub accounts: Vec<CctpAccountMeta>,"),
+    ("task.rs", "pub address: WalletAddress,"),
+    ("task.rs", "pub address: WalletAddress,"),
+    ("task.rs", "pub amount: UsdcAmount,"),
+    ("task.rs", "pub amount_base_units: u64,"),
+    ("task.rs", "pub attestation: Vec<u8>,"),
+    ("task.rs", "pub available_lamports: Fact<u64>,"),
+    ("task.rs", "pub burn_message_version: u32,"),
+    ("task.rs", "pub burn_token: [u8; 32],"),
+    ("task.rs", "pub burn_token_account: ObservedSolanaAccount,"),
+    ("task.rs", "pub caller: WalletAddress,"),
+    ("task.rs", "pub created_at: i64,"),
+    ("task.rs", "pub current_slot: Slot,"),
+    ("task.rs", "pub data: Option<Vec<u8>>,"),
+    ("task.rs", "pub data: Vec<u8>,"),
+    ("task.rs", "pub destination_caller: Option<EvmAddress>,"),
+    ("task.rs", "pub destination_caller: [u8; 32],"),
+    ("task.rs", "pub destination_domain: CctpDomain,"),
+    ("task.rs", "pub enum CctpPlan {"),
+    ("task.rs", "pub error: Option<BridgeError>,"),
+    ("task.rs", "pub event_account: WalletAddress,"),
+    ("task.rs", "pub exists: bool,"),
+    ("task.rs", "pub expiration_block: u64,"),
+    ("task.rs", "pub fee_bound: UsdcFee,"),
+    ("task.rs", "pub fee_executed_base_units: u64,"),
+    ("task.rs", "pub fee_quote: SolanaFeeQuote,"),
+    ("task.rs", "pub fee_quote: SolanaFeeQuote,"),
+    ("task.rs", "pub fee_recipient: WalletAddress,"),
+    ("task.rs", "pub finality_threshold_executed: u32,"),
+    ("task.rs", "pub finality_threshold_executed: u32,"),
+    ("task.rs", "pub fn amount(&self) -> UsdcAmount {"),
+    ("task.rs", "pub fn amount_base_units(&self) -> u64 {"),
+    ("task.rs", "pub fn assemble_frozen_signed_bytes("),
+    (
+        "task.rs",
+        "pub fn assess_fees(&self, account_bytes: u64, quote: &SolanaFeeQuote) -> SolanaFeeAssessment {",
+    ),
+    (
+        "task.rs",
+        "pub fn burn_token_account(&self) -> &WalletAddress {",
+    ),
+    ("task.rs", "pub fn compile("),
+    (
+        "task.rs",
+        "pub fn destination_domain(&self) -> CctpDomain {",
+    ),
+    ("task.rs", "pub fn event_account(&self) -> &WalletAddress {"),
+    ("task.rs", "pub fn extract_message_received_event("),
+    ("task.rs", "pub fn extract_message_sent_event("),
+    ("task.rs", "pub fn fee(&self) -> &SolanaFeeAssessment {"),
+    ("task.rs", "pub fn fee(&self) -> &SolanaFeeAssessment {"),
+    (
+        "task.rs",
+        "pub fn instruction(&self) -> CctpInstructionView {",
+    ),
+    (
+        "task.rs",
+        "pub fn instruction(&self) -> CctpInstructionView {",
+    ),
+    ("task.rs", "pub fn max_fee(&self) -> UsdcFee {"),
+    ("task.rs", "pub fn message_digest(&self) -> MessageDigest {"),
+    ("task.rs", "pub fn message_digest(&self) -> MessageDigest {"),
+    ("task.rs", "pub fn new() -> Self {"),
+    ("task.rs", "pub fn nonce(&self) -> [u8; 32] {"),
+    ("task.rs", "pub fn owner(&self) -> &WalletAddress {"),
+    (
+        "task.rs",
+        "pub fn parse_message(&self, message: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {",
+    ),
+    ("task.rs", "pub fn payer(&self) -> &WalletAddress {"),
+    (
+        "task.rs",
+        "pub fn plan_burn(&self, request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {",
+    ),
+    (
+        "task.rs",
+        "pub fn plan_receive(&self, request: &ReceivePlanRequest) -> Result<ReceivePlan, BridgeError> {",
+    ),
+    ("task.rs", "pub fn recent_blockhash(&self) -> &str {"),
+    ("task.rs", "pub fn recipient_ata(&self) -> &WalletAddress {"),
+    (
+        "task.rs",
+        "pub fn required_signers(&self) -> &[WalletAddress] {",
+    ),
+    (
+        "task.rs",
+        "pub fn required_signers(&self) -> &[WalletAddress] {",
+    ),
+    (
+        "task.rs",
+        "pub fn required_signers(&self) -> Vec<WalletAddress> {",
+    ),
+    (
+        "task.rs",
+        "pub fn required_signers(&self) -> Vec<WalletAddress> {",
+    ),
+    (
+        "task.rs",
+        "pub fn signatures(&self) -> &[CctpSignerSignature] {",
+    ),
+    ("task.rs", "pub fn source_domain(&self) -> CctpDomain {"),
+    (
+        "task.rs",
+        "pub fn unsigned_message(&self) -> &UnsignedMessage {",
+    ),
+    (
+        "task.rs",
+        "pub fn unsigned_message(&self) -> &UnsignedMessage {",
+    ),
+    ("task.rs", "pub fn verify_frozen_signed_bytes("),
+    ("task.rs", "pub fn verify_signature("),
+    ("task.rs", "pub hook_data: Vec<u8>,"),
+    ("task.rs", "pub is_signer: bool,"),
+    ("task.rs", "pub is_writable: bool,"),
+    ("task.rs", "pub max_fee_base_units: u64,"),
+    ("task.rs", "pub message: Vec<u8>,"),
+    ("task.rs", "pub message: Vec<u8>,"),
+    ("task.rs", "pub message_body: Vec<u8>,"),
+    ("task.rs", "pub message_sender: [u8; 32],"),
+    ("task.rs", "pub min_finality_threshold: u32,"),
+    ("task.rs", "pub mint_recipient: EvmAddress,"),
+    ("task.rs", "pub mint_recipient: [u8; 32],"),
+    ("task.rs", "pub mode: BridgeMode,"),
+    ("task.rs", "pub network_fee: Fact<NativeFee>,"),
+    ("task.rs", "pub network_fee_lamports: Fact<u64>,"),
+    ("task.rs", "pub nonce: [u8; 32],"),
+    ("task.rs", "pub nonce: [u8; 32],"),
+    ("task.rs", "pub owner: WalletAddress,"),
+    ("task.rs", "pub owner_program: Option<WalletAddress>,"),
+    ("task.rs", "pub parsed: ExtractedCctpMessage,"),
+    ("task.rs", "pub payer: WalletAddress,"),
+    ("task.rs", "pub program: WalletAddress,"),
+    ("task.rs", "pub raw: Vec<u8>,"),
+    ("task.rs", "pub recipient: SolanaUsdcRecipient,"),
+    ("task.rs", "pub recipient: [u8; 32],"),
+    (
+        "task.rs",
+        "pub recipient_token_account: ObservedSolanaAccount,",
+    ),
+    ("task.rs", "pub rent: Fact<SolanaRentEstimate>,"),
+    ("task.rs", "pub rent_lamports: Fact<u64>,"),
+    ("task.rs", "pub rent_payer: WalletAddress,"),
+    ("task.rs", "pub route: BridgeRoute,"),
+    ("task.rs", "pub sender: [u8; 32],"),
+    ("task.rs", "pub sender: [u8; 32],"),
+    ("task.rs", "pub signature: SignatureBytes,"),
+    ("task.rs", "pub signer: WalletAddress,"),
+    ("task.rs", "pub solana_cctp_flow {"),
+    ("task.rs", "pub source_domain: CctpDomain,"),
+    ("task.rs", "pub source_domain: CctpDomain,"),
+    ("task.rs", "pub struct BurnPlan {"),
+    ("task.rs", "pub struct BurnPlanRequest {"),
+    ("task.rs", "pub struct CctpAccountMeta {"),
+    ("task.rs", "pub struct CctpInstructionView {"),
+    ("task.rs", "pub struct CctpSignerSignature {"),
+    ("task.rs", "pub struct CompiledCctpTransaction {"),
+    ("task.rs", "pub struct ExtractedCctpMessage {"),
+    ("task.rs", "pub struct MessageReceivedEvent {"),
+    ("task.rs", "pub struct MessageSentEvent {"),
+    ("task.rs", "pub struct ObservedSolanaAccount {"),
+    ("task.rs", "pub struct ReceivePlan {"),
+    ("task.rs", "pub struct ReceivePlanRequest {"),
+    ("task.rs", "pub struct SolanaCctpTask;"),
+    ("task.rs", "pub struct SolanaFeeAssessment {"),
+    ("task.rs", "pub struct SolanaFeeQuote {"),
+    ("task.rs", "pub struct VerifiedSolanaTransaction {"),
+    ("task.rs", "pub sufficient: bool,"),
+    ("task.rs", "pub total_lamports: Fact<u64>,"),
+    ("task.rs", "pub usdc_mint_account: ObservedSolanaAccount,"),
+    ("task.rs", "pub usdc_mint_account: ObservedSolanaAccount,"),
+    ("task.rs", "pub version: u32,"),
+];
+
+#[test]
+fn public_surface_declarations_and_task_exports_are_allowlisted() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = root.join("src");
+    let mut actual: Vec<(&str, String)> = Vec::new();
+    for name in ["lib.rs", "task.rs"] {
+        let source = fs::read_to_string(src.join(name)).expect("read source file");
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if trimmed.starts_with("pub ") {
+                actual.push((name, trimmed.to_string()));
+            }
+        }
+    }
+    actual.sort();
+    let mut expected: Vec<(&str, String)> = ALLOWED_PUBLIC_DECLARATIONS
+        .iter()
+        .map(|(file, declaration)| (*file, (*declaration).to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(
+        actual, expected,
+        "public declarations must exactly match the frozen allowlist"
+    );
+
+    let lib = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
+    let public_modules: Vec<&str> = lib
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("pub mod "))
+        .collect();
+    assert_eq!(public_modules, vec!["pub mod task;"]);
+
+    let start = lib.find("pub use task::{").expect("task re-export block");
+    let end = lib[start..].find("};").expect("task re-export terminator") + start;
+    let block = &lib[start + "pub use task::{".len()..end];
+    let mut exports: Vec<String> = block
+        .replace('\n', " ")
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    exports.sort();
+    let mut expected_exports: Vec<String> = EXPECTED_TASK_EXPORTS
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    expected_exports.sort();
+    assert_eq!(
+        exports, expected_exports,
+        "crate-root re-exports must match the declared task surface"
+    );
+
+    for compile_fail in [
+        "use uniclaviger_solana_cctp::program::deposit_for_burn;",
+        "use uniclaviger_solana_cctp::ata::derive_associated_token_address;",
+        "use uniclaviger_solana_cctp::message::parse_message;",
+        "use uniclaviger_solana_cctp::instruction::compile_legacy_message;",
+        "use uniclaviger_solana_cctp::event::parse_message_sent_account;",
+        "use uniclaviger_solana_cctp::fee::assess_fee_quote;",
+        "let _plan = BurnPlan { owner: unreachable!() };",
+    ] {
+        assert!(
+            lib.contains(compile_fail),
+            "compile_fail negative example missing: {compile_fail}"
+        );
+    }
+    assert!(lib.contains("```compile_fail"));
+}
+
+const EXPECTED_TASK_EXPORTS: &[&str] = &[
+    "BurnPlan",
+    "BurnPlanRequest",
+    "CctpAccountMeta",
+    "CctpInstructionView",
+    "CctpPlan",
+    "CctpSignerSignature",
+    "CompiledCctpTransaction",
+    "ExtractedCctpMessage",
+    "MessageReceivedEvent",
+    "MessageSentEvent",
+    "ObservedSolanaAccount",
+    "ReceivePlan",
+    "ReceivePlanRequest",
+    "SolanaCctpTask",
+    "SolanaFeeAssessment",
+    "SolanaFeeQuote",
+    "VerifiedSolanaTransaction",
+    "solana_cctp_flow",
+];
