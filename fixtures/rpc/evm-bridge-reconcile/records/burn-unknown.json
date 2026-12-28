@@ -1,0 +1,76 @@
+{
+  "storageVersion": "bridge-transfer-record-store/v1",
+  "revision": 4,
+  "record": {
+    "schemaVersion": "bridge-transfer/v1",
+    "transferId": "bridge-1f66858e748faeacee8fb30d016098b4466f1600",
+    "route": {
+      "source": "arbitrum-one",
+      "destination": "solana-mainnet-beta"
+    },
+    "sourceRequestId": "req-bridge-burn-7646f853566d14795279d371",
+    "payer": {
+      "chain": "arbitrum-one",
+      "address": {
+        "kind": "evm",
+        "value": "0x8d35ec74150cede525ef32f98a8476148d170f53"
+      }
+    },
+    "recipient": {
+      "chain": "solana-mainnet-beta",
+      "address": {
+        "kind": "solana",
+        "value": {
+          "owner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r",
+          "usdcMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "ata": "378XdUDfAMrGFQM3SZr5KK91bWb1spob78HEwA9fGg9H",
+          "ataMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "ataOwner": "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r"
+        }
+      }
+    },
+    "amount": "0.000001",
+    "mode": "standard",
+    "feeBound": "0.000000",
+    "status": "burn_unknown",
+    "nextStep": "check_status",
+    "burnTx": null,
+    "messageId": null,
+    "verified": null,
+    "approve": {
+      "step": "approve",
+      "state": "skipped",
+      "tx": null,
+      "currentPreviewDigest": null,
+      "previewRevision": 0,
+      "recordRevision": 0,
+      "previewHistory": []
+    },
+    "burn": {
+      "step": "burn",
+      "state": "submit_unknown",
+      "tx": {
+        "chain": "arbitrum-one",
+        "kind": {
+          "kind": "evm_hash",
+          "value": "0x41427be31e15d2e66ebd3bfd67f709804b952799a63b03aa33620e4d69588038"
+        }
+      },
+      "currentPreviewDigest": "0d9dfc9a44ab26e0ab9f6c037bd45f10f075c2b8a6958761fe5bc72fe080db0c",
+      "previewRevision": 1,
+      "recordRevision": 2,
+      "previewHistory": []
+    },
+    "receive": {
+      "step": "receive",
+      "state": "not_started",
+      "tx": null,
+      "currentPreviewDigest": null,
+      "previewRevision": 0,
+      "recordRevision": 0,
+      "previewHistory": []
+    },
+    "lastKnown": [],
+    "updatedAt": 1798484627477
+  }
+}

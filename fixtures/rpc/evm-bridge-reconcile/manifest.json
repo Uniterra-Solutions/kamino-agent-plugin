@@ -1,0 +1,73 @@
+{
+  "capture": {
+    "cctpDomain": 3,
+    "chainId": 42161,
+    "deidentified": [
+      "No endpoint URLs, credentials, authorization headers, private keys, signing secrets, complete signed transactions, or transaction calldata bytes are stored.",
+      "Only public receipt status/log data and public Iris message status shapes are stored; records are de-identified durable public facts only."
+    ],
+    "findings": {
+      "approveApprovalLogPresent": true,
+      "approveReceiptStatus": "0x1",
+      "approveRecordStatus": "manual_intervention",
+      "approveTx": "0x554da83016a8f0959be45c8fb9cebdba3c97a65f4599e8eafa135ba3962f0198",
+      "burnMessageSentLogPresent": true,
+      "burnReceiptStatus": "0x1",
+      "burnRecordStepState": "submit_unknown",
+      "burnRecordTopLevelBurnTx": null,
+      "burnTx": "0x41427be31e15d2e66ebd3bfd67f709804b952799a63b03aa33620e4d69588038",
+      "irisReadyCanonicalMessageId": "ae3f85fc9b30e5c8fb03d320af0c6e2b2191d6728a0de3961fb870a8bb0afbc7",
+      "irisReadyStatus": "complete",
+      "irisStatus": "pending_confirmations"
+    },
+    "method": "read-only JSON-RPC eth_getTransactionReceipt and read-only Iris HTTP GET; no signing, no eth_sendRawTransaction, no write RPC, no signer contact",
+    "network": "arbitrum-one",
+    "readyCapturedAt": "2026-12-28T19:24:02Z",
+    "sources": [
+      {
+        "node": "arb1.arbitrum.io",
+        "role": "public read-only Arbitrum One RPC"
+      },
+      {
+        "node": "iris-api.circle.com",
+        "role": "public read-only Circle Iris attestation API"
+      }
+    ]
+  },
+  "capturedAt": "2026-12-28T19:12:04Z",
+  "files": [
+    {
+      "path": "raw/arbitrum-receipt-approve.json",
+      "sha256": "68bcad666077415dc4c8f9dda954e04e6c973b965adbfcc55c3f8498b6bb4fee"
+    },
+    {
+      "path": "raw/arbitrum-receipt-burn.json",
+      "sha256": "1366c8913e98d3b2fdcd486fd94917750ea45c6c1b924a86c6bf9b1adeff68b8"
+    },
+    {
+      "path": "raw/iris-messages-3-burn-pending.json",
+      "sha256": "890024086e7149dfe3922142df869145b70ee9b8bae3696882d951e8b041519c"
+    },
+    {
+      "path": "raw/iris-messages-3-burn-ready.json",
+      "sha256": "e9444297bfe6d5e0ba920381f818dec7557687667ceb1c5c2149a021560c47a1"
+    },
+    {
+      "path": "records/approve-unknown.json",
+      "sha256": "80d32b9331f991fcd818f73921e994ed29dce06deea58884478eb5ebedc24533"
+    },
+    {
+      "path": "records/burn-unknown.json",
+      "sha256": "16a047ab92d05eddff47d714949c92ca4e37573f40d7bea853736ef2057299cc"
+    }
+  ],
+  "fixtureSet": "evm-bridge-reconcile",
+  "notes": "Real read-only reconcile captures (pending and later complete Iris attestation for the same burn) plus de-identified record fixtures and clearly labelled synthetic scripted receipt/Iris vectors. No write action was performed.",
+  "schemaVersion": 1,
+  "secretMaterial": false,
+  "source": "real read-only Arbitrum One public RPC eth_getTransactionReceipt captures and Circle Iris GET /v2/messages/3?transactionHash=... capture; de-identified durable record copies contain only public ids/addresses/transaction hashes",
+  "vectorFile": {
+    "path": "vectors.json",
+    "sha256": "3cbf09e1a74b263af194ee55004cb89675b81c6babc7d0a86b5cb87cbabad86b"
+  }
+}

@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use uniclaviger_data::bridge::{
     BRIDGE_TRANSFER_NAMESPACE, BRIDGE_TRANSFER_SCHEMA_VERSION, BridgePreviewRecord,
     BridgePreviewReference, BridgePreviewState, BridgeStepRecord, BridgeStepState,
-    BridgeTransferId, BridgeTransferRecord, BridgeTransferStatus, BridgeWriteStep, LastKnownFact,
+    BridgeTransactionIdentity, BridgeTransferId, BridgeTransferRecord, BridgeTransferStatus,
+    BridgeWriteStep, LastKnownFact,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Revision, SafeError, SafeErrorCode, Timestamp};
@@ -106,6 +107,77 @@ impl<'a> BridgeRecordTask<'a> {
         ProcessResult::Completed((stored.revision, stored.record))
     }
 
+    /// Read-only lookup of one durable record by its persisted per-step
+    /// source transaction identity (`approve.tx`, `burn.tx` or top-level
+    /// `burnTx`). Used by status/resume source-tx lookup so a legacy
+    /// burn_unknown record whose top-level `burnTx` is null still resolves.
+    pub fn find_by_source_transaction(
+        &self,
+        transaction: &BridgeTransactionIdentity,
+        now: Timestamp,
+    ) -> ProcessResult<Option<(Revision, BridgeTransferRecord)>> {
+        let dir = match existing_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return ProcessResult::Completed(None),
+            Err(fault) => return process_fault_optional(fault),
+        };
+        let _lock = match acquire_lock(&dir) {
+            Ok(lock) => lock,
+            Err(fault) => return process_fault_optional(fault),
+        };
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => return process_fault_optional(FileFault::Unreadable),
+        };
+        let mut names: Vec<String> = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return process_fault_optional(FileFault::Unreadable);
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') || !name.ends_with(".json") {
+                continue;
+            }
+            names.push(name.to_string());
+        }
+        names.sort();
+        for name in names {
+            let Some(stem) = name.strip_suffix(".json") else {
+                continue;
+            };
+            let Ok(transfer_id) = BridgeTransferId::parse(stem) else {
+                continue;
+            };
+            let decoded = match read_record(&dir, &transfer_id) {
+                Ok(Some(decoded)) => decoded,
+                Ok(None) => continue,
+                Err(fault) => return process_fault_optional(fault),
+            };
+            let matches = decoded.stored.record.burn_tx() == Some(transaction)
+                || decoded.stored.record.burn().tx() == Some(transaction)
+                || decoded.stored.record.approve().tx() == Some(transaction);
+            if !matches {
+                continue;
+            }
+            let stored = if decoded.legacy_cleaned {
+                persist_legacy_cleanup(&dir, &transfer_id, &decoded)
+            } else {
+                decoded.stored
+            };
+            if now < stored.record.updated_at() {
+                return ProcessResult::Refused(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    RECORD_BACKWARDS,
+                ));
+            }
+            return ProcessResult::Completed(Some((stored.revision, stored.record)));
+        }
+        ProcessResult::Completed(None)
+    }
+
     /// Apply one create or CAS update to the durable record. The proposed
     /// record's `updated_at` must equal the Host-observed `now`; the expected
     /// revision must match the stored revision (absent initially at revision
@@ -190,6 +262,29 @@ fn refused(
 
 fn record_file_name(transfer_id: &BridgeTransferId) -> String {
     format!("{}.json", transfer_id.as_str())
+}
+
+fn process_fault_optional(
+    fault: FileFault,
+) -> ProcessResult<Option<(Revision, BridgeTransferRecord)>> {
+    match fault {
+        FileFault::Unreadable => ProcessResult::Unavailable(SafeError::new(
+            SafeErrorCode::SettingUnreadable,
+            RECORD_UNREADABLE,
+        )),
+        FileFault::Corrupt => ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::SettingCorrupt,
+            RECORD_CORRUPT,
+        )),
+        FileFault::InvalidVersion => ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::SettingInvalidVersion,
+            RECORD_INVALID_VERSION,
+        )),
+        FileFault::Insecure => ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::SettingCorrupt,
+            RECORD_INSECURE,
+        )),
+    }
 }
 
 fn process_fault(fault: FileFault) -> ProcessResult<(Revision, BridgeTransferRecord)> {
@@ -565,7 +660,12 @@ fn validate_step_pointer(
                 return Err(invalid());
             }
             match proposed.state() {
-                BridgeStepState::SubmitUnknown | BridgeStepState::ManualIntervention => {}
+                // Successful on-chain reconciliation may confirm the exact
+                // previously unknown transaction; it never rewrites unknown
+                // into failed/completed without confirmed receipt evidence.
+                BridgeStepState::SubmitUnknown
+                | BridgeStepState::ManualIntervention
+                | BridgeStepState::Confirmed => {}
                 _ => {
                     return Err(SafeError::new(
                         SafeErrorCode::ContractViolation,
@@ -803,6 +903,30 @@ fn validate_unknown_progress(
         | BridgeTransferStatus::ReceiveUnknown
         | BridgeTransferStatus::SubmitUnknown
         | BridgeTransferStatus::ManualIntervention => Ok(()),
+        // Confirmed receipt reconciliation may advance the exact unknown step
+        // to its confirmed status; unknown is still never rewritten as
+        // failed/rejected or completed without a confirmed receive step.
+        BridgeTransferStatus::ApproveConfirmed
+            if current.approve().state() == BridgeStepState::SubmitUnknown
+                && proposed.approve().state() == BridgeStepState::Confirmed =>
+        {
+            Ok(())
+        }
+        BridgeTransferStatus::BurnConfirmed
+        | BridgeTransferStatus::AttestationPending
+        | BridgeTransferStatus::AttestationExpired
+        | BridgeTransferStatus::AttestationReady
+            if current.burn().state() == BridgeStepState::SubmitUnknown
+                && proposed.burn().state() == BridgeStepState::Confirmed =>
+        {
+            Ok(())
+        }
+        BridgeTransferStatus::ReceiveConfirmed | BridgeTransferStatus::Completed
+            if current.receive().state() == BridgeStepState::SubmitUnknown
+                && proposed.receive().state() == BridgeStepState::Confirmed =>
+        {
+            Ok(())
+        }
         _ => Err(SafeError::new(
             SafeErrorCode::ContractViolation,
             RECORD_UNKNOWN_REWRITE,

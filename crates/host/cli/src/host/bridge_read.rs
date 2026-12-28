@@ -872,6 +872,46 @@ pub(crate) fn persist_record(
     Ok((expected_revision.next(), stored))
 }
 
+fn record_content_eq(left: &BridgeTransferRecord, right: &BridgeTransferRecord) -> bool {
+    left.schema_version() == right.schema_version()
+        && left.transfer_id() == right.transfer_id()
+        && left.route() == right.route()
+        && left.source_request_id() == right.source_request_id()
+        && left.payer() == right.payer()
+        && left.recipient() == right.recipient()
+        && left.amount() == right.amount()
+        && left.mode() == right.mode()
+        && left.fee_bound() == right.fee_bound()
+        && left.status() == right.status()
+        && left.next_step() == right.next_step()
+        && left.burn_tx() == right.burn_tx()
+        && left.message_id() == right.message_id()
+        && left.verified() == right.verified()
+        && left.approve() == right.approve()
+        && left.burn() == right.burn()
+        && left.receive() == right.receive()
+        && left.last_known() == right.last_known()
+}
+
+fn persist_record_if_changed(
+    deps: &BridgeDependencies<'_>,
+    expected_revision: Option<Revision>,
+    current: &BridgeTransferRecord,
+    proposed: BridgeTransferRecord,
+    now: Timestamp,
+) -> (Option<Revision>, BridgeTransferRecord) {
+    if record_content_eq(current, &proposed) {
+        return (expected_revision, current.clone());
+    }
+    match expected_revision {
+        Some(revision) => match persist_record(deps, revision, proposed.clone(), now) {
+            Ok((new_revision, stored)) => (Some(new_revision), stored),
+            Err(_) => (expected_revision, proposed),
+        },
+        None => (None, proposed),
+    }
+}
+
 fn chain_tx_from_last_known(
     chain: BridgeChain,
     record: &BridgeTransferRecord,
@@ -975,6 +1015,63 @@ fn evm_message_candidates(
         out.push((message_id, raw));
     }
     out
+}
+
+/// Derive the deterministic approve transfer id from one successful EVM
+/// receipt's native-USDC Approval log so source-tx lookup can reconcile an
+/// approve_unknown record without scanning the local store.
+fn evm_approve_transfer_id(
+    profile: &EvmProfile,
+    receipt: &uniclaviger_evm::EvmReceipt,
+) -> Option<BridgeTransferId> {
+    let topic = uniclaviger_evm::keccak256(b"Approval(address,address,uint256)");
+    let native = profile.native_usdc();
+    let expected_spender = profile.token_messenger_v2();
+    for log in receipt.logs() {
+        if log.removed() || log.address() != &native {
+            continue;
+        }
+        let topics = log.topics();
+        if topics.len() != 3 || topics[0] != topic {
+            continue;
+        }
+        let data = log.data();
+        if data.len() != 32 || data[..24].iter().any(|byte| *byte != 0) {
+            continue;
+        }
+        let Ok(value_bytes) = data[24..32].try_into() else {
+            continue;
+        };
+        let value = u64::from_be_bytes(value_bytes);
+        let Ok(amount) = UsdcAmount::new(value) else {
+            continue;
+        };
+        let Ok(owner_bytes) = topics[1][12..32].try_into() else {
+            continue;
+        };
+        let Ok(spender_bytes) = topics[2][12..32].try_into() else {
+            continue;
+        };
+        let Ok(owner) = EvmAddress::from_bytes(owner_bytes) else {
+            continue;
+        };
+        let Ok(spender) = EvmAddress::from_bytes(spender_bytes) else {
+            continue;
+        };
+        if spender != expected_spender {
+            continue;
+        }
+        let Ok(payer) = ChainAccountAddress::evm(profile.chain(), owner) else {
+            continue;
+        };
+        let Ok(route) = BridgeRoute::new(profile.chain(), BridgeChain::SolanaMainnetBeta) else {
+            continue;
+        };
+        return Some(super::transfer_id_for_approve(
+            route, &payer, &native, &spender, amount,
+        ));
+    }
+    None
 }
 
 pub(crate) fn solana_transaction_candidates(
@@ -1143,6 +1240,7 @@ fn unsupported_stage(stage: BridgeStage) -> BridgeError {
 pub(crate) fn observe_source_tx(
     deps: &BridgeDependencies<'_>,
     route: BridgeRoute,
+    step: BridgeWriteStep,
     tx: &BridgeTransactionIdentity,
     expected: Option<&VerifiedTransferFacts>,
     expected_message_id: Option<MessageId>,
@@ -1181,8 +1279,22 @@ pub(crate) fn observe_source_tx(
                                 BridgeErrorCode::SimulationFailed,
                                 BridgeStage::Status,
                                 false,
-                                "the source burn transaction reverted; only an explicit new confirmation may retry",
+                                if step == BridgeWriteStep::Approve {
+                                    "the source approve transaction reverted on-chain; only an explicit new confirmation may retry"
+                                } else {
+                                    "the source burn transaction reverted; only an explicit new confirmation may retry"
+                                },
                             )),
+                        };
+                    }
+                    if step == BridgeWriteStep::Approve {
+                        return SourceObservation {
+                            state: SourceQueryState::Confirmed,
+                            block_number: block,
+                            message: None,
+                            message_id: None,
+                            verified: None,
+                            receipt_error: None,
                         };
                     }
                     let candidates = evm_message_candidates(profile, &receipt);
@@ -1346,6 +1458,17 @@ pub(crate) fn observe_source_tx(
     }
 }
 
+fn record_verified_expected(record: &BridgeTransferRecord) -> Option<VerifiedTransferFacts> {
+    VerifiedTransferFacts::new(
+        record.route().source_domain(),
+        record.route().destination_domain(),
+        native_usdc_asset(record.route().source()),
+        record.amount(),
+        record.recipient().clone(),
+    )
+    .ok()
+}
+
 fn source_verified_from_raw(
     deps: &BridgeDependencies<'_>,
     route: BridgeRoute,
@@ -1363,19 +1486,28 @@ fn source_verified_from_raw(
     let recipient = match route.destination() {
         BridgeChain::SolanaMainnetBeta => {
             let ata = WalletAddress::from_bytes(parsed.mint_recipient);
-            let account = read_solana_account(deps, &ata).ok()?;
-            let data = account.data?;
-            if data.len() != 165 {
-                return None;
+            if let Some(expected) = expected {
+                match expected.recipient().address() {
+                    BridgeRecipientAddress::Solana(recorded) if recorded.ata() == &ata => {
+                        expected.recipient().clone()
+                    }
+                    _ => return None,
+                }
+            } else {
+                let account = read_solana_account(deps, &ata).ok()?;
+                let data = account.data?;
+                if data.len() != 165 {
+                    return None;
+                }
+                let mut owner_bytes = [0u8; 32];
+                owner_bytes.copy_from_slice(&data[32..64]);
+                let owner = WalletAddress::from_bytes(owner_bytes);
+                let mint_id = MintId(USDC_MINT.to_string());
+                let solana =
+                    SolanaUsdcRecipient::new(owner.clone(), mint_id.clone(), ata, mint_id, owner)
+                        .ok()?;
+                BridgeRecipient::solana(solana).ok()?
             }
-            let mut owner_bytes = [0u8; 32];
-            owner_bytes.copy_from_slice(&data[32..64]);
-            let owner = WalletAddress::from_bytes(owner_bytes);
-            let mint_id = MintId(USDC_MINT.to_string());
-            let solana =
-                SolanaUsdcRecipient::new(owner.clone(), mint_id.clone(), ata, mint_id, owner)
-                    .ok()?;
-            BridgeRecipient::solana(solana).ok()?
         }
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let mut address = [0u8; 20];
@@ -1512,16 +1644,60 @@ fn resolve_lookup(
             let candidates: Vec<(MessageId, Vec<u8>)> = match transaction.kind() {
                 BridgeTransactionKind::EvmHash(hash) => {
                     let (task, profile) = evm_task(deps, *source)?;
-                    let receipt = evm_outcome(task.transaction_receipt(hash), BridgeStage::Status)?;
-                    if receipt.status() == uniclaviger_evm::ReceiptStatus::Reverted {
-                        return Err(bridge_error(
-                            BridgeErrorCode::SimulationFailed,
-                            BridgeStage::Status,
-                            false,
-                            "source transaction reverted on-chain",
-                        ));
+                    let outcome = task.transaction_receipt(hash);
+                    let complete =
+                        outcome.result_class == uniclaviger_evm::EvmResultClass::Complete;
+                    let receipt = match &outcome.result {
+                        Some(receipt)
+                            if complete
+                                && receipt.status() != uniclaviger_evm::ReceiptStatus::Reverted =>
+                        {
+                            receipt.clone()
+                        }
+                        Some(_) if complete => {
+                            if let ProcessResult::Completed(Some((revision, record))) =
+                                BridgeRecordTask::new(&deps.store)
+                                    .find_by_source_transaction(transaction, now)
+                            {
+                                let ids = candidates_ids(&record);
+                                return Ok((Some(revision), record, ids));
+                            }
+                            return Err(bridge_error(
+                                BridgeErrorCode::SimulationFailed,
+                                BridgeStage::Status,
+                                false,
+                                "source transaction reverted on-chain",
+                            ));
+                        }
+                        _ => {
+                            if let ProcessResult::Completed(Some((revision, record))) =
+                                BridgeRecordTask::new(&deps.store)
+                                    .find_by_source_transaction(transaction, now)
+                            {
+                                let ids = candidates_ids(&record);
+                                return Ok((Some(revision), record, ids));
+                            }
+                            evm_outcome(outcome, BridgeStage::Status)?
+                        }
+                    };
+                    let candidates = evm_message_candidates(profile, &receipt);
+                    if candidates.is_empty() {
+                        if let ProcessResult::Completed(Some((revision, record))) =
+                            BridgeRecordTask::new(&deps.store)
+                                .find_by_source_transaction(transaction, now)
+                        {
+                            let ids = candidates_ids(&record);
+                            return Ok((Some(revision), record, ids));
+                        }
+                        if let Some(approve_id) = evm_approve_transfer_id(profile, &receipt)
+                            && let Ok((revision, record)) =
+                                load_record_by_id(deps, &approve_id, now)
+                        {
+                            let ids = candidates_ids(&record);
+                            return Ok((Some(revision), record, ids));
+                        }
                     }
-                    evm_message_candidates(profile, &receipt)
+                    candidates
                 }
                 BridgeTransactionKind::SolanaSignature(signature) => {
                     solana_transaction_candidates(deps, signature)?
@@ -1596,6 +1772,37 @@ fn candidates_ids_from_selected(selected: MessageId) -> Vec<MessageId> {
     vec![selected]
 }
 
+fn verify_evm_attested_template(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    source_template: Option<&[u8]>,
+    message_id: MessageId,
+    canonical_raw: &[u8],
+) -> bool {
+    let Some(template) = source_template else {
+        return false;
+    };
+    let Ok(computed) = MessageId::from_bytes(uniclaviger_evm::keccak256(canonical_raw)) else {
+        return false;
+    };
+    if computed != message_id {
+        return false;
+    }
+    if !super::solana_event_message_matches_template(canonical_raw, template) {
+        return false;
+    }
+    let Ok(expected) = VerifiedTransferFacts::new(
+        record.route().source_domain(),
+        record.route().destination_domain(),
+        native_usdc_asset(record.route().source()),
+        record.amount(),
+        record.recipient().clone(),
+    ) else {
+        return false;
+    };
+    source_verified_from_raw(deps, record.route(), canonical_raw, Some(&expected)).is_some()
+}
+
 struct AttestationQuery {
     outcome: uniclaviger_cctp::IrisAttestationOutcome,
     observed_at: Timestamp,
@@ -1607,6 +1814,7 @@ fn query_attestation_with_wait(
     record: &BridgeTransferRecord,
     transaction: &BridgeTransactionIdentity,
     message_id: MessageId,
+    source_template: Option<&[u8]>,
     observed_block: Option<u64>,
     start: Timestamp,
 ) -> AttestationQuery {
@@ -1641,7 +1849,12 @@ fn query_attestation_with_wait(
         let mut rebound_message_id = None;
         if outcome.result_class == IrisAttestationResultClass::Refused
             && outcome.error_code == Some(CctpErrorCode::MessageMismatch)
-            && source_chain == BridgeChain::SolanaMainnetBeta
+            && matches!(
+                source_chain,
+                BridgeChain::SolanaMainnetBeta
+                    | BridgeChain::EthereumMainnet
+                    | BridgeChain::ArbitrumOne
+            )
         {
             let fallback = IrisAttestationRequest {
                 source_domain: request.source_domain,
@@ -1655,9 +1868,18 @@ fn query_attestation_with_wait(
                 | IrisAttestationResultClass::Expired
                 | IrisAttestationResultClass::FastExpired => {
                     match (candidate.message_id, candidate.raw_message.as_deref()) {
-                        (Some(canonical_id), Some(raw)) => {
+                        (Some(canonical_id), Some(raw))
+                            if source_chain == BridgeChain::SolanaMainnetBeta =>
+                        {
                             verify_solana_attested_template(deps, record, canonical_id, raw).is_ok()
                         }
+                        (Some(canonical_id), Some(raw)) => verify_evm_attested_template(
+                            deps,
+                            record,
+                            source_template,
+                            canonical_id,
+                            raw,
+                        ),
                         _ => false,
                     }
                 }
@@ -1818,10 +2040,18 @@ fn build_status_report(
     let mut current_revision = revision;
     let mut warnings = Vec::new();
     let mut error: Option<BridgeError> = None;
-    let mut source_tx = record
+    let persisted_burn_tx = record
         .burn_tx()
         .cloned()
-        .or_else(|| record.approve().tx().cloned());
+        .or_else(|| record.burn().tx().cloned());
+    let persisted_approve_tx = record.approve().tx().cloned();
+    let (source_step, mut source_tx) = if let Some(tx) = persisted_burn_tx.clone() {
+        (Some(BridgeWriteStep::Burn), Some(tx))
+    } else if let Some(tx) = persisted_approve_tx.clone() {
+        (Some(BridgeWriteStep::Approve), Some(tx))
+    } else {
+        (None, None)
+    };
     let mut destination_tx = record.receive().tx().cloned();
     let mut attestation_field: Option<IrisAttestation> = None;
     let mut attestation_diagnostics = None;
@@ -1830,90 +2060,160 @@ fn build_status_report(
     let mut submitted = SubmittedState::False;
     let mut report_status = record.status();
     let mut destination_pending_resolved = false;
+    let mut approve_failed_reconciled = false;
 
-    // Latest source transaction observation.
-    let source_observation = source_tx.as_ref().map(|tx| {
-        observe_source_tx(
+    // Latest source transaction observation. Both approve and burn reconcile
+    // from the persisted per-step transaction identity, not only the
+    // top-level burnTx field, and share the same receipt/status path.
+    let expected_source_facts = record
+        .verified()
+        .cloned()
+        .or_else(|| record_verified_expected(&record));
+    let source_observation = match (source_step.as_ref(), source_tx.as_ref()) {
+        (Some(step), Some(tx)) => Some(observe_source_tx(
             deps,
             record.route(),
+            *step,
             tx,
-            record.verified(),
+            expected_source_facts.as_ref(),
             record.message_id(),
-        )
-    });
-    match source_observation.as_ref().map(|obs| &obs.state) {
-        Some(SourceQueryState::Pending) => {
-            step_result = BridgeStepResult::Pending;
-            next_step = BridgeNextStep::CheckStatus;
-            submitted = SubmittedState::True;
-            report_status = BridgeTransferStatus::BurnConfirmed;
-            warnings
-                .push("source burn transaction is not yet confirmed; keep querying".to_string());
+        )),
+        _ => None,
+    };
+    if let (Some(step), Some(observation)) = (source_step, source_observation.as_ref()) {
+        match step {
+            BridgeWriteStep::Approve => match observation.state {
+                SourceQueryState::Confirmed => {
+                    if let Some(tx) = source_tx.clone() {
+                        let needs_reconcile = record.approve().state()
+                            != BridgeStepState::Confirmed
+                            || record.approve().tx() != Some(&tx)
+                            || record.status() != BridgeTransferStatus::ApproveConfirmed
+                            || record.next_step() != BridgeNextStep::Burn;
+                        if needs_reconcile
+                            && let Ok(next_record) =
+                                rebuild_with_confirmed_approve(&record, tx, now)
+                        {
+                            let (new_revision, stored) = persist_record_if_changed(
+                                deps,
+                                current_revision,
+                                &record,
+                                next_record,
+                                now,
+                            );
+                            current_revision = new_revision;
+                            record = stored;
+                        }
+                    }
+                    report_status = BridgeTransferStatus::ApproveConfirmed;
+                    next_step = BridgeNextStep::Burn;
+                    step_result = BridgeStepResult::Confirmed;
+                    submitted = SubmittedState::True;
+                    error = None;
+                }
+                SourceQueryState::Failed => {
+                    step_result = BridgeStepResult::Failed;
+                    next_step = BridgeNextStep::FixInput;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::Failed;
+                    error = observation.receipt_error.clone();
+                    approve_failed_reconciled = true;
+                }
+                SourceQueryState::Pending => {
+                    report_status = BridgeTransferStatus::ManualIntervention;
+                    next_step = BridgeNextStep::ManualIntervention;
+                    step_result = BridgeStepResult::Unknown;
+                    submitted = SubmittedState::Unknown;
+                    error = Some(bridge_error(
+                        BridgeErrorCode::SubmitUnknown,
+                        BridgeStage::Approve,
+                        true,
+                        "query the approve transaction receipt again; never re-sign or re-send",
+                    ));
+                }
+                SourceQueryState::Unknown => {
+                    report_status = BridgeTransferStatus::ManualIntervention;
+                    next_step = BridgeNextStep::ManualIntervention;
+                    step_result = BridgeStepResult::Unknown;
+                    submitted = SubmittedState::Unknown;
+                    error = observation.receipt_error.clone();
+                }
+            },
+            BridgeWriteStep::Burn => match observation.state {
+                SourceQueryState::Pending => {
+                    step_result = BridgeStepResult::Pending;
+                    next_step = BridgeNextStep::CheckStatus;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::BurnConfirmed;
+                    warnings.push(
+                        "source burn transaction is not yet confirmed; keep querying".to_string(),
+                    );
+                }
+                SourceQueryState::Failed => {
+                    step_result = BridgeStepResult::Failed;
+                    next_step = BridgeNextStep::Burn;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::BurnFailed;
+                    error = observation.receipt_error.clone();
+                }
+                SourceQueryState::Unknown => {
+                    step_result = BridgeStepResult::Unknown;
+                    next_step = BridgeNextStep::CheckStatus;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::BurnUnknown;
+                    error = observation.receipt_error.clone();
+                }
+                SourceQueryState::Confirmed => {}
+            },
+            _ => {}
         }
-        Some(SourceQueryState::Failed) => {
-            step_result = BridgeStepResult::Failed;
-            next_step = BridgeNextStep::Burn;
-            submitted = SubmittedState::True;
-            report_status = BridgeTransferStatus::BurnFailed;
-            error = source_observation
-                .as_ref()
-                .and_then(|obs| obs.receipt_error.clone());
-        }
-        Some(SourceQueryState::Unknown) => {
-            step_result = BridgeStepResult::Unknown;
-            next_step = BridgeNextStep::CheckStatus;
-            submitted = SubmittedState::True;
-            report_status = BridgeTransferStatus::BurnUnknown;
-            error = source_observation
-                .as_ref()
-                .and_then(|obs| obs.receipt_error.clone());
-        }
-        Some(SourceQueryState::Confirmed) | None => {}
     }
 
     // If a burn was observed confirmed, bind its message/verified facts into
-    // the record before attestation/destination checks.
-    if let Some(observation) = source_observation.as_ref() {
-        if matches!(observation.state, SourceQueryState::Confirmed) {
-            if (record.burn().state() == BridgeStepState::Confirmed
-                || record.burn().state() == BridgeStepState::SubmitUnknown)
+    // the record before attestation/destination checks. Already-reconciled
+    // records are left untouched so a repeated status/resume is idempotent.
+    if matches!(source_step, Some(BridgeWriteStep::Burn))
+        && let Some(observation) = source_observation.as_ref()
+        && matches!(observation.state, SourceQueryState::Confirmed)
+    {
+        if let Some(tx) = source_tx.clone()
+            && let Some(message_id) = observation.message_id
+        {
+            let needs_reconcile = record.burn().state() != BridgeStepState::Confirmed
+                || record.burn().tx() != Some(&tx)
+                || record.burn_tx() != Some(&tx)
+                || record.message_id() != Some(message_id)
+                || observation
+                    .verified
+                    .as_ref()
+                    .is_some_and(|verified| record.verified() != Some(verified));
+            if needs_reconcile
                 && record.receive().state() != BridgeStepState::Confirmed
                 && !matches!(
                     record.status(),
                     BridgeTransferStatus::Completed | BridgeTransferStatus::ManualIntervention
                 )
             {
-                if let Some(tx) = source_tx.clone() {
-                    if let Some(message_id) = observation.message_id {
-                        let verified = observation.verified.clone();
-                        if let Ok(next_record) = rebuild_with_confirmed_burn(
-                            &record,
-                            tx,
-                            message_id,
-                            verified,
-                            BridgeTransferStatus::BurnConfirmed,
-                            BridgeNextStep::WaitForAttestation,
-                            record.last_known().to_vec(),
-                            now,
-                        ) {
-                            if current_revision.is_some() {
-                                let proposed = next_record.clone();
-                                if let Ok((rev, stored)) = persist_record(
-                                    deps,
-                                    current_revision.unwrap(),
-                                    next_record,
-                                    now,
-                                ) {
-                                    current_revision = Some(rev);
-                                    record = stored;
-                                } else {
-                                    record = proposed;
-                                }
-                            } else {
-                                record = next_record;
-                            }
-                        }
-                    }
+                let verified = observation.verified.clone();
+                if let Ok(next_record) = rebuild_with_confirmed_burn(
+                    &record,
+                    tx,
+                    message_id,
+                    verified,
+                    BridgeTransferStatus::BurnConfirmed,
+                    BridgeNextStep::WaitForAttestation,
+                    record.last_known().to_vec(),
+                    now,
+                ) {
+                    let (new_revision, stored) = persist_record_if_changed(
+                        deps,
+                        current_revision,
+                        &record,
+                        next_record,
+                        now,
+                    );
+                    current_revision = new_revision;
+                    record = stored;
                 }
             }
         }
@@ -1941,12 +2241,15 @@ fn build_status_report(
                     BridgeNextStep::Complete,
                     now,
                 ) {
-                    if let Some(rev) = current_revision {
-                        if let Ok((new_rev, stored)) = persist_record(deps, rev, next_record, now) {
-                            current_revision = Some(new_rev);
-                            record = stored;
-                        }
-                    }
+                    let (new_revision, stored) = persist_record_if_changed(
+                        deps,
+                        current_revision,
+                        &record,
+                        next_record,
+                        now,
+                    );
+                    current_revision = new_revision;
+                    record = stored;
                 }
                 warnings.push(
                     "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend".to_string(),
@@ -2010,11 +2313,15 @@ fn build_status_report(
                 )
             {
                 let block = source_observation.as_ref().and_then(|obs| obs.block_number);
+                let source_template = source_observation
+                    .as_ref()
+                    .and_then(|observation| observation.message.as_deref());
                 let query = query_attestation_with_wait(
                     deps,
                     &record,
                     &tx,
                     message_id,
+                    source_template,
                     Some(block.unwrap_or(1)),
                     now,
                 );
@@ -2022,17 +2329,15 @@ fn build_status_report(
                     if let Ok(rebound) =
                         record_with_attested_message_fact(&record, canonical_id, query.observed_at)
                     {
-                        if let Some(rev) = current_revision {
-                            match persist_record(deps, rev, rebound.clone(), query.observed_at) {
-                                Ok((new_rev, stored)) => {
-                                    current_revision = Some(new_rev);
-                                    record = stored;
-                                }
-                                Err(_) => record = rebound,
-                            }
-                        } else {
-                            record = rebound;
-                        }
+                        let (new_revision, stored) = persist_record_if_changed(
+                            deps,
+                            current_revision,
+                            &record,
+                            rebound,
+                            query.observed_at,
+                        );
+                        current_revision = new_revision;
+                        record = stored;
                     }
                 }
                 attestation_field = query.outcome.attestation.clone();
@@ -2053,14 +2358,15 @@ fn build_status_report(
                     if let Ok(next_record) =
                         rebuild_status_only(&record, status, step_next, query.observed_at)
                     {
-                        if let Some(rev) = current_revision {
-                            if let Ok((new_rev, stored)) =
-                                persist_record(deps, rev, next_record, query.observed_at)
-                            {
-                                current_revision = Some(new_rev);
-                                record = stored;
-                            }
-                        }
+                        let (new_revision, stored) = persist_record_if_changed(
+                            deps,
+                            current_revision,
+                            &record,
+                            next_record,
+                            query.observed_at,
+                        );
+                        current_revision = new_revision;
+                        record = stored;
                     }
                 }
                 if !consumed {
@@ -2100,14 +2406,14 @@ fn build_status_report(
                         BridgeNextStep::Complete,
                         now,
                     ) {
-                        if let Some(rev) = current_revision {
-                            if let Ok((new_rev, stored)) =
-                                persist_record(deps, rev, next_record, now)
-                            {
-                                current_revision = Some(new_rev);
-                                record = stored;
-                            }
-                        }
+                        let (_, stored) = persist_record_if_changed(
+                            deps,
+                            current_revision,
+                            &record,
+                            next_record,
+                            now,
+                        );
+                        record = stored;
                     }
                     destination_tx = Some(tx);
                     submitted = SubmittedState::True;
@@ -2202,7 +2508,7 @@ fn build_status_report(
         }
         _ => {}
     }
-    if record.status() == BridgeTransferStatus::ManualIntervention {
+    if record.status() == BridgeTransferStatus::ManualIntervention && !approve_failed_reconciled {
         report_status = BridgeTransferStatus::ManualIntervention;
         next_step = BridgeNextStep::ManualIntervention;
         if error.is_none() {
@@ -2360,6 +2666,59 @@ fn source_observation_state(observation: &Option<SourceObservation>) -> Option<S
         SourceQueryState::Confirmed => SourceQueryState::Confirmed,
         SourceQueryState::Failed => SourceQueryState::Failed,
         SourceQueryState::Unknown => SourceQueryState::Unknown,
+    })
+}
+
+fn rebuild_with_confirmed_approve(
+    record: &BridgeTransferRecord,
+    tx: BridgeTransactionIdentity,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let current_approve = record.approve();
+    let approve = BridgeStepRecord::with_pointer(
+        BridgeWriteStep::Approve,
+        BridgeStepState::Confirmed,
+        Some(tx),
+        current_approve.current_preview_digest(),
+        current_approve.preview_revision(),
+        current_approve.record_revision(),
+        current_approve.preview_history().to_vec(),
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the confirmed approve step",
+        )
+    })?;
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        BridgeTransferStatus::ApproveConfirmed,
+        BridgeNextStep::Burn,
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        approve,
+        record.burn().clone(),
+        record.receive().clone(),
+        record.last_known().to_vec(),
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record with confirmed approve facts",
+        )
     })
 }
 

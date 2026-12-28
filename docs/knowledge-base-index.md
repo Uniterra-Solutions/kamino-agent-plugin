@@ -19,7 +19,7 @@ This file is only the shortest guide and does not repeat `plans/`:
 | Architecture, development, and doc index | [`architecture.md`](architecture.md), [`development.md`](development.md), [`README.md`](README.md) |
 | Per-crate branch tables and selection diagrams | `crates/<layer>/<crate>/AGENTS.md` (existing 20 members; generated bridge branch-table refresh pending — see root AGENTS.md) |
 | Offline fixtures / T29, T40, T37, T47 partitions | `fixtures/rpc/position-scope-mainnet/`, `fixtures/rpc/position-farm-mainnet/`, `fixtures/klend/position/scope/{cli,farm-cli}/manifest.json` |
-| Bridge fixtures and vectors | `fixtures/bridge/`, `fixtures/transactions/bridge-output.json`, `contracts/bridge/bridge-output-v1.schema.json`, `scripts/validate_bridge_fixtures.py` |
+| Bridge fixtures and vectors | `fixtures/bridge/`, `fixtures/transactions/bridge-output.json`, `contracts/bridge/bridge-output-v1.schema.json`, `scripts/validate_bridge_fixtures.py`, `fixtures/iris-http/` (`scripts/validate_iris_http_fixtures.py`), `fixtures/rpc/evm-bridge-submit/` (`scripts/validate_evm_submit_fixtures.py`), `fixtures/rpc/evm-bridge-reconcile/` (`scripts/validate_evm_reconcile_fixtures.py`) |
 
 ## Knowledge base state and known limits
 

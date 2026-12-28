@@ -232,6 +232,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("bridge.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
         ("bridge.rs", "pub fn run("),
         ("bridge.rs", "pub fn load("),
+        ("bridge.rs", "pub fn find_by_source_transaction("),
         ("bridge_preview.rs", "pub enum BridgePreviewSignatureStage {"),
         ("bridge_preview.rs", "pub enum BridgePreviewOutcome {"),
         ("bridge_preview.rs", "pub struct BridgePreviewTask<'a> {"),
