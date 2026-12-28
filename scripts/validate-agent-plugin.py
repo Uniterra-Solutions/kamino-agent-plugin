@@ -33,7 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_PLUGIN_NAME = "uniclaviger"
-EXPECTED_VERSION = "0.1.0"
+EXPECTED_VERSION = "0.2.0-beta.1"
 EXPECTED_LICENSE = "MIT"
 EXPECTED_AUTHOR = "Uniterra Solutions"
 EXPECTED_HOMEPAGE = "https://github.com/Uniterra-Solutions/uniclaviger"

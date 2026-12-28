@@ -967,7 +967,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uniclaviger-cctp"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "serde",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-component-bridge-transfer"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-component-position-reconcile"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde_json",
  "uniclaviger-data",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-component-positions-query"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde_json",
  "uniclaviger-component-task-contract",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-component-task-contract"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-component-wallet-binding"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "uniclaviger-component-task-contract",
  "uniclaviger-data",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-component-write-transaction"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde_json",
  "sha2",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-data"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "bs58",
  "serde",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-evm"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-host"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "bs58",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-host-signer"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "openssl",
@@ -1115,11 +1115,11 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-kernel"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "uniclaviger-klend"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "sha2",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-metrics"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "uniclaviger-data",
  "uniclaviger-kernel",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-openssl-signer"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "openssl",
  "uniclaviger-data",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-portfolio"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "uniclaviger-data",
  "uniclaviger-kernel",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-rpc"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-scope"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "serde_json",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-signer-client"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "serde",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-solana-cctp"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "bs58",
@@ -1206,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-solana-tx"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-store"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-terminal"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "serde_json",
  "uniclaviger-data",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "uniclaviger-tx-submit"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "base64",
  "serde_json",

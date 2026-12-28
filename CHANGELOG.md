@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0-beta.1] - 2026-12-29
+
+First beta of the 0.2 series: Circle CCTP V2 native-USDC cross-chain bridge between Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta; dual-slot Solana/EVM signer; and project rename from kamino-agent-plugin to uniclaviger.
+
 ### Added
 
 - **Cross-chain bridge (Circle CCTP V2 native USDC)**: four bidirectional routes between Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta; CLI commands `routes`, `quote`, `prepare`, `approve`, `burn`, `status`, `resume`, `reattest`, and `receive`; independent `bridge-output/v1` schema/fixture; network-specific endpoints `--ethereum-rpc-url`/`UNICLAVIGER_ETHEREUM_RPC_URL`, `--arbitrum-rpc-url`/`UNICLAVIGER_ARBITRUM_RPC_URL`, `--iris-url`/`UNICLAVIGER_IRIS_URL` with flag > env > public default and first non-blank invalid rejection (no Solana fallback); public RPC disclosure; default simulate-only and explicit `--execute --confirm-digest <64 hex>` with bridge digest domain `uniclaviger-bridge-confirmation/v1` and fixed 300000 ms execution-authority TTL.
@@ -18,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Renamed the project, repository, plugin package, CLI binaries, crate packages, environment variables, skills, and local config paths from `kamino-agent-plugin` / `kamino-agent` / `kamino-signer` to `uniclaviger` / `uniclaviger-signer`; the integrated Kamino protocol references remain unchanged. The product is now Uniclaviger, an agent crypto wallet and protocol interaction toolkit.
 - Existing `bind`/`query`/`positions`, the four position-management commands, `tx-output/v2`, `position-previews/v2`, v1 signer behavior, and old test vectors remain unchanged; `bridge-output/v1` and `bridge-previews/v1`/`bridge-transfers/v1` are independent contracts/namespaces.
+
+### Fixed
+
+- Bridge previews are immutable by digest and the durable transfer record's current preview pointer advances only by revision CAS while unclaimed, unsigned, and unbroadcast; duplicate signer-slot documentation text was removed.
 
 ### Notes
 

@@ -1,6 +1,6 @@
 {
   "name": "uniclaviger",
-  "version": "0.1.0",
+  "version": "0.2.0-beta.1",
   "description": "Uniclaviger is an agent crypto wallet and protocol interaction toolkit. Agent skills for installing and operating the uniclaviger CLI: local wallet binding, read-only Kamino portfolio queries, collateral deposit and withdrawal, debt borrow and repay, and the independent uniclaviger-signer host, with simulate-first defaults and explicit confirmation. Also covers Circle CCTP V2 native-USDC cross-chain bridge skills for Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta: precheck/quote, approve, burn, status, resume/reattest, and receive.",
   "license": "MIT",
   "author": {
