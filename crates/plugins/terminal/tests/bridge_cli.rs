@@ -2316,6 +2316,30 @@ fn optional_diagnostics_projection_is_bounded_schema_valid_and_sensitive_scanned
     assert_eq!(value["diagnostics"]["category"], "rpc_request_error");
     assert_eq!(value["diagnostics"]["rpcErrorCode"], -32602);
     assert_eq!(value["diagnostics"]["unitsConsumed"], 41763);
+    let submit_diagnostics = BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::RpcRejected,
+        Some(-32000),
+        Some("max fee per gas less than block base fee".to_string()),
+        Vec::new(),
+        None,
+    )
+    .unwrap()
+    .with_rpc_error_data("{\"reason\":\"fee_cap_below_base_fee\"}".to_string());
+    let submit_report = golden_report().with_diagnostics(Some(submit_diagnostics));
+    let submit_json = rendered(&submit_report, OutputMode::Json);
+    let submit_value: Value = serde_json::from_str(&submit_json).unwrap();
+    validate_against_schema(&submit_value, &schema, &schema).unwrap();
+    assert_eq!(submit_value["diagnostics"]["category"], "rpc_rejected");
+    assert_eq!(submit_value["diagnostics"]["rpcErrorCode"], -32000);
+    assert_eq!(
+        submit_value["diagnostics"]["rpcErrorData"],
+        "{\"reason\":\"fee_cap_below_base_fee\"}"
+    );
+    assert_sensitive_scan_free(&submit_json);
+    let submit_text = rendered(&submit_report, OutputMode::Text);
+    assert!(submit_text.contains("Diagnostics: category=rpc_rejected rpcErrorCode=-32000"));
+    assert!(submit_text.contains("rpcErrorData={\"reason\":\"fee_cap_below_base_fee\"}"));
+    assert_sensitive_scan_free(&submit_text);
     let iris_diagnostics = BridgeSimulationDiagnostics::new(
         BridgeSimulationDiagnosticCategory::IrisHttpError,
         None,

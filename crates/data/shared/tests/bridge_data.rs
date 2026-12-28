@@ -1726,6 +1726,61 @@ fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_chan
         BridgeSimulationDiagnosticCategory::ProgramRejected.as_str(),
         "program_rejected"
     );
+    for (category, text) in [
+        (
+            BridgeSimulationDiagnosticCategory::RpcRejected,
+            "rpc_rejected",
+        ),
+        (
+            BridgeSimulationDiagnosticCategory::HttpRejected,
+            "http_rejected",
+        ),
+        (
+            BridgeSimulationDiagnosticCategory::TransportError,
+            "transport_error",
+        ),
+        (BridgeSimulationDiagnosticCategory::Timeout, "timeout"),
+        (
+            BridgeSimulationDiagnosticCategory::LocalValidation,
+            "local_validation",
+        ),
+        (
+            BridgeSimulationDiagnosticCategory::MalformedResponse,
+            "malformed_response",
+        ),
+    ] {
+        assert_eq!(category.as_str(), text);
+    }
+    let with_rpc_data = diagnostics
+        .clone()
+        .with_rpc_error_data("max fee per gas less than block base fee".to_string());
+    assert_eq!(
+        with_rpc_data.rpc_error_data(),
+        Some("max fee per gas less than block base fee")
+    );
+    let data_json = serde_json::to_value(&with_rpc_data).unwrap();
+    assert_eq!(
+        data_json["rpcErrorData"],
+        "max fee per gas less than block base fee"
+    );
+    assert_eq!(
+        serde_json::from_value::<BridgeSimulationDiagnostics>(data_json).unwrap(),
+        with_rpc_data
+    );
+    let bounded_data = diagnostics
+        .clone()
+        .with_rpc_error_data("x".repeat(BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS + 5));
+    assert_eq!(
+        bounded_data.rpc_error_data().unwrap().chars().count(),
+        BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS
+    );
+    assert!(
+        serde_json::from_value::<BridgeSimulationDiagnostics>(serde_json::json!({
+            "category": "rpc_rejected",
+            "rpcErrorData": "\n".to_string() + &"x".repeat(BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS)
+        }))
+        .is_err()
+    );
     let json = serde_json::to_string(&diagnostics).unwrap();
     assert_eq!(
         serde_json::from_str::<BridgeSimulationDiagnostics>(&json).unwrap(),
@@ -1744,6 +1799,7 @@ fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_chan
     let value: serde_json::Value = serde_json::to_value(&minimal).unwrap();
     assert_eq!(value["category"], "other");
     assert!(value.get("rpcErrorCode").is_none());
+    assert!(value.get("rpcErrorData").is_none());
     assert!(value.get("message").is_none());
     assert!(value.get("logs").is_none());
     assert!(value.get("unitsConsumed").is_none());

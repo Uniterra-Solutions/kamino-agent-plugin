@@ -669,8 +669,8 @@ fn solana_source_burn_execute_uses_main_slot_and_event_account_two_signatures() 
         .expect("both owner and event signatures verify over frozen bytes");
     assert_eq!(verified.signatures().len(), 2);
 
-    // Record carries only public key, event signature and frozen bytes (never
-    // any signing secret), and the preview carries only the owner signature.
+    // Record carries only public key, event signature and message digest; it
+    // never stores a complete signed transaction or any signing secret.
     let now = h.clock.now();
     let record = match BridgeRecordTask::new(&h.root.store())
         .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
@@ -691,22 +691,37 @@ fn solana_source_burn_execute_uses_main_slot_and_event_account_two_signatures() 
     );
     assert!(fact("eventSignature").is_some());
     assert!(fact("eventAccountDigest").is_some());
-    let frozen_b64 = fact("eventFrozenSignedBytes").expect("frozen bytes fact");
-    use base64::Engine as _;
-    let decoded_frozen = base64::engine::general_purpose::STANDARD
-        .decode(&frozen_b64)
-        .unwrap();
-    assert_eq!(decoded_frozen, sent[0]);
+    assert!(
+        fact("eventFrozenSignedBytes").is_none(),
+        "record must never persist complete signed transaction bytes"
+    );
 
     let secret_hex = h.signer.last_event_secret_hex().unwrap();
+    use base64::Engine as _;
+    let sent_b64 = base64::engine::general_purpose::STANDARD.encode(&sent[0]);
+    let sent_hex = sent[0]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     let mut files = Vec::new();
     collect_files(&h.root.path().join("store"), &mut files);
     assert!(!files.is_empty());
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let lower = text.to_ascii_lowercase();
         assert!(!text.contains(&secret_hex), "secret leaked into {:?}", file);
-        assert!(!text.to_ascii_lowercase().contains("private key"));
-        assert!(!text.to_ascii_lowercase().contains(&secret_hex));
+        assert!(!lower.contains("private key"));
+        assert!(!lower.contains(&secret_hex));
+        assert!(
+            !text.contains(&sent_b64),
+            "complete signed transaction base64 persisted in {:?}",
+            file
+        );
+        assert!(
+            !lower.contains(&sent_hex),
+            "complete signed transaction hex persisted in {:?}",
+            file
+        );
     }
     let output_lower = output.to_ascii_lowercase();
     assert!(!output_lower.contains(&secret_hex));
@@ -736,6 +751,8 @@ fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() 
     assert_eq!(unknown["stepResult"], "unknown");
     assert_eq!(unknown["submitted"], "unknown");
     assert_eq!(unknown["transferStatus"], "burn_unknown");
+    assert_eq!(unknown["error"]["code"], "submit_unknown");
+    assert_eq!(unknown["diagnostics"]["category"], "timeout");
     let stats = h.signer.stats();
     assert_eq!(stats.event_allocate_calls, 1);
     assert_eq!(stats.event_sign_calls, 1);
@@ -750,13 +767,13 @@ fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() 
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
     };
-    let frozen_before = record_before
-        .last_known()
-        .iter()
-        .find(|fact| fact.key() == "eventFrozenSignedBytes")
-        .unwrap()
-        .value()
-        .to_string();
+    assert!(
+        record_before
+            .last_known()
+            .iter()
+            .all(|fact| fact.key() != "eventFrozenSignedBytes"),
+        "record must never persist complete signed transaction bytes"
+    );
 
     // Re-running the same execute never rebuilds the event account or
     // re-burns; status/resume also never re-send.
@@ -796,14 +813,12 @@ fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() 
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
     };
-    assert_eq!(
+    assert!(
         record_after
             .last_known()
             .iter()
-            .find(|fact| fact.key() == "eventFrozenSignedBytes")
-            .unwrap()
-            .value(),
-        frozen_before
+            .all(|fact| fact.key() != "eventFrozenSignedBytes"),
+        "record must never persist complete signed transaction bytes"
     );
     assert_eq!(
         record_after
@@ -835,6 +850,9 @@ fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() 
     let rejected: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(rejected["stepResult"], "rejected");
     assert_eq!(rejected["submitted"], "false");
+    assert_eq!(rejected["error"]["code"], "submit_rejected");
+    assert_eq!(rejected["diagnostics"]["category"], "program_rejected");
+    assert_eq!(rejected["diagnostics"]["rpcErrorCode"], -32002);
     assert_eq!(second.signer.stats().event_retire_calls, 1);
     let retired_event = second.signer.last_event_public_key().unwrap();
 

@@ -1,0 +1,46 @@
+{
+  "capture": {
+    "chainId": 42161,
+    "deidentified": [
+      "No endpoint URLs, credentials, query strings, private keys, signatures of user transactions, or complete signed transactions are stored.",
+      "Only public chain state values and raw JSON-RPC error envelopes are stored; no signed transaction bytes or signing material exist in these captures.",
+      "The read-only state capture contains public nonce/balance values but no account address in the stored response."
+    ],
+    "findings": {
+      "exampleBaseFeePerGasHex": "0x1319290",
+      "exampleBlockNumberHex": "0x2009eaf4",
+      "exampleGasPriceHex": "0x1312d00",
+      "gasPriceBelowLatestBaseFeeSamples": 1,
+      "gasPriceSamples": 7,
+      "historicalFailureWindowNote": "Observed blocks around the failed receive submit (2026-12-28T18:29:47Z, block ~537517728) had baseFeePerGas fluctuating between 20000000 and 20054000 wei while eth_gasPrice can return 20000000 wei, producing a real fee cap below base fee rejection condition. The exact eth_sendRawTransaction error response was not persisted by the original CLI run."
+    },
+    "method": "read-only JSON-RPC (eth_blockNumber, eth_chainId, eth_gasPrice, eth_getBlockByNumber, eth_getTransactionCount, eth_getBalance, eth_maxPriorityFeePerGas, and invalid-parameter read-only error responses)",
+    "network": "arbitrum-one",
+    "sources": [
+      {
+        "node": "arb1.arbitrum.io",
+        "role": "public read-only Arbitrum One RPC"
+      }
+    ]
+  },
+  "capturedAt": "2026-12-28T18:44:41Z",
+  "files": [
+    {
+      "path": "raw/arbitrum-gas-price-samples.json",
+      "sha256": "a6dd4f94dd04aee6066d4c5c5a19d7ec9c335732c3bc9b89cf2ae660b2779019"
+    },
+    {
+      "path": "raw/arbitrum-readonly-error.json",
+      "sha256": "efd93d725935bc2b15e7a27e1803ba413bdf2ba803b59077f53771a34ac858c6"
+    },
+    {
+      "path": "raw/arbitrum-readonly-state.json",
+      "sha256": "76fa6e835ab51e218afebc5b541e3ab4f17e1166b309dedc7aaf38207d2d3d8b"
+    }
+  ],
+  "fixtureSet": "evm-bridge-submit",
+  "notes": "Real read-only RPC evidence plus one clearly labelled synthetic eth_sendRawTransaction rejection vector in vectors.json. No signing, no eth_sendRawTransaction, no write RPC was performed.",
+  "schemaVersion": 1,
+  "secretMaterial": false,
+  "source": "real read-only Arbitrum One public RPC captures (de-identified, no credentials or signed transactions)"
+}

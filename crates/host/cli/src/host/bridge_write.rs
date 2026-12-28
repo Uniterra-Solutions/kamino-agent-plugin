@@ -7,7 +7,6 @@
 //! signing once. Business state stays in `BridgeTransferTask`; this module
 //! only performs injected I/O and passes typed answers back.
 
-use base64::Engine as _;
 use uniclaviger_cctp::{
     BurnMessageExpectation, CctpErrorCode, CctpMessageTask, IrisAttestationRequest,
     IrisAttestationResultClass, IrisAttestationTask, IrisConfig,
@@ -51,12 +50,12 @@ use super::bridge_read::{
     recipient_from_input, retry_evm, retry_solana, solana_rent_fact, solana_tx_config,
 };
 use super::{
-    BridgeDependencies, ReportParts, bridge_error, bridge_iris_diagnostics,
+    BridgeDependencies, ReportParts, bridge_error, bridge_evm_diagnostics, bridge_iris_diagnostics,
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
-    cctp_error, event_account_for_transfer, evm_error, from_safe_result, parts_from_record,
-    preview_nonce, seal_report, simulated_burn_message_id, solana_event_message_matches_template,
-    source_request_id, transfer_id_for_approve, transfer_id_for_transfer, tx_error,
-    verify_evm_signature,
+    bridge_submit_solana_diagnostics, cctp_error, event_account_for_transfer, evm_error,
+    from_safe_result, parts_from_record, preview_nonce, seal_report, simulated_burn_message_id,
+    solana_event_message_matches_template, source_request_id, transfer_id_for_approve,
+    transfer_id_for_transfer, tx_error, verify_evm_signature,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,7 +116,6 @@ enum SignatureArtifact {
     },
     Solana {
         signed_transaction: SignedTransaction,
-        frozen_bytes: FrozenSignedBytes,
         tx_identity: BridgeTransactionIdentity,
         bridge_signature: BridgeSignature,
         event_account: Option<WalletAddress>,
@@ -133,8 +131,11 @@ enum SignAttempt {
 
 enum BroadcastOutcome {
     Accepted(BridgeTransactionIdentity),
-    Rejected(BridgeError),
-    Ambiguous(BridgeTransferIdentityHolder),
+    Rejected(BridgeError, Option<BridgeSimulationDiagnostics>),
+    Ambiguous(
+        BridgeTransferIdentityHolder,
+        Option<BridgeSimulationDiagnostics>,
+    ),
 }
 
 struct BridgeTransferIdentityHolder(BridgeTransactionIdentity, BridgeError);
@@ -501,6 +502,17 @@ fn record_preview_outcome(
     )
 }
 
+fn evm_plan_outcome<T>(
+    outcome: uniclaviger_evm::EvmOutcome<T>,
+    stage: BridgeStage,
+) -> Result<T, SimulationFailure> {
+    let diagnostics = bridge_evm_diagnostics(&outcome);
+    outcome.into_result().map_err(|error| SimulationFailure {
+        error: evm_error(error, stage),
+        diagnostics,
+    })
+}
+
 fn evm_plan_and_receipt(
     deps: &BridgeDependencies<'_>,
     chain: BridgeChain,
@@ -512,12 +524,21 @@ fn evm_plan_and_receipt(
     message_id: Option<MessageId>,
     step_account: &ChainAccountAddress,
     now: Timestamp,
-) -> Result<SimulatedPlan, BridgeError> {
+) -> Result<SimulatedPlan, SimulationFailure> {
     let (task, _) = evm_task(deps, chain)?;
-    let _ = evm_outcome(retry_evm(deps, || task.verify_chain_id()))?;
-    let nonce = evm_outcome(retry_evm(deps, || task.read_nonce(from)))?;
-    let quote = evm_outcome(retry_evm(deps, || task.read_fee_quote()))?;
-    let gas = evm_outcome(task.estimate_gas(from, call))?;
+    let _ = evm_plan_outcome(
+        retry_evm(deps, || task.verify_chain_id()),
+        BridgeStage::Simulate,
+    )?;
+    let nonce = evm_plan_outcome(
+        retry_evm(deps, || task.read_nonce(from)),
+        BridgeStage::Simulate,
+    )?;
+    let quote = evm_plan_outcome(
+        retry_evm(deps, || task.read_fee_quote()),
+        BridgeStage::Simulate,
+    )?;
+    let gas = evm_plan_outcome(task.estimate_gas(from, call), BridgeStage::Simulate)?;
     let transaction = EvmTransaction::new(chain, nonce, &quote, gas, call)
         .map_err(|error| evm_error(error, BridgeStage::Simulate))?;
     let unsigned_bytes = encode_unsigned_transaction(&transaction);
@@ -1235,7 +1256,6 @@ fn build_and_simulate_step(
                 step_account,
                 now,
             )
-            .map_err(SimulationFailure::from)
         }
         BridgeWriteStep::Burn => {
             let message_id = message_id.ok_or_else(|| {
@@ -1277,7 +1297,6 @@ fn build_and_simulate_step(
                         step_account,
                         now,
                     )
-                    .map_err(SimulationFailure::from)
                 }
                 BridgeChain::SolanaMainnetBeta => compile_burn_plan(
                     deps,
@@ -1325,7 +1344,6 @@ fn build_and_simulate_step(
                         step_account,
                         now,
                     )
-                    .map_err(SimulationFailure::from)
                 }
                 BridgeChain::SolanaMainnetBeta => solana_compiled_receive(
                     deps,
@@ -1822,7 +1840,6 @@ fn local_verify_and_artifact(
                 .map_err(|_| unsupported_stage(BridgeStage::Sign))?;
             Ok(Ok(SignatureArtifact::Solana {
                 signed_transaction,
-                frozen_bytes: envelope,
                 tx_identity,
                 bridge_signature,
                 event_account: event_account_out,
@@ -1837,7 +1854,6 @@ fn event_artifact_facts(artifact: &SignatureArtifact) -> Vec<(&'static str, Stri
         SignatureArtifact::Evm { .. } => Vec::new(),
         SignatureArtifact::Solana {
             signed_transaction,
-            frozen_bytes,
             event_account,
             event_signature,
             ..
@@ -1848,10 +1864,6 @@ fn event_artifact_facts(artifact: &SignatureArtifact) -> Vec<(&'static str, Stri
                 (
                     "eventAccountDigest",
                     signed_transaction.message_digest().to_hex(),
-                ),
-                (
-                    "eventFrozenSignedBytes",
-                    base64::engine::general_purpose::STANDARD.encode(frozen_bytes.bytes()),
                 ),
             ],
             _ => Vec::new(),
@@ -1918,6 +1930,17 @@ fn identity_matches_step(
     }
 }
 
+fn submit_precondition_diagnostic(message: &str) -> Option<BridgeSimulationDiagnostics> {
+    BridgeSimulationDiagnostics::new(
+        BridgeSimulationDiagnosticCategory::Precondition,
+        None,
+        super::sanitize_diagnostic_text(message, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS),
+        Vec::new(),
+        None,
+    )
+    .ok()
+}
+
 fn broadcast_artifact(
     deps: &BridgeDependencies<'_>,
     _step: BridgeWriteStep,
@@ -1931,19 +1954,39 @@ fn broadcast_artifact(
         } => {
             let chain = tx_identity.chain();
             let Ok((task, _)) = evm_task(deps, chain) else {
-                return BroadcastOutcome::Rejected(bridge_error(
-                    BridgeErrorCode::SourceUnavailable,
-                    BridgeStage::Submit,
-                    true,
-                    "retry the same EVM endpoint after the preparation failure",
-                ));
+                return BroadcastOutcome::Rejected(
+                    bridge_error(
+                        BridgeErrorCode::SourceUnavailable,
+                        BridgeStage::Submit,
+                        true,
+                        "retry the same EVM endpoint after the preparation failure",
+                    ),
+                    submit_precondition_diagnostic("EVM endpoint unavailable for submit"),
+                );
             };
             let outcome = task.send_raw_transaction(signed_bytes);
-            match outcome.result_class {
+            let diagnostics = bridge_evm_diagnostics(&outcome);
+            let result_class = outcome.result_class;
+            let error = outcome.error;
+            match result_class {
                 EvmResultClass::Complete => match outcome.result {
                     Some(hash) => match BridgeTransactionIdentity::evm(chain, hash) {
                         Ok(tx) => BroadcastOutcome::Accepted(tx),
-                        Err(_) => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+                        Err(_) => BroadcastOutcome::Ambiguous(
+                            BridgeTransferIdentityHolder(
+                                tx_identity.clone(),
+                                bridge_error(
+                                    BridgeErrorCode::SubmitUnknown,
+                                    BridgeStage::Submit,
+                                    true,
+                                    "query the submitted transaction status; never re-burn",
+                                ),
+                            ),
+                            diagnostics,
+                        ),
+                    },
+                    None => BroadcastOutcome::Ambiguous(
+                        BridgeTransferIdentityHolder(
                             tx_identity.clone(),
                             bridge_error(
                                 BridgeErrorCode::SubmitUnknown,
@@ -1951,17 +1994,9 @@ fn broadcast_artifact(
                                 true,
                                 "query the submitted transaction status; never re-burn",
                             ),
-                        )),
-                    },
-                    None => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
-                        tx_identity.clone(),
-                        bridge_error(
-                            BridgeErrorCode::SubmitUnknown,
-                            BridgeStage::Submit,
-                            true,
-                            "query the submitted transaction status; never re-burn",
                         ),
-                    )),
+                        diagnostics,
+                    ),
                 },
                 EvmResultClass::JsonRpcError
                 | EvmResultClass::InvalidRequest
@@ -1972,8 +2007,7 @@ fn broadcast_artifact(
                 | EvmResultClass::EndpointRejected
                 | EvmResultClass::EndpointProfileMismatch
                 | EvmResultClass::WrongNetwork => BroadcastOutcome::Rejected(
-                    outcome
-                        .error
+                    error
                         .map(|error| evm_error(error, BridgeStage::Submit))
                         .unwrap_or_else(|| {
                             bridge_error(
@@ -1983,16 +2017,20 @@ fn broadcast_artifact(
                                 "fix the EVM broadcast rejection before retrying",
                             )
                         }),
+                    diagnostics,
                 ),
-                _ => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
-                    tx_identity.clone(),
-                    bridge_error(
-                        BridgeErrorCode::SubmitUnknown,
-                        BridgeStage::Submit,
-                        true,
-                        "query the submitted transaction status; never re-burn",
+                _ => BroadcastOutcome::Ambiguous(
+                    BridgeTransferIdentityHolder(
+                        tx_identity.clone(),
+                        bridge_error(
+                            BridgeErrorCode::SubmitUnknown,
+                            BridgeStage::Submit,
+                            true,
+                            "query the submitted transaction status; never re-burn",
+                        ),
                     ),
-                )),
+                    diagnostics,
+                ),
             }
         }
         SignatureArtifact::Solana {
@@ -2001,51 +2039,55 @@ fn broadcast_artifact(
             ..
         } => {
             let Ok(config) = solana_tx_config(deps) else {
-                return BroadcastOutcome::Rejected(bridge_error(
-                    BridgeErrorCode::InvalidInput,
-                    BridgeStage::Submit,
-                    false,
-                    "fix the Solana endpoint",
-                ));
+                return BroadcastOutcome::Rejected(
+                    bridge_error(
+                        BridgeErrorCode::InvalidInput,
+                        BridgeStage::Submit,
+                        false,
+                        "fix the Solana endpoint",
+                    ),
+                    submit_precondition_diagnostic("Solana endpoint is invalid for submit"),
+                );
             };
             let mut task = TxSubmitTask::new(deps.solana_transport, &config);
-            match task.send_transaction(signed_transaction) {
-                uniclaviger_tx_submit::TxSubmitOutcome {
-                    result:
-                        Some(
-                            SendOutcome::Accepted { signature }
-                            | SendOutcome::DuplicateAccepted { signature },
-                        ),
-                    ..
-                } => BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature)),
-                uniclaviger_tx_submit::TxSubmitOutcome {
-                    result: Some(SendOutcome::Rejected { code }),
-                    ..
-                } => BroadcastOutcome::Rejected(bridge_error_owned_code(code)),
-                uniclaviger_tx_submit::TxSubmitOutcome {
-                    error: Some(error), ..
-                } => {
-                    if matches!(
-                        error,
-                        uniclaviger_tx_submit::TxSubmitError::JsonRpcError { .. }
-                    ) {
-                        BroadcastOutcome::Rejected(tx_error(error, BridgeStage::Submit))
-                    } else {
-                        BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
+            let outcome = task.send_transaction(signed_transaction);
+            let diagnostics = bridge_submit_solana_diagnostics(&outcome);
+            let error = outcome.error;
+            match outcome.result {
+                Some(
+                    SendOutcome::Accepted { signature }
+                    | SendOutcome::DuplicateAccepted { signature },
+                ) => BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature)),
+                Some(SendOutcome::Rejected { code }) => {
+                    BroadcastOutcome::Rejected(bridge_error_owned_code(code), diagnostics)
+                }
+                None => match error {
+                    Some(error @ uniclaviger_tx_submit::TxSubmitError::JsonRpcError { .. }) => {
+                        BroadcastOutcome::Rejected(
+                            tx_error(error, BridgeStage::Submit),
+                            diagnostics,
+                        )
+                    }
+                    Some(error) => BroadcastOutcome::Ambiguous(
+                        BridgeTransferIdentityHolder(
                             tx_identity.clone(),
                             tx_error(error, BridgeStage::Submit),
-                        ))
-                    }
-                }
-                _ => BroadcastOutcome::Ambiguous(BridgeTransferIdentityHolder(
-                    tx_identity.clone(),
-                    bridge_error(
-                        BridgeErrorCode::SubmitUnknown,
-                        BridgeStage::Submit,
-                        true,
-                        "query the submitted transaction status; never re-burn",
+                        ),
+                        diagnostics,
                     ),
-                )),
+                    None => BroadcastOutcome::Ambiguous(
+                        BridgeTransferIdentityHolder(
+                            tx_identity.clone(),
+                            bridge_error(
+                                BridgeErrorCode::SubmitUnknown,
+                                BridgeStage::Submit,
+                                true,
+                                "query the submitted transaction status; never re-burn",
+                            ),
+                        ),
+                        diagnostics,
+                    ),
+                },
             }
         }
     }
@@ -2730,13 +2772,24 @@ fn execute_task(
                                     plan = Some(simulated.plan);
                                 }
                             }
-                            Err(_) => {
+                            Err(failure) => {
+                                let diagnostics = failure.diagnostics;
                                 let slot = Slot(
                                     u64::try_from(current_now.as_millis()).unwrap_or(1).max(1),
                                 );
                                 let receipt =
                                     reverted_receipt(rstep, rdigest, expected_message_id, slot)?;
                                 next = task.resimulation_ready(receipt, current_now)?;
+                                if let BridgeTaskStep::Terminal(report) = next {
+                                    let report = if report.step_result()
+                                        == BridgeStepResult::SimulationFailed
+                                    {
+                                        report.with_diagnostics(diagnostics)
+                                    } else {
+                                        report
+                                    };
+                                    next = BridgeTaskStep::Terminal(report);
+                                }
                             }
                         }
                     }
@@ -2942,7 +2995,7 @@ fn execute_task(
                                 preview_revision = Some(submitted.revision());
                                 next = task.broadcast_accepted(tx, current_now)?;
                             }
-                            BroadcastOutcome::Rejected(error) => {
+                            BroadcastOutcome::Rejected(error, diagnostics) => {
                                 let rev = preview_revision
                                     .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
                                 let closed = record_preview_outcome(
@@ -2961,8 +3014,13 @@ fn execute_task(
                                     let _ = retire_event_account_for_failure(deps, allocation);
                                 }
                                 next = task.broadcast_rejected(error, current_now)?;
+                                if let BridgeTaskStep::Terminal(report) = next {
+                                    next = BridgeTaskStep::Terminal(
+                                        report.with_diagnostics(diagnostics),
+                                    );
+                                }
                             }
-                            BroadcastOutcome::Ambiguous(holder) => {
+                            BroadcastOutcome::Ambiguous(holder, diagnostics) => {
                                 let rev = preview_revision
                                     .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
                                 let closed = record_preview_outcome(
@@ -2974,6 +3032,11 @@ fn execute_task(
                                 )?;
                                 preview_revision = Some(closed.revision());
                                 next = task.broadcast_ambiguous(holder.0, current_now)?;
+                                if let BridgeTaskStep::Terminal(report) = next {
+                                    next = BridgeTaskStep::Terminal(
+                                        report.with_diagnostics(diagnostics),
+                                    );
+                                }
                             }
                         }
                     }

@@ -440,7 +440,7 @@ impl<'a> TxSubmitTask<'a> {
         let commitment = config.commitment();
         let signed_for_build = signed.clone();
         let signed_for_parse = signed.clone();
-        rpc::call(
+        rpc::call_send(
             transport,
             config,
             move || {

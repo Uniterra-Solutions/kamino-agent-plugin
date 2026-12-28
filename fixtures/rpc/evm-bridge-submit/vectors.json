@@ -1,0 +1,87 @@
+{
+  "fixtureSet": "evm-bridge-submit",
+  "schemaVersion": 1,
+  "vectors": [
+    {
+      "id": "evm.arbitrum.gas_price_below_base_fee",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/arbitrum-gas-price-samples.json",
+        "captureSha256": "a6dd4f94dd04aee6066d4c5c5a19d7ec9c335732c3bc9b89cf2ae660b2779019",
+        "capturedAt": "2026-12-28T18:44:41Z",
+        "kind": "public-mainnet-capture",
+        "sha256": "7e4c3ed0075cfb0865ad9c67662c8082a9e570b95ee0f6c77dfe27090d50c6dd",
+        "source": "public read-only Arbitrum One RPC (arb1.arbitrum.io)"
+      },
+      "value": {
+        "chainId": 42161,
+        "exampleBelowBaseFee": {
+          "baseFeePerGasHex": "0x1319290",
+          "blockNumberHex": "0x2009eaf4",
+          "gasPriceHex": "0x1312d00"
+        },
+        "gasPriceBelowLatestBaseFeeCount": 1,
+        "network": "arbitrum-one",
+        "sampleCount": 7
+      }
+    },
+    {
+      "id": "evm.arbitrum.readonly_rpc_error",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/arbitrum-readonly-error.json",
+        "captureSha256": "efd93d725935bc2b15e7a27e1803ba413bdf2ba803b59077f53771a34ac858c6",
+        "capturedAt": "2026-12-28T18:44:41Z",
+        "kind": "public-mainnet-capture",
+        "sha256": "66b7bf96bc1a452d66f8adfb23149e61dc49afda400d20ca439392308d7738f3",
+        "source": "public read-only Arbitrum One RPC (arb1.arbitrum.io)"
+      },
+      "value": {
+        "code": -32602,
+        "message": "invalid argument 0: hex string has length 4, want 64 for common.Hash"
+      }
+    },
+    {
+      "id": "evm.arbitrum.readonly_state",
+      "label": "real",
+      "origin": {
+        "captureFile": "raw/arbitrum-readonly-state.json",
+        "captureSha256": "76fa6e835ab51e218afebc5b541e3ab4f17e1166b309dedc7aaf38207d2d3d8b",
+        "capturedAt": "2026-12-28T18:44:41Z",
+        "kind": "public-mainnet-capture",
+        "sha256": "2f4388bf701a8346791f41be9c2be2e7395c07659fbf6cd3c93a3dec97e7c873",
+        "source": "public read-only Arbitrum One RPC (arb1.arbitrum.io)"
+      },
+      "value": {
+        "balanceWeiHex": "0x16bddb8422e000",
+        "chainId": 42161,
+        "gasPriceHex": "0x132abd0",
+        "latestBlockBaseFeePerGasHex": "0x1312d00",
+        "maxPriorityFeePerGasHex": "0x0",
+        "pendingNonceHex": "0x0"
+      }
+    },
+    {
+      "id": "evm.submit.rpc_rejected_max_fee_below_base_fee",
+      "label": "synthetic",
+      "origin": {
+        "kind": "synthetic-generated",
+        "sha256": "2577648bfea131e3654976e717a1842dcc63ab2c3bbb136d839b1719f3ad8cab",
+        "source": "synthetic de-identified Arbitrum-style eth_sendRawTransaction rejection envelope for offline classification replay; not a live error capture"
+      },
+      "value": {
+        "httpStatus": 200,
+        "method": "eth_sendRawTransaction",
+        "response": {
+          "error": {
+            "code": -32000,
+            "data": "{\"reason\":\"fee_cap_below_base_fee\"}",
+            "message": "max fee per gas less than block base fee"
+          },
+          "id": 1,
+          "jsonrpc": "2.0"
+        }
+      }
+    }
+  ]
+}

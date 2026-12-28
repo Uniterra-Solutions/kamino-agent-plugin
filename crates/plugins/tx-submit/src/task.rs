@@ -123,6 +123,7 @@ impl TxSubmitResultClass {
 pub struct SimulationDiagnostic {
     pub rpc_error_code: Option<i64>,
     pub rpc_error_message: Option<String>,
+    pub rpc_error_data: Option<String>,
     pub simulation_err: Option<String>,
     pub logs: Vec<String>,
     pub units_consumed: Option<u64>,
@@ -132,6 +133,7 @@ impl SimulationDiagnostic {
     pub fn is_empty(&self) -> bool {
         self.rpc_error_code.is_none()
             && self.rpc_error_message.is_none()
+            && self.rpc_error_data.is_none()
             && self.simulation_err.is_none()
             && self.logs.is_empty()
             && self.units_consumed.is_none()
@@ -154,6 +156,7 @@ pub struct TxSubmitOutcome<T> {
     pub result_class: TxSubmitResultClass,
     pub result: Option<T>,
     pub error: Option<TxSubmitError>,
+    pub diagnostic: Option<SimulationDiagnostic>,
 }
 
 impl<T> TxSubmitOutcome<T> {

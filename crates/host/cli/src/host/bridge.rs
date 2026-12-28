@@ -22,10 +22,10 @@ use uniclaviger_data::signer::{
     SignerEventAccountSignature, SignerKeySlot, SignerRetireEventAccountRequest,
     SignerSignEventAccountRequest, SignerSlotIdentity,
 };
-use uniclaviger_evm::{EvmError, ResolvedEndpoint};
+use uniclaviger_evm::{EvmError, EvmOutcome, EvmResultClass, ResolvedEndpoint};
 use uniclaviger_signer_client::SignerClientError;
 use uniclaviger_store::LocalStore;
-use uniclaviger_tx_submit::{SimulationDiagnostic, TxSubmitError};
+use uniclaviger_tx_submit::{SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitOutcome};
 
 #[path = "bridge_read.rs"]
 mod bridge_read;
@@ -351,6 +351,31 @@ pub(crate) fn from_safe_result<T>(
 }
 
 pub(crate) fn evm_error(error: EvmError, stage: BridgeStage) -> BridgeError {
+    if stage == BridgeStage::Submit {
+        match error {
+            EvmError::JsonRpcError { .. } | EvmError::HttpRejected { .. } => {
+                return bridge_error(
+                    BridgeErrorCode::SubmitRejected,
+                    stage,
+                    false,
+                    "fix the rejected EVM broadcast before retrying",
+                );
+            }
+            EvmError::InvalidRequest
+            | EvmError::Refused
+            | EvmError::DecodeFailed
+            | EvmError::UnsupportedCall
+            | EvmError::InvalidCalldata => {
+                return bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    stage,
+                    false,
+                    "fix the locally rejected EVM transaction before retrying",
+                );
+            }
+            _ => {}
+        }
+    }
     let (code, retryable, action) = match error {
         EvmError::UnsupportedNetwork | EvmError::ProfileMismatch => (
             BridgeErrorCode::UnsupportedNetwork,
@@ -455,6 +480,134 @@ fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
+pub(crate) fn bridge_evm_diagnostics<T>(
+    outcome: &EvmOutcome<T>,
+) -> Option<BridgeSimulationDiagnostics> {
+    use BridgeSimulationDiagnosticCategory as C;
+    if outcome.result_class == EvmResultClass::Complete {
+        return None;
+    }
+    let detail = outcome.error_detail.as_ref();
+    let (category, fallback) = match outcome.result_class {
+        EvmResultClass::JsonRpcError => (C::RpcRejected, "EVM RPC rejected the request"),
+        EvmResultClass::HttpRejected => (C::HttpRejected, "EVM RPC rejected the HTTP request"),
+        EvmResultClass::RateLimited => (C::TransportError, "EVM RPC rate limited the request"),
+        EvmResultClass::ServerError => (C::TransportError, "EVM RPC returned a server error"),
+        EvmResultClass::TimedOut => (C::Timeout, "EVM RPC request timed out"),
+        EvmResultClass::ConnectionFailed => (C::TransportError, "EVM RPC connection failed"),
+        EvmResultClass::ConnectionReset => (C::TransportError, "EVM RPC connection reset"),
+        EvmResultClass::MalformedResponse => {
+            (C::MalformedResponse, "EVM RPC response was malformed")
+        }
+        EvmResultClass::InvalidRequest | EvmResultClass::Refused => {
+            (C::LocalValidation, "EVM request failed local validation")
+        }
+        EvmResultClass::UnsupportedNetwork
+        | EvmResultClass::ProfileMismatch
+        | EvmResultClass::EndpointRejected
+        | EvmResultClass::EndpointProfileMismatch
+        | EvmResultClass::WrongNetwork => (
+            C::Precondition,
+            "EVM profile or endpoint precondition failed",
+        ),
+        _ => (C::Other, "EVM request failed"),
+    };
+    let message = detail
+        .and_then(|value| value.message.as_deref())
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS))
+        .or_else(|| sanitize_diagnostic_text(fallback, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
+    let rpc_code = detail
+        .and_then(|value| value.rpc_code)
+        .or(match outcome.error {
+            Some(EvmError::JsonRpcError { code }) => Some(code),
+            _ => None,
+        });
+    let http_status = detail
+        .and_then(|value| value.http_status)
+        .or(match outcome.error {
+            Some(EvmError::HttpRejected { status }) => Some(status),
+            _ => None,
+        });
+    let mut diagnostics =
+        BridgeSimulationDiagnostics::new(category, rpc_code, message, Vec::new(), None).ok()?;
+    if let Some(status) = http_status {
+        diagnostics = diagnostics.with_http_status(status);
+    }
+    if let Some(data) = detail
+        .and_then(|value| value.data.as_deref())
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS))
+    {
+        diagnostics = diagnostics.with_rpc_error_data(data);
+    }
+    Some(diagnostics)
+}
+
+pub(crate) fn bridge_submit_solana_diagnostics(
+    outcome: &TxSubmitOutcome<SendOutcome>,
+) -> Option<BridgeSimulationDiagnostics> {
+    use BridgeSimulationDiagnosticCategory as C;
+    let raw = outcome.diagnostic.as_ref();
+    let (category, fallback) = if let Some(uniclaviger_tx_submit::SendOutcome::Rejected { code }) =
+        outcome.result
+    {
+        let category = match code {
+            uniclaviger_data::write::WriteErrorCode::BlockhashExpired
+            | uniclaviger_data::write::WriteErrorCode::InsufficientRentBalance => C::Precondition,
+            _ => C::ProgramRejected,
+        };
+        (category, code.as_str())
+    } else {
+        match outcome.error? {
+            TxSubmitError::JsonRpcError { .. } => {
+                (C::RpcRejected, "Solana RPC rejected the request")
+            }
+            TxSubmitError::Timeout => (C::Timeout, "Solana RPC request timed out"),
+            TxSubmitError::ConnectionFailed
+            | TxSubmitError::ConnectionReset
+            | TxSubmitError::ServerError
+            | TxSubmitError::RateLimited => {
+                (C::TransportError, "Solana RPC service or transport failed")
+            }
+            TxSubmitError::HttpRejected { .. } => {
+                (C::HttpRejected, "Solana RPC rejected the HTTP request")
+            }
+            TxSubmitError::MalformedResponse => {
+                (C::MalformedResponse, "Solana RPC response was malformed")
+            }
+            TxSubmitError::UnsupportedNetwork => {
+                (C::Precondition, "Solana network is not mainnet-beta")
+            }
+            _ => (C::LocalValidation, "Solana request failed local validation"),
+        }
+    };
+    let message = raw
+        .and_then(|value| value.rpc_error_message.as_deref())
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS))
+        .or_else(|| sanitize_diagnostic_text(fallback, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
+    let rpc_code = raw
+        .and_then(|value| value.rpc_error_code)
+        .or(match outcome.error {
+            Some(TxSubmitError::JsonRpcError { code }) => Some(code),
+            _ => None,
+        });
+    let http_status = match outcome.error {
+        Some(TxSubmitError::HttpRejected { status }) => Some(status),
+        _ => None,
+    };
+    let mut diagnostics =
+        BridgeSimulationDiagnostics::new(category, rpc_code, message, Vec::new(), None).ok()?;
+    if let Some(status) = http_status {
+        diagnostics = diagnostics.with_http_status(status);
+    }
+    if let Some(data) = raw
+        .and_then(|value| value.rpc_error_data.as_deref())
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS))
+    {
+        diagnostics = diagnostics.with_rpc_error_data(data);
+    }
+    Some(diagnostics)
+}
+
 pub(crate) fn bridge_iris_diagnostics(
     diagnostic: &IrisDiagnostic,
 ) -> Option<BridgeSimulationDiagnostics> {
@@ -536,14 +689,24 @@ pub(crate) fn bridge_simulation_diagnostics(
         total += chars;
         logs.push(clean);
     }
-    BridgeSimulationDiagnostics::new(
+    let diagnostics = BridgeSimulationDiagnostics::new(
         category,
         raw.rpc_error_code,
         message,
         logs,
         raw.units_consumed,
     )
-    .ok()
+    .ok()?;
+    Some(
+        match raw
+            .rpc_error_data
+            .as_deref()
+            .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS))
+        {
+            Some(data) => diagnostics.with_rpc_error_data(data),
+            None => diagnostics,
+        },
+    )
 }
 
 pub(crate) fn bridge_simulation_diagnostics_from_tx_error(
@@ -599,14 +762,18 @@ pub(crate) fn bridge_simulation_diagnostics_from_write_error(
         && let Some(diagnostics) = bridge_simulation_diagnostics(raw)
     {
         let units = diagnostics.units_consumed().or(units_consumed);
-        return BridgeSimulationDiagnostics::new(
+        let rebuilt = BridgeSimulationDiagnostics::new(
             diagnostics.category(),
             diagnostics.rpc_error_code(),
             diagnostics.message().map(str::to_string),
             diagnostics.logs().to_vec(),
             units,
         )
-        .ok();
+        .ok()?;
+        return Some(match diagnostics.rpc_error_data() {
+            Some(data) => rebuilt.with_rpc_error_data(data.to_string()),
+            None => rebuilt,
+        });
     }
     let category = match error {
         uniclaviger_data::write::WriteErrorCode::BlockhashExpired
@@ -626,6 +793,14 @@ pub(crate) fn bridge_simulation_diagnostics_from_write_error(
 }
 
 pub(crate) fn tx_error(error: TxSubmitError, stage: BridgeStage) -> BridgeError {
+    if stage == BridgeStage::Submit && matches!(error, TxSubmitError::JsonRpcError { .. }) {
+        return bridge_error(
+            BridgeErrorCode::SubmitRejected,
+            stage,
+            false,
+            "fix the rejected Solana broadcast before retrying",
+        );
+    }
     let (code, retryable, action) = match error {
         TxSubmitError::UnsupportedNetwork => (
             BridgeErrorCode::UnsupportedNetwork,

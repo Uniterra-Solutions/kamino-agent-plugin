@@ -211,6 +211,17 @@ impl fmt::Display for EvmError {
 
 impl std::error::Error for EvmError {}
 
+/// Bounded structured detail from one EVM JSON-RPC or HTTP failure. Values
+/// are capped and never include endpoint credentials; Host layers sanitize
+/// and redact before projecting outward diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EvmErrorDetail {
+    pub rpc_code: Option<i64>,
+    pub http_status: Option<u16>,
+    pub message: Option<String>,
+    pub data: Option<String>,
+}
+
 /// One outbound JSON-RPC HTTP POST issued through the injected transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvmHttpRequest {
