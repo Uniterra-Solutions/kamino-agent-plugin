@@ -76,293 +76,79 @@
 | `B375` | Failed arm | value matches `metrics_read_flow::State::Failed`; arm yields `Some(Self::Failed)` | `metrics_read_flow::State::Failed` | `crates/plugins/metrics/src/task.rs:97` | a value like `metrics_read_flow::State::Failed` | pure |
 | `B376` | default arm | value matches `_`; arm yields `None, } } }` | `_` | `crates/plugins/metrics/src/task.rs:98` | a value like `_` | pure |
 
-## Selection paths
+## Tests
 
-```mermaid
-flowchart TD
-  E0(["metrics::resolve"])
-  P1{"key.network != Network::MainnetBeta<br/>crates/plugins/metrics/src/http_source.rs:79"}
-  B03["B03 key network guard"]
-  E0 --> P1
-  P1 -- "yes" --> B03
-  P2{"let Some(base_url) = self.config.base_url.as_deref() else<br/>crates/plugins/metrics/src/http_source.rs:88"}
-  B04["B04 missing value"]
-  E0 --> P2
-  P2 -- "yes" --> B04
-  P3{"EndpointResolution::Endpoint(endpoint)<br/>crates/plugins/metrics/src/http_source.rs:96"}
-  B05["B05 Endpoint arm"]
-  E0 --> P3
-  P3 -- "yes" --> B05
-  P4{"EndpointResolution::NotProvided(reason)<br/>crates/plugins/metrics/src/http_source.rs:97"}
-  B06["B06 NotProvided arm"]
-  E0 --> P4
-  P4 -- "yes" --> B06
-  P5{"Ok(response)<br/>crates/plugins/metrics/src/http_source.rs:106"}
-  B07["B07 Ok arm"]
-  E0 --> P5
-  P5 -- "yes" --> B07
-  P6{"Err(TransportError::Timeout)<br/>crates/plugins/metrics/src/http_source.rs:107"}
-  B08["B08 Timeout) arm"]
-  E0 --> P6
-  P6 -- "yes" --> B08
-  P7{"Err(TransportError::ConnectionFailed)<br/>crates/plugins/metrics/src/http_source.rs:113"}
-  B09["B09 ConnectionFailed) arm"]
-  E0 --> P7
-  P7 -- "yes" --> B09
-  P8{"!(200..=299).contains(&amp;response.status)<br/>crates/plugins/metrics/src/http_source.rs:120"}
-  B10["B10 contains response guard"]
-  E0 --> P8
-  P8 -- "yes" --> B10
-  P9{"Ok(root @ Json::Object(_))<br/>crates/plugins/metrics/src/http_source.rs:127"}
-  B11["B11 Object arm"]
-  E0 --> P9
-  P9 -- "yes" --> B11
-  P10{"Ok(_)<br/>crates/plugins/metrics/src/http_source.rs:128"}
-  B12["B12 Ok arm"]
-  E0 --> P10
-  P10 -- "yes" --> B12
-  P11{"Err(_)<br/>crates/plugins/metrics/src/http_source.rs:134"}
-  B13["B13 Err arm"]
-  E0 --> P11
-  P11 -- "yes" --> B13
-```
-
-```mermaid
-flowchart TD
-  E0(["metrics::endpoint_url"])
-  P1{"Endpoint::ObligationPnl<br/>crates/plugins/metrics/src/http_source.rs:222"}
-  B29["B29 ObligationPnl arm"]
-  E0 --> P1
-  P1 -- "yes" --> B29
-  P2{"let PositionSubject::Obligation(locator) = &amp;key.subject else<br/>crates/plugins/metrics/src/http_source.rs:223"}
-  B30["B30 missing value"]
-  E0 --> P2
-  P2 -- "yes" --> B30
-  P3{"Endpoint::VaultPnl<br/>crates/plugins/metrics/src/http_source.rs:232"}
-  B31["B31 VaultPnl arm"]
-  E0 --> P3
-  P3 -- "yes" --> B31
-  P4{"let PositionSubject::Vault(locator) = &amp;key.subject else<br/>crates/plugins/metrics/src/http_source.rs:233"}
-  B32["B32 missing value"]
-  E0 --> P4
-  P4 -- "yes" --> B32
-  P5{"Endpoint::VaultMetrics<br/>crates/plugins/metrics/src/http_source.rs:242"}
-  B33["B33 VaultMetrics arm"]
-  E0 --> P5
-  P5 -- "yes" --> B33
-  P6{"let PositionSubject::Vault(locator) = &amp;key.subject else<br/>crates/plugins/metrics/src/http_source.rs:243"}
-  B34["B34 missing value"]
-  E0 --> P6
-  P6 -- "yes" --> B34
-  P7{"Endpoint::LiquidityPnl<br/>crates/plugins/metrics/src/http_source.rs:251"}
-  B35["B35 LiquidityPnl arm"]
-  E0 --> P7
-  P7 -- "yes" --> B35
-  P8{"let PositionSubject::Strategy(locator) = &amp;key.subject else<br/>crates/plugins/metrics/src/http_source.rs:252"}
-  B36["B36 missing value"]
-  E0 --> P8
-  P8 -- "yes" --> B36
-  P9{"Endpoint::StrategyMetrics<br/>crates/plugins/metrics/src/http_source.rs:261"}
-  B37["B37 StrategyMetrics arm"]
-  E0 --> P9
-  P9 -- "yes" --> B37
-  P10{"let PositionSubject::Strategy(locator) = &amp;key.subject else<br/>crates/plugins/metrics/src/http_source.rs:262"}
-  B38["B38 missing value"]
-  E0 --> P10
-  P10 -- "yes" --> B38
-```
-
-```mermaid
-flowchart TD
-  E0(["metrics::collect_metrics_task"])
-  P1{"duplicate<br/>crates/plugins/metrics/src/lib.rs:374"}
-  B226["B226 duplicate guard"]
-  E0 --> P1
-  P1 -- "yes" --> B226
-  P2{"FieldAnswer::Known(_)<br/>crates/plugins/metrics/src/lib.rs:384"}
-  B227["B227 Known arm"]
-  E0 --> P2
-  P2 -- "yes" --> B227
-  P3{"FieldAnswer::Partial(_, _)<br/>crates/plugins/metrics/src/lib.rs:385"}
-  B228["B228 Partial arm"]
-  E0 --> P3
-  P3 -- "yes" --> B228
-  P4{"FieldAnswer::Undetermined(_)<br/>crates/plugins/metrics/src/lib.rs:386"}
-  B229["B229 Undetermined arm"]
-  E0 --> P4
-  P4 -- "yes" --> B229
-  P5{"FieldAnswer::Unavailable(_)<br/>crates/plugins/metrics/src/lib.rs:387"}
-  B230["B230 Unavailable arm"]
-  E0 --> P5
-  P5 -- "yes" --> B230
-  P6{"FieldAnswer::Known(observation)<br/>crates/plugins/metrics/src/lib.rs:407"}
-  B231["B231 Known arm"]
-  E0 --> P6
-  P6 -- "yes" --> B231
-  P7{"FieldAnswer::Partial(partial_observations, issue)<br/>crates/plugins/metrics/src/lib.rs:408"}
-  B232["B232 Partial arm"]
-  E0 --> P7
-  P7 -- "yes" --> B232
-  P8{"FieldAnswer::Unavailable(issue) &#124; FieldAnswer::Undetermined(issue)<br/>crates/plugins/metrics/src/lib.rs:412"}
-  B233["B233 Undetermined arm"]
-  E0 --> P8
-  P8 -- "yes" --> B233
-  P9{"let Some(stop) = processed.stop<br/>crates/plugins/metrics/src/lib.rs:418"}
-  B234["B234 stop processed guard"]
-  E0 --> P9
-  P9 -- "yes" --> B234
-  P10{"let Some(scope) = processed.unexamined<br/>crates/plugins/metrics/src/lib.rs:421"}
-  B235["B235 scope processed guard"]
-  E0 --> P10
-  P10 -- "yes" --> B235
-```
-
-```mermaid
-flowchart TD
-  E0(["metrics::evidence_outcome"])
-  P1{"StopReason::Timeout<br/>crates/plugins/metrics/src/lib.rs:483"}
-  B239["B239 Timeout arm"]
-  E0 --> P1
-  P1 -- "yes" --> B239
-  P2{"StopReason::Rejected<br/>crates/plugins/metrics/src/lib.rs:484"}
-  B240["B240 Rejected arm"]
-  E0 --> P2
-  P2 -- "yes" --> B240
-  P3{"StopReason::LimitReached<br/>crates/plugins/metrics/src/lib.rs:485"}
-  B241["B241 LimitReached arm"]
-  E0 --> P3
-  P3 -- "yes" --> B241
-  P4{"StopReason::DuplicateCursor<br/>crates/plugins/metrics/src/lib.rs:486"}
-  B242["B242 DuplicateCursor arm"]
-  E0 --> P4
-  P4 -- "yes" --> B242
-  P5{"StopReason::Unsupported<br/>crates/plugins/metrics/src/lib.rs:487"}
-  B243["B243 Unsupported arm"]
-  E0 --> P5
-  P5 -- "yes" --> B243
-  P6{"StopReason::PaginationInterrupted &#124; StopReason::SourceFailed<br/>crates/plugins/metrics/src/lib.rs:488"}
-  B244["B244 SourceFailed arm"]
-  E0 --> P6
-  P6 -- "yes" --> B244
-```
-
-```mermaid
-flowchart TD
-  E0(["metrics::classify_metrics_outcome"])
-  P1{"EvidenceOutcome::Complete<br/>crates/plugins/metrics/src/lib.rs:497"}
-  B245["B245 Complete arm"]
-  E0 --> P1
-  P1 -- "yes" --> B245
-  P2{"EvidenceOutcome::Partial(_)<br/>crates/plugins/metrics/src/lib.rs:501"}
-  B246["B246 Partial arm"]
-  E0 --> P2
-  P2 -- "yes" --> B246
-  P3{"EvidenceOutcome::Unsupported<br/>crates/plugins/metrics/src/lib.rs:505"}
-  B247["B247 Unsupported arm"]
-  E0 --> P3
-  P3 -- "yes" --> B247
-  P4{"EvidenceOutcome::Rejected<br/>crates/plugins/metrics/src/lib.rs:509"}
-  B248["B248 Rejected arm"]
-  E0 --> P4
-  P4 -- "yes" --> B248
-  P5{"EvidenceOutcome::TimedOut<br/>crates/plugins/metrics/src/lib.rs:513"}
-  B249["B249 TimedOut arm"]
-  E0 --> P5
-  P5 -- "yes" --> B249
-  P6{"EvidenceOutcome::LimitReached<br/>crates/plugins/metrics/src/lib.rs:517"}
-  B250["B250 LimitReached arm"]
-  E0 --> P6
-  P6 -- "yes" --> B250
-  P7{"EvidenceOutcome::DuplicateCursor<br/>crates/plugins/metrics/src/lib.rs:521"}
-  B251["B251 DuplicateCursor arm"]
-  E0 --> P7
-  P7 -- "yes" --> B251
-  P8{"EvidenceOutcome::Failed<br/>crates/plugins/metrics/src/lib.rs:525"}
-  B252["B252 Failed arm"]
-  E0 --> P8
-  P8 -- "yes" --> B252
-```
-
-```mermaid
-flowchart TD
-  E0(["metrics::terminal_state"])
-  P1{"Self::CompleteAnswers<br/>crates/plugins/metrics/src/task.rs:77"}
-  B360["B360 CompleteAnswers arm"]
-  E0 --> P1
-  P1 -- "yes" --> B360
-  P2{"Self::PartialAnswers<br/>crates/plugins/metrics/src/task.rs:78"}
-  B361["B361 PartialAnswers arm"]
-  E0 --> P2
-  P2 -- "yes" --> B361
-  P3{"Self::Unsupported<br/>crates/plugins/metrics/src/task.rs:79"}
-  B362["B362 Unsupported arm"]
-  E0 --> P3
-  P3 -- "yes" --> B362
-  P4{"Self::Refused<br/>crates/plugins/metrics/src/task.rs:80"}
-  B363["B363 Refused arm"]
-  E0 --> P4
-  P4 -- "yes" --> B363
-  P5{"Self::UnavailableTimeout<br/>crates/plugins/metrics/src/task.rs:81"}
-  B364["B364 UnavailableTimeout arm"]
-  E0 --> P5
-  P5 -- "yes" --> B364
-  P6{"Self::StoppedByBudget<br/>crates/plugins/metrics/src/task.rs:82"}
-  B365["B365 StoppedByBudget arm"]
-  E0 --> P6
-  P6 -- "yes" --> B365
-  P7{"Self::StoppedDuplicateCursor<br/>crates/plugins/metrics/src/task.rs:83"}
-  B366["B366 StoppedDuplicateCursor arm"]
-  E0 --> P7
-  P7 -- "yes" --> B366
-  P8{"Self::Failed<br/>crates/plugins/metrics/src/task.rs:84"}
-  B367["B367 Failed arm"]
-  E0 --> P8
-  P8 -- "yes" --> B367
-```
-
-```mermaid
-flowchart TD
-  E0(["metrics::from_terminal"])
-  P1{"metrics_read_flow::State::CompleteAnswers<br/>crates/plugins/metrics/src/task.rs:90"}
-  B368["B368 CompleteAnswers arm"]
-  E0 --> P1
-  P1 -- "yes" --> B368
-  P2{"metrics_read_flow::State::PartialAnswers<br/>crates/plugins/metrics/src/task.rs:91"}
-  B369["B369 PartialAnswers arm"]
-  E0 --> P2
-  P2 -- "yes" --> B369
-  P3{"metrics_read_flow::State::Unsupported<br/>crates/plugins/metrics/src/task.rs:92"}
-  B370["B370 Unsupported arm"]
-  E0 --> P3
-  P3 -- "yes" --> B370
-  P4{"metrics_read_flow::State::Refused<br/>crates/plugins/metrics/src/task.rs:93"}
-  B371["B371 Refused arm"]
-  E0 --> P4
-  P4 -- "yes" --> B371
-  P5{"metrics_read_flow::State::UnavailableTimeout<br/>crates/plugins/metrics/src/task.rs:94"}
-  B372["B372 UnavailableTimeout arm"]
-  E0 --> P5
-  P5 -- "yes" --> B372
-  P6{"metrics_read_flow::State::StoppedByBudget<br/>crates/plugins/metrics/src/task.rs:95"}
-  B373["B373 StoppedByBudget arm"]
-  E0 --> P6
-  P6 -- "yes" --> B373
-  P7{"metrics_read_flow::State::StoppedDuplicateCursor<br/>crates/plugins/metrics/src/task.rs:96"}
-  B374["B374 StoppedDuplicateCursor arm"]
-  E0 --> P7
-  P7 -- "yes" --> B374
-  P8{"metrics_read_flow::State::Failed<br/>crates/plugins/metrics/src/task.rs:97"}
-  B375["B375 Failed arm"]
-  E0 --> P8
-  P8 -- "yes" --> B375
-  P9{"_<br/>crates/plugins/metrics/src/task.rs:98"}
-  B376["B376 default arm"]
-  E0 --> P9
-  P9 -- "yes" --> B376
-```
+| id | test | kind | site | what it tests | why it is needed | test strategy |
+| --- | --- | --- | --- | --- | --- | --- |
+| `T01` | fixture_tests::strategy_metrics_fixture_replay_decodes_escaped_token_mints | unit | `crates/plugins/metrics/src/http_source.rs:1094` | Verifies that fixture tests::strategy metrics fixture replay decodes escaped token mints. | Protects exact boundary, limit, and canonical-encoding behaviour from off-by-one or drift regressions. | unit test over frozen offline fixtures |
+| `T02` | doctest: http #1 | doc | `crates/plugins/metrics/src/lib.rs:15` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T03` | doctest: http #2 | doc | `crates/plugins/metrics/src/lib.rs:19` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T04` | doctest: http #3 | doc | `crates/plugins/metrics/src/lib.rs:23` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T05` | doctest: http #4 | doc | `crates/plugins/metrics/src/lib.rs:27` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T06` | doctest: http #5 | doc | `crates/plugins/metrics/src/lib.rs:31` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T07` | doctest: http #6 | doc | `crates/plugins/metrics/src/lib.rs:35` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T08` | doctest: http #7 | doc | `crates/plugins/metrics/src/lib.rs:39` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T09` | doctest: http #8 | doc | `crates/plugins/metrics/src/lib.rs:43` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T10` | doctest: http #9 | doc | `crates/plugins/metrics/src/lib.rs:47` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T11` | doctest: http #10 | doc | `crates/plugins/metrics/src/lib.rs:51` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T12` | doctest: http #11 | doc | `crates/plugins/metrics/src/lib.rs:55` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T13` | doctest: http #12 | doc | `crates/plugins/metrics/src/lib.rs:59` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T14` | doctest: http #13 | doc | `crates/plugins/metrics/src/lib.rs:63` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T15` | doctest: http #14 | doc | `crates/plugins/metrics/src/lib.rs:67` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T16` | doctest: http #15 | doc | `crates/plugins/metrics/src/lib.rs:71` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T17` | doctest: http #16 | doc | `crates/plugins/metrics/src/lib.rs:75` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T18` | doctest: http #17 | doc | `crates/plugins/metrics/src/lib.rs:79` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T19` | doctest: http #18 | doc | `crates/plugins/metrics/src/lib.rs:83` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T20` | doctest: http #19 | doc | `crates/plugins/metrics/src/lib.rs:87` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T21` | doctest: http #20 | doc | `crates/plugins/metrics/src/lib.rs:91` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T22` | doctest: http #21 | doc | `crates/plugins/metrics/src/lib.rs:95` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T23` | doctest: http #22 | doc | `crates/plugins/metrics/src/lib.rs:99` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T24` | doctest: http #23 | doc | `crates/plugins/metrics/src/lib.rs:103` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T25` | doctest: http #24 | doc | `crates/plugins/metrics/src/lib.rs:107` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T26` | doctest: http #25 | doc | `crates/plugins/metrics/src/lib.rs:111` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T27` | doctest: http #26 | doc | `crates/plugins/metrics/src/lib.rs:115` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T28` | doctest: http #27 | doc | `crates/plugins/metrics/src/lib.rs:119` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T29` | doctest: http #28 | doc | `crates/plugins/metrics/src/lib.rs:123` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T30` | doctest: http #29 | doc | `crates/plugins/metrics/src/lib.rs:127` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T31` | doctest: http #30 | doc | `crates/plugins/metrics/src/lib.rs:131` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T32` | doctest: http #31 | doc | `crates/plugins/metrics/src/lib.rs:135` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T33` | doctest: http #32 | doc | `crates/plugins/metrics/src/lib.rs:141` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T34` | doctest: http #33 | doc | `crates/plugins/metrics/src/lib.rs:147` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T35` | doctest: http #34 | doc | `crates/plugins/metrics/src/lib.rs:159` | Compiles and verifies the documented `http` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T36` | metrics_outcome_aggregation_and_classes_are_exhaustive | unit | `crates/plugins/metrics/src/tests/pure_judgement.rs:47` | Verifies that metrics outcome aggregation and classes are exhaustive. | Protects the documented behaviour named by this test against regression. | unit assertion |
+| `T37` | ratio_as_percent_golden_table_and_decimal_properties | unit | `crates/plugins/metrics/src/tests/pure_judgement.rs:82` | Verifies that ratio as percent golden table and decimal properties. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | table-driven unit assertion |
+| `T38` | catalog_unit_parsing_and_matching_are_exhaustive | unit | `crates/plugins/metrics/src/tests/pure_judgement.rs:126` | Verifies that catalog unit parsing and matching are exhaustive. | Protects the documented behaviour named by this test against regression. | unit assertion |
+| `T39` | catalog_unit_resolution_and_pricing_compatibility_hold_for_all_fields | unit | `crates/plugins/metrics/src/tests/pure_judgement.rs:183` | Verifies that catalog unit resolution and pricing compatibility hold for all fields. | Protects the documented behaviour named by this test against regression. | unit assertion |
+| `T40` | period_requirements_and_section_mapping_are_exhaustive | unit | `crates/plugins/metrics/src/tests/pure_judgement.rs:262` | Verifies that period requirements and section mapping are exhaustive. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | unit assertion |
+| `T41` | metrics_replays_recorded_ratio_fixture_without_network | unit | `crates/plugins/metrics/src/tests/record_replay.rs:55` | Verifies that metrics replays recorded ratio fixture without network. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | unit test over frozen offline fixtures |
+| `T42` | metrics_task_machine_has_declared_transition_paths | integration | `crates/plugins/metrics/tests/contract.rs:54` | Verifies that metrics task machine has declared transition paths. | Protects the declared state-machine transition table, terminal closure, and reachable paths. | integration test driving the declared state machine across public events |
+| `T43` | metrics_task_contract_is_implementation_independent | integration | `crates/plugins/metrics/tests/contract.rs:155` | Verifies that metrics task contract is implementation independent. | Protects the documented behaviour named by this test against regression. | integration test asserting the named behaviour across the public boundary |
+| `T44` | metrics_timeout_refusal_error_format_and_partial_success | integration | `crates/plugins/metrics/tests/failure_injection.rs:83` | Verifies that metrics timeout refusal error format and partial success. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T45` | obligation_pnl_fixture_replays_real_endpoint_without_wallet_query | integration | `crates/plugins/metrics/tests/http_source.rs:215` | Verifies that obligation pnl fixture replays real endpoint without wallet query. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | integration test over frozen offline fixtures |
+| `T46` | obligation_pnl_status_reasons_truncation_unavailable_and_version_are_preserved | integration | `crates/plugins/metrics/tests/http_source.rs:257` | Verifies that obligation pnl status reasons truncation unavailable and version are preserved. | Protects the documented behaviour named by this test against regression. | integration test with scripted fake boundaries |
+| `T47` | obligation_pnl_period_is_since_inception_and_mismatch_is_not_defaulted | integration | `crates/plugins/metrics/tests/http_source.rs:345` | Verifies that obligation pnl period is since inception and mismatch is not defaulted. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test with scripted fake boundaries |
+| `T48` | vault_pnl_fixture_replays_required_total_pnl_shape_and_missing_values | integration | `crates/plugins/metrics/tests/http_source.rs:392` | Verifies that vault pnl fixture replays required total pnl shape and missing values. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test over frozen offline fixtures |
+| `T49` | vault_metrics_fixture_replays_current_snapshot_apy_without_window_defaults | integration | `crates/plugins/metrics/tests/http_source.rs:464` | Verifies that vault metrics fixture replays current snapshot apy without window defaults. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | integration test over frozen offline fixtures |
+| `T50` | liquidity_pnl_and_strategy_metrics_fixtures_replay_real_endpoints | integration | `crates/plugins/metrics/tests/http_source.rs:532` | Verifies that liquidity pnl and strategy metrics fixtures replay real endpoints. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | integration test over frozen offline fixtures |
+| `T51` | default_config_uses_public_mainnet_base_and_blank_or_non_mainnet_issues_zero_requests | integration | `crates/plugins/metrics/tests/http_source.rs:667` | Verifies that default config uses public mainnet base and blank or non mainnet issues zero requests. | Protects exact boundary, limit, and canonical-encoding behaviour from off-by-one or drift regressions. | integration test with scripted fake boundaries |
+| `T52` | unsupported_fields_and_wrong_subject_keys_issue_zero_requests | integration | `crates/plugins/metrics/tests/http_source.rs:734` | Verifies that unsupported fields and wrong subject keys issue zero requests. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test with scripted fake boundaries |
+| `T53` | failures_map_to_failed_lookups_and_preserve_partial_success | integration | `crates/plugins/metrics/tests/http_source.rs:765` | Verifies that failures map to failed lookups and preserve partial success. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test with scripted fake boundaries |
+| `T54` | old_metrics_stub_paths_are_absent_from_workspace_sources_and_tests | integration | `crates/plugins/metrics/tests/http_source.rs:915` | Verifies that old metrics stub paths are absent from workspace sources and tests. | Protects the documented behaviour named by this test against regression. | integration test asserting the named behaviour across the public boundary |
+| `T55` | known_pnl_yield_and_pricing_evidence_are_returned | integration | `crates/plugins/metrics/tests/metrics.rs:207` | Verifies that known pnl yield and pricing evidence are returned. | Protects the documented behaviour named by this test against regression. | integration test asserting the named behaviour across the public boundary |
+| `T56` | negative_zero_null_absent_and_unavailable_stay_distinct | integration | `crates/plugins/metrics/tests/metrics.rs:312` | Verifies that zero null absent and unavailable stay distinct. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T57` | truncated_history_is_partial_and_never_zero | integration | `crates/plugins/metrics/tests/metrics.rs:478` | Verifies that truncated history is partial and never zero. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T58` | not_applicable_requires_an_explicit_rule | integration | `crates/plugins/metrics/tests/metrics.rs:568` | Verifies that not applicable requires an explicit rule. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T59` | unknown_period_is_never_defaulted | integration | `crates/plugins/metrics/tests/metrics.rs:660` | Verifies that unknown period is never defaulted. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T60` | partial_failure_preserves_known_fields_and_full_failure_has_no_facts | integration | `crates/plugins/metrics/tests/metrics.rs:776` | Verifies that partial failure preserves known fields and full failure has no facts. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T61` | unprovided_field_is_not_derived_from_apy | integration | `crates/plugins/metrics/tests/metrics.rs:865` | Verifies that unprovided field is not derived from apy. | Protects the documented behaviour named by this test against regression. | integration test asserting the named behaviour across the public boundary |
+| `T62` | identity_mismatch_is_rejected_not_attributed | integration | `crates/plugins/metrics/tests/metrics.rs:936` | Verifies that identity mismatch is rejected not attributed. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T63` | field_version_unit_and_catalog_are_enforced | integration | `crates/plugins/metrics/tests/metrics.rs:1009` | Verifies that field version unit and catalog are enforced. | Protects the documented behaviour named by this test against regression. | integration test over frozen offline fixtures |
+| `T64` | offline_fixture_values_underpin_metric_cases | integration | `crates/plugins/metrics/tests/metrics.rs:1116` | Verifies that offline fixture values underpin metric cases. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | integration test over frozen offline fixtures |
+| `T65` | public_surface_scans_all_sources_against_frozen_allowlist | integration | `crates/plugins/metrics/tests/public_surface.rs:119` | Verifies that public surface scans all sources against frozen allowlist. | Protects the crate public API surface, dependency direction, and private-boundary contract. | source-scan and compile-boundary integration test |
+| `T66` | layer_dependencies_are_allowlisted | integration | `crates/plugins/metrics/tests/public_surface.rs:195` | Verifies that layer dependencies are allowlisted. | Protects the crate public API surface, dependency direction, and private-boundary contract. | source-scan and compile-boundary integration test |
 
 <!-- retired: B01, B02, B14, B15, B16, B17, B18, B19, B20, B21, B22, B23, B24, B25, B26, B27, B28, B39, B40, B41, B42, B43, B44, B45, B46, B47, B48, B49, B50, B51, B52, B53, B54, B55, B56, B57, B58, B59, B60, B61, B62, B63, B64, B65, B66, B67, B68, B69, B70, B71, B72, B73, B74, B75, B76, B77, B78, B79, B80, B81, B82, B83, B84, B85, B86, B87, B88, B89, B90, B91, B92, B93, B94, B95, B96, B97, B98, B99, B100, B101, B102, B103, B104, B105, B106, B107, B108, B109, B110, B111, B112, B113, B114, B115, B116, B117, B118, B119, B120, B121, B122, B123, B124, B125, B126, B127, B128, B129, B130, B131, B132, B133, B134, B135, B136, B137, B138, B139, B140, B141, B142, B143, B144, B145, B146, B147, B148, B149, B150, B151, B152, B153, B154, B155, B156, B157, B158, B159, B160, B161, B162, B163, B164, B165, B166, B167, B168, B169, B170, B171, B172, B173, B174, B175, B176, B177, B178, B179, B180, B181, B182, B183, B184, B185, B186, B187, B188, B189, B190, B191, B192, B193, B194, B195, B196, B197, B198, B199, B200, B201, B202, B203, B204, B205, B206, B207, B208, B209, B210, B211, B212, B213, B214, B215, B216, B217, B218, B219, B220, B221, B222, B223, B224, B225, B236, B237, B238, B253, B254, B255, B256, B257, B258, B259, B260, B261, B262, B263, B264, B265, B266, B267, B268, B269, B270, B271, B272, B273, B274, B275, B276, B277, B278, B279, B280, B281, B282, B283, B284, B285, B286, B287, B288, B289, B290, B291, B292, B293, B294, B295, B296, B297, B298, B299, B300, B301, B302, B303, B304, B305, B306, B307, B308, B309, B310, B311, B312, B313, B314, B315, B316, B317, B318, B319, B320, B321, B322, B323, B324, B325, B326, B327, B328, B329, B330, B331, B332, B333, B334, B335, B336, B337, B338, B339, B340, B341, B342, B343, B344, B345, B346, B347, B348, B349, B350, B351, B352, B353, B354, B355, B356, B357, B358, B359 -->
 
-<!-- branch-map: {"version":1,"mode":"e1378d190de8fd47d83ec53e","ignored":["005d8425cc7d666a7bcf7bc4","00f1dd3d65935f0a353916a0","00f3057d88451effa5f9ce73","0124b16afd868435ceafab82","02b30e2be9fdece3d4e6de35","02c0dff1717754d1542c21d8","033a6b8d78546694ecfb4267","037a3864a591f82202a74e2a","046ca1be1b3a672967edf84e","04fb2026f999cd7273ff270d","0558e329e50b4df4db9c4af1","05bc40d650aec8cfc673fd39","05bf6362ec50c9c773a4da89","0629654114856833b6d26cd7","06dba318183a41ed561d8c2b","07ba670d7a6b3a2db9099ab4","08c419c63a8010c4cb4c2c23","098ae6f4dec4028607189613","09a1725e3c4379966a8dfe8e","0aee1d2257b91609c921ad45","0b6c29667b7699fd11db634e","0b926ebe97a38e015042d6d6","0c5623955f36e8dcc8a6a4ac","0d0319a5fc0c0d924d281ebb","0dfca02bf137e05c65b7e8b7","0ee3568fadd5fad98169584c","11c5a19817ce9a1e2a0f17d7","147601a67494914b984cade1","14e94e34f3c618e35c3ef201","152ead8b6fd1373650ba6988","15aee47f5efaec581f11b5b6","16342ec9d335c6f2d75b6211","16704506f1d3af58efd5b1f3","177f059660909d2a9ed7b9c3","18d5fd59cf892ba26dac994f","18de01a9e1c293115442b2eb","18e3845031a2bb5f866acb7b","192f43b0b39068dde04101dc","1961ab2eec59e37b30717474","1b1e4fc67db0783effe070d4","1b66fc640b76293a76a2007b","1cb03ab5d4c876a6bf5c93f7","1ce5587d230f9afda333c1a1","1ec2446dedfeebee3d9cad3c","203d5a0042dc260ef009dc43","2115c271af2bbe1e57fbd157","2165adac70373747db990a9f","224ea82b462d776c04a45075","228a9d1e9997289d5d7eec0f","256c664ac25d656f412fbc57","25727a8d49e605f25df54664","27da5b6662a39ee96deefea9","28ad4139024917ff69118773","2af889254b6294fb085996d0","2aff4bafff91ba9ef01eb385","2b184e0230af95a66076c43f","2d05fb95faf3e000fb88c731","2e43ebe4f4c75c3f14fa6c52","320621c1a352ae2ca6d262aa","3345aac1100bdc4f99d1bcd9","3426d7e524edaacbbf34beab","34eb38fe4d4e1bba28a535d4","352ac54b1584485e06b87ff4","35e749a2986563b93e31f552","35ef83bc1baff314d87bc77b","36860cfbb802670e86c54960","3794dfa401355f5fab1eeeec","39234f94b0cfe9c049f18988","399bca6488fdad4b1abc0aae","3a393259ac03d2233f798407","3b6f8fa5d69c5404c150b4b3","3bdeb944fce2bdb4fb1a8f93","3bfecd2c146cbf041427ce68","3c93f6d7f691812781fb9e9b","3c9ba1e72afedf2c26211652","3cababc29a9d73e1c321126c","3d0d78b756e45f4e58bd415f","3d1f44262d8f845da492ca30","3df96377016f58ae8bf621ee","3e06c37f9f8f1a1243befce7","3ebd17c91cbd022133ad0e47","3eeefb7707ec131996b15ed8","3f71d52095cda5c1de16b282","3f983bb1d3aa6ea09ef6e149","3fc114f1cfd1122c277cbf6e","4005c300f57bb32151dd31b4","423c5ad8394d547f78332855","4298d7e6523af168a475369a","435c0f206fdcfbcea8d70536","43bc1c33df3f324040267905","44aee9af220c0bc071ca222c","45b30852d47b39641acb16ae","463adfa839363421ad087889","4713b70b90d8769b37063b1a","47c9b760faabb485a9718c51","4a0e6786ea784aed1d563aef","4ab74d3629b88d87365c722e","4b390ca8714eb84b744d631e","4b3d1921e4984886d565fd18","4bd2ac533adb655c0e4cda4f","4c0a50ae359bde859d9d568d","4c8af5e387e0dab844f12d76","4d4e2c862679ac70ae2f0616","4db4d0d697e8d04599b14da4","4e2e61129cc390a36b50d578","50be5bce937d9b9cba39a003","5204943c5e3971005c2d7f97","581925cf9fc172a3879c389c","583e6ca785275a8a5b35e752","5959739589f29c97c4275071","5971e68ebe1ffa3b99afa937","5a451db66fb25351536e6a07","5b2a2b516bb85e2f8807b9ca","5b67e9349e5fa49fac1ccc6e","5ca1974068cf4974c402f6ee","5dbbab15861fdba5fc348e07","5e49169353ef42eb088b28ca","5e5b8baf266852c9a315a113","5e7185b112048afc101c81ca","5f1d83c78f6a794dc954869e","60a55700195b012699f41250","60ec66fe578f19a2a47df2a5","61f79745f2d206f1a117ecac","63080f32a177dadcbb8e2a0f","64dcaa38898c383b716876db","658973f593a5569c8eb6ee26","66d23f980930588dce9e8f0d","66ff7ca1b61393c6090c6ff3","694089ec02d58b0d4143a40f","69dd499e3c1f5c39dadd381c","6a89eb1767912840cd1da07a","6b24b28a9f18afc44aef995d","6b86ad9942c92b270ee6b334","6be4bb85b6c10f9ac6a58734","6c1e9188ef8b99006cb4e7ea","6c53a5036de4186163962e77","6d34f1cfe0a342f0a3b2ef1b","6e10333ca07fcc7b4f5bb71c","6e165d61ffd6c5c2bab6bb22","6e3452d33eac5a3d17761d3d","6ecc5501fcc1c49f18cf338d","70481468efabd93ee7f2def1","7294fde6285ebf112fa8f469","72ab7063128859e1da9f1ba8","72ac872a9c7f40560a02b647","733671680367c3692cb03b61","73e58f3b0e2db05f0c4dad17","749602c761a551258f4d8d97","75037a9842d6d7e6e7c1210f","754096d6a5154628ce9dbac0","75e873885145e398e439d046","7637317a2d02e0c89c8a4003","767ee92e38ab2d1052e553c8","7697c39bca5a2114572ca9bd","77710fc28c9c2f3bb6f8d1ce","78b6211773ddd31c38accb19","790dacae10eab4cb102024ed","7aaca6c033d7e89851dab3a3","7ad3cc633e43645f5812acfe","7b0203eafb0c38e8283d7b5f","7b066e2195b576e2dbe2fe00","7b9d57b831f7688ad5472228","7c3d085af0c773f4497f2465","7c4902e6bda522f78e47b303","7eadd8bf6413f6ebd41c122d","7f0bc34e28ca3fe67760e390","8011040495304279d31ca6b1","801efc3b1fd683f6a3373970","806daea5426ae88435ad4fc3","81588859e7735c60aa9838ac","81e03cadf5bbcdb6eac0a6fb","8217a6296e62db3b766ea6ea","8343317fd7f322576d57d052","85c18733673ec1c097a1c27a","870ea459c4c994004521d477","883b3cbb56f33fb89c8df268","89fdd2bfdac1e9298719bb2d","8b1d4bb933e1c103e1a86b35","8c51453962ac4ec9da56bb7b","8cd2580f5eef46c202a5c573","8d5d1864621ac056d5c3c7f0","8edabbb4d4c8bead58e95f50","8fd70007870b424fabfd26ed","90138270b9f816d894744818","907e6ffe0a3a1269deb0f18e","90f2f28fa1d49348602baceb","91789b3684d630e40a5bf6cc","917fce2f57927ff2a0ae1f73","91d44b5295a0c3dd8e0bd254","9303b0430d3c9413b292944f","93840cefa1979855233199ff","93abb28c87b999e290d548bb","93b4541ab1411c6df4b74e87","9406332647c92a087d23bac2","9524808e40b5e8b25cb67bd8","95604c8db21119328c8d1c6a","95fa9c632fb1692d913ac5f0","9619fafe51ddbc1aa7619248","96696fb45924ac930bb07a31","97842c91041944d3e481efea","986d7dd1feedb1d187f6a7af","993d8ea4f7e649422da15d74","9942a617676fcbc25073f8f5","9a5cf363ac1af515c725f818","9a8ed726d61c1617c8c1929f","9ab3c6f737b3aea43aec6300","9b348f6154fd3d4bae9f30ed","9b3ed3ab51beecb0c83bf389","9bbd8b8a38d88c7e83917324","9c89e123752fb5688bff9047","9d46f625332f4bdcd2a55678","9e58faa2e78675806be25909","9f5dd2e833d0afc32474fd68","9f61aeb71c88ecee96b62bc2","a03302aedf7324100e3c5d14","a0ce2f90be6ed9f5afa97cfa","a0ef05000674b3686175b76e","a20ce57c6f84af0a1cc0c84a","a2f1a3a5d765be7f7099ca5f","a2facf2200b7789e7d9e49c7","a37c023f65a3544c45daf3a0","a47ede58a5c213ded2e60031","a4c07070ae0cfe8bc25351f3","a6342b674847d74d21ac1848","a82d06a62b8466cfcc0ce8f5","a98dd53aaebedc8ac8923e2c","aa8b278d232bf5d985d38807","ab57c727b2dce7c116f474c6","abb42cd504d53f2432dd91e1","ac666627314b87a0370994ff","ae4791e02f2b0d412a5474bd","ae6174943dcf33a689865bc2","af3a164351e77eae6679758b","afded4d7cd48234147d3881f","b00cd3a3102078058b5cd309","b03e660589569cfffa0cb1bd","b15653e85727a88a5fb72d3a","b1cb724989d3a0834fe53566","b34eb53b1c0abfc27c2f659b","b3c5d2db252cddaee41017e2","b3e5aaef14bd499d682aa645","b462f30bdba82077270dbb94","b71e5d89e11741cf835a3279","b78f651cc1aea0980b024b86","b7998b76f5b5a9285af58b89","b7a2d270bd84d0c3028ace7d","b9678f61b544d04abc34eb7b","b9eb0128828b184d8b53894b","bb248b3e7e122a756782bca8","bc27bc01b6d1f0043c54d615","bc3603d3590a5698309bfed8","bcc0480d0efef6c060a1e636","bd6a2bff786266e59c8c2d2e","be6e46c16556a5eb8ca6a309","bea2af35b90d06ef83eec3ab","bea3e10c11b396e4dcfe4ef6","bf39933fdb465d32ce026e09","bf9a0c13beebf875b3a9db11","c00887fdbc3fd6f13cbf8686","c143ca3c77125c48260c937e","c2bb4ede9d6758ccf352b58c","c4b70c449f8fa0ca269d6a19","c4e641104780af15a065e3b1","c5894059763d9d361a8021c3","c5c820c4bb4d7af6e91b1449","c65cc4db9c5e13883d7a4868","c66b6cf6a8ef1a1b73aa51c9","c6ca5101e8641a98e43d0e5f","c79fb87ed0c8e3b9070336e6","c9d75f4e74577a09906c982f","cc23b9cbf8969e20a3268003","ce9546ca2e14c465a9d6ae49","ceb5f6b992ae7f7ba5447295","cfa4a5fbf294caacefd45fc4","d03b0679ee420281edd068df","d146ba2149009a5795768f97","d39b710cb6ee07cf5843b1b5","d401c2d88ee40e4fe738c4f9","d4e9a2776ae3314f366e8c40","d50448d85c5dad247ceb4800","d72756170bb522a6b9525e0c","d7699fbceba9dde1578ebe43","d8d8bc083562777f89858f21","da06e600322141ac836ab3ad","da381ac5a584487b77929951","dd0fd4131e12457a5940c693","dd1026281163398504b28c97","dd948137933f5284c0feb83d","de3bd80b4dacde5cfa166878","e067e341fbbf2f3131332459","e096c465d3a1524115f406c5","e156bda14e9fb156917a8902","e1d745644c643b104dfc56d5","e23ae4e6dfb5e6d4eb05088c","e2bd2c17f49ff1f1ea34b878","e53537d2bafaa4652bf33432","e70ff3e480ed0515a50240a0","e86a7c975123f3d6f07570c2","e88e4c01fa446f388310aabf","e9f048b3ffac6b2c1b819926","eaf61c3a39ac4da7b3aeba8c","ec43dd8aa43fc6a42703f0e5","eea1043af0af01dfa0ca49a0","ef7e9bf1767857e769e68ce5","f1cf3a1d23f95cdbdc9fc352","f59bc2636c05fcfde289b21b","f76874392a8f088a51d1fac6","f8950000bc371b0b9cfc0553","f92b9f41b770d3b08cb36199","f9a365311fec0b9e7b96fbb4","fb5d006c295f9e6eb2c27cf5","fc34e7930049ca582ade4da7","fe6b92099e5caba28ee3631a","ffc526fede29d5ba07327e0c"],"rows":{"B03":["41efd3fb803882ad06cb4a2e","3c84bba4691087a03f9df90c"],"B04":["1ae4fea215e3c59ccea0b440","8022c110e66c71a0a666885b"],"B05":["e1047feb693fe056b7942ead","8d2f7571a27de430fa38bd14"],"B06":["e1047feb693fe056b7942ead","15a589616693717fbea06390"],"B07":["e1047feb693fe056b7942ead","e8a712c81b6717f1f14cae9d"],"B08":["e1047feb693fe056b7942ead","eaed6eb1a404b2a5b6a84f03"],"B09":["e1047feb693fe056b7942ead","d80df4fade5b0f61ee599c35"],"B10":["41efd3fb803882ad06cb4a2e","14f0a8edc3a60a190991363a"],"B11":["e1047feb693fe056b7942ead","3d66fc06e9a3d90baf37dbe5"],"B12":["e1047feb693fe056b7942ead","e09cdf2e800a7e94f66276ab"],"B13":["e1047feb693fe056b7942ead","0742cec3c129c82abd2d155b"],"B29":["1fbe5409c11e59e6c72297e5","22d0330916d2e31932156918"],"B30":["d7c9df9ef714f14c3d320a90","fcd51348ad2b176bbb722f0b"],"B31":["1fbe5409c11e59e6c72297e5","9c71a3fa930b971b19fa7efe"],"B32":["d7c9df9ef714f14c3d320a90","a5b8b7aaac2f5142b063d447"],"B33":["1fbe5409c11e59e6c72297e5","a96b392637d4ee39e359a924"],"B34":["d7c9df9ef714f14c3d320a90","3b10691065e001bd460542be"],"B35":["1fbe5409c11e59e6c72297e5","0f10d8673a88cd4cf8c979cb"],"B36":["d7c9df9ef714f14c3d320a90","50e48f50e58892b3c89b950d"],"B37":["1fbe5409c11e59e6c72297e5","ae317d56352e0dc0d8949a1b"],"B38":["d7c9df9ef714f14c3d320a90","f303dc1c14d12453b86d7f47"],"B226":["f0d4aca2a64836ac50d213a7","783a5a6c92d6b04f03851938"],"B227":["c61caff6187e05c6ce6cea7b","bee29cc6b0141d6bb4295523"],"B228":["c61caff6187e05c6ce6cea7b","3e3af06d3dcf59a1cea6587c"],"B229":["c61caff6187e05c6ce6cea7b","b37d6ede37668f9f927fc507"],"B230":["c61caff6187e05c6ce6cea7b","cbd663fcfaa959eeb658b92f"],"B231":["c61caff6187e05c6ce6cea7b","2424b58d43d0de0f72e282e0"],"B232":["c61caff6187e05c6ce6cea7b","c3c6356594895d47b129fac8"],"B233":["c61caff6187e05c6ce6cea7b","048f831cd6e71b3b8f96034f"],"B234":["f0d4aca2a64836ac50d213a7","607df2d01532452955d8b54f"],"B235":["f0d4aca2a64836ac50d213a7","ef6e28a6bb2ff6dc39c78d33"],"B239":["5b2476f5c39836216d1f0b8b","a2330307b7dfc7b8f19dad41"],"B240":["5b2476f5c39836216d1f0b8b","cb49705225d8c549710d1212"],"B241":["5b2476f5c39836216d1f0b8b","5404ff6e879b088e06a21b9b"],"B242":["5b2476f5c39836216d1f0b8b","6ae126b2ce7929b2848aa8c1"],"B243":["5b2476f5c39836216d1f0b8b","0dee790ebfb8ebdd225af28b"],"B244":["5b2476f5c39836216d1f0b8b","a6a4600bf58bdf96817a51fa"],"B245":["6162c1f869518a15c52b0be7","ea88236e01347deba1b6fede"],"B246":["6162c1f869518a15c52b0be7","7fc1b408231bf591e0f53bec"],"B247":["6162c1f869518a15c52b0be7","b82bae8b7440ac12cd7a0635"],"B248":["6162c1f869518a15c52b0be7","dcd91ce43b49cead2dabe6ea"],"B249":["6162c1f869518a15c52b0be7","fe6b525f963f912b096439d3"],"B250":["6162c1f869518a15c52b0be7","01fa101220be088d4fb722c7"],"B251":["6162c1f869518a15c52b0be7","80fab1e827e9766f9d0e0dce"],"B252":["6162c1f869518a15c52b0be7","508cced296190eb8825c1a77"],"B360":["bba14c7d329f863e85e5a5c8","aff9cb9443937050bad68114"],"B361":["bba14c7d329f863e85e5a5c8","c7bdeed696ed7bbd74b9a0f2"],"B362":["bba14c7d329f863e85e5a5c8","39012fa6140682ee4606c1d6"],"B363":["bba14c7d329f863e85e5a5c8","54fe3cec063724efff838db4"],"B364":["bba14c7d329f863e85e5a5c8","6ab811faa83c9d336a80149b"],"B365":["bba14c7d329f863e85e5a5c8","a3a99489ea2ae1fafecff202"],"B366":["bba14c7d329f863e85e5a5c8","baf5a5ebf18d8be7a557173b"],"B367":["bba14c7d329f863e85e5a5c8","111ac2fb08dcf3177c36d83f"],"B368":["11d6067de8cd0b3e6b49a4d9","53761737e29a45f7dfe39265"],"B369":["11d6067de8cd0b3e6b49a4d9","b1c1b21def51077d41d9a73b"],"B370":["11d6067de8cd0b3e6b49a4d9","aca646d85efa2a61505dfeda"],"B371":["11d6067de8cd0b3e6b49a4d9","aebc398c6a28ac1218aa908a"],"B372":["11d6067de8cd0b3e6b49a4d9","fdcac24f4a34b5c1bdd8ff94"],"B373":["11d6067de8cd0b3e6b49a4d9","b4bd701c6497ac8a1fbc2ad3"],"B374":["11d6067de8cd0b3e6b49a4d9","8c4bc2bc344a90bf9e007bac"],"B375":["11d6067de8cd0b3e6b49a4d9","51b54f13ede92ab8c3cb663f"],"B376":["11d6067de8cd0b3e6b49a4d9","c6681f0ba473009277d784e2"]}} -->
-<!-- generated: 3cbaca444ece0ea7c6f96d0691fc12ff3de83b0b @ 2026-12-26 -->
+<!-- branch-map: {"version":2,"mode":"e1378d190de8fd47d83ec53e","ignored":["005d8425cc7d666a7bcf7bc4","00f1dd3d65935f0a353916a0","00f3057d88451effa5f9ce73","0124b16afd868435ceafab82","02b30e2be9fdece3d4e6de35","02c0dff1717754d1542c21d8","033a6b8d78546694ecfb4267","037a3864a591f82202a74e2a","046ca1be1b3a672967edf84e","04fb2026f999cd7273ff270d","0558e329e50b4df4db9c4af1","05bc40d650aec8cfc673fd39","05bf6362ec50c9c773a4da89","0629654114856833b6d26cd7","06dba318183a41ed561d8c2b","07ba670d7a6b3a2db9099ab4","08c419c63a8010c4cb4c2c23","098ae6f4dec4028607189613","09a1725e3c4379966a8dfe8e","0aee1d2257b91609c921ad45","0b6c29667b7699fd11db634e","0b926ebe97a38e015042d6d6","0c5623955f36e8dcc8a6a4ac","0d0319a5fc0c0d924d281ebb","0dfca02bf137e05c65b7e8b7","0ee3568fadd5fad98169584c","11c5a19817ce9a1e2a0f17d7","147601a67494914b984cade1","14e94e34f3c618e35c3ef201","152ead8b6fd1373650ba6988","15aee47f5efaec581f11b5b6","16342ec9d335c6f2d75b6211","16704506f1d3af58efd5b1f3","177f059660909d2a9ed7b9c3","18d5fd59cf892ba26dac994f","18de01a9e1c293115442b2eb","18e3845031a2bb5f866acb7b","192f43b0b39068dde04101dc","1961ab2eec59e37b30717474","1b1e4fc67db0783effe070d4","1b66fc640b76293a76a2007b","1cb03ab5d4c876a6bf5c93f7","1ce5587d230f9afda333c1a1","1ec2446dedfeebee3d9cad3c","203d5a0042dc260ef009dc43","2115c271af2bbe1e57fbd157","2165adac70373747db990a9f","224ea82b462d776c04a45075","228a9d1e9997289d5d7eec0f","256c664ac25d656f412fbc57","25727a8d49e605f25df54664","27da5b6662a39ee96deefea9","28ad4139024917ff69118773","2af889254b6294fb085996d0","2aff4bafff91ba9ef01eb385","2b184e0230af95a66076c43f","2d05fb95faf3e000fb88c731","2e43ebe4f4c75c3f14fa6c52","320621c1a352ae2ca6d262aa","3345aac1100bdc4f99d1bcd9","3426d7e524edaacbbf34beab","34eb38fe4d4e1bba28a535d4","352ac54b1584485e06b87ff4","35e749a2986563b93e31f552","35ef83bc1baff314d87bc77b","36860cfbb802670e86c54960","3794dfa401355f5fab1eeeec","39234f94b0cfe9c049f18988","399bca6488fdad4b1abc0aae","3a393259ac03d2233f798407","3b6f8fa5d69c5404c150b4b3","3bdeb944fce2bdb4fb1a8f93","3bfecd2c146cbf041427ce68","3c93f6d7f691812781fb9e9b","3c9ba1e72afedf2c26211652","3cababc29a9d73e1c321126c","3d0d78b756e45f4e58bd415f","3d1f44262d8f845da492ca30","3df96377016f58ae8bf621ee","3e06c37f9f8f1a1243befce7","3ebd17c91cbd022133ad0e47","3eeefb7707ec131996b15ed8","3f71d52095cda5c1de16b282","3f983bb1d3aa6ea09ef6e149","3fc114f1cfd1122c277cbf6e","4005c300f57bb32151dd31b4","423c5ad8394d547f78332855","4298d7e6523af168a475369a","435c0f206fdcfbcea8d70536","43bc1c33df3f324040267905","44aee9af220c0bc071ca222c","45b30852d47b39641acb16ae","463adfa839363421ad087889","4713b70b90d8769b37063b1a","47c9b760faabb485a9718c51","4a0e6786ea784aed1d563aef","4ab74d3629b88d87365c722e","4b390ca8714eb84b744d631e","4b3d1921e4984886d565fd18","4bd2ac533adb655c0e4cda4f","4c0a50ae359bde859d9d568d","4c8af5e387e0dab844f12d76","4d4e2c862679ac70ae2f0616","4db4d0d697e8d04599b14da4","4e2e61129cc390a36b50d578","50be5bce937d9b9cba39a003","5204943c5e3971005c2d7f97","581925cf9fc172a3879c389c","583e6ca785275a8a5b35e752","5959739589f29c97c4275071","5971e68ebe1ffa3b99afa937","5a451db66fb25351536e6a07","5b2a2b516bb85e2f8807b9ca","5b67e9349e5fa49fac1ccc6e","5ca1974068cf4974c402f6ee","5dbbab15861fdba5fc348e07","5e49169353ef42eb088b28ca","5e5b8baf266852c9a315a113","5e7185b112048afc101c81ca","5f1d83c78f6a794dc954869e","60a55700195b012699f41250","60ec66fe578f19a2a47df2a5","61f79745f2d206f1a117ecac","63080f32a177dadcbb8e2a0f","64dcaa38898c383b716876db","658973f593a5569c8eb6ee26","66d23f980930588dce9e8f0d","66ff7ca1b61393c6090c6ff3","694089ec02d58b0d4143a40f","69dd499e3c1f5c39dadd381c","6a89eb1767912840cd1da07a","6b24b28a9f18afc44aef995d","6b86ad9942c92b270ee6b334","6be4bb85b6c10f9ac6a58734","6c1e9188ef8b99006cb4e7ea","6c53a5036de4186163962e77","6d34f1cfe0a342f0a3b2ef1b","6e10333ca07fcc7b4f5bb71c","6e165d61ffd6c5c2bab6bb22","6e3452d33eac5a3d17761d3d","6ecc5501fcc1c49f18cf338d","70481468efabd93ee7f2def1","7294fde6285ebf112fa8f469","72ab7063128859e1da9f1ba8","72ac872a9c7f40560a02b647","733671680367c3692cb03b61","73e58f3b0e2db05f0c4dad17","749602c761a551258f4d8d97","75037a9842d6d7e6e7c1210f","754096d6a5154628ce9dbac0","75e873885145e398e439d046","7637317a2d02e0c89c8a4003","767ee92e38ab2d1052e553c8","7697c39bca5a2114572ca9bd","77710fc28c9c2f3bb6f8d1ce","78b6211773ddd31c38accb19","790dacae10eab4cb102024ed","7aaca6c033d7e89851dab3a3","7ad3cc633e43645f5812acfe","7b0203eafb0c38e8283d7b5f","7b066e2195b576e2dbe2fe00","7b9d57b831f7688ad5472228","7c3d085af0c773f4497f2465","7c4902e6bda522f78e47b303","7eadd8bf6413f6ebd41c122d","7f0bc34e28ca3fe67760e390","8011040495304279d31ca6b1","801efc3b1fd683f6a3373970","806daea5426ae88435ad4fc3","81588859e7735c60aa9838ac","81e03cadf5bbcdb6eac0a6fb","8217a6296e62db3b766ea6ea","8343317fd7f322576d57d052","85c18733673ec1c097a1c27a","870ea459c4c994004521d477","883b3cbb56f33fb89c8df268","89fdd2bfdac1e9298719bb2d","8b1d4bb933e1c103e1a86b35","8c51453962ac4ec9da56bb7b","8cd2580f5eef46c202a5c573","8d5d1864621ac056d5c3c7f0","8edabbb4d4c8bead58e95f50","8fd70007870b424fabfd26ed","90138270b9f816d894744818","907e6ffe0a3a1269deb0f18e","90f2f28fa1d49348602baceb","91789b3684d630e40a5bf6cc","917fce2f57927ff2a0ae1f73","91d44b5295a0c3dd8e0bd254","9303b0430d3c9413b292944f","93840cefa1979855233199ff","93abb28c87b999e290d548bb","93b4541ab1411c6df4b74e87","9406332647c92a087d23bac2","9524808e40b5e8b25cb67bd8","95604c8db21119328c8d1c6a","95fa9c632fb1692d913ac5f0","9619fafe51ddbc1aa7619248","96696fb45924ac930bb07a31","97842c91041944d3e481efea","986d7dd1feedb1d187f6a7af","993d8ea4f7e649422da15d74","9942a617676fcbc25073f8f5","9a5cf363ac1af515c725f818","9a8ed726d61c1617c8c1929f","9ab3c6f737b3aea43aec6300","9b348f6154fd3d4bae9f30ed","9b3ed3ab51beecb0c83bf389","9bbd8b8a38d88c7e83917324","9c89e123752fb5688bff9047","9d46f625332f4bdcd2a55678","9e58faa2e78675806be25909","9f5dd2e833d0afc32474fd68","9f61aeb71c88ecee96b62bc2","a03302aedf7324100e3c5d14","a0ce2f90be6ed9f5afa97cfa","a0ef05000674b3686175b76e","a20ce57c6f84af0a1cc0c84a","a2f1a3a5d765be7f7099ca5f","a2facf2200b7789e7d9e49c7","a37c023f65a3544c45daf3a0","a47ede58a5c213ded2e60031","a4c07070ae0cfe8bc25351f3","a6342b674847d74d21ac1848","a82d06a62b8466cfcc0ce8f5","a98dd53aaebedc8ac8923e2c","aa8b278d232bf5d985d38807","ab57c727b2dce7c116f474c6","abb42cd504d53f2432dd91e1","ac666627314b87a0370994ff","ae4791e02f2b0d412a5474bd","ae6174943dcf33a689865bc2","af3a164351e77eae6679758b","afded4d7cd48234147d3881f","b00cd3a3102078058b5cd309","b03e660589569cfffa0cb1bd","b15653e85727a88a5fb72d3a","b1cb724989d3a0834fe53566","b34eb53b1c0abfc27c2f659b","b3c5d2db252cddaee41017e2","b3e5aaef14bd499d682aa645","b462f30bdba82077270dbb94","b71e5d89e11741cf835a3279","b78f651cc1aea0980b024b86","b7998b76f5b5a9285af58b89","b7a2d270bd84d0c3028ace7d","b9678f61b544d04abc34eb7b","b9eb0128828b184d8b53894b","bb248b3e7e122a756782bca8","bc27bc01b6d1f0043c54d615","bc3603d3590a5698309bfed8","bcc0480d0efef6c060a1e636","bd6a2bff786266e59c8c2d2e","be6e46c16556a5eb8ca6a309","bea2af35b90d06ef83eec3ab","bea3e10c11b396e4dcfe4ef6","bf39933fdb465d32ce026e09","bf9a0c13beebf875b3a9db11","c00887fdbc3fd6f13cbf8686","c143ca3c77125c48260c937e","c2bb4ede9d6758ccf352b58c","c4b70c449f8fa0ca269d6a19","c4e641104780af15a065e3b1","c5894059763d9d361a8021c3","c5c820c4bb4d7af6e91b1449","c65cc4db9c5e13883d7a4868","c66b6cf6a8ef1a1b73aa51c9","c6ca5101e8641a98e43d0e5f","c79fb87ed0c8e3b9070336e6","c9d75f4e74577a09906c982f","cc23b9cbf8969e20a3268003","ce9546ca2e14c465a9d6ae49","ceb5f6b992ae7f7ba5447295","cfa4a5fbf294caacefd45fc4","d03b0679ee420281edd068df","d146ba2149009a5795768f97","d39b710cb6ee07cf5843b1b5","d401c2d88ee40e4fe738c4f9","d4e9a2776ae3314f366e8c40","d50448d85c5dad247ceb4800","d72756170bb522a6b9525e0c","d7699fbceba9dde1578ebe43","d8d8bc083562777f89858f21","da06e600322141ac836ab3ad","da381ac5a584487b77929951","dd0fd4131e12457a5940c693","dd1026281163398504b28c97","dd948137933f5284c0feb83d","de3bd80b4dacde5cfa166878","e067e341fbbf2f3131332459","e096c465d3a1524115f406c5","e156bda14e9fb156917a8902","e1d745644c643b104dfc56d5","e23ae4e6dfb5e6d4eb05088c","e2bd2c17f49ff1f1ea34b878","e53537d2bafaa4652bf33432","e70ff3e480ed0515a50240a0","e86a7c975123f3d6f07570c2","e88e4c01fa446f388310aabf","e9f048b3ffac6b2c1b819926","eaf61c3a39ac4da7b3aeba8c","ec43dd8aa43fc6a42703f0e5","eea1043af0af01dfa0ca49a0","ef7e9bf1767857e769e68ce5","f1cf3a1d23f95cdbdc9fc352","f59bc2636c05fcfde289b21b","f76874392a8f088a51d1fac6","f8950000bc371b0b9cfc0553","f92b9f41b770d3b08cb36199","f9a365311fec0b9e7b96fbb4","fb5d006c295f9e6eb2c27cf5","fc34e7930049ca582ade4da7","fe6b92099e5caba28ee3631a","ffc526fede29d5ba07327e0c"],"rows":{"B03":["41efd3fb803882ad06cb4a2e","3c84bba4691087a03f9df90c"],"B04":["1ae4fea215e3c59ccea0b440","8022c110e66c71a0a666885b"],"B05":["e1047feb693fe056b7942ead","8d2f7571a27de430fa38bd14"],"B06":["e1047feb693fe056b7942ead","15a589616693717fbea06390"],"B07":["e1047feb693fe056b7942ead","e8a712c81b6717f1f14cae9d"],"B08":["e1047feb693fe056b7942ead","eaed6eb1a404b2a5b6a84f03"],"B09":["e1047feb693fe056b7942ead","d80df4fade5b0f61ee599c35"],"B10":["41efd3fb803882ad06cb4a2e","14f0a8edc3a60a190991363a"],"B11":["e1047feb693fe056b7942ead","3d66fc06e9a3d90baf37dbe5"],"B12":["e1047feb693fe056b7942ead","e09cdf2e800a7e94f66276ab"],"B13":["e1047feb693fe056b7942ead","0742cec3c129c82abd2d155b"],"B29":["1fbe5409c11e59e6c72297e5","22d0330916d2e31932156918"],"B30":["d7c9df9ef714f14c3d320a90","fcd51348ad2b176bbb722f0b"],"B31":["1fbe5409c11e59e6c72297e5","9c71a3fa930b971b19fa7efe"],"B32":["d7c9df9ef714f14c3d320a90","a5b8b7aaac2f5142b063d447"],"B33":["1fbe5409c11e59e6c72297e5","a96b392637d4ee39e359a924"],"B34":["d7c9df9ef714f14c3d320a90","3b10691065e001bd460542be"],"B35":["1fbe5409c11e59e6c72297e5","0f10d8673a88cd4cf8c979cb"],"B36":["d7c9df9ef714f14c3d320a90","50e48f50e58892b3c89b950d"],"B37":["1fbe5409c11e59e6c72297e5","ae317d56352e0dc0d8949a1b"],"B38":["d7c9df9ef714f14c3d320a90","f303dc1c14d12453b86d7f47"],"B226":["f0d4aca2a64836ac50d213a7","783a5a6c92d6b04f03851938"],"B227":["c61caff6187e05c6ce6cea7b","bee29cc6b0141d6bb4295523"],"B228":["c61caff6187e05c6ce6cea7b","3e3af06d3dcf59a1cea6587c"],"B229":["c61caff6187e05c6ce6cea7b","b37d6ede37668f9f927fc507"],"B230":["c61caff6187e05c6ce6cea7b","cbd663fcfaa959eeb658b92f"],"B231":["c61caff6187e05c6ce6cea7b","2424b58d43d0de0f72e282e0"],"B232":["c61caff6187e05c6ce6cea7b","c3c6356594895d47b129fac8"],"B233":["c61caff6187e05c6ce6cea7b","048f831cd6e71b3b8f96034f"],"B234":["f0d4aca2a64836ac50d213a7","607df2d01532452955d8b54f"],"B235":["f0d4aca2a64836ac50d213a7","ef6e28a6bb2ff6dc39c78d33"],"B239":["5b2476f5c39836216d1f0b8b","a2330307b7dfc7b8f19dad41"],"B240":["5b2476f5c39836216d1f0b8b","cb49705225d8c549710d1212"],"B241":["5b2476f5c39836216d1f0b8b","5404ff6e879b088e06a21b9b"],"B242":["5b2476f5c39836216d1f0b8b","6ae126b2ce7929b2848aa8c1"],"B243":["5b2476f5c39836216d1f0b8b","0dee790ebfb8ebdd225af28b"],"B244":["5b2476f5c39836216d1f0b8b","a6a4600bf58bdf96817a51fa"],"B245":["6162c1f869518a15c52b0be7","ea88236e01347deba1b6fede"],"B246":["6162c1f869518a15c52b0be7","7fc1b408231bf591e0f53bec"],"B247":["6162c1f869518a15c52b0be7","b82bae8b7440ac12cd7a0635"],"B248":["6162c1f869518a15c52b0be7","dcd91ce43b49cead2dabe6ea"],"B249":["6162c1f869518a15c52b0be7","fe6b525f963f912b096439d3"],"B250":["6162c1f869518a15c52b0be7","01fa101220be088d4fb722c7"],"B251":["6162c1f869518a15c52b0be7","80fab1e827e9766f9d0e0dce"],"B252":["6162c1f869518a15c52b0be7","508cced296190eb8825c1a77"],"B360":["bba14c7d329f863e85e5a5c8","aff9cb9443937050bad68114"],"B361":["bba14c7d329f863e85e5a5c8","c7bdeed696ed7bbd74b9a0f2"],"B362":["bba14c7d329f863e85e5a5c8","39012fa6140682ee4606c1d6"],"B363":["bba14c7d329f863e85e5a5c8","54fe3cec063724efff838db4"],"B364":["bba14c7d329f863e85e5a5c8","6ab811faa83c9d336a80149b"],"B365":["bba14c7d329f863e85e5a5c8","a3a99489ea2ae1fafecff202"],"B366":["bba14c7d329f863e85e5a5c8","baf5a5ebf18d8be7a557173b"],"B367":["bba14c7d329f863e85e5a5c8","111ac2fb08dcf3177c36d83f"],"B368":["11d6067de8cd0b3e6b49a4d9","53761737e29a45f7dfe39265"],"B369":["11d6067de8cd0b3e6b49a4d9","b1c1b21def51077d41d9a73b"],"B370":["11d6067de8cd0b3e6b49a4d9","aca646d85efa2a61505dfeda"],"B371":["11d6067de8cd0b3e6b49a4d9","aebc398c6a28ac1218aa908a"],"B372":["11d6067de8cd0b3e6b49a4d9","fdcac24f4a34b5c1bdd8ff94"],"B373":["11d6067de8cd0b3e6b49a4d9","b4bd701c6497ac8a1fbc2ad3"],"B374":["11d6067de8cd0b3e6b49a4d9","8c4bc2bc344a90bf9e007bac"],"B375":["11d6067de8cd0b3e6b49a4d9","51b54f13ede92ab8c3cb663f"],"B376":["11d6067de8cd0b3e6b49a4d9","c6681f0ba473009277d784e2"]},"tests":{"T01":["642632cedd6169ba986edabd","crates/plugins/metrics/src/http_source.rs:1094"],"T02":["be060e3a63d56543be675b14","crates/plugins/metrics/src/lib.rs:15"],"T03":["540af9d2002a232e94d6add7","crates/plugins/metrics/src/lib.rs:19"],"T04":["0a863a267d1f93a506f033eb","crates/plugins/metrics/src/lib.rs:23"],"T05":["1265df60fb24a979d2d11001","crates/plugins/metrics/src/lib.rs:27"],"T06":["db69fd659a0f0061e4e34038","crates/plugins/metrics/src/lib.rs:31"],"T07":["b985f250fe824de75290a8da","crates/plugins/metrics/src/lib.rs:35"],"T08":["453ea1e2c16785768e4d84f6","crates/plugins/metrics/src/lib.rs:39"],"T09":["317fbf84414631ba8fa701e0","crates/plugins/metrics/src/lib.rs:43"],"T10":["aa3212653fd05e313fcc2428","crates/plugins/metrics/src/lib.rs:47"],"T11":["80f878af6e65621871001fc6","crates/plugins/metrics/src/lib.rs:51"],"T12":["3278e79628a882f78b5f22cd","crates/plugins/metrics/src/lib.rs:55"],"T13":["9f51a444b3afe309ea86f810","crates/plugins/metrics/src/lib.rs:59"],"T14":["c0a96063a140442c8d1e9f17","crates/plugins/metrics/src/lib.rs:63"],"T15":["a86253c11d5a2aecec43f3f4","crates/plugins/metrics/src/lib.rs:67"],"T16":["57ba348f4a7db951020d7a37","crates/plugins/metrics/src/lib.rs:71"],"T17":["7b640d3d2be8047a2000604e","crates/plugins/metrics/src/lib.rs:75"],"T18":["772d657fd694c9a4228108ad","crates/plugins/metrics/src/lib.rs:79"],"T19":["1e750c4906c4517d42b1c1ac","crates/plugins/metrics/src/lib.rs:83"],"T20":["fe8dcc5f22d1c0eb338086b1","crates/plugins/metrics/src/lib.rs:87"],"T21":["752faa1c1fb39ca71b0f71cc","crates/plugins/metrics/src/lib.rs:91"],"T22":["73ccbdf2f835d7fe6d798e15","crates/plugins/metrics/src/lib.rs:95"],"T23":["7669d2a347220be00c73fcda","crates/plugins/metrics/src/lib.rs:99"],"T24":["83a5fde268bb78d7302d19fa","crates/plugins/metrics/src/lib.rs:103"],"T25":["4b5af2c5d0d8becf7105437d","crates/plugins/metrics/src/lib.rs:107"],"T26":["521e2721ace17816e16d0093","crates/plugins/metrics/src/lib.rs:111"],"T27":["e216a6dc143d3e32e7e00fca","crates/plugins/metrics/src/lib.rs:115"],"T28":["e04affea558a8ca35dfade25","crates/plugins/metrics/src/lib.rs:119"],"T29":["0886075a7c64d0d1c712ba8a","crates/plugins/metrics/src/lib.rs:123"],"T30":["a5a60d669e241eb3e83bf800","crates/plugins/metrics/src/lib.rs:127"],"T31":["4cd91a8379badaeb2b1fbd1c","crates/plugins/metrics/src/lib.rs:131"],"T32":["a148758c5f3251c65adec31c","crates/plugins/metrics/src/lib.rs:135"],"T33":["258c5aa2a117b23e37c66f15","crates/plugins/metrics/src/lib.rs:141"],"T34":["849d460653797e584b5c3be7","crates/plugins/metrics/src/lib.rs:147"],"T35":["17071c6f7bd8363905450787","crates/plugins/metrics/src/lib.rs:159"],"T36":["6dcb9540c1c5216bd5516dbe","crates/plugins/metrics/src/tests/pure_judgement.rs:47"],"T37":["0409b43006b76c8b396fa79e","crates/plugins/metrics/src/tests/pure_judgement.rs:82"],"T38":["3365428d70a38cdd3ac5265f","crates/plugins/metrics/src/tests/pure_judgement.rs:126"],"T39":["cee71a50b6a80cf6ed1a8a77","crates/plugins/metrics/src/tests/pure_judgement.rs:183"],"T40":["55754836880feff1fcf83f3f","crates/plugins/metrics/src/tests/pure_judgement.rs:262"],"T41":["20dd5a7ac924eb22cc9061f6","crates/plugins/metrics/src/tests/record_replay.rs:55"],"T42":["76a39daf9e94949b6ec284c1","crates/plugins/metrics/tests/contract.rs:54"],"T43":["e5d736b696f4e8fac472bce4","crates/plugins/metrics/tests/contract.rs:155"],"T44":["18bceec9d2e165f2eb0a1228","crates/plugins/metrics/tests/failure_injection.rs:83"],"T45":["e8aff8b3feefbcb3db69b0f5","crates/plugins/metrics/tests/http_source.rs:215"],"T46":["52a1baff40f0507fb1d45a5a","crates/plugins/metrics/tests/http_source.rs:257"],"T47":["3bb7263196668f4eed46f341","crates/plugins/metrics/tests/http_source.rs:345"],"T48":["0540c160552bb67d667fc7ce","crates/plugins/metrics/tests/http_source.rs:392"],"T49":["105c6188d3690fafde6be7a6","crates/plugins/metrics/tests/http_source.rs:464"],"T50":["21c6d3305feee3eeb531f59f","crates/plugins/metrics/tests/http_source.rs:532"],"T51":["e6d774990d544dd34b6d8a1c","crates/plugins/metrics/tests/http_source.rs:667"],"T52":["c7982982cfd9453df54416b0","crates/plugins/metrics/tests/http_source.rs:734"],"T53":["64699e76f6ca5df2284c75bd","crates/plugins/metrics/tests/http_source.rs:765"],"T54":["1ed73c78741cfd0d08226d6c","crates/plugins/metrics/tests/http_source.rs:915"],"T55":["f08f840a8efe5acbe63a3233","crates/plugins/metrics/tests/metrics.rs:207"],"T56":["7b8348d096fc6c03f3efc635","crates/plugins/metrics/tests/metrics.rs:312"],"T57":["e9cb71a1494adadd23ec57e7","crates/plugins/metrics/tests/metrics.rs:478"],"T58":["d39287fe8355cf04fa855717","crates/plugins/metrics/tests/metrics.rs:568"],"T59":["aa2a46481700cefc9ad42d30","crates/plugins/metrics/tests/metrics.rs:660"],"T60":["137c15899574a603fa237770","crates/plugins/metrics/tests/metrics.rs:776"],"T61":["fbbbe925f073c41232755f31","crates/plugins/metrics/tests/metrics.rs:865"],"T62":["788aeafdc7445b48e2ea7c02","crates/plugins/metrics/tests/metrics.rs:936"],"T63":["b25725b6807205879308af3e","crates/plugins/metrics/tests/metrics.rs:1009"],"T64":["4263a40fed12dbc5e571ef0e","crates/plugins/metrics/tests/metrics.rs:1116"],"T65":["372e01cbea9cd7aa32c2a52d","crates/plugins/metrics/tests/public_surface.rs:119"],"T66":["efd882cc4e54f82641e5b2d7","crates/plugins/metrics/tests/public_surface.rs:195"]}} -->
+<!-- generated: fa6946f9e55cb7a15fa3b1b2291b3a1187d7bf7b @ 2026-12-29 -->
 <!-- study:end -->

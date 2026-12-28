@@ -106,3 +106,833 @@ Original 20 members had 1,774 retained branch rows before the bridge additions; 
 ## Maintenance
 
 After updating any unit, run the skill script (uv + tree-sitter) with `--diff` on that unit, re-judge only affected rows, fill them with `--write --prune`, and finally run `--diff` to confirm no missing rows; after changing a diagram, actually render it with `@mermaid-js/mermaid-cli`. Detailed tools and field rules are in `engineering-judgement-toolkit/skills/manage-repo-knowledge-base/`.
+
+<!-- root-index:begin -->
+## Crates
+
+| crate | path | language | knowledge base |
+| --- | --- | --- | --- |
+| `uniclaviger-component-bridge-transfer` | `crates/components/bridge-transfer` | rust | [knowledge base](crates/components/bridge-transfer/AGENTS.md) · [branches](crates/components/bridge-transfer/AGENTS.md#branches) · [tests](crates/components/bridge-transfer/AGENTS.md#tests) |
+| `uniclaviger-component-position-reconcile` | `crates/components/position-reconcile` | rust | [knowledge base](crates/components/position-reconcile/AGENTS.md) · [branches](crates/components/position-reconcile/AGENTS.md#branches) · [tests](crates/components/position-reconcile/AGENTS.md#tests) |
+| `uniclaviger-component-positions-query` | `crates/components/positions-query` | rust | [knowledge base](crates/components/positions-query/AGENTS.md) · [branches](crates/components/positions-query/AGENTS.md#branches) · [tests](crates/components/positions-query/AGENTS.md#tests) |
+| `uniclaviger-component-task-contract` | `crates/components/task-contract` | rust | [knowledge base](crates/components/task-contract/AGENTS.md) · [branches](crates/components/task-contract/AGENTS.md#branches) · [tests](crates/components/task-contract/AGENTS.md#tests) |
+| `uniclaviger-component-wallet-binding` | `crates/components/wallet-binding` | rust | [knowledge base](crates/components/wallet-binding/AGENTS.md) · [branches](crates/components/wallet-binding/AGENTS.md#branches) · [tests](crates/components/wallet-binding/AGENTS.md#tests) |
+| `uniclaviger-component-write-transaction` | `crates/components/write-transaction` | rust | [knowledge base](crates/components/write-transaction/AGENTS.md) · [branches](crates/components/write-transaction/AGENTS.md#branches) · [tests](crates/components/write-transaction/AGENTS.md#tests) |
+| `uniclaviger-data` | `crates/data/shared` | rust | [knowledge base](crates/data/shared/AGENTS.md) · [branches](crates/data/shared/AGENTS.md#branches) · [tests](crates/data/shared/AGENTS.md#tests) |
+| `uniclaviger-host` | `crates/host/cli` | rust | [knowledge base](crates/host/cli/AGENTS.md) · [branches](crates/host/cli/AGENTS.md#branches) · [tests](crates/host/cli/AGENTS.md#tests) |
+| `uniclaviger-host-signer` | `crates/host/signer` | rust | [knowledge base](crates/host/signer/AGENTS.md) · [branches](crates/host/signer/AGENTS.md#branches) · [tests](crates/host/signer/AGENTS.md#tests) |
+| `uniclaviger-kernel` | `crates/kernel/form` | rust | [knowledge base](crates/kernel/form/AGENTS.md) · [branches](crates/kernel/form/AGENTS.md#branches) · [tests](crates/kernel/form/AGENTS.md#tests) |
+| `uniclaviger-cctp` | `crates/plugins/cctp` | rust | [knowledge base](crates/plugins/cctp/AGENTS.md) · [branches](crates/plugins/cctp/AGENTS.md#branches) · [tests](crates/plugins/cctp/AGENTS.md#tests) |
+| `uniclaviger-evm` | `crates/plugins/evm` | rust | [knowledge base](crates/plugins/evm/AGENTS.md) · [branches](crates/plugins/evm/AGENTS.md#branches) · [tests](crates/plugins/evm/AGENTS.md#tests) |
+| `uniclaviger-klend` | `crates/plugins/klend` | rust | [knowledge base](crates/plugins/klend/AGENTS.md) · [branches](crates/plugins/klend/AGENTS.md#branches) · [tests](crates/plugins/klend/AGENTS.md#tests) |
+| `uniclaviger-metrics` | `crates/plugins/metrics` | rust | [knowledge base](crates/plugins/metrics/AGENTS.md) · [branches](crates/plugins/metrics/AGENTS.md#branches) · [tests](crates/plugins/metrics/AGENTS.md#tests) |
+| `uniclaviger-openssl-signer` | `crates/plugins/openssl-signer` | rust | [knowledge base](crates/plugins/openssl-signer/AGENTS.md) · [branches](crates/plugins/openssl-signer/AGENTS.md#branches) · [tests](crates/plugins/openssl-signer/AGENTS.md#tests) |
+| `uniclaviger-portfolio` | `crates/plugins/portfolio` | rust | [knowledge base](crates/plugins/portfolio/AGENTS.md) · [branches](crates/plugins/portfolio/AGENTS.md#branches) · [tests](crates/plugins/portfolio/AGENTS.md#tests) |
+| `uniclaviger-rpc` | `crates/plugins/rpc` | rust | [knowledge base](crates/plugins/rpc/AGENTS.md) · [branches](crates/plugins/rpc/AGENTS.md#branches) · [tests](crates/plugins/rpc/AGENTS.md#tests) |
+| `uniclaviger-scope` | `crates/plugins/scope` | rust | [knowledge base](crates/plugins/scope/AGENTS.md) · [branches](crates/plugins/scope/AGENTS.md#branches) · [tests](crates/plugins/scope/AGENTS.md#tests) |
+| `uniclaviger-signer-client` | `crates/plugins/signer-client` | rust | [knowledge base](crates/plugins/signer-client/AGENTS.md) · [branches](crates/plugins/signer-client/AGENTS.md#branches) · [tests](crates/plugins/signer-client/AGENTS.md#tests) |
+| `uniclaviger-solana-cctp` | `crates/plugins/solana-cctp` | rust | [knowledge base](crates/plugins/solana-cctp/AGENTS.md) · [branches](crates/plugins/solana-cctp/AGENTS.md#branches) · [tests](crates/plugins/solana-cctp/AGENTS.md#tests) |
+| `uniclaviger-solana-tx` | `crates/plugins/solana-tx` | rust | [knowledge base](crates/plugins/solana-tx/AGENTS.md) · [branches](crates/plugins/solana-tx/AGENTS.md#branches) · [tests](crates/plugins/solana-tx/AGENTS.md#tests) |
+| `uniclaviger-store` | `crates/plugins/store` | rust | [knowledge base](crates/plugins/store/AGENTS.md) · [branches](crates/plugins/store/AGENTS.md#branches) · [tests](crates/plugins/store/AGENTS.md#tests) |
+| `uniclaviger-terminal` | `crates/plugins/terminal` | rust | [knowledge base](crates/plugins/terminal/AGENTS.md) · [branches](crates/plugins/terminal/AGENTS.md#branches) · [tests](crates/plugins/terminal/AGENTS.md#tests) |
+| `uniclaviger-tx-submit` | `crates/plugins/tx-submit` | rust | [knowledge base](crates/plugins/tx-submit/AGENTS.md) · [branches](crates/plugins/tx-submit/AGENTS.md#branches) · [tests](crates/plugins/tx-submit/AGENTS.md#tests) |
+
+## File tree
+
+```text
+.
+├── .agents/
+│   └── plugins/
+│       └── marketplace.json
+├── .claude-plugin/
+│   ├── marketplace.json
+│   └── plugin.json
+├── .codebuddy-plugin/
+│   ├── marketplace.json
+│   └── plugin.json
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.yml
+│   │   ├── config.yml
+│   │   └── feature_request.yml
+│   └── pull_request_template.md
+├── .muse-plugin/
+│   └── plugin.json
+├── contracts/
+│   ├── bridge/
+│   │   └── bridge-output-v1.schema.json
+│   ├── position/
+│   │   └── tx-output-v2.schema.json
+│   └── positions/
+│       ├── field-catalog.json
+│       ├── mint-decimals.json
+│       ├── source-map.json
+│       ├── value-semantics.json
+│       └── versions.json
+├── crates/
+│   ├── components/
+│   │   ├── bridge-transfer/
+│   │   │   ├── src/
+│   │   │   │   ├── digest.rs
+│   │   │   │   ├── lib.rs
+│   │   │   │   ├── policy.rs
+│   │   │   │   ├── status.rs
+│   │   │   │   └── task.rs
+│   │   │   ├── tests/
+│   │   │   │   └── bridge_machine.rs
+│   │   │   ├── AGENTS.md
+│   │   │   └── Cargo.toml
+│   │   ├── position-reconcile/
+│   │   │   ├── src/
+│   │   │   │   ├── reconcile/
+│   │   │   │   │   ├── mod.rs
+│   │   │   │   │   ├── requirements.rs
+│   │   │   │   │   ├── session.rs
+│   │   │   │   │   └── tests.rs
+│   │   │   │   └── lib.rs
+│   │   │   ├── tests/
+│   │   │   │   ├── support/
+│   │   │   │   │   └── mod.rs
+│   │   │   │   ├── public_surface.rs
+│   │   │   │   └── reconcile_flow.rs
+│   │   │   ├── AGENTS.md
+│   │   │   └── Cargo.toml
+│   │   ├── positions-query/
+│   │   │   ├── src/
+│   │   │   │   ├── query/
+│   │   │   │   │   ├── mod.rs
+│   │   │   │   │   ├── seal.rs
+│   │   │   │   │   └── session.rs
+│   │   │   │   ├── tests/
+│   │   │   │   │   ├── support/
+│   │   │   │   │   │   └── mod.rs
+│   │   │   │   │   ├── mod.rs
+│   │   │   │   │   └── query.rs
+│   │   │   │   ├── lib.rs
+│   │   │   │   ├── query_task.rs
+│   │   │   │   └── results.rs
+│   │   │   ├── tests/
+│   │   │   │   ├── public_surface.rs
+│   │   │   │   └── query_task.rs
+│   │   │   ├── AGENTS.md
+│   │   │   └── Cargo.toml
+│   │   ├── task-contract/
+│   │   │   ├── src/
+│   │   │   │   ├── contracts.rs
+│   │   │   │   └── lib.rs
+│   │   │   ├── tests/
+│   │   │   │   ├── bridge_contracts.rs
+│   │   │   │   ├── contracts.rs
+│   │   │   │   ├── position_contracts.rs
+│   │   │   │   └── public_surface.rs
+│   │   │   ├── AGENTS.md
+│   │   │   └── Cargo.toml
+│   │   ├── wallet-binding/
+│   │   │   ├── src/
+│   │   │   │   ├── tests/
+│   │   │   │   │   ├── binding_flow.rs
+│   │   │   │   │   └── mod.rs
+│   │   │   │   ├── address.rs
+│   │   │   │   ├── binding.rs
+│   │   │   │   ├── binding_task.rs
+│   │   │   │   ├── lib.rs
+│   │   │   │   └── results.rs
+│   │   │   ├── tests/
+│   │   │   │   ├── binding_flow.rs
+│   │   │   │   ├── binding_task.rs
+│   │   │   │   └── public_surface.rs
+│   │   │   ├── AGENTS.md
+│   │   │   └── Cargo.toml
+│   │   └── write-transaction/
+│   │       ├── src/
+│   │       │   ├── digest.rs
+│   │       │   ├── execute.rs
+│   │       │   ├── intent.rs
+│   │       │   ├── lib.rs
+│   │       │   ├── position_digest.rs
+│   │       │   ├── position_execution.rs
+│   │       │   ├── position_policy.rs
+│   │       │   ├── position_task.rs
+│   │       │   ├── tests.rs
+│   │       │   └── write_task.rs
+│   │       ├── tests/
+│   │       │   ├── position_machine.rs
+│   │       │   └── public_surface.rs
+│   │       ├── AGENTS.md
+│   │       └── Cargo.toml
+│   ├── data/
+│   │   └── shared/
+│   │       ├── src/
+│   │       │   ├── bridge.rs
+│   │       │   ├── contracts.rs
+│   │       │   ├── lib.rs
+│   │       │   ├── oracle.rs
+│   │       │   ├── position.rs
+│   │       │   ├── positions.rs
+│   │       │   ├── shapes.rs
+│   │       │   ├── signer.rs
+│   │       │   └── write.rs
+│   │       ├── tests/
+│   │       │   ├── bridge_data.rs
+│   │       │   ├── data.rs
+│   │       │   ├── oracle_data.rs
+│   │       │   ├── position_data.rs
+│   │       │   ├── signer_protocol_data.rs
+│   │       │   └── write_data.rs
+│   │       ├── AGENTS.md
+│   │       └── Cargo.toml
+│   ├── host/
+│   │   ├── cli/
+│   │   │   ├── src/
+│   │   │   │   ├── host/
+│   │   │   │   │   ├── tasks/
+│   │   │   │   │   │   ├── authorization.rs
+│   │   │   │   │   │   └── execution.rs
+│   │   │   │   │   ├── bridge.rs
+│   │   │   │   │   ├── bridge_read.rs
+│   │   │   │   │   ├── bridge_write.rs
+│   │   │   │   │   ├── endpoint.rs
+│   │   │   │   │   ├── http.rs
+│   │   │   │   │   ├── lifecycle.rs
+│   │   │   │   │   ├── machine.rs
+│   │   │   │   │   ├── mod.rs
+│   │   │   │   │   ├── position.rs
+│   │   │   │   │   ├── position_io.rs
+│   │   │   │   │   ├── rpc.rs
+│   │   │   │   │   ├── tasks.rs
+│   │   │   │   │   └── tests.rs
+│   │   │   │   ├── bridge_cli.rs
+│   │   │   │   ├── lib.rs
+│   │   │   │   ├── main.rs
+│   │   │   │   ├── position_cli.rs
+│   │   │   │   └── signer_socket.rs
+│   │   │   ├── tests/
+│   │   │   │   ├── bridge_support/
+│   │   │   │   │   ├── clock.rs
+│   │   │   │   │   ├── iris.rs
+│   │   │   │   │   ├── mod.rs
+│   │   │   │   │   ├── rpc.rs
+│   │   │   │   │   ├── signer.rs
+│   │   │   │   │   ├── store.rs
+│   │   │   │   │   └── wire.rs
+│   │   │   │   ├── position_cases/
+│   │   │   │   │   ├── borrow.rs
+│   │   │   │   │   ├── deposit.rs
+│   │   │   │   │   ├── mainnet.rs
+│   │   │   │   │   ├── repay.rs
+│   │   │   │   │   ├── scope.rs
+│   │   │   │   │   └── withdraw.rs
+│   │   │   │   ├── position_support/
+│   │   │   │   │   ├── clock.rs
+│   │   │   │   │   ├── mod.rs
+│   │   │   │   │   ├── rpc.rs
+│   │   │   │   │   ├── signer.rs
+│   │   │   │   │   ├── store.rs
+│   │   │   │   │   └── wire.rs
+│   │   │   │   ├── support/
+│   │   │   │   │   └── mod.rs
+│   │   │   │   ├── acceptance.rs
+│   │   │   │   ├── boundaries.rs
+│   │   │   │   ├── bridge_cli.rs
+│   │   │   │   ├── bridge_compatibility.rs
+│   │   │   │   ├── bridge_docs.rs
+│   │   │   │   ├── bridge_endpoint.rs
+│   │   │   │   ├── bridge_execute.rs
+│   │   │   │   ├── bridge_fault.rs
+│   │   │   │   ├── bridge_flow.rs
+│   │   │   │   ├── bridge_iris_capture.rs
+│   │   │   │   ├── bridge_modes.rs
+│   │   │   │   ├── bridge_reconcile.rs
+│   │   │   │   ├── bridge_resume.rs
+│   │   │   │   ├── bridge_signer_socket.rs
+│   │   │   │   ├── bridge_simulate_fixtures.rs
+│   │   │   │   ├── bridge_status.rs
+│   │   │   │   ├── bridge_submit_diagnostics.rs
+│   │   │   │   ├── contract_suite.rs
+│   │   │   │   ├── legacy_write_lock.rs
+│   │   │   │   ├── mainnet_smoke.rs
+│   │   │   │   ├── position_cli.rs
+│   │   │   │   ├── position_docs.rs
+│   │   │   │   ├── position_endpoint.rs
+│   │   │   │   ├── position_execute.rs
+│   │   │   │   ├── position_farm_capture.rs
+│   │   │   │   ├── position_flow.rs
+│   │   │   │   ├── position_harness.rs
+│   │   │   │   ├── position_modes.rs
+│   │   │   │   ├── position_replay.rs
+│   │   │   │   ├── position_scope_capture.rs
+│   │   │   │   ├── position_scope_cli.rs
+│   │   │   │   ├── position_scope_wiring.rs
+│   │   │   │   ├── position_tracking.rs
+│   │   │   │   ├── public_surface.rs
+│   │   │   │   ├── signer_boundary_audit.rs
+│   │   │   │   ├── wiring.rs
+│   │   │   │   ├── write_acceptance.rs
+│   │   │   │   ├── write_boundaries.rs
+│   │   │   │   └── write_wiring.rs
+│   │   │   ├── AGENTS.md
+│   │   │   └── Cargo.toml
+│   │   └── signer/
+│   │       ├── src/
+│   │       │   ├── engine.rs
+│   │       │   ├── host_internal.rs
+│   │       │   ├── lib.rs
+│   │       │   ├── main.rs
+│   │       │   └── server.rs
+│   │       ├── tests/
+│   │       │   ├── support/
+│   │       │   │   └── mod.rs
+│   │       │   ├── e2e.rs
+│   │       │   ├── engine.rs
+│   │       │   ├── event_account.rs
+│   │       │   └── keychain_unlock.rs
+│   │       ├── AGENTS.md
+│   │       └── Cargo.toml
+│   ├── kernel/
+│   │   └── form/
+│   │       ├── src/
+│   │       │   └── lib.rs
+│   │       ├── tests/
+│   │       │   └── form.rs
+│   │       ├── AGENTS.md
+│   │       └── Cargo.toml
+│   └── plugins/
+│       ├── cctp/
+│       │   ├── src/
+│       │   │   ├── constants.rs
+│       │   │   ├── iris.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── message.rs
+│       │   │   ├── quote.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── cctp_message.rs
+│       │   │   ├── cctp_quote.rs
+│       │   │   ├── iris_attestation.rs
+│       │   │   ├── iris_http_transport.rs
+│       │   │   └── public_surface.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── evm/
+│       │   ├── src/
+│       │   │   ├── allowance.rs
+│       │   │   ├── calldata.rs
+│       │   │   ├── encode.rs
+│       │   │   ├── endpoint.rs
+│       │   │   ├── event.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── nonce_gas.rs
+│       │   │   ├── profile.rs
+│       │   │   ├── receipt.rs
+│       │   │   ├── task.rs
+│       │   │   └── usdc.rs
+│       │   ├── tests/
+│       │   │   ├── evm_allowance.rs
+│       │   │   ├── evm_codec.rs
+│       │   │   ├── evm_endpoint.rs
+│       │   │   ├── evm_profile.rs
+│       │   │   ├── evm_receipt.rs
+│       │   │   └── public_surface.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── klend/
+│       │   ├── src/
+│       │   │   ├── collateral/
+│       │   │   │   ├── refresh.rs
+│       │   │   │   └── snapshot.rs
+│       │   │   ├── position_farm/
+│       │   │   │   ├── layout.rs
+│       │   │   │   └── metas.rs
+│       │   │   ├── tests/
+│       │   │   │   ├── klend.rs
+│       │   │   │   ├── mod.rs
+│       │   │   │   ├── pure_judgement.rs
+│       │   │   │   ├── record_replay.rs
+│       │   │   │   └── vendor_vectors.rs
+│       │   │   ├── collateral.rs
+│       │   │   ├── fixed.rs
+│       │   │   ├── layout.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── observed.rs
+│       │   │   ├── position.rs
+│       │   │   ├── position_borrow.rs
+│       │   │   ├── position_core.rs
+│       │   │   ├── position_deposit.rs
+│       │   │   ├── position_farm.rs
+│       │   │   ├── position_oracle.rs
+│       │   │   ├── position_repay.rs
+│       │   │   ├── position_risk.rs
+│       │   │   ├── position_scope_policy.rs
+│       │   │   ├── position_withdraw.rs
+│       │   │   ├── query_read.rs
+│       │   │   ├── read.rs
+│       │   │   └── rpc.rs
+│       │   ├── tests/
+│       │   │   ├── position_support/
+│       │   │   │   └── mod.rs
+│       │   │   ├── contract.rs
+│       │   │   ├── failure_injection.rs
+│       │   │   ├── position_batch.rs
+│       │   │   ├── position_borrow.rs
+│       │   │   ├── position_core.rs
+│       │   │   ├── position_deposit.rs
+│       │   │   ├── position_farm.rs
+│       │   │   ├── position_oracle.rs
+│       │   │   ├── position_repay.rs
+│       │   │   ├── position_risk.rs
+│       │   │   ├── position_withdraw.rs
+│       │   │   └── public_surface.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── metrics/
+│       │   ├── src/
+│       │   │   ├── tests/
+│       │   │   │   ├── mod.rs
+│       │   │   │   ├── pure_judgement.rs
+│       │   │   │   └── record_replay.rs
+│       │   │   ├── http.rs
+│       │   │   ├── http_source.rs
+│       │   │   ├── lib.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── contract.rs
+│       │   │   ├── failure_injection.rs
+│       │   │   ├── http_source.rs
+│       │   │   ├── metrics.rs
+│       │   │   └── public_surface.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── openssl-signer/
+│       │   ├── src/
+│       │   │   ├── control.rs
+│       │   │   ├── key_store.rs
+│       │   │   ├── lib.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── event_account.rs
+│       │   │   ├── evm_key.rs
+│       │   │   └── key_store.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── portfolio/
+│       │   ├── src/
+│       │   │   ├── tests/
+│       │   │   │   ├── mod.rs
+│       │   │   │   └── pure_judgement.rs
+│       │   │   ├── http.rs
+│       │   │   ├── json.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── reader.rs
+│       │   │   ├── task.rs
+│       │   │   └── wire.rs
+│       │   ├── tests/
+│       │   │   ├── contract.rs
+│       │   │   ├── failure_injection.rs
+│       │   │   ├── portfolio.rs
+│       │   │   ├── public_surface.rs
+│       │   │   └── record_replay.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── rpc/
+│       │   ├── src/
+│       │   │   ├── exchange.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── position_read.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── fixtures/
+│       │   │   │   ├── position_scope_batch/
+│       │   │   │   │   └── synthetic_batch.json
+│       │   │   │   ├── account_info_found.json
+│       │   │   │   ├── account_info_missing.json
+│       │   │   │   ├── program_accounts_empty_complete.json
+│       │   │   │   ├── program_accounts_page.json
+│       │   │   │   └── program_accounts_truncated_empty.json
+│       │   │   ├── contract.rs
+│       │   │   ├── exchange.rs
+│       │   │   ├── position_read.rs
+│       │   │   ├── public_surface.rs
+│       │   │   └── state_machine.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── scope/
+│       │   ├── src/
+│       │   │   ├── decode.rs
+│       │   │   ├── layout.rs
+│       │   │   ├── lib.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── fixtures/
+│       │   │   │   └── synthetic_edges.json
+│       │   │   ├── decode.rs
+│       │   │   ├── public_surface.rs
+│       │   │   └── state_machine.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── signer-client/
+│       │   ├── src/
+│       │   │   ├── client.rs
+│       │   │   ├── lib.rs
+│       │   │   └── protocol.rs
+│       │   ├── tests/
+│       │   │   ├── public_surface.rs
+│       │   │   └── signer_client.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── solana-cctp/
+│       │   ├── src/
+│       │   │   ├── ata.rs
+│       │   │   ├── event.rs
+│       │   │   ├── fee.rs
+│       │   │   ├── instruction.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── message.rs
+│       │   │   ├── program.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── public_surface.rs
+│       │   │   ├── solana_cctp_ata.rs
+│       │   │   ├── solana_cctp_codec.rs
+│       │   │   ├── solana_cctp_event.rs
+│       │   │   ├── solana_cctp_event_account.rs
+│       │   │   └── solana_cctp_instruction.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── solana-tx/
+│       │   ├── src/
+│       │   │   ├── codec.rs
+│       │   │   ├── compile.rs
+│       │   │   ├── decode.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── position.rs
+│       │   │   ├── sign.rs
+│       │   │   ├── task.rs
+│       │   │   └── tests.rs
+│       │   ├── tests/
+│       │   │   ├── position_codec.rs
+│       │   │   ├── public_surface.rs
+│       │   │   └── vectors.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── store/
+│       │   ├── src/
+│       │   │   ├── tests/
+│       │   │   │   ├── binding.rs
+│       │   │   │   ├── mod.rs
+│       │   │   │   └── pure_judgement.rs
+│       │   │   ├── bridge.rs
+│       │   │   ├── bridge_preview.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── preview.rs
+│       │   │   ├── setting.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── bridge_store.rs
+│       │   │   ├── contract.rs
+│       │   │   ├── failure_injection.rs
+│       │   │   ├── preview_store.rs
+│       │   │   ├── public_surface.rs
+│       │   │   └── record_replay.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       ├── terminal/
+│       │   ├── src/
+│       │   │   ├── input/
+│       │   │   │   └── tests.rs
+│       │   │   ├── render/
+│       │   │   │   ├── tests.rs
+│       │   │   │   └── write.rs
+│       │   │   ├── bridge_input.rs
+│       │   │   ├── bridge_output.rs
+│       │   │   ├── input.rs
+│       │   │   ├── lib.rs
+│       │   │   ├── position_input.rs
+│       │   │   ├── position_output.rs
+│       │   │   ├── render.rs
+│       │   │   └── task.rs
+│       │   ├── tests/
+│       │   │   ├── bridge_cli.rs
+│       │   │   ├── contract.rs
+│       │   │   ├── failure_injection.rs
+│       │   │   ├── position_cli.rs
+│       │   │   ├── public_surface.rs
+│       │   │   ├── record_replay.rs
+│       │   │   └── write_projection.rs
+│       │   ├── AGENTS.md
+│       │   └── Cargo.toml
+│       └── tx-submit/
+│           ├── src/
+│           │   ├── lib.rs
+│           │   ├── position.rs
+│           │   ├── rpc.rs
+│           │   ├── task.rs
+│           │   └── tests.rs
+│           ├── tests/
+│           │   ├── position_rpc.rs
+│           │   └── public_surface.rs
+│           ├── AGENTS.md
+│           └── Cargo.toml
+├── docs/
+│   ├── signing/
+│   │   ├── key-generation.md
+│   │   ├── limits.md
+│   │   ├── README.md
+│   │   └── signer-host.md
+│   ├── agent-plugin.md
+│   ├── architecture.md
+│   ├── bridge.md
+│   ├── cli.md
+│   ├── development.md
+│   ├── getting-started.md
+│   ├── knowledge-base-index.md
+│   ├── position-output-migration.md
+│   ├── position-scope.md
+│   ├── position-stale-farm.md
+│   ├── README.md
+│   └── security.md
+├── fixtures/
+│   ├── bridge/
+│   │   ├── iris/
+│   │   │   └── attestations.json
+│   │   ├── messages/
+│   │   │   └── burn-messages.json
+│   │   ├── profiles/
+│   │   │   ├── arbitrum-one.json
+│   │   │   ├── bindings.json
+│   │   │   ├── ethereum-mainnet.json
+│   │   │   └── solana-mainnet-beta.json
+│   │   ├── proofs/
+│   │   │   └── proofs.json
+│   │   ├── quotes/
+│   │   │   ├── cctp-quotes.json
+│   │   │   └── fee-sources.json
+│   │   ├── raw/
+│   │   │   ├── iris-allowance.json
+│   │   │   ├── iris-fees-0-5.json
+│   │   │   ├── iris-fees-3-5.json
+│   │   │   ├── iris-fees-5-0.json
+│   │   │   └── iris-fees-5-3.json
+│   │   ├── records/
+│   │   │   └── transfer-records.json
+│   │   ├── manifest.json
+│   │   └── README.md
+│   ├── iris-http/
+│   │   ├── evidence/
+│   │   │   └── mainnet-status-ready.json
+│   │   ├── raw/
+│   │   │   ├── attestation-pending.json
+│   │   │   ├── attestation-ready.json
+│   │   │   └── cloudflare-403-1010.txt
+│   │   ├── manifest.json
+│   │   └── README.md
+│   ├── klend/
+│   │   ├── collateral/
+│   │   │   ├── existing-7u3.json
+│   │   │   ├── existing-btu.json
+│   │   │   ├── manifest.json
+│   │   │   ├── no-obligation-7u3.json
+│   │   │   ├── pda-vectors.json
+│   │   │   ├── rounding-vectors.json
+│   │   │   └── user-metadata.json
+│   │   └── position/
+│   │       ├── scope/
+│   │       │   ├── actions/
+│   │       │   │   └── t36_scope_actions.json
+│   │       │   ├── cli/
+│   │       │   │   └── manifest.json
+│   │       │   ├── farm-cli/
+│   │       │   │   ├── manifest.json
+│   │       │   │   └── README.md
+│   │       │   └── oracle/
+│   │       │       └── t33_scope_vectors.json
+│   │       ├── borrow.json
+│   │       ├── common.json
+│   │       ├── deposit.json
+│   │       ├── layout.json
+│   │       ├── repay.json
+│   │       ├── risk.json
+│   │       └── withdraw.json
+│   ├── positions/
+│   │   ├── contracts/
+│   │   │   ├── manifest.json
+│   │   │   ├── metrics-liquidity-pnl-2026-12-18.json
+│   │   │   ├── metrics-obligation-pnl-2026-12-18.json
+│   │   │   ├── metrics-strategy-metrics-2026-12-18.json
+│   │   │   ├── metrics-vault-metrics-2026-12-18.json
+│   │   │   ├── metrics-vault-pnl-2026-12-18.json
+│   │   │   └── portfolio-wallet-2026-12-18.json
+│   │   ├── scope-output/
+│   │   │   └── simulated-simulation-only.json
+│   │   ├── expected-event-sequences.json
+│   │   ├── fault-table.json
+│   │   ├── hand-calculated-vectors.json
+│   │   ├── klend-deposit-timing.json
+│   │   ├── public-deidentified-sample.json
+│   │   └── synthetic-wallet-a.json
+│   ├── rpc/
+│   │   ├── evm-bridge-reconcile/
+│   │   │   ├── raw/
+│   │   │   │   ├── arbitrum-receipt-approve.json
+│   │   │   │   ├── arbitrum-receipt-burn.json
+│   │   │   │   ├── iris-messages-3-burn-pending.json
+│   │   │   │   └── iris-messages-3-burn-ready.json
+│   │   │   ├── records/
+│   │   │   │   ├── approve-unknown.json
+│   │   │   │   ├── burn-unknown.json
+│   │   │   │   └── receive-failed-attested.json
+│   │   │   ├── manifest.json
+│   │   │   ├── README.md
+│   │   │   └── vectors.json
+│   │   ├── evm-bridge-submit/
+│   │   │   ├── raw/
+│   │   │   │   ├── arbitrum-gas-price-samples.json
+│   │   │   │   ├── arbitrum-readonly-error.json
+│   │   │   │   └── arbitrum-readonly-state.json
+│   │   │   ├── manifest.json
+│   │   │   └── vectors.json
+│   │   ├── position-btu-mainnet/
+│   │   │   ├── accounts.json
+│   │   │   └── withdraw-100.json
+│   │   ├── position-farm-mainnet/
+│   │   │   ├── raw/
+│   │   │   │   ├── farm-batch-capture.json
+│   │   │   │   └── farm-batch-summary.json
+│   │   │   ├── replay/
+│   │   │   │   ├── borrow.json
+│   │   │   │   ├── deposit.json
+│   │   │   │   ├── README.md
+│   │   │   │   ├── repay.json
+│   │   │   │   └── withdraw.json
+│   │   │   ├── expected-corrected.json
+│   │   │   ├── manifest.json
+│   │   │   └── README.md
+│   │   ├── position-mainnet/
+│   │   │   ├── cases/
+│   │   │   │   ├── borrow_1000.json
+│   │   │   │   ├── deposit_1000.json
+│   │   │   │   ├── repay_1000.json
+│   │   │   │   └── withdraw_1000.json
+│   │   │   └── manifest.json
+│   │   ├── position-scope-mainnet/
+│   │   │   ├── cli/
+│   │   │   │   ├── borrow.stderr.txt
+│   │   │   │   ├── borrow.stdout.json
+│   │   │   │   ├── deposit-collateral.stderr.txt
+│   │   │   │   ├── deposit-collateral.stdout.json
+│   │   │   │   ├── repay.stderr.txt
+│   │   │   │   ├── repay.stdout.json
+│   │   │   │   ├── withdraw-collateral.stderr.txt
+│   │   │   │   └── withdraw-collateral.stdout.json
+│   │   │   ├── replay/
+│   │   │   │   ├── borrow.json
+│   │   │   │   ├── deposit.json
+│   │   │   │   ├── repay.json
+│   │   │   │   └── withdraw.json
+│   │   │   ├── expected-corrected.json
+│   │   │   ├── independent-exploration-capture.json
+│   │   │   ├── manifest.json
+│   │   │   ├── README.md
+│   │   │   └── scope-types-and-feed-decode.json
+│   │   ├── solana-bridge-simulate/
+│   │   │   ├── raw/
+│   │   │   │   ├── simulate-program-error.json
+│   │   │   │   ├── simulate-success.json
+│   │   │   │   └── simulate-top-level-error.json
+│   │   │   ├── manifest.json
+│   │   │   └── README.md
+│   │   ├── classification.json
+│   │   ├── manifest.json
+│   │   ├── position-script.json
+│   │   └── scripted-responses.json
+│   └── transactions/
+│       ├── bridge-output.json
+│       ├── manifest.json
+│       ├── position-digest.json
+│       ├── position-output.json
+│       ├── position-wire.json
+│       ├── signer-event-capability-v2.json
+│       ├── signer-protocol-v2.json
+│       └── vectors.json
+├── plans/
+│   ├── 20261217T1514Z-wallet-positions/
+│   │   ├── amendments.md
+│   │   ├── architecture.md
+│   │   ├── README.md
+│   │   ├── requirements.md
+│   │   └── tasks.md
+│   ├── 20261218T1359Z-live-rpc-portfolio/
+│   │   ├── architecture.md
+│   │   ├── README.md
+│   │   ├── requirements.md
+│   │   └── tasks.md
+│   ├── 20261218T1825Z-withdraw-stake-transactions/
+│   │   ├── amendments.md
+│   │   ├── architecture.md
+│   │   ├── README.md
+│   │   ├── requirements.md
+│   │   └── tasks.md
+│   ├── 20261225T1140Z-position-management/
+│   │   ├── acceptance.md
+│   │   ├── amendments.md
+│   │   ├── architecture.md
+│   │   ├── README.md
+│   │   ├── requirements.md
+│   │   └── tasks.md
+│   ├── 20261228T1258Z-cross-chain-bridge/
+│   │   ├── acceptance.md
+│   │   ├── amendments.md
+│   │   ├── architecture.md
+│   │   ├── README.md
+│   │   ├── requirements.md
+│   │   └── tasks.md
+│   └── README.md
+├── scripts/
+│   ├── validate-agent-plugin.py
+│   ├── validate_bridge_fixtures.py
+│   ├── validate_evm_reconcile_fixtures.py
+│   ├── validate_evm_submit_fixtures.py
+│   └── validate_iris_http_fixtures.py
+├── skills/
+│   ├── uniclaviger-account-binding/
+│   │   └── SKILL.md
+│   ├── uniclaviger-bridge-approve/
+│   │   └── SKILL.md
+│   ├── uniclaviger-bridge-burn/
+│   │   └── SKILL.md
+│   ├── uniclaviger-bridge-precheck/
+│   │   └── SKILL.md
+│   ├── uniclaviger-bridge-receive/
+│   │   └── SKILL.md
+│   ├── uniclaviger-bridge-resume/
+│   │   └── SKILL.md
+│   ├── uniclaviger-bridge-status/
+│   │   └── SKILL.md
+│   ├── uniclaviger-collateral/
+│   │   └── SKILL.md
+│   ├── uniclaviger-debt/
+│   │   └── SKILL.md
+│   ├── uniclaviger-install/
+│   │   ├── scripts/
+│   │   │   ├── install-skills.sh
+│   │   │   └── install.sh
+│   │   └── SKILL.md
+│   ├── uniclaviger-portfolio/
+│   │   └── SKILL.md
+│   └── uniclaviger-signer/
+│       ├── scripts/
+│       │   └── keychain-unlock.py
+│       └── SKILL.md
+├── .gitignore
+├── AGENTS.md
+├── Cargo.lock
+├── Cargo.toml
+├── CHANGELOG.md
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+├── LICENSE
+├── package.json
+├── plugin.json
+├── README.md
+└── SECURITY.md
+```
+<!-- root-index:end -->

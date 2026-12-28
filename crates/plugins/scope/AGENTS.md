@@ -59,229 +59,25 @@
 | `B43` | propagate error | when `read_u64_le(data, offset + 16)?` fails; the error from `read_u64_le(data, offset + 16)` is propagated | `read_u64_le(data, offset + 16)?` | `crates/plugins/scope/src/layout.rs:75` | dependency returns Err for `read_u64_le(data, offset + 16)?` | impure ; partial: helper read_u64_le |
 | `B44` | propagate error | when `read_u64_le(data, offset + 24)?` fails; the error from `read_u64_le(data, offset + 24)` is propagated | `read_u64_le(data, offset + 24)?` | `crates/plugins/scope/src/layout.rs:76` | dependency returns Err for `read_u64_le(data, offset + 24)?` | impure ; partial: helper read_u64_le |
 
-## Selection paths
+## Tests
 
-```mermaid
-flowchart TD
-  E0(["scope::failure"])
-  P1{"Ok(failure)<br/>crates/plugins/scope/src/decode.rs:35"}
-  B01["B01 Ok arm"]
-  E0 --> P1
-  P1 -- "yes" --> B01
-  P2{"Err(_)<br/>crates/plugins/scope/src/decode.rs:36"}
-  B02["B02 Err arm"]
-  E0 --> P2
-  P2 -- "yes" --> B02
-```
+| id | test | kind | site | what it tests | why it is needed | test strategy |
+| --- | --- | --- | --- | --- | --- | --- |
+| `T01` | doctest: decode #1 | doc | `crates/plugins/scope/src/lib.rs:12` | Compiles and verifies the documented `decode` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T02` | doctest: decode #2 | doc | `crates/plugins/scope/src/lib.rs:16` | Compiles and verifies the documented `decode` example. | Keeps the public documentation example compiling and aligned with the API contract. | doc example |
+| `T03` | negative_header_identity_layout_and_discriminator_are_named_failures | integration | `crates/plugins/scope/tests/decode.rs:154` | Verifies that header identity layout and discriminator are named failures. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T04` | negative_entry_failures_return_no_partial_facts_and_name_first_last_index | integration | `crates/plugins/scope/tests/decode.rs:232` | Verifies that entry failures return no partial facts and name first last index. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T05` | negative_duplicate_requests_bounds_and_cross_batch_substitution_are_rejected | integration | `crates/plugins/scope/tests/decode.rs:314` | Verifies that duplicate requests bounds and cross batch substitution are rejected. | Prevents regressions that accept, misclassify, or silently continue past this failure or refusal boundary. | integration test asserting the named behaviour across the public boundary |
+| `T06` | positive_real_t29_shared_feed_decodes_all_four_positions_once | integration | `crates/plugins/scope/tests/decode.rs:434` | Verifies that real t29 shared feed decodes all four positions once. | Protects frozen fixture and wire-contract compatibility used across plugins, hosts, and docs. | integration test over frozen offline fixtures |
+| `T07` | positive_multiple_feeds_follow_canonical_order_and_keep_batch_linkage | integration | `crates/plugins/scope/tests/decode.rs:504` | Verifies that multiple feeds follow canonical order and keep batch linkage. | Protects exact boundary, limit, and canonical-encoding behaviour from off-by-one or drift regressions. | integration test asserting the named behaviour across the public boundary |
+| `T08` | positive_boundary_indices_zero_and_511_use_independent_synthetic_vectors | integration | `crates/plugins/scope/tests/decode.rs:545` | Verifies that boundary indices zero and 511 use independent synthetic vectors. | Protects the crate public API surface, dependency direction, and private-boundary contract. | integration test over frozen offline fixtures |
+| `T09` | positive_scope_fact_type_contract_is_frozen | integration | `crates/plugins/scope/tests/decode.rs:624` | Verifies that scope fact type contract is frozen. | Protects the accepted behaviour and observable output contract from regressions. | integration test asserting the named behaviour across the public boundary |
+| `T10` | public_surface_scans_all_sources_against_frozen_allowlist | integration | `crates/plugins/scope/tests/public_surface.rs:144` | Verifies that public surface scans all sources against frozen allowlist. | Protects the crate public API surface, dependency direction, and private-boundary contract. | source-scan and compile-boundary integration test |
+| `T11` | scope_formal_dependencies_are_only_kernel_and_data_and_contract_types_compile | integration | `crates/plugins/scope/tests/public_surface.rs:260` | Verifies that scope formal dependencies are only kernel and data and contract types compile. | Protects the crate public API surface, dependency direction, and private-boundary contract. | source-scan and compile-boundary integration test |
+| `T12` | every_state_event_cell_matches_the_declared_transition_table | integration | `crates/plugins/scope/tests/state_machine.rs:20` | Verifies that every state event cell matches the declared transition table. | Protects the declared state-machine transition table, terminal closure, and reachable paths. | integration test driving the declared state machine across public events |
+| `T13` | terminals_are_closed_and_only_declared_open_events_advance | integration | `crates/plugins/scope/tests/state_machine.rs:79` | Verifies that terminals are closed and only declared open events advance. | Protects the declared state-machine transition table, terminal closure, and reachable paths. | integration test driving the declared state machine across public events |
+| `T14` | machine_has_no_scheduling_words_and_every_state_is_reachable | integration | `crates/plugins/scope/tests/state_machine.rs:155` | Verifies that machine has no scheduling words and every state is reachable. | Protects the declared state-machine transition table, terminal closure, and reachable paths. | integration test driving the declared state machine across public events |
 
-```mermaid
-flowchart TD
-  E0(["scope::request_is_valid"])
-  P1{"input.network() != Network::MainnetBeta &#124;&#124; input.batch_slot().get() == 0 &#124;&#124; input.feeds().is_empty()<br/>crates/plugins/scope/src/decode.rs:43"}
-  B03["B03 network Network guard"]
-  E0 --> P1
-  P1 -- "yes" --> B03
-  P2{"!expected_feeds.insert(feed.expected_address().as_str().to_string()) &#124;&#124; !actual_feeds.insert(feed.actual_address().as_str().to_string())<br/>crates/plugins/scope/src/decode.rs:52"}
-  B04["B04 expected_feeds insert guard"]
-  E0 --> P2
-  P2 -- "yes" --> B04
-  P3{"indices.is_empty() &#124;&#124; indices.len() &gt; SCOPE_PRICE_ENTRY_COUNT<br/>crates/plugins/scope/src/decode.rs:58"}
-  B05["B05 indices is_empty guard"]
-  E0 --> P3
-  P3 -- "yes" --> B05
-  P4{"pair&#91;0&#93; &gt;= pair&#91;1&#93;<br/>crates/plugins/scope/src/decode.rs:62"}
-  B06["B06 pair guard"]
-  E0 --> P4
-  P4 -- "yes" --> B06
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::read_and_validate_entry"])
-  P1{"layout::read_entry(feed.data(), index.get()) .ok_or(OracleDecodeFailureReason::MissingPrice)?<br/>crates/plugins/scope/src/decode.rs:75"}
-  B07["B07 propagate error"]
-  E0 --> P1
-  P1 -- "yes" --> B07
-  P2{"raw.value == 0 &#124;&#124; raw.unix_timestamp == 0 &#124;&#124; raw.last_updated_slot &gt; batch_slot.get()<br/>crates/plugins/scope/src/decode.rs:77"}
-  B08["B08 raw value guard"]
-  E0 --> P2
-  P2 -- "yes" --> B08
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::exact_coverage"])
-  P1{"facts.len() != expected_total<br/>crates/plugins/scope/src/decode.rs:95"}
-  B09["B09 facts len guard"]
-  E0 --> P1
-  P1 -- "yes" --> B09
-  P2{"!actual.insert((fact.feed().as_str().to_string(), fact.index().get()))<br/>crates/plugins/scope/src/decode.rs:106"}
-  B10["B10 actual insert guard"]
-  E0 --> P2
-  P2 -- "yes" --> B10
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::run_decode"])
-  P1{"!request_is_valid(input)<br/>crates/plugins/scope/src/decode.rs:118"}
-  B11["B11 request_is_valid guard"]
-  E0 --> P1
-  P1 -- "yes" --> B11
-  P2{"State::CheckingFeed<br/>crates/plugins/scope/src/decode.rs:134"}
-  B12["B12 CheckingFeed arm"]
-  E0 --> P2
-  P2 -- "yes" --> B12
-  P3{"let Some(feed) = input.feeds().get(feed_position) else<br/>crates/plugins/scope/src/decode.rs:135"}
-  B13["B13 missing value"]
-  E0 --> P3
-  P3 -- "yes" --> B13
-  P4{"HeaderCheck::Valid<br/>crates/plugins/scope/src/decode.rs:140"}
-  B14["B14 Valid arm"]
-  E0 --> P4
-  P4 -- "yes" --> B14
-  P5{"HeaderCheck::MissingBytes<br/>crates/plugins/scope/src/decode.rs:145"}
-  B15["B15 MissingBytes arm"]
-  E0 --> P5
-  P5 -- "yes" --> B15
-  P6{"HeaderCheck::IdentityMismatch<br/>crates/plugins/scope/src/decode.rs:154"}
-  B16["B16 IdentityMismatch arm"]
-  E0 --> P6
-  P6 -- "yes" --> B16
-  P7{"HeaderCheck::UnsupportedLayout<br/>crates/plugins/scope/src/decode.rs:159"}
-  B17["B17 UnsupportedLayout arm"]
-  E0 --> P7
-  P7 -- "yes" --> B17
-  P8{"HeaderCheck::MalformedHeader<br/>crates/plugins/scope/src/decode.rs:168"}
-  B18["B18 MalformedHeader arm"]
-  E0 --> P8
-  P8 -- "yes" --> B18
-  P9{"State::DecodingEntry<br/>crates/plugins/scope/src/decode.rs:179"}
-  B19["B19 DecodingEntry arm"]
-  E0 --> P9
-  P9 -- "yes" --> B19
-  P10{"let Some(index) = feed.indices().get(entry_position).copied() else<br/>crates/plugins/scope/src/decode.rs:182"}
-  B20["B20 missing value"]
-  E0 --> P10
-  P10 -- "yes" --> B20
-  P11{"usize::from(index.get()) &gt;= SCOPE_PRICE_ENTRY_COUNT<br/>crates/plugins/scope/src/decode.rs:185"}
-  B21["B21 usize from guard"]
-  E0 --> P11
-  P11 -- "yes" --> B21
-  P12{"layout::read_entry(feed.data(), index.get()).is_none()<br/>crates/plugins/scope/src/decode.rs:194"}
-  B22["B22 layout read_entry guard"]
-  E0 --> P12
-  P12 -- "yes" --> B22
-  P13{"Ok(fact)<br/>crates/plugins/scope/src/decode.rs:204"}
-  B23["B23 Ok arm"]
-  E0 --> P13
-  P13 -- "yes" --> B23
-  P14{"Err(reason)<br/>crates/plugins/scope/src/decode.rs:205"}
-  B24["B24 Err arm"]
-  E0 --> P14
-  P14 -- "yes" --> B24
-  P15{"entry_position &lt; feed.indices().len()<br/>crates/plugins/scope/src/decode.rs:219"}
-  B25["B25 entry_position feed guard"]
-  E0 --> P15
-  P15 -- "yes" --> B25
-  P16{"feed_position + 1 &lt; input.feeds().len()<br/>crates/plugins/scope/src/decode.rs:222"}
-  B26["B26 else-if guard"]
-  E0 --> P16
-  P16 -- "yes" --> B26
-  P17{"!(feed_position + 1 &lt; input.feeds().len())<br/>crates/plugins/scope/src/decode.rs:227"}
-  B27["B27 fallback branch"]
-  E0 --> P17
-  P17 -- "yes" --> B27
-  P18{"State::Sealing<br/>crates/plugins/scope/src/decode.rs:232"}
-  B28["B28 Sealing arm"]
-  E0 --> P18
-  P18 -- "yes" --> B28
-  P19{"remaining != 0 &#124;&#124; !exact_coverage(input, &amp;facts)<br/>crates/plugins/scope/src/decode.rs:233"}
-  B29["B29 remaining exact_coverage guard"]
-  E0 --> P19
-  P19 -- "yes" --> B29
-  P20{"Ok(facts)<br/>crates/plugins/scope/src/decode.rs:244"}
-  B30["B30 Ok arm"]
-  E0 --> P20
-  P20 -- "yes" --> B30
-  P21{"Err(_)<br/>crates/plugins/scope/src/decode.rs:245"}
-  B31["B31 Err arm"]
-  E0 --> P21
-  P21 -- "yes" --> B31
-  P22{"State::Accepted &#124; State::Decoded &#124; State::InvalidRequest &#124; State::Incomplete &#124; State::WrongFeed &#124; State::UnsupportedFormat &#124; State::MissingPrice &#124; State::InvalidData<br/>crates/plugins/scope/src/decode.rs:255"}
-  B32["B32 InvalidData arm"]
-  E0 --> P22
-  P22 -- "yes" --> B32
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::check_header"])
-  P1{"feed.expected_address() != feed.actual_address() &#124;&#124; feed.owner().as_str() != SCOPE_ORACLE_OWNER &#124;&#124; feed.executable()<br/>crates/plugins/scope/src/layout.rs:33"}
-  B33["B33 feed expected_address guard"]
-  E0 --> P1
-  P1 -- "yes" --> B33
-  P2{"data.len() &lt; SCOPE_PRICES_ACCOUNT_BYTES<br/>crates/plugins/scope/src/layout.rs:40"}
-  B34["B34 data len guard"]
-  E0 --> P2
-  P2 -- "yes" --> B34
-  P3{"data.len() &gt; SCOPE_PRICES_ACCOUNT_BYTES<br/>crates/plugins/scope/src/layout.rs:43"}
-  B35["B35 data len guard"]
-  E0 --> P3
-  P3 -- "yes" --> B35
-  P4{"data&#91;..8&#93; != SCOPE_PRICES_DISCRIMINATOR<br/>crates/plugins/scope/src/layout.rs:46"}
-  B36["B36 data SCOPE_PRICES_DISCRIMINATOR guard"]
-  E0 --> P4
-  P4 -- "yes" --> B36
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::entry_offset"])
-  P1{"index &gt;= SCOPE_PRICE_ENTRY_COUNT<br/>crates/plugins/scope/src/layout.rs:53"}
-  B37["B37 index SCOPE_PRICE_ENTRY_COUNT guard"]
-  E0 --> P1
-  P1 -- "yes" --> B37
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::read_u64_le"])
-  P1{"bytes.get(start..start + 8)?<br/>crates/plugins/scope/src/layout.rs:60"}
-  B38["B38 propagate error"]
-  E0 --> P1
-  P1 -- "yes" --> B38
-```
-
-```mermaid
-flowchart TD
-  E0(["scope::read_entry"])
-  P1{"entry_offset(usize::from(index))?<br/>crates/plugins/scope/src/layout.rs:68"}
-  B39["B39 propagate error"]
-  E0 --> P1
-  P1 -- "yes" --> B39
-  P2{"data.get(offset..offset + 32).is_none()<br/>crates/plugins/scope/src/layout.rs:69"}
-  B40["B40 data get guard"]
-  E0 --> P2
-  P2 -- "yes" --> B40
-  P3{"read_u64_le(data, offset)?<br/>crates/plugins/scope/src/layout.rs:73"}
-  B41["B41 propagate error"]
-  E0 --> P3
-  P3 -- "yes" --> B41
-  P4{"read_u64_le(data, offset + 8)?<br/>crates/plugins/scope/src/layout.rs:74"}
-  B42["B42 propagate error"]
-  E0 --> P4
-  P4 -- "yes" --> B42
-  P5{"read_u64_le(data, offset + 16)?<br/>crates/plugins/scope/src/layout.rs:75"}
-  B43["B43 propagate error"]
-  E0 --> P5
-  P5 -- "yes" --> B43
-  P6{"read_u64_le(data, offset + 24)?<br/>crates/plugins/scope/src/layout.rs:76"}
-  B44["B44 propagate error"]
-  E0 --> P6
-  P6 -- "yes" --> B44
-```
-
-<!-- branch-map: {"version":1,"mode":"1c178e338dea8fcaecc81ef8","ignored":[],"rows":{"B01":["9a268670532ca04f450eae87","92410e02efa8ae508c6bf0a7"],"B02":["9a268670532ca04f450eae87","f8fe3cd788e09219fad3b9c4"],"B03":["e90cf906b5fce31a7d26cdbb","3a1a5eb4ac922713ae365dfa"],"B04":["e90cf906b5fce31a7d26cdbb","031c281a00872af5a7541144"],"B05":["e90cf906b5fce31a7d26cdbb","5cbdfc0226987b34db115802"],"B06":["e90cf906b5fce31a7d26cdbb","049b2cc633996399fa271e95"],"B07":["be1b7ff01de8468c2912118a","66823f3c2a982661687406a4"],"B08":["5d41d6cc8cb22ff2c40dc36c","89baf5088bfeb898cb5e5d61"],"B09":["071bdd843904639857e68f30","e722907005da6bc94ab5975f"],"B10":["071bdd843904639857e68f30","e0865c1dd86bc84464df36f6"],"B11":["37eea850f4035fec131ec3bf","af40be3e508047606fc40776"],"B12":["591b4baa6a802210089667a4","85fd61818ea2fbf5561157cf"],"B13":["530ed0f62524dfde481826f1","99cd1d2a18d67bad641f0b5a"],"B14":["591b4baa6a802210089667a4","32d56c427de776631d9727bb"],"B15":["591b4baa6a802210089667a4","80350f97d7081d9cb01b9ca8"],"B16":["591b4baa6a802210089667a4","0ded8e47cca1be3bfa4596b3"],"B17":["591b4baa6a802210089667a4","94fcfd84bcdb0645e7029fbb"],"B18":["591b4baa6a802210089667a4","9ef14393e8028bdd24391c0c"],"B19":["591b4baa6a802210089667a4","df1899e5db96cdf66edb6b94"],"B20":["530ed0f62524dfde481826f1","baaadfced1fb9fe1dd2b337d"],"B21":["37eea850f4035fec131ec3bf","99d73a7aac9b5b0e693f8af3"],"B22":["37eea850f4035fec131ec3bf","9a911da547706543b168a9c7"],"B23":["591b4baa6a802210089667a4","8909f6c899438245e78a80c4"],"B24":["591b4baa6a802210089667a4","38074ad7f5d741f8e043fa13"],"B25":["37eea850f4035fec131ec3bf","0afb47540956d1bd06e54895"],"B26":["e64d9287b5be20c86b13a51f","a33bc7b5ac99326146052ff2"],"B27":["23e4650417e2cf6afbe60e18","f35504cd59e6e1ed1cb8ed4c"],"B28":["591b4baa6a802210089667a4","49b766e7ac4102ec1a5e2472"],"B29":["37eea850f4035fec131ec3bf","70ffb55f031199de48f829da"],"B30":["591b4baa6a802210089667a4","99c6ddc10952d8ecb5a93d49"],"B31":["591b4baa6a802210089667a4","4c693638e8b54f20e7c2b37b"],"B32":["591b4baa6a802210089667a4","30e41d5bcc5802eeb6b5b62b"],"B33":["a45e6f5ce9b295b59641ccfa","745fc6b64e1b41f84b9a0c32"],"B34":["a45e6f5ce9b295b59641ccfa","b8bd7ce1a7a2736f29c53e89"],"B35":["a45e6f5ce9b295b59641ccfa","91c05d2085e405ba1994e058"],"B36":["a45e6f5ce9b295b59641ccfa","a25cd2e3948ba7d6b72f62ac"],"B37":["0c4bd548e71662b21dfeae8b","2bade81440fbde5b2c13f37c"],"B38":["403edbc1e5e7f09544337a2b","ed7214f6c22a063aff2ff106"],"B39":["4e1d26202b9bc8c0d4638867","fbc8ba14bdb38e177160ea04"],"B40":["ccc015077b22eb5d7bbd1987","2c65489eba95b638fa75b953"],"B41":["4e1d26202b9bc8c0d4638867","665aa7a21c9d0872437d5b1d"],"B42":["4e1d26202b9bc8c0d4638867","47c511b87a690f9327af02b4"],"B43":["4e1d26202b9bc8c0d4638867","be3009ce780175fa0473ce79"],"B44":["4e1d26202b9bc8c0d4638867","de149ab815a20b6385c0b327"]}} -->
-<!-- generated: 3cbaca444ece0ea7c6f96d0691fc12ff3de83b0b @ 2026-12-26 -->
+<!-- branch-map: {"version":2,"mode":"1c178e338dea8fcaecc81ef8","ignored":[],"rows":{"B01":["9a268670532ca04f450eae87","92410e02efa8ae508c6bf0a7"],"B02":["9a268670532ca04f450eae87","f8fe3cd788e09219fad3b9c4"],"B03":["e90cf906b5fce31a7d26cdbb","3a1a5eb4ac922713ae365dfa"],"B04":["e90cf906b5fce31a7d26cdbb","031c281a00872af5a7541144"],"B05":["e90cf906b5fce31a7d26cdbb","5cbdfc0226987b34db115802"],"B06":["e90cf906b5fce31a7d26cdbb","049b2cc633996399fa271e95"],"B07":["be1b7ff01de8468c2912118a","66823f3c2a982661687406a4"],"B08":["5d41d6cc8cb22ff2c40dc36c","89baf5088bfeb898cb5e5d61"],"B09":["071bdd843904639857e68f30","e722907005da6bc94ab5975f"],"B10":["071bdd843904639857e68f30","e0865c1dd86bc84464df36f6"],"B11":["37eea850f4035fec131ec3bf","af40be3e508047606fc40776"],"B12":["591b4baa6a802210089667a4","85fd61818ea2fbf5561157cf"],"B13":["530ed0f62524dfde481826f1","99cd1d2a18d67bad641f0b5a"],"B14":["591b4baa6a802210089667a4","32d56c427de776631d9727bb"],"B15":["591b4baa6a802210089667a4","80350f97d7081d9cb01b9ca8"],"B16":["591b4baa6a802210089667a4","0ded8e47cca1be3bfa4596b3"],"B17":["591b4baa6a802210089667a4","94fcfd84bcdb0645e7029fbb"],"B18":["591b4baa6a802210089667a4","9ef14393e8028bdd24391c0c"],"B19":["591b4baa6a802210089667a4","df1899e5db96cdf66edb6b94"],"B20":["530ed0f62524dfde481826f1","baaadfced1fb9fe1dd2b337d"],"B21":["37eea850f4035fec131ec3bf","99d73a7aac9b5b0e693f8af3"],"B22":["37eea850f4035fec131ec3bf","9a911da547706543b168a9c7"],"B23":["591b4baa6a802210089667a4","8909f6c899438245e78a80c4"],"B24":["591b4baa6a802210089667a4","38074ad7f5d741f8e043fa13"],"B25":["37eea850f4035fec131ec3bf","0afb47540956d1bd06e54895"],"B26":["e64d9287b5be20c86b13a51f","a33bc7b5ac99326146052ff2"],"B27":["23e4650417e2cf6afbe60e18","f35504cd59e6e1ed1cb8ed4c"],"B28":["591b4baa6a802210089667a4","49b766e7ac4102ec1a5e2472"],"B29":["37eea850f4035fec131ec3bf","70ffb55f031199de48f829da"],"B30":["591b4baa6a802210089667a4","99c6ddc10952d8ecb5a93d49"],"B31":["591b4baa6a802210089667a4","4c693638e8b54f20e7c2b37b"],"B32":["591b4baa6a802210089667a4","30e41d5bcc5802eeb6b5b62b"],"B33":["a45e6f5ce9b295b59641ccfa","745fc6b64e1b41f84b9a0c32"],"B34":["a45e6f5ce9b295b59641ccfa","b8bd7ce1a7a2736f29c53e89"],"B35":["a45e6f5ce9b295b59641ccfa","91c05d2085e405ba1994e058"],"B36":["a45e6f5ce9b295b59641ccfa","a25cd2e3948ba7d6b72f62ac"],"B37":["0c4bd548e71662b21dfeae8b","2bade81440fbde5b2c13f37c"],"B38":["403edbc1e5e7f09544337a2b","ed7214f6c22a063aff2ff106"],"B39":["4e1d26202b9bc8c0d4638867","fbc8ba14bdb38e177160ea04"],"B40":["ccc015077b22eb5d7bbd1987","2c65489eba95b638fa75b953"],"B41":["4e1d26202b9bc8c0d4638867","665aa7a21c9d0872437d5b1d"],"B42":["4e1d26202b9bc8c0d4638867","47c511b87a690f9327af02b4"],"B43":["4e1d26202b9bc8c0d4638867","be3009ce780175fa0473ce79"],"B44":["4e1d26202b9bc8c0d4638867","de149ab815a20b6385c0b327"]},"tests":{"T01":["272e4fe26e064b53a2ccb702","crates/plugins/scope/src/lib.rs:12"],"T02":["468531d09566013694cc5039","crates/plugins/scope/src/lib.rs:16"],"T03":["b3c8f3b11a3643844a4fc0b5","crates/plugins/scope/tests/decode.rs:154"],"T04":["9dc600ab289155a9a6de56e8","crates/plugins/scope/tests/decode.rs:232"],"T05":["d3dbe95724403b3e9eb078cb","crates/plugins/scope/tests/decode.rs:314"],"T06":["a6a89766c9e16ec0fef0ffc7","crates/plugins/scope/tests/decode.rs:434"],"T07":["1799ac0961af6b4b5c615dbf","crates/plugins/scope/tests/decode.rs:504"],"T08":["b504793ad5c78eeef18669d7","crates/plugins/scope/tests/decode.rs:545"],"T09":["e120d7e6afde419fbf44c688","crates/plugins/scope/tests/decode.rs:624"],"T10":["b17caf8ea3f03211f495ea06","crates/plugins/scope/tests/public_surface.rs:144"],"T11":["d3e179249c729c663f70b210","crates/plugins/scope/tests/public_surface.rs:260"],"T12":["916af2b48b3cd479170c4373","crates/plugins/scope/tests/state_machine.rs:20"],"T13":["75645843aafb54c974b5aa8f","crates/plugins/scope/tests/state_machine.rs:79"],"T14":["9760de06fa420d6063a177ce","crates/plugins/scope/tests/state_machine.rs:155"]}} -->
+<!-- generated: fa6946f9e55cb7a15fa3b1b2291b3a1187d7bf7b @ 2026-12-29 -->
 <!-- study:end -->
