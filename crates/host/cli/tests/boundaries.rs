@@ -1210,6 +1210,41 @@ fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
     }
 }
 
+/// Collect every task that declares `authority` inside a `TaskContract` impl
+/// block in `contracts.rs`.
+fn task_authority_declarers(contracts: &str, authority: &str) -> Vec<String> {
+    let code = strip_comments(contracts);
+    let declaration = format!("const AUTHORITY: WriteAuthority = WriteAuthority::{authority};");
+    let mut declarers = Vec::new();
+    let mut remaining = code.as_str();
+    while let Some(start) = remaining.find("impl TaskContract for ") {
+        let after_header = &remaining[start + "impl TaskContract for ".len()..];
+        let name_end = after_header
+            .find(|c: char| c.is_whitespace() || c == '{')
+            .expect("task impl has a name");
+        let task = &after_header[..name_end];
+        let body_and_rest = &after_header[name_end..];
+        let close = body_and_rest
+            .find("\n}")
+            .expect("task impl has a closing brace");
+        let block = &body_and_rest[..close];
+        if block.lines().any(|line| line.trim() == declaration) {
+            declarers.push(task.to_string());
+        }
+        remaining = &body_and_rest[close + 2..];
+    }
+    // Catch an authority declaration accidentally placed outside any impl.
+    let total = code
+        .matches(&format!("= WriteAuthority::{authority};"))
+        .count();
+    assert_eq!(
+        total,
+        declarers.len(),
+        "{authority} declarations must all be inside a TaskContract impl"
+    );
+    declarers
+}
+
 #[test]
 fn t30_exclusive_authority_counts_do_not_grow() {
     let contracts = fs::read_to_string(
@@ -1237,25 +1272,137 @@ fn t30_exclusive_authority_counts_do_not_grow() {
         );
         assert!(contracts.contains(&format!("pub struct {task};")));
     }
-    for (authority, task, label) in [
-        ("SignExactDigest", "SignMessageTask", "exact sign"),
+    // Effect capabilities are not duplicated per task name: only the
+    // declarative allowlist may declare the shared signing and broadcast
+    // authorities. Any unlisted task, duplicate declarer or missing declarer
+    // fails this exact-set comparison.
+    for (authority, allowed, label) in [
+        (
+            "SignExactDigest",
+            ["BridgeSignerCapabilityTask", "SignMessageTask"],
+            "exact sign",
+        ),
         (
             "ExternalTransactionBroadcast",
-            "SubmitTransactionTask",
+            ["BridgeSubmitTask", "SubmitTransactionTask"],
             "broadcast",
         ),
     ] {
+        let mut actual = task_authority_declarers(&contracts, authority);
+        actual.sort();
+        let mut expected: Vec<String> = allowed.iter().map(|task| (*task).to_string()).collect();
+        expected.sort();
         assert_eq!(
-            contracts
-                .matches(&format!(
-                    "const AUTHORITY: WriteAuthority = WriteAuthority::{authority};"
-                ))
-                .count(),
-            1,
-            "{label} declaration must remain unique"
+            actual, expected,
+            "{label} authority declarers must be exactly the allowlist"
         );
-        assert!(contracts.contains(&format!("pub struct {task};")));
+        for task in allowed {
+            assert_eq!(
+                contracts.matches(&format!("pub struct {task};")).count(),
+                1,
+                "{task} must be declared exactly once"
+            );
+            assert_eq!(
+                contracts
+                    .matches(&format!("impl TaskContract for {task} {{"))
+                    .count(),
+                1,
+                "{task} must have exactly one TaskContract impl"
+            );
+        }
     }
+    // All four declarers reuse the shared signer protocol and frozen-bytes
+    // submit shapes rather than declaring a second boundary.
+    for (task, input, output) in [
+        (
+            "SignMessageTask",
+            "SignMessageRequest",
+            "ProcessResult<SignedMessage>",
+        ),
+        (
+            "BridgeSignerCapabilityTask",
+            "SignMessageRequestV2",
+            "ProcessResult<SignedMessageV2>",
+        ),
+        (
+            "SubmitTransactionTask",
+            "SignedTransaction",
+            "ProcessResult<SignatureBytes>",
+        ),
+        (
+            "BridgeSubmitTask",
+            "FrozenSignedBytes",
+            "ProcessResult<BridgeTransactionIdentity>",
+        ),
+    ] {
+        let marker = format!("impl TaskContract for {task} {{");
+        let start = contracts.find(&marker).expect("task impl present");
+        let block = &contracts[start..start + 400.min(contracts.len() - start)];
+        assert!(
+            block.contains(&format!("type Input = {input};")),
+            "{task} must use the shared input shape {input}"
+        );
+        assert!(
+            block.contains(&format!("type Output = {output};")),
+            "{task} must use the shared output shape {output}"
+        );
+    }
+    // The single CLI Host assembly owns the shared signer-client entry and the
+    // shared frozen-bytes tx-submit boundary.
+    let root = workspace_root();
+    let mut manifests = Vec::new();
+    for layer in ["kernel", "data", "components", "plugins", "host"] {
+        for entry in fs::read_dir(root.join("crates").join(layer)).unwrap() {
+            let manifest = entry.unwrap().path().join("Cargo.toml");
+            if manifest.is_file() {
+                manifests.push(manifest);
+            }
+        }
+    }
+    manifests.sort();
+    let mut signer_client_hosts = Vec::new();
+    let mut tx_submit_hosts = Vec::new();
+    for manifest_path in manifests {
+        let manifest = fs::read_to_string(&manifest_path).unwrap();
+        let relative = manifest_path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        for line in normal_dependency_lines(&manifest) {
+            if line == "uniclaviger-signer-client.workspace = true" {
+                signer_client_hosts.push(relative.clone());
+            }
+            if line == "uniclaviger-tx-submit.workspace = true" {
+                tx_submit_hosts.push(relative.clone());
+            }
+        }
+    }
+    assert_eq!(
+        signer_client_hosts,
+        vec!["crates/host/cli/Cargo.toml"],
+        "only the CLI Host may own the shared signer-client entry"
+    );
+    assert_eq!(
+        tx_submit_hosts,
+        vec!["crates/host/cli/Cargo.toml"],
+        "only the CLI Host may own the shared tx-submit boundary"
+    );
+    let execution =
+        fs::read_to_string(root.join("crates/host/cli/src/host/tasks/execution.rs")).unwrap();
+    for boundary in [
+        "if task != SignMessageTask::descriptor()",
+        "if task != SubmitTransactionTask::descriptor()",
+    ] {
+        assert!(
+            execution.contains(boundary),
+            "CLI Host execution must keep the shared boundary check {boundary}"
+        );
+    }
+    assert!(
+        execution.contains("SignerClient::new(") && execution.contains("TxSubmitTask::new("),
+        "CLI Host execution must route through the shared signer-client and tx-submit"
+    );
     // Every new T30 task is explicitly ReadOnly.
     for task in [
         "ReadPositionSnapshotTask",
