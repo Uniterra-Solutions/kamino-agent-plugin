@@ -1,5 +1,7 @@
 # uniclaviger CCTP V2 跨鏈橋宏觀架構（2026-12-28）
 
+董事長已於 2026-12-28 定案（照方案：一個 evm plugin 加 Ethereum Mainnet／Arbitrum One 兩個 immutable profiles）。
+
 由架構設計司司長提交，主任彙總寫入。基線 main `e0d17e7` 的五層架構。Object 是受驗證的 route、quote、transfer record、CCTP message／attestation、交易與結果；Operation 是純額度、domain、地址、費用及證明核對；Task 依序推進預檢、approve、burn、attest、receive、status、resume；Actor 是 CLI Host（唯一流程及持久化寫入權）與 Signer Host（只持有簽名能力）。
 
 ## data
