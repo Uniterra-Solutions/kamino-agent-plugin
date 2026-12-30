@@ -166,7 +166,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         (
             "src/lib.rs",
-            "pub use task::{PortfolioResultClass, PortfolioTaskOutcome, portfolio_read_flow};",
+            "pub use task::{PortfolioResultClass, PortfolioTaskOutcome, read_sections_flow};",
         ),
         // Declared HTTP boundary input/answer types required by the task.
         ("src/http.rs", "pub struct HttpRequest {"),
@@ -198,23 +198,23 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "pub fn run(&self, request: &PortfolioReadRequest, read_at: Timestamp) -> PortfolioTaskOutcome {",
         ),
         // Declared task machine, result class and task outcome.
-        ("src/task.rs", "pub portfolio_read_flow {"),
+        ("src/task.rs", "pub read_sections_flow {"),
         ("src/task.rs", "pub enum PortfolioResultClass {"),
         (
             "src/task.rs",
-            "pub fn terminal_state(self) -> portfolio_read_flow::State {",
+            "pub fn terminal_state(self) -> read_sections_flow::State {",
         ),
         (
             "src/task.rs",
-            "pub fn from_terminal(state: portfolio_read_flow::State) -> Option<Self> {",
+            "pub fn from_terminal(state: read_sections_flow::State) -> Option<Self> {",
         ),
         ("src/task.rs", "pub struct PortfolioTaskOutcome {"),
-        ("src/task.rs", "pub terminal: portfolio_read_flow::State,"),
+        ("src/task.rs", "pub terminal: read_sections_flow::State,"),
         ("src/task.rs", "pub result_class: PortfolioResultClass,"),
         ("src/task.rs", "pub evidence: ExternalEvidence,"),
         (
             "src/task.rs",
-            "pub fn new(terminal: portfolio_read_flow::State, evidence: ExternalEvidence) -> Self {",
+            "pub fn new(terminal: read_sections_flow::State, evidence: ExternalEvidence) -> Self {",
         ),
     ]
     .into_iter()

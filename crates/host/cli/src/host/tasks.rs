@@ -334,30 +334,19 @@ impl HostTasks for RealTaskRunner {
         StoreWriteTask::new(&self.store).run(&input)
     }
 
-    fn collect_portfolio(
-        &mut self,
-        _task: TaskDescriptor,
-        input: PortfolioReadRequest,
-    ) -> ExternalEvidence {
-        // The Host wiring maps the component's neutral section requirement to
-        // this section-source read request before reaching the adapter.
+    fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
+        // The Host wiring only adapts the component's neutral section
+        // requirement to the section-source request; the ReadSections task
+        // machine owns the single GET, unsupported-network refusal, section
+        // translation and gap classification.
         let read_at = input.target.read_started_at;
-        if input.target.scope.network != Network::MainnetBeta {
-            let offline = http::RejectedHttpTransport;
-            return PortfolioTask::new(
-                &offline,
-                self.portfolio_config.clone(),
-                &self.mint_decimals,
-            )
-            .run(&input, read_at)
-            .evidence;
-        }
-        let task = PortfolioTask::new(
+        PortfolioTask::new(
             self.portfolio_transport.as_ref(),
             self.portfolio_config.clone(),
             &self.mint_decimals,
-        );
-        task.run(&input, read_at).evidence
+        )
+        .run(&input, read_at)
+        .evidence
     }
 
     fn collect_klend(

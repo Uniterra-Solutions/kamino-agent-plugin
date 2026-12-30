@@ -7,7 +7,7 @@ use uniclaviger_data::positions::{MintDecimalsCatalog, MintDecimalsEntry, PAGE_V
 use uniclaviger_data::shapes::*;
 use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
-    portfolio_read_flow,
+    read_sections_flow,
 };
 
 fn mint_decimals_catalog() -> MintDecimalsCatalog {
@@ -124,7 +124,7 @@ fn portfolio_mainnet_base_endpoint_replays_real_contract_fixture() {
 
     assert_eq!(
         outcome.terminal,
-        portfolio_read_flow::State::CompleteEvidence
+        read_sections_flow::State::CompleteEvidence
     );
     assert_eq!(outcome.result_class.terminal_state(), outcome.terminal);
     assert_eq!(outcome.evidence.outcome, EvidenceOutcome::Complete);

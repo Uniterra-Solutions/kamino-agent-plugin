@@ -180,15 +180,6 @@ pub trait TaskContract {
     }
 }
 
-/// Portfolio plugin read returning product records and sync evidence.
-pub struct CollectPortfolioTask;
-impl TaskContract for CollectPortfolioTask {
-    type Input = PortfolioReadRequest;
-    type Output = ExternalEvidence;
-    const KIND: TaskKind = TaskKind::CollectPortfolio;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// KLend plugin read returning account facts, reserve conversions and gaps.
 pub struct CollectKlendTask;
 impl TaskContract for CollectKlendTask {

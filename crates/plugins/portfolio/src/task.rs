@@ -1,14 +1,17 @@
-//! Portfolio read task state machine and terminal result classes.
+//! Portfolio ReadSections operation machine and terminal result classes.
 //!
 //! The plugin performs one GET request for all requested sections, translates
-//! and checks the response sections, then reaches a terminal class. There is
-//! no continuation state.
+//! and checks the response sections, then reaches a terminal answer. Complete
+//! evidence is `Sections`; partial evidence, bad shapes and missing sections
+//! map onto the existing result classes without changing evidence. Every
+//! non-terminal cell is declared or explicitly rejected; there are no open
+//! states.
 
 use uniclaviger_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
 
 uniclaviger_kernel::machine! {
     /// Portfolio read task: accepted -> requesting -> translating -> terminal.
-    pub portfolio_read_flow {
+    pub read_sections_flow {
         initial: Accepted;
         states { Accepted, Requesting, Translating, Finalizing }
         terminal {
@@ -20,7 +23,7 @@ uniclaviger_kernel::machine! {
             SectionsChecked, Finalize, ReachComplete, ReachPartial, ReachRefused,
             ReachTimeout, ReachUnsupported, ReachLimitReached, ReachFailed
         }
-        open { Accepted, Requesting, Translating, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Begin => Requesting,
@@ -44,6 +47,27 @@ uniclaviger_kernel::machine! {
                 ReachFailed => Failed,
             }
         }
+        reject {
+            Accepted {
+                ResponseReceived, RequestFailed, SectionsChecked, Finalize,
+                ReachComplete, ReachPartial, ReachRefused, ReachTimeout,
+                ReachUnsupported, ReachLimitReached, ReachFailed
+            }
+            Requesting {
+                Begin, NetworkUnsupported, SectionsChecked, Finalize,
+                ReachComplete, ReachPartial, ReachRefused, ReachTimeout,
+                ReachUnsupported, ReachLimitReached, ReachFailed
+            }
+            Translating {
+                Begin, NetworkUnsupported, ResponseReceived, RequestFailed,
+                Finalize, ReachComplete, ReachPartial, ReachRefused,
+                ReachTimeout, ReachUnsupported, ReachLimitReached, ReachFailed
+            }
+            Finalizing {
+                Begin, NetworkUnsupported, ResponseReceived, RequestFailed,
+                SectionsChecked
+            }
+        }
     }
 }
 
@@ -60,27 +84,27 @@ pub enum PortfolioResultClass {
 }
 
 impl PortfolioResultClass {
-    pub fn terminal_state(self) -> portfolio_read_flow::State {
+    pub fn terminal_state(self) -> read_sections_flow::State {
         match self {
-            Self::CompleteEvidence => portfolio_read_flow::State::CompleteEvidence,
-            Self::PartialEvidence => portfolio_read_flow::State::PartialEvidence,
-            Self::Refused => portfolio_read_flow::State::Refused,
-            Self::UnavailableTimeout => portfolio_read_flow::State::UnavailableTimeout,
-            Self::Unsupported => portfolio_read_flow::State::Unsupported,
-            Self::LimitReached => portfolio_read_flow::State::LimitReached,
-            Self::Failed => portfolio_read_flow::State::Failed,
+            Self::CompleteEvidence => read_sections_flow::State::CompleteEvidence,
+            Self::PartialEvidence => read_sections_flow::State::PartialEvidence,
+            Self::Refused => read_sections_flow::State::Refused,
+            Self::UnavailableTimeout => read_sections_flow::State::UnavailableTimeout,
+            Self::Unsupported => read_sections_flow::State::Unsupported,
+            Self::LimitReached => read_sections_flow::State::LimitReached,
+            Self::Failed => read_sections_flow::State::Failed,
         }
     }
 
-    pub fn from_terminal(state: portfolio_read_flow::State) -> Option<Self> {
+    pub fn from_terminal(state: read_sections_flow::State) -> Option<Self> {
         match state {
-            portfolio_read_flow::State::CompleteEvidence => Some(Self::CompleteEvidence),
-            portfolio_read_flow::State::PartialEvidence => Some(Self::PartialEvidence),
-            portfolio_read_flow::State::Refused => Some(Self::Refused),
-            portfolio_read_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
-            portfolio_read_flow::State::Unsupported => Some(Self::Unsupported),
-            portfolio_read_flow::State::LimitReached => Some(Self::LimitReached),
-            portfolio_read_flow::State::Failed => Some(Self::Failed),
+            read_sections_flow::State::CompleteEvidence => Some(Self::CompleteEvidence),
+            read_sections_flow::State::PartialEvidence => Some(Self::PartialEvidence),
+            read_sections_flow::State::Refused => Some(Self::Refused),
+            read_sections_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
+            read_sections_flow::State::Unsupported => Some(Self::Unsupported),
+            read_sections_flow::State::LimitReached => Some(Self::LimitReached),
+            read_sections_flow::State::Failed => Some(Self::Failed),
             _ => None,
         }
     }
@@ -90,39 +114,39 @@ impl PortfolioResultClass {
 /// terminal class and the event that reaches it.
 pub(crate) fn classify_portfolio_outcome(
     outcome: EvidenceOutcome,
-) -> (PortfolioResultClass, portfolio_read_flow::Event) {
+) -> (PortfolioResultClass, read_sections_flow::Event) {
     match outcome {
         EvidenceOutcome::Complete => (
             PortfolioResultClass::CompleteEvidence,
-            portfolio_read_flow::Event::ReachComplete,
+            read_sections_flow::Event::ReachComplete,
         ),
         EvidenceOutcome::Partial(_) => (
             PortfolioResultClass::PartialEvidence,
-            portfolio_read_flow::Event::ReachPartial,
+            read_sections_flow::Event::ReachPartial,
         ),
         EvidenceOutcome::Rejected => (
             PortfolioResultClass::Refused,
-            portfolio_read_flow::Event::ReachRefused,
+            read_sections_flow::Event::ReachRefused,
         ),
         EvidenceOutcome::TimedOut => (
             PortfolioResultClass::UnavailableTimeout,
-            portfolio_read_flow::Event::ReachTimeout,
+            read_sections_flow::Event::ReachTimeout,
         ),
         EvidenceOutcome::Unsupported => (
             PortfolioResultClass::Unsupported,
-            portfolio_read_flow::Event::ReachUnsupported,
+            read_sections_flow::Event::ReachUnsupported,
         ),
         EvidenceOutcome::LimitReached => (
             PortfolioResultClass::LimitReached,
-            portfolio_read_flow::Event::ReachLimitReached,
+            read_sections_flow::Event::ReachLimitReached,
         ),
         EvidenceOutcome::Failed => (
             PortfolioResultClass::Failed,
-            portfolio_read_flow::Event::ReachFailed,
+            read_sections_flow::Event::ReachFailed,
         ),
         _ => (
             PortfolioResultClass::Failed,
-            portfolio_read_flow::Event::ReachFailed,
+            read_sections_flow::Event::ReachFailed,
         ),
     }
 }
@@ -160,13 +184,13 @@ pub(crate) fn aggregate_portfolio_outcome(
 /// Terminal outcome of one portfolio read task invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortfolioTaskOutcome {
-    pub terminal: portfolio_read_flow::State,
+    pub terminal: read_sections_flow::State,
     pub result_class: PortfolioResultClass,
     pub evidence: ExternalEvidence,
 }
 
 impl PortfolioTaskOutcome {
-    pub fn new(terminal: portfolio_read_flow::State, evidence: ExternalEvidence) -> Self {
+    pub fn new(terminal: read_sections_flow::State, evidence: ExternalEvidence) -> Self {
         let result_class = PortfolioResultClass::from_terminal(terminal)
             .expect("portfolio task must terminate in a declared result class");
         Self {

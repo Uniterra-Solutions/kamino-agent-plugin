@@ -360,11 +360,7 @@ impl HostTasks for AuthorizedTasks {
     fn store_binding(&mut self, _: ConditionalWriteProposal) -> StoreTaskOutcome {
         unimplemented!("position harness never stores binding")
     }
-    fn collect_portfolio(
-        &mut self,
-        _: TaskDescriptor,
-        _: PortfolioReadRequest,
-    ) -> ExternalEvidence {
+    fn collect_portfolio(&mut self, _: PortfolioReadRequest) -> ExternalEvidence {
         unimplemented!("position harness never collects portfolio")
     }
     fn collect_klend(&mut self, _: TaskDescriptor, _: KlendReadRequest) -> ExternalEvidence {

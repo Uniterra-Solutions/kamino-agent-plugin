@@ -62,7 +62,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub output_type: &'static str,",
         "pub authority: WriteAuthority,",
         "pub trait TaskContract {",
-        "pub struct CollectPortfolioTask;",
         "pub struct CollectKlendTask;",
         "pub struct CollectMetricsTask;",
         "pub struct ReconcilePositionsTask;",

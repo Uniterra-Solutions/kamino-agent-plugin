@@ -708,11 +708,7 @@ pub trait HostTasks {
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
     fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome;
-    fn collect_portfolio(
-        &mut self,
-        task: TaskDescriptor,
-        input: PortfolioReadRequest,
-    ) -> ExternalEvidence;
+    fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence;
     fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence;
     fn collect_metrics(
         &mut self,
@@ -1428,8 +1424,7 @@ impl<'a> Host<'a> {
     fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> QueryReply {
         match dispatch {
             QueryDispatch::Sections(requirement) => {
-                let task = CollectPortfolioTask::descriptor();
-                run.task_order.push(task.kind);
+                run.task_order.push(TaskKind::CollectPortfolio);
                 run.lifecycle.acquire("external:collect_portfolio");
                 let request = PortfolioReadRequest {
                     target: requirement.target.clone(),
@@ -1439,7 +1434,7 @@ impl<'a> Host<'a> {
                         .map(|section| portfolio_section(*section))
                         .collect(),
                 };
-                let evidence = self.tasks.collect_portfolio(task, request);
+                let evidence = self.tasks.collect_portfolio(request);
                 run.lifecycle.release_one();
                 QueryReply::sections(evidence)
             }

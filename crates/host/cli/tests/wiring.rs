@@ -406,13 +406,9 @@ impl HostTasks for ScriptedTasks {
         store_outcome(result)
     }
 
-    fn collect_portfolio(
-        &mut self,
-        task: TaskDescriptor,
-        input: PortfolioReadRequest,
-    ) -> ExternalEvidence {
-        assert_eq!(task, CollectPortfolioTask::descriptor());
-        self.record(task);
+    fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
+        self.calls
+            .push((TaskKind::CollectPortfolio, WriteAuthority::ReadOnly));
         let target = input.target.clone();
         self.portfolio_requests.push(input);
         self.portfolio_evidence
