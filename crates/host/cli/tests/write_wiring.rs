@@ -106,11 +106,7 @@ impl HostTasks for ScriptedWriteTasks {
         )))
     }
 
-    fn collect_portfolio(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: PortfolioReadRequest,
-    ) -> ExternalEvidence {
+    fn collect_portfolio(&mut self, _input: PortfolioReadRequest) -> ExternalEvidence {
         unreachable!("read-only view route must not call external portfolio source")
     }
 

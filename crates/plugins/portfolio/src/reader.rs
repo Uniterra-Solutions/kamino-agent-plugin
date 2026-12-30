@@ -13,7 +13,7 @@ use uniclaviger_data::shapes::*;
 use super::http::{HttpRequest, HttpTransport, TransportError};
 use super::task::{
     PortfolioTaskOutcome, aggregate_portfolio_outcome, classify_portfolio_outcome,
-    portfolio_read_flow,
+    read_sections_flow,
 };
 use super::wire::{self, ParsedResponse, TranslateContext, WireFailure, portfolio_source};
 
@@ -62,10 +62,11 @@ impl<'a> PortfolioTask<'a> {
     /// Run the task through its declared state machine, returning terminal
     /// state, result class and evidence for boundary conversion.
     pub fn run(&self, request: &PortfolioReadRequest, read_at: Timestamp) -> PortfolioTaskOutcome {
-        let source = portfolio_source(&self.config.request_url(&request.target.wallet));
+        let url = self.config.request_url(&request.target.wallet);
+        let source = portfolio_source(&url);
         let mut reader = Reader {
             transport: self.transport,
-            config: &self.config,
+            request_url: url,
             mint_decimals: self.mint_decimals,
             request,
             read_at,
@@ -77,7 +78,7 @@ impl<'a> PortfolioTask<'a> {
             stop_reasons: Vec::new(),
             had_responded: false,
             had_gap_issue: false,
-            flow: portfolio_read_flow::State::Accepted,
+            flow: read_sections_flow::State::Accepted,
         };
         reader.run()
     }
@@ -85,7 +86,7 @@ impl<'a> PortfolioTask<'a> {
 
 struct Reader<'a> {
     transport: &'a dyn HttpTransport,
-    config: &'a PortfolioConfig,
+    request_url: String,
     mint_decimals: &'a MintDecimalsCatalog,
     request: &'a PortfolioReadRequest,
     read_at: Timestamp,
@@ -97,15 +98,15 @@ struct Reader<'a> {
     stop_reasons: Vec<StopReason>,
     had_responded: bool,
     had_gap_issue: bool,
-    flow: portfolio_read_flow::State,
+    flow: read_sections_flow::State,
 }
 
 impl<'a> Reader<'a> {
-    fn advance(&mut self, event: portfolio_read_flow::Event) {
+    fn advance(&mut self, event: read_sections_flow::Event) {
         let from = self.flow;
         self.flow = from.step(event).unwrap_or_else(|| {
             panic!(
-                "portfolio_read_flow has no cell from {:?} on {:?}",
+                "read_sections_flow has no cell from {:?} on {:?}",
                 from, event
             )
         });
@@ -159,7 +160,7 @@ impl<'a> Reader<'a> {
                 });
             }
             self.issues.push(issue);
-            self.advance(portfolio_read_flow::Event::NetworkUnsupported);
+            self.advance(read_sections_flow::Event::NetworkUnsupported);
             let evidence = ExternalEvidence {
                 target: self.request.target.clone(),
                 source: self.source.clone(),
@@ -175,8 +176,8 @@ impl<'a> Reader<'a> {
             return PortfolioTaskOutcome::new(self.flow, evidence);
         }
 
-        self.advance(portfolio_read_flow::Event::Begin);
-        let url = self.config.request_url(&self.request.target.wallet);
+        self.advance(read_sections_flow::Event::Begin);
+        let url = self.request_url.as_str();
         let response = match self.transport.send(&HttpRequest::get(url)) {
             Ok(response) => response,
             Err(error) => {
@@ -190,7 +191,7 @@ impl<'a> Reader<'a> {
                     false,
                     "portfolio request failed before a response was received",
                 );
-                self.advance(portfolio_read_flow::Event::RequestFailed);
+                self.advance(read_sections_flow::Event::RequestFailed);
                 return self.finish();
             }
         };
@@ -202,7 +203,7 @@ impl<'a> Reader<'a> {
                 true,
                 "source did not return the portfolio response (HTTP 404)",
             );
-            self.advance(portfolio_read_flow::Event::RequestFailed);
+            self.advance(read_sections_flow::Event::RequestFailed);
             return self.finish();
         }
         if !(200..=299).contains(&response.status) {
@@ -219,7 +220,7 @@ impl<'a> Reader<'a> {
                 false,
                 &format!("portfolio request returned HTTP status {}", response.status),
             );
-            self.advance(portfolio_read_flow::Event::RequestFailed);
+            self.advance(read_sections_flow::Event::RequestFailed);
             return self.finish();
         }
 
@@ -232,14 +233,14 @@ impl<'a> Reader<'a> {
                     false,
                     "portfolio response body did not match the real wire shape",
                 );
-                self.advance(portfolio_read_flow::Event::RequestFailed);
+                self.advance(read_sections_flow::Event::RequestFailed);
                 return self.finish();
             }
         };
 
-        self.advance(portfolio_read_flow::Event::ResponseReceived);
+        self.advance(read_sections_flow::Event::ResponseReceived);
         self.process_parsed(&requested, &parsed);
-        self.advance(portfolio_read_flow::Event::SectionsChecked);
+        self.advance(read_sections_flow::Event::SectionsChecked);
         self.finish()
     }
 

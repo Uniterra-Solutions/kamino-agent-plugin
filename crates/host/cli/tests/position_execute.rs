@@ -390,12 +390,8 @@ impl HostTasks for AuthorizedTasks {
     fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
         self.inner.store_binding(input)
     }
-    fn collect_portfolio(
-        &mut self,
-        task: TaskDescriptor,
-        input: PortfolioReadRequest,
-    ) -> ExternalEvidence {
-        self.inner.collect_portfolio(task, input)
+    fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
+        self.inner.collect_portfolio(input)
     }
     fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
         self.inner.collect_klend(task, input)

@@ -6,7 +6,7 @@ use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
-    portfolio_read_flow,
+    read_sections_flow,
 };
 
 fn mint_decimals_catalog() -> MintDecimalsCatalog {
@@ -77,8 +77,8 @@ fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&st
 #[test]
 fn portfolio_task_machine_has_declared_transition_paths() {
     assert_machine(
-        "portfolio_read_flow",
-        &portfolio_read_flow::SPEC,
+        "read_sections_flow",
+        &read_sections_flow::SPEC,
         &[
             "Begin",
             "ResponseReceived",
@@ -94,22 +94,33 @@ fn portfolio_task_machine_has_declared_transition_paths() {
         ],
     );
     assert_machine(
-        "portfolio_read_flow",
-        &portfolio_read_flow::SPEC,
+        "read_sections_flow",
+        &read_sections_flow::SPEC,
         &["Begin", "RequestFailed", "ReachFailed"],
         &["Accepted", "Requesting", "Finalizing", "Failed"],
     );
     assert_machine(
-        "portfolio_read_flow",
-        &portfolio_read_flow::SPEC,
+        "read_sections_flow",
+        &read_sections_flow::SPEC,
         &["Begin", "RequestFailed", "ReachTimeout"],
         &["Accepted", "Requesting", "Finalizing", "UnavailableTimeout"],
     );
     assert_machine(
-        "portfolio_read_flow",
-        &portfolio_read_flow::SPEC,
+        "read_sections_flow",
+        &read_sections_flow::SPEC,
         &["NetworkUnsupported"],
         &["Accepted", "Unsupported"],
+    );
+    assert!(read_sections_flow::SPEC.open.is_empty());
+    assert!(
+        read_sections_flow::State::Accepted
+            .step(read_sections_flow::Event::ReachComplete)
+            .is_none()
+    );
+    assert!(
+        read_sections_flow::State::Finalizing
+            .step(read_sections_flow::Event::Begin)
+            .is_none()
     );
 }
 
@@ -165,7 +176,7 @@ fn portfolio_task_contract_is_implementation_independent() {
         &mint_decimals_catalog(),
     )
     .run(&request, Timestamp::from_millis(NOW));
-    assert_eq!(first.terminal, portfolio_read_flow::State::CompleteEvidence);
+    assert_eq!(first.terminal, read_sections_flow::State::CompleteEvidence);
     assert_eq!(first.result_class.terminal_state(), first.terminal);
     assert_eq!(first.evidence.outcome, EvidenceOutcome::Complete);
     assert_eq!(second.terminal, first.terminal);

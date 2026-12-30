@@ -1390,12 +1390,8 @@ impl HostTasks for RacingTasks {
         self.inner.store_binding(input)
     }
 
-    fn collect_portfolio(
-        &mut self,
-        task: TaskDescriptor,
-        input: PortfolioReadRequest,
-    ) -> ExternalEvidence {
-        self.inner.collect_portfolio(task, input)
+    fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
+        self.inner.collect_portfolio(input)
     }
 
     fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
@@ -2472,12 +2468,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.store_binding(input)
     }
 
-    fn collect_portfolio(
-        &mut self,
-        task: TaskDescriptor,
-        input: PortfolioReadRequest,
-    ) -> ExternalEvidence {
-        let evidence = self.inner.collect_portfolio(task, input);
+    fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
+        let evidence = self.inner.collect_portfolio(input);
         self.switch_to_b();
         evidence
     }

@@ -5,7 +5,7 @@ use uniclaviger_data::positions::{MintDecimalsCatalog, MintDecimalsEntry, PAGE_V
 use uniclaviger_data::shapes::*;
 use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
-    portfolio_read_flow,
+    read_sections_flow,
 };
 
 fn mint_decimals_catalog() -> MintDecimalsCatalog {
@@ -106,7 +106,7 @@ fn portfolio_timeout_refusal_error_format_and_partial_success() {
     .run(&timeout_request, read_at);
     assert_eq!(
         timeout.terminal,
-        portfolio_read_flow::State::UnavailableTimeout
+        read_sections_flow::State::UnavailableTimeout
     );
     assert_eq!(timeout.result_class.terminal_state(), timeout.terminal);
     assert_eq!(timeout.evidence.outcome, EvidenceOutcome::TimedOut);
@@ -124,7 +124,7 @@ fn portfolio_timeout_refusal_error_format_and_partial_success() {
         &mint_decimals_catalog(),
     )
     .run(&timeout_request, read_at);
-    assert_eq!(refusal.terminal, portfolio_read_flow::State::Refused);
+    assert_eq!(refusal.terminal, read_sections_flow::State::Refused);
     assert_eq!(refusal.evidence.outcome, EvidenceOutcome::Rejected);
     assert!(
         refusal
@@ -140,7 +140,7 @@ fn portfolio_timeout_refusal_error_format_and_partial_success() {
         &mint_decimals_catalog(),
     )
     .run(&timeout_request, read_at);
-    assert_eq!(error_format.terminal, portfolio_read_flow::State::Failed);
+    assert_eq!(error_format.terminal, read_sections_flow::State::Failed);
     assert_eq!(error_format.evidence.outcome, EvidenceOutcome::Failed);
     assert!(!error_format.evidence.unexamined.is_empty());
 
@@ -154,10 +154,7 @@ fn portfolio_timeout_refusal_error_format_and_partial_success() {
         &mint_decimals_catalog(),
     )
     .run(&partial_request, read_at);
-    assert_eq!(
-        partial.terminal,
-        portfolio_read_flow::State::PartialEvidence
-    );
+    assert_eq!(partial.terminal, read_sections_flow::State::PartialEvidence);
     assert!(matches!(
         partial.evidence.outcome,
         EvidenceOutcome::Partial(_)

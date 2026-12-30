@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::task::{
     PortfolioResultClass, aggregate_portfolio_outcome, classify_portfolio_outcome,
-    portfolio_read_flow,
+    read_sections_flow,
 };
 use uniclaviger_data::contracts::{EvidenceOutcome, StopReason};
 
@@ -70,7 +70,7 @@ fn portfolio_result_classes_are_exhaustive_and_reach_declared_terminals() {
     let mut classes = BTreeSet::new();
     for outcome in outcomes {
         let (class, event) = classify_portfolio_outcome(outcome);
-        let terminal = portfolio_read_flow::State::Finalizing
+        let terminal = read_sections_flow::State::Finalizing
             .step(event)
             .expect("finalizing declares every result event");
         assert_eq!(terminal, class.terminal_state());

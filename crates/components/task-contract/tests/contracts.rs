@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use uniclaviger_component_task_contract::contracts::{
-    CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ProjectOutputTask,
-    ReconcilePositionsTask, SealReportTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
+    CollectKlendTask, CollectMetricsTask, ProjectOutputTask, ReconcilePositionsTask,
+    SealReportTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
@@ -593,7 +593,6 @@ fn abstract_task_declarations_and_conditional_write_contract() {
     );
 
     assert_ne!(TaskKind::StoreBinding, TaskKind::PreviewStore);
-    assert_eq!(CollectPortfolioTask::KIND, TaskKind::CollectPortfolio);
     assert_eq!(CollectKlendTask::KIND, TaskKind::CollectKlend);
     assert_eq!(CollectMetricsTask::KIND, TaskKind::CollectMetrics);
     assert_eq!(ReconcilePositionsTask::KIND, TaskKind::ReconcilePositions);
@@ -604,7 +603,6 @@ fn abstract_task_declarations_and_conditional_write_contract() {
     // machine owns shared write authority and no remaining task descriptor
     // declares it.
     let authorities = [
-        CollectPortfolioTask::AUTHORITY,
         CollectKlendTask::AUTHORITY,
         CollectMetricsTask::AUTHORITY,
         ReconcilePositionsTask::AUTHORITY,

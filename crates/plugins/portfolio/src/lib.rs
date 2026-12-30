@@ -69,4 +69,4 @@ pub mod task;
 
 pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 pub use reader::{PortfolioConfig, PortfolioTask};
-pub use task::{PortfolioResultClass, PortfolioTaskOutcome, portfolio_read_flow};
+pub use task::{PortfolioResultClass, PortfolioTaskOutcome, read_sections_flow};
