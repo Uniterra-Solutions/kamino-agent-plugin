@@ -228,7 +228,7 @@ fn t16_borrow_cli_cases_match_fixture_and_parse_simulate_only() {
 
         for (json, simulate_only) in [(false, false), (true, true), (true, false), (false, true)] {
             let argv = borrow_argv(case, json, simulate_only);
-            let parsed = match parse_position_argv(&argv, None) {
+            let parsed = match parse_position_argv(&argv, None, None) {
                 PositionParseOutcome::Parsed(parsed) => parsed,
                 other => panic!("{}: expected parsed outcome, got {other:?}", case.id),
             };

@@ -3,11 +3,8 @@
 //! This module owns only CLI wiring: F04 grammar/endpoint parsing, production
 //! transport/client assembly and one projected `bridge-output/v1` document.
 //! It performs no business decision, never reads keys or passphrases, never
-//! prompts for authorization, and only resolves the signer socket when an
-//! explicit execute command is selected.
-
-#[path = "signer_socket.rs"]
-mod signer_socket;
+//! prompts for authorization, and consumes only the terminal-resolved signer
+//! socket when an explicit execute command is selected.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -61,7 +58,6 @@ enum ParsedCli {
         parsed: ParsedBridgeCommand,
         endpoints: BridgeEndpoints,
         solana_rpc_url: String,
-        signer_socket: Option<SignerSocketPath>,
     },
 }
 
@@ -73,7 +69,7 @@ fn parse_invocation(
     env_solana: Option<&str>,
     env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    let outcome = parse_bridge_argv(argv, env_eth, env_arb, env_iris);
+    let outcome = parse_bridge_argv(argv, env_eth, env_arb, env_iris, env_signer_socket);
     let parsed = match outcome {
         uniclaviger_terminal::BridgeParseOutcome::Help => return ParsedCli::Help,
         uniclaviger_terminal::BridgeParseOutcome::Syntax(error) => {
@@ -95,48 +91,11 @@ fn parse_invocation(
         Ok(endpoints) => endpoints,
         Err(_) => return ParsedCli::Syntax("invalid bridge endpoint"),
     };
-    let execute = matches!(
-        parsed.execution(),
-        uniclaviger_terminal::BridgeExecutionMode::Execute(_)
-    );
-    let signer_socket = match signer_socket::resolve_signer_socket(
-        parsed.signer_socket().cloned(),
-        env_signer_socket,
-        execute,
-    ) {
-        Ok(socket) => socket,
-        Err(message) => return ParsedCli::Syntax(message),
-    };
     ParsedCli::Ready {
         parsed,
         endpoints,
         solana_rpc_url,
-        signer_socket,
     }
-}
-
-/// Shared test/support helper exposing only the parsed execute-only signer
-/// socket resolution contract for parity tests.
-pub(super) fn resolved_signer_socket(
-    argv: &[String],
-    env_signer_socket: Option<&str>,
-) -> Result<Option<SignerSocketPath>, &'static str> {
-    let parsed = match parse_bridge_argv(argv, None, None, None) {
-        uniclaviger_terminal::BridgeParseOutcome::Parsed(parsed) => parsed,
-        uniclaviger_terminal::BridgeParseOutcome::Help
-        | uniclaviger_terminal::BridgeParseOutcome::Syntax(_) => {
-            return Err("invalid bridge command");
-        }
-    };
-    let execute = matches!(
-        parsed.execution(),
-        uniclaviger_terminal::BridgeExecutionMode::Execute(_)
-    );
-    signer_socket::resolve_signer_socket(
-        parsed.signer_socket().cloned(),
-        env_signer_socket,
-        execute,
-    )
 }
 
 fn run_ready(
@@ -373,10 +332,10 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
             parsed,
             endpoints,
             solana_rpc_url,
-            signer_socket,
-        } => (parsed, endpoints, solana_rpc_url, signer_socket),
+        } => (parsed, endpoints, solana_rpc_url),
     };
-    let (parsed, _endpoints, solana_rpc_url, signer_socket) = parsed;
+    let (parsed, _endpoints, solana_rpc_url) = parsed;
+    let signer_socket = parsed.signer_socket().cloned();
     let mut signer = match signer_port_from_socket(parsed.execution(), signer_socket) {
         Ok(port) => port,
         Err(message) => {

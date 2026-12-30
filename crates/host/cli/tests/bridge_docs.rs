@@ -74,7 +74,7 @@ fn docs_bundle() -> String {
 
 fn parse(argv: &[&str]) -> BridgeParseOutcome {
     let owned: Vec<String> = argv.iter().map(|value| (*value).to_string()).collect();
-    parse_bridge_argv(&owned, None, None, None)
+    parse_bridge_argv(&owned, None, None, None, None)
 }
 
 fn parsed_mode(argv: &[&str]) -> BridgeExecutionMode {
@@ -398,6 +398,7 @@ fn bridge_commands_endpoints_and_modes_match_actual_parser_and_help() {
         Some("  https://env-eth.invalid/rpc  "),
         Some("   "),
         Some("https://env-iris.invalid"),
+        None,
     );
     let parsed = match resolved {
         BridgeParseOutcome::Parsed(parsed) => parsed,
@@ -411,7 +412,7 @@ fn bridge_commands_endpoints_and_modes_match_actual_parser_and_help() {
         "--ethereum-rpc-url".to_string(),
         "https://flag-eth.invalid/rpc".to_string(),
     ];
-    let parsed = match parse_bridge_argv(&flag_wins, Some("not-a-url"), None, None) {
+    let parsed = match parse_bridge_argv(&flag_wins, Some("not-a-url"), None, None, None) {
         BridgeParseOutcome::Parsed(parsed) => parsed,
         other => panic!("{other:?}"),
     };
@@ -433,7 +434,7 @@ fn bridge_commands_endpoints_and_modes_match_actual_parser_and_help() {
         ),
     ] {
         let owned: Vec<String> = argv.iter().map(|value| (*value).to_string()).collect();
-        let outcome = parse_bridge_argv(&owned, env_eth, env_arb, env_iris);
+        let outcome = parse_bridge_argv(&owned, env_eth, env_arb, env_iris, None);
         assert!(matches!(outcome, BridgeParseOutcome::Syntax(_)));
         assert_eq!(outcome.exit_code(), 2);
     }

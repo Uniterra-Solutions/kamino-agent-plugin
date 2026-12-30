@@ -194,7 +194,7 @@ fn target_ata_amount(action: ActionFixture) -> Option<u64> {
 }
 
 fn parse_request(argv: &[String], wallet: &str) -> uniclaviger_data::position::PositionRequest {
-    match parse_position_argv(argv, None) {
+    match parse_position_argv(argv, None, None) {
         uniclaviger_terminal::PositionParseOutcome::Parsed(parsed) => {
             let request = parsed.request().clone();
             if request.wallet().is_some() {

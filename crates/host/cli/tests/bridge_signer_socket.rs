@@ -4,9 +4,23 @@ mod bridge_support;
 mod bridge_cli;
 
 use bridge_support::*;
+use uniclaviger_terminal::parse_bridge_argv;
 
 const SOL_PAYER: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+
+fn resolved_signer_socket(
+    argv: &[String],
+    env_signer_socket: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    match parse_bridge_argv(argv, None, None, None, env_signer_socket) {
+        uniclaviger_terminal::BridgeParseOutcome::Parsed(parsed) => Ok(parsed
+            .signer_socket()
+            .map(|socket| socket.as_str().to_string())),
+        uniclaviger_terminal::BridgeParseOutcome::Syntax(error) => Err(error.message()),
+        uniclaviger_terminal::BridgeParseOutcome::Help => Err("help"),
+    }
+}
 
 fn execute_receive_argv() -> Vec<String> {
     vec![
@@ -31,14 +45,13 @@ fn bridge_signer_socket_flag_overrides_env_and_execute_only_env_is_ignored_in_si
         "--signer-socket".to_string(),
         "/tmp/flag-sign.sock".to_string(),
     ]);
-    let resolved = bridge_cli::resolved_signer_socket(&flag_argv, Some("/tmp/env-sign.sock"))
-        .expect("flag resolves");
-    assert_eq!(resolved.unwrap().as_str(), "/tmp/flag-sign.sock");
+    let resolved =
+        resolved_signer_socket(&flag_argv, Some("/tmp/env-sign.sock")).expect("flag resolves");
+    assert_eq!(resolved.unwrap(), "/tmp/flag-sign.sock");
 
-    let env_only =
-        bridge_cli::resolved_signer_socket(&execute_receive_argv(), Some("/tmp/env-sign.sock"))
-            .expect("env resolves");
-    assert_eq!(env_only.unwrap().as_str(), "/tmp/env-sign.sock");
+    let env_only = resolved_signer_socket(&execute_receive_argv(), Some("/tmp/env-sign.sock"))
+        .expect("env resolves");
+    assert_eq!(env_only.unwrap(), "/tmp/env-sign.sock");
 
     let simulate_argv: Vec<String> = vec![
         "receive".into(),
@@ -51,11 +64,11 @@ fn bridge_signer_socket_flag_overrides_env_and_execute_only_env_is_ignored_in_si
         "--json".into(),
     ];
     assert_eq!(
-        bridge_cli::resolved_signer_socket(&simulate_argv, Some("/tmp/env-sign.sock")).unwrap(),
+        resolved_signer_socket(&simulate_argv, Some("/tmp/env-sign.sock")).unwrap(),
         None
     );
     assert_eq!(
-        bridge_cli::resolved_signer_socket(
+        resolved_signer_socket(
             &simulate_argv,
             Some("relative-but-ignored-in-simulate.sock")
         )
