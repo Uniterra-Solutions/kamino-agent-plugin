@@ -14,8 +14,9 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 
 use uniclaviger_component_positions_query::query_task::{
-    FreezeTargetInput, FreezeTargetOutcome, QueryDispatch, QueryPlan, QueryReply, QueryTask,
-    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, ReplyKind, SectionKind, SectionRequirement,
+    FieldSupplementGroup, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
+    QueryDispatch, QueryPlan, QueryReply, QueryTask, QueryTaskInput, QueryTaskOutcome,
+    QueryTaskReport, ReplyKind, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -1104,17 +1105,51 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         target: frozen.clone(),
         program_id: AccountId::new(KLEND_PROGRAM_ID),
     };
+    let field_key = PositionKey::obligation(
+        Network::MainnetBeta,
+        wallet(WALLET_B),
+        EquityKind::Lending,
+        "market-wiring",
+        "obligation-wiring",
+    );
+    let field_requirement = FieldSupplementRequirement {
+        target: frozen.clone(),
+        key: field_key.clone(),
+        groups: vec![FieldSupplementGroup {
+            fields: vec![FieldId::new("borrowing.deposit_usd")],
+            pricing: PricingBasis {
+                currency: Currency::Usd,
+                period: ObservationPeriod::AllTime,
+            },
+        }],
+    };
+    let expected_metrics_request = MetricsReadRequest {
+        target: frozen.clone(),
+        requests: vec![FieldRequest {
+            target: frozen.clone(),
+            key: field_key.clone(),
+            fields: vec![FieldId::new("borrowing.deposit_usd")],
+            pricing: PricingBasis {
+                currency: Currency::Usd,
+                period: ObservationPeriod::AllTime,
+            },
+        }],
+    };
     let portfolio_evidence = evidence(&frozen, SourceOrigin::PortfolioApi);
     let klend_evidence = evidence(&frozen, SourceOrigin::KlendProgram);
+    let metrics_evidence = evidence(&frozen, SourceOrigin::MetricsApi);
     h.tasks
         .portfolio_evidence
         .push_back(portfolio_evidence.clone());
     h.tasks.klend_evidence.push_back(klend_evidence.clone());
+    h.tasks.metrics_evidence.push_back(metrics_evidence.clone());
     h.tasks.query_outcomes.extend([
         QueryTaskOutcome::Started,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
         QueryTaskOutcome::ReplyAccepted,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Klend(klend_request.clone())),
+        QueryTaskOutcome::ReplyAccepted,
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Fields(field_requirement)),
         QueryTaskOutcome::ReplyAccepted,
     ]);
     let contract_error = SafeError::new(SafeErrorCode::ContractViolation, "query-scripted");
@@ -1143,6 +1178,9 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
             TaskKind::CollectKlend,
             TaskKind::QueryTask,
             TaskKind::QueryTask,
+            TaskKind::CollectMetrics,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
             TaskKind::ProjectOutput,
         ]
     );
@@ -1151,6 +1189,8 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         h.tasks.query_inputs,
         vec![
             "Start",
+            "Next",
+            "AcceptReply",
             "Next",
             "AcceptReply",
             "Next",
@@ -1178,6 +1218,7 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
     );
     assert_eq!(h.tasks.portfolio_requests, vec![portfolio_request]);
     assert_eq!(h.tasks.klend_requests, vec![klend_request]);
+    assert_eq!(h.tasks.metrics_requests, vec![expected_metrics_request]);
     assert_eq!(
         h.tasks.query_replies,
         vec![
@@ -1191,6 +1232,11 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
                 evidence: klend_evidence,
                 subject_key: None,
             },
+            QueryReply {
+                kind: ReplyKind::Fields,
+                evidence: metrics_evidence,
+                subject_key: Some(field_key),
+            },
         ]
     );
     assert_eq!(h.tasks.output_reports, vec![query_report.clone()]);
@@ -1202,6 +1248,7 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
             "query-task",
             "external:collect_portfolio",
             "external:collect_klend",
+            "external:collect_metrics",
             "output-task",
         ]
     );
@@ -1210,6 +1257,7 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         vec![
             "external:collect_portfolio",
             "external:collect_klend",
+            "external:collect_metrics",
             "output-task",
             "query-task",
         ]

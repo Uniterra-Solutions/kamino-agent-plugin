@@ -16,9 +16,9 @@ pub(crate) use seal::{
 #[cfg(test)]
 pub(crate) use seal::{may_claim_no_positions, requires_retry};
 pub use session::{
-    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
-    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, ReplyKind,
-    SectionKind, SectionRequirement,
+    FieldSupplementGroup, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
+    FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
+    ReplyKind, RequiredField, SectionKind, SectionRequirement,
 };
 pub(crate) use session::{
     QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query,
@@ -65,7 +65,7 @@ uniclaviger_kernel::machine! {
             NeedsFields, NoMoreFields, FieldsResolved, SealedComplete, SealedPartial,
             SealedError, Cancelled
         }
-        open { AcquireTarget, Collect, MapEquity, FillFields, Seal }
+        open {}
         transitions {
             AcquireTarget {
                 UnboundFound => Unbound,
@@ -89,6 +89,28 @@ uniclaviger_kernel::machine! {
                 SealedComplete => CompleteReport,
                 SealedPartial => PartialReport,
                 SealedError => ErrorReport,
+            }
+        }
+        reject {
+            AcquireTarget {
+                NoUsableFacts, FactsAvailable, NeedsFields, NoMoreFields, FieldsResolved,
+                SealedComplete, SealedPartial, SealedError, Cancelled
+            }
+            Collect {
+                UnboundFound, ReadFailed, TargetFrozen, NeedsFields, NoMoreFields,
+                FieldsResolved, SealedComplete, SealedPartial, SealedError
+            }
+            MapEquity {
+                UnboundFound, ReadFailed, TargetFrozen, NoUsableFacts, FactsAvailable,
+                FieldsResolved, SealedComplete, SealedPartial, SealedError, Cancelled
+            }
+            FillFields {
+                UnboundFound, ReadFailed, TargetFrozen, NoUsableFacts, FactsAvailable,
+                NeedsFields, NoMoreFields, SealedComplete, SealedPartial, SealedError
+            }
+            Seal {
+                UnboundFound, ReadFailed, TargetFrozen, NoUsableFacts, FactsAvailable,
+                NeedsFields, NoMoreFields, FieldsResolved, Cancelled
             }
         }
     }

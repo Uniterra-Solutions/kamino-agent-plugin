@@ -1,6 +1,7 @@
 //! Crate-internal unit tests for the Host's private wiring helpers.
 
 use super::*;
+use uniclaviger_component_positions_query::query_task::FieldSupplementGroup;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskSession, UnbindBindingInput, UnbindBindingOutcome, UnbindBindingSession,
     UnbindBindingStart, ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
@@ -231,21 +232,17 @@ fn query_outcome_event_maps_every_outcome_class_and_records_contract_errors() {
             target: query_target.clone(),
             program_id: AccountId::new(KLEND_PROGRAM_ID),
         }),
-        QueryDispatch::Metrics {
-            key: key.clone(),
-            request: MetricsReadRequest {
-                target: query_target.clone(),
-                requests: vec![FieldRequest {
-                    target: query_target.clone(),
-                    key,
-                    fields: vec![FieldId::new("borrowing.deposit_usd")],
-                    pricing: PricingBasis {
-                        currency: Currency::Usd,
-                        period: ObservationPeriod::Unknown,
-                    },
-                }],
-            },
-        },
+        QueryDispatch::Fields(FieldSupplementRequirement {
+            target: query_target.clone(),
+            key,
+            groups: vec![FieldSupplementGroup {
+                fields: vec![FieldId::new("borrowing.deposit_usd")],
+                pricing: PricingBasis {
+                    currency: Currency::Usd,
+                    period: ObservationPeriod::Unknown,
+                },
+            }],
+        }),
     ];
 
     let mut run = HostRun::new(Timestamp::from_millis(NOW));

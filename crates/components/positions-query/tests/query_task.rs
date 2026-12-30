@@ -8,7 +8,7 @@
 use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
     QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
-    ReplyKind, SectionKind, freeze_target_flow,
+    ReplyKind, RequiredField, SectionKind, freeze_target_flow, query_flow,
 };
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{FieldCatalog, PAGE_VERSION};
@@ -35,20 +35,18 @@ fn scope() -> Scope {
 }
 
 fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
-    let mut metrics_requirements = std::collections::BTreeMap::new();
+    let mut required_fields = std::collections::BTreeMap::new();
     if !required.is_empty() {
-        metrics_requirements.insert(
+        required_fields.insert(
             EquityKind::Lending,
             required
                 .into_iter()
-                .map(|field| {
-                    uniclaviger_component_positions_query::query_task::MetricFieldRequirement {
-                        field,
-                        pricing: PricingBasis {
-                            currency: Currency::Usd,
-                            period,
-                        },
-                    }
+                .map(|field| RequiredField {
+                    field,
+                    pricing: PricingBasis {
+                        currency: Currency::Usd,
+                        period,
+                    },
                 })
                 .collect(),
         );
@@ -56,7 +54,7 @@ fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
     QueryPlan {
         sections: SectionKind::ALL.to_vec(),
         klend_program_id: AccountId::new(PROGRAM),
-        metrics_requirements,
+        required_fields,
     }
 }
 
@@ -375,19 +373,15 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
         evidence: klend_evidence,
         subject_key: None,
     }));
-    let metrics_dispatch = dispatch(session.advance(QueryTaskInput::Next));
-    let QueryDispatch::Metrics {
-        key: metric_key,
-        request,
-    } = &metrics_dispatch
-    else {
-        panic!("expected metrics dispatch, got {metrics_dispatch:?}");
+    let fields_dispatch = dispatch(session.advance(QueryTaskInput::Next));
+    let QueryDispatch::Fields(requirement) = &fields_dispatch else {
+        panic!("expected field supplement dispatch, got {fields_dispatch:?}");
     };
-    assert_eq!(metric_key, &key);
-    assert_eq!(request.requests[0].key, key);
-    assert_eq!(request.requests[0].pricing.period, pricing_period);
+    assert_eq!(requirement.key, key);
+    assert_eq!(requirement.target, target);
+    assert_eq!(requirement.groups[0].pricing.period, pricing_period);
     assert_eq!(
-        request.requests[0].fields,
+        requirement.groups[0].fields,
         vec![FieldId::new("borrowing.deposit_usd")]
     );
 
@@ -623,11 +617,11 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                         if plan_required {
                             let metrics_dispatch = dispatch(session.advance(QueryTaskInput::Next));
                             seen_outcomes.insert("DispatchRequired");
-                            let QueryDispatch::Metrics { key, request } = &metrics_dispatch else {
-                                panic!("expected metrics dispatch");
+                            let QueryDispatch::Fields(requirement) = &metrics_dispatch else {
+                                panic!("expected field supplement dispatch");
                             };
-                            assert_eq!(key, &required_key);
-                            assert_eq!(request.requests[0].fields, required_fields);
+                            assert_eq!(requirement.key, required_key);
+                            assert_eq!(requirement.groups[0].fields, required_fields);
                             if cancel_phase == PublicCancelPhase::AfterMetricsDispatch {
                                 let cancelled = session.advance(QueryTaskInput::Cancel);
                                 seen_outcomes.insert(outcome_name(&cancelled));
@@ -745,6 +739,8 @@ fn freeze_target_machine_is_closed_and_preserves_frozen_fields() {
 
     assert_eq!(validate_machine(&freeze_target_flow::SPEC), Ok(()));
     assert!(freeze_target_flow::SPEC.open.is_empty());
+    assert_eq!(validate_machine(&query_flow::SPEC), Ok(()));
+    assert!(query_flow::SPEC.open.is_empty());
     assert_eq!(freeze_target_flow::SPEC.initial, "Requested");
     assert_eq!(
         freeze_target_flow::SPEC.terminal,
@@ -886,13 +882,13 @@ fn freeze_target_machine_is_closed_and_preserves_frozen_fields() {
 
 #[test]
 fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
+    use RequiredField;
     use std::collections::BTreeMap;
-    use uniclaviger_component_positions_query::query_task::MetricFieldRequirement;
 
     let plan = QueryPlan::all_sections(AccountId::new(PROGRAM));
     assert_eq!(
         plan.requirements_for(EquityKind::Multiply),
-        &[MetricFieldRequirement {
+        &[RequiredField {
             field: FieldId::new("multiply.pnl"),
             pricing: PricingBasis {
                 currency: Currency::Usd,
@@ -903,14 +899,14 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
     assert_eq!(
         plan.requirements_for(EquityKind::Earn),
         &[
-            MetricFieldRequirement {
+            RequiredField {
                 field: FieldId::new("earn.pnl_usd"),
                 pricing: PricingBasis {
                     currency: Currency::Usd,
                     period: ObservationPeriod::SinceInception,
                 },
             },
-            MetricFieldRequirement {
+            RequiredField {
                 field: FieldId::new("earn.apy"),
                 pricing: PricingBasis {
                     currency: Currency::Usd,
@@ -922,21 +918,21 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
     assert_eq!(
         plan.requirements_for(EquityKind::Liquidity),
         &[
-            MetricFieldRequirement {
+            RequiredField {
                 field: FieldId::new("liquidity.strategy_pnl"),
                 pricing: PricingBasis {
                     currency: Currency::Usd,
                     period: ObservationPeriod::SinceInception,
                 },
             },
-            MetricFieldRequirement {
+            RequiredField {
                 field: FieldId::new("liquidity.yield_rate"),
                 pricing: PricingBasis {
                     currency: Currency::Usd,
                     period: ObservationPeriod::Current,
                 },
             },
-            MetricFieldRequirement {
+            RequiredField {
                 field: FieldId::new("liquidity.rewards_apy"),
                 pricing: PricingBasis {
                     currency: Currency::Usd,
@@ -1045,8 +1041,8 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
     let mut dispatched = BTreeMap::new();
     loop {
         match session.advance(QueryTaskInput::Next) {
-            QueryTaskOutcome::DispatchRequired(QueryDispatch::Metrics { key, request }) => {
-                dispatched.insert(key, request);
+            QueryTaskOutcome::DispatchRequired(QueryDispatch::Fields(requirement)) => {
+                dispatched.insert(requirement.key.clone(), requirement.groups);
             }
             QueryTaskOutcome::DispatchRequired(other) => {
                 panic!("unexpected post-collect dispatch {other:?}")
@@ -1057,65 +1053,64 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
     assert_eq!(dispatched.len(), 3, "only Multiply/Earn/Liquidity dispatch");
     assert!(!dispatched.contains_key(&lending_key));
     assert!(!dispatched.contains_key(&leverage_key));
-
-    let multiply_request = &dispatched[&multiply_key];
-    assert_eq!(multiply_request.requests.len(), 1);
     assert_eq!(
-        multiply_request.requests[0].fields,
+        dispatched.values().map(Vec::len).sum::<usize>(),
+        5,
+        "the standard plan emits the five field-supplement demand groups"
+    );
+
+    let multiply_groups = &dispatched[&multiply_key];
+    assert_eq!(multiply_groups.len(), 1);
+    assert_eq!(
+        multiply_groups[0].fields,
         vec![FieldId::new("multiply.pnl")]
     );
     assert_eq!(
-        multiply_request.requests[0].pricing,
+        multiply_groups[0].pricing,
         PricingBasis {
             currency: Currency::Usd,
             period: ObservationPeriod::SinceInception,
         }
     );
 
-    let earn_request = &dispatched[&earn_key];
-    assert_eq!(earn_request.requests.len(), 2);
+    let earn_groups = &dispatched[&earn_key];
+    assert_eq!(earn_groups.len(), 2);
+    assert_eq!(earn_groups[0].fields, vec![FieldId::new("earn.pnl_usd")]);
     assert_eq!(
-        earn_request.requests[0].fields,
-        vec![FieldId::new("earn.pnl_usd")]
-    );
-    assert_eq!(
-        earn_request.requests[0].pricing,
+        earn_groups[0].pricing,
         PricingBasis {
             currency: Currency::Usd,
             period: ObservationPeriod::SinceInception,
         }
     );
+    assert_eq!(earn_groups[1].fields, vec![FieldId::new("earn.apy")]);
     assert_eq!(
-        earn_request.requests[1].fields,
-        vec![FieldId::new("earn.apy")]
-    );
-    assert_eq!(
-        earn_request.requests[1].pricing,
+        earn_groups[1].pricing,
         PricingBasis {
             currency: Currency::Usd,
             period: ObservationPeriod::Current,
         }
     );
 
-    let liquidity_request = &dispatched[&liquidity_key];
-    assert_eq!(liquidity_request.requests.len(), 2);
+    let liquidity_groups = &dispatched[&liquidity_key];
+    assert_eq!(liquidity_groups.len(), 2);
     assert_eq!(
-        liquidity_request.requests[0].fields,
+        liquidity_groups[0].fields,
         vec![FieldId::new("liquidity.strategy_pnl")]
     );
     assert_eq!(
-        liquidity_request.requests[0].pricing.period,
+        liquidity_groups[0].pricing.period,
         ObservationPeriod::SinceInception
     );
     assert_eq!(
-        liquidity_request.requests[1].fields,
+        liquidity_groups[1].fields,
         vec![
             FieldId::new("liquidity.yield_rate"),
             FieldId::new("liquidity.rewards_apy")
         ]
     );
     assert_eq!(
-        liquidity_request.requests[1].pricing,
+        liquidity_groups[1].pricing,
         PricingBasis {
             currency: Currency::Usd,
             period: ObservationPeriod::Current,

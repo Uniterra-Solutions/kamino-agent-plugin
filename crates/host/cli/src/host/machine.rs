@@ -11,9 +11,10 @@
 //! * business rules: none in the Host; the closed owner Bind, View and Unbind
 //!   machines, ResolveWallet explicit/read/binding resolution, proposal/consent
 //!   checks, conditional-write reread handling, report/issue mapping, query
-//!   target freezing, neutral section/field/account requirement dispatch,
-//!   reply correlation/sealing and source validation live in the component task
-//!   machines (`binding_task`, `query_task`). The Host holds no second binding
+//!   target freezing, neutral section/field-supplement/account requirement
+//!   dispatch, reply correlation/sealing and source validation live in the
+//!   component task machines (`binding_task`, `query_task`). The Host holds no
+//!   second binding
 //!   stage machine, binding outcome adapter, explicit-wallet branch,
 //!   target-freezing judgement, unbind decision/Reread branch, unbound/unreadable
 //!   branch or field-based reply judgement; it only sends declared inputs (View

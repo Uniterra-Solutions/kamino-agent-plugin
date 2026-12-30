@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
 use uniclaviger_component_positions_query::query_flow;
 use uniclaviger_component_positions_query::query_task::{
-    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
-    MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome, freeze_target_flow,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryPlan,
+    QueryTaskInput, QueryTaskOutcome, RequiredField, freeze_target_flow,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -3298,7 +3298,7 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
     );
     app.metrics = metric_table.clone();
     let mut plan = QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID));
-    plan.metrics_requirements.insert(
+    plan.required_fields.insert(
         EquityKind::Lending,
         [
             "borrowing.deposit_usd",
@@ -3306,7 +3306,7 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
             "borrowing.apr_apy_rewards",
         ]
         .into_iter()
-        .map(|field| MetricFieldRequirement {
+        .map(|field| RequiredField {
             field: FieldId::new(field),
             pricing: PricingBasis {
                 currency: Currency::Usd,
@@ -3365,7 +3365,7 @@ fn metrics_supplement_preserves_negative_ratio_pending_and_unknown_period() {
     );
     unknown.metrics = metric_table;
     let mut unknown_plan = plan;
-    for requirements in unknown_plan.metrics_requirements.values_mut() {
+    for requirements in unknown_plan.required_fields.values_mut() {
         for requirement in requirements {
             requirement.pricing.period = ObservationPeriod::Unknown;
         }
@@ -5524,9 +5524,9 @@ fn real_portfolio_contract_reconciles_with_klend_slot_mismatch_and_metrics_pnl()
         }
     });
     let mut plan = QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID));
-    plan.metrics_requirements.insert(
+    plan.required_fields.insert(
         EquityKind::Lending,
-        vec![MetricFieldRequirement {
+        vec![RequiredField {
             field: FieldId::new("multiply.pnl"),
             pricing: PricingBasis {
                 currency: Currency::Usd,

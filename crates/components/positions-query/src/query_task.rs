@@ -10,9 +10,9 @@
 use std::collections::VecDeque;
 
 pub use crate::query::{
-    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
-    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, ReplyKind,
-    SectionKind, SectionRequirement, freeze_target_flow, query_flow,
+    FieldSupplementGroup, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
+    FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
+    ReplyKind, RequiredField, SectionKind, SectionRequirement, freeze_target_flow, query_flow,
 };
 use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
 use crate::results::issue_from_safe_error;
