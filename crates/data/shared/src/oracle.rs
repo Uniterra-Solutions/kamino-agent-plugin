@@ -7,6 +7,16 @@
 //! update slot, batch slot B and the strict `SimulationOnly` usage ceiling.
 //! None of these trusted or in-process shapes can be forged through JSON
 //! deserialization.
+//!
+//! ```compile_fail
+//! use uniclaviger_data::oracle::OraclePriceIndex;
+//! let _ = OraclePriceIndex(1);
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_data::oracle::OraclePriceFact;
+//! let _ = OraclePriceFact::is_fresh;
+//! ```
 
 use std::collections::BTreeSet;
 use std::fmt;
