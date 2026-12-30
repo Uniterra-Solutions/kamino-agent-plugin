@@ -122,19 +122,18 @@ pub trait HostSleeper {
 
 /// Host configuration fixed for one invocation family.
 ///
-/// RPC uses the explicit mainnet public default unless overridden; a failure
-/// of a configured or default RPC endpoint is a gap and never falls back to
-/// another endpoint. Portfolio and metrics base URLs follow their plugin
-/// mainnet defaults (`https://api.kamino.finance`) unless explicitly
-/// overridden; blank overrides keep the default and no other network is ever
-/// substituted.
+/// The Host runtime owns all built-in endpoint defaults, candidate priority
+/// (flag, then environment, then default) and endpoint URL format validation
+/// for the Solana RPC, Portfolio and Metrics reads. Each plugin receives only
+/// one already-validated endpoint; a configured or default endpoint failure is
+/// a gap and never falls back to another endpoint or another network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
     query_plan: QueryPlan,
-    rpc_url: Option<String>,
-    portfolio_url: Option<String>,
-    metrics_url: Option<String>,
+    pub(super) rpc_url: endpoint::EndpointSetting,
+    pub(super) portfolio_url: endpoint::EndpointSetting,
+    pub(super) metrics_url: endpoint::EndpointSetting,
     rpc_timeout: Duration,
     retry_policy: HostRetryPolicy,
     signer_socket: Option<SignerSocketPath>,
@@ -152,9 +151,11 @@ impl HostConfig {
         Self {
             page_version: PageVersion::new(PAGE_VERSION),
             query_plan: QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID)),
-            rpc_url: Some(DEFAULT_MAINNET_RPC_URL.to_string()),
-            portfolio_url: None,
-            metrics_url: None,
+            rpc_url: endpoint::EndpointSetting::parse_rpc(DEFAULT_MAINNET_RPC_URL),
+            portfolio_url: endpoint::EndpointSetting::parse_service(
+                endpoint::DEFAULT_PORTFOLIO_URL,
+            ),
+            metrics_url: endpoint::EndpointSetting::parse_service(endpoint::DEFAULT_METRICS_URL),
             rpc_timeout: rpc::DEFAULT_RPC_TIMEOUT,
             retry_policy: HostRetryPolicy::standard(),
             signer_socket: None,
@@ -175,39 +176,69 @@ impl HostConfig {
     }
 
     /// Override the mainnet RPC endpoint. A blank value leaves the current
-    /// endpoint (including the standard mainnet default) unchanged.
+    /// endpoint (including the standard mainnet default) unchanged. The first
+    /// non-blank invalid value is retained as a Host rejection and never falls
+    /// back to a lower-priority endpoint.
     pub fn with_rpc_url(mut self, rpc_url: impl Into<String>) -> Self {
         let rpc_url = rpc_url.into();
         let trimmed = rpc_url.trim();
         if !trimmed.is_empty() {
-            self.rpc_url = Some(trimmed.to_string());
+            self.rpc_url = endpoint::EndpointSetting::parse_rpc(trimmed);
         }
         self
     }
 
-    /// Override the portfolio API base URL. When absent the portfolio plugin's
-    /// existing default mainnet endpoint is used; blank clears to that default.
+    /// Override the portfolio API base URL. A blank value resets to the Host
+    /// runtime built-in mainnet default; an invalid non-blank value is
+    /// retained as a Host rejection without fallback.
     pub fn with_portfolio_url(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         let trimmed = url.trim();
         self.portfolio_url = if trimmed.is_empty() {
-            None
+            endpoint::EndpointSetting::parse_service(endpoint::DEFAULT_PORTFOLIO_URL)
         } else {
-            Some(trimmed.to_string())
+            endpoint::EndpointSetting::parse_service(trimmed)
         };
         self
     }
 
-    /// Override the metrics API base URL. When absent the metrics plugin's
-    /// default mainnet endpoint is used; a blank value keeps that default.
+    /// Override the metrics API base URL. A blank value resets to the Host
+    /// runtime built-in mainnet default; an invalid non-blank value is
+    /// retained as a Host rejection without fallback.
     pub fn with_metrics_url(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         let trimmed = url.trim();
         self.metrics_url = if trimmed.is_empty() {
-            None
+            endpoint::EndpointSetting::parse_service(endpoint::DEFAULT_METRICS_URL)
         } else {
-            Some(trimmed.to_string())
+            endpoint::EndpointSetting::parse_service(trimmed)
         };
+        self
+    }
+
+    /// Resolve the three read-only endpoint sources once in the Host runtime:
+    /// first non-blank flag, then first non-blank environment candidate, then
+    /// the standard built-in default. A rejected non-blank candidate is kept
+    /// as a Host rejection and never falls back to a lower-priority source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_cli_endpoint_candidates(
+        mut self,
+        rpc_flag: Option<&str>,
+        rpc_env: Option<&str>,
+        portfolio_flag: Option<&str>,
+        portfolio_env: Option<&str>,
+        metrics_flag: Option<&str>,
+        metrics_env: Option<&str>,
+    ) -> Self {
+        if let Some(raw) = endpoint::choose_candidate(rpc_flag, rpc_env) {
+            self.rpc_url = endpoint::EndpointSetting::parse_rpc(raw);
+        }
+        if let Some(raw) = endpoint::choose_candidate(portfolio_flag, portfolio_env) {
+            self.portfolio_url = endpoint::EndpointSetting::parse_service(raw);
+        }
+        if let Some(raw) = endpoint::choose_candidate(metrics_flag, metrics_env) {
+            self.metrics_url = endpoint::EndpointSetting::parse_service(raw);
+        }
         self
     }
 
@@ -247,6 +278,15 @@ impl Default for HostConfig {
     fn default() -> Self {
         Self::standard()
     }
+}
+
+/// Validate and construct the single immutable position RPC endpoint through
+/// the Host runtime endpoint policy. The terminal grammar has already checked
+/// option presence and syntax; the Host remains the sole acceptance owner.
+pub fn resolve_position_rpc_endpoint(
+    raw: &str,
+) -> Result<uniclaviger_rpc::PositionReadEndpoint, &'static str> {
+    endpoint::parse_position_endpoint(raw).map_err(|_| "invalid mainnet RPC endpoint")
 }
 
 /// Read-only CLI command. Binding and query commands are mutually exclusive.

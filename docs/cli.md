@@ -53,7 +53,7 @@ Read-only query endpoints use `CLI flag > environment variable > built-in defaul
 | Portfolio API | `--portfolio-url` | `UNICLAVIGER_PORTFOLIO_URL` | `https://api.kamino.finance` |
 | Metrics API | `--metrics-url` | `UNICLAVIGER_METRICS_URL` | `https://api.kamino.finance` |
 
-For read-only commands, each candidate is trimmed; blank (or whitespace-only) flags/environment variables do not override to an empty endpoint and fall through to the next precedence or built-in default. Connection failure, timeout, HTTP 429, truncation, malformed JSON, or bad response becomes a partial or failed gap in the report and never silently switches endpoints.
+For read-only commands, each candidate is trimmed; blank (or whitespace-only) flags/environment variables do not override to an empty endpoint and fall through to the next precedence or built-in default. The Host runtime validates the selected endpoint before any transport call: an invalid non-blank candidate fails as a source gap with zero external requests and never falls back to a lower-priority candidate. Connection failure, timeout, HTTP 429, truncation, malformed JSON, or bad response becomes a partial or failed gap in the report and never silently switches endpoints.
 
 `--portfolio-url` and `--metrics-url` override only the base URL; the actual path and query are appended by the plugins and are read-only. They are only for read-only `query`/`positions` and do not participate in the four position-management commands or act as write/simulation endpoints.
 

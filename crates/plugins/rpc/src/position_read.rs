@@ -1,12 +1,14 @@
 //! Complete v2 KLend position read task over one immutable RPC endpoint.
 //!
-//! One task run verifies the endpoint/network, performs the full paginated
-//! `getProgramAccounts` obligation scan with the fixed KLend program,
-//! obligation discriminator, market and owner filters, then reads the K
-//! account requirement set with one `getMultipleAccounts` batch pinned to the
-//! scan slot. Every request in the run uses the same selected endpoint. The
-//! module never waits, sleeps, retries or switches endpoints; bounded retry
-//! scheduling belongs to the Host outside this task.
+//! The Host runtime selects and validates the single endpoint and hands the
+//! checked `PositionReadEndpoint` to this plugin. One task run verifies the
+//! network, performs the full paginated `getProgramAccounts` obligation scan
+//! with the fixed KLend program, obligation discriminator, market and owner
+//! filters, then reads the K account requirement set with one
+//! `getMultipleAccounts` batch pinned to the scan slot. Every request in the
+//! run uses the same selected endpoint. The module never waits, sleeps, retries
+//! or switches endpoints; bounded retry scheduling belongs to the Host outside
+//! this task.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -311,25 +313,15 @@ impl<'a> PositionReadTask<'a> {
         Self { transport }
     }
 
-    /// Run one complete read: endpoint/network check, full scan and one
-    /// consistent batch. A failure never reports a partial complete result.
+    /// Run one complete read: network check, full scan and one consistent
+    /// batch. The Host runtime owns endpoint selection and format validation;
+    /// the checked `PositionReadEndpoint` already carries the validated URL.
+    /// A failure never reports a partial complete result.
     pub fn run(&self, request: &PositionReadRequest) -> PositionReadOutcome {
         let mut state = step(
             position_read_flow::State::Accepted,
             position_read_flow::Event::Accept,
         );
-        if validate_endpoint(request.endpoint().as_str()).is_err() {
-            state = step(state, position_read_flow::Event::EndpointRejected);
-            return finish(
-                state,
-                failure_outcome(
-                    PositionReadResultClass::Refused,
-                    PositionReadError::InvalidRpcUrl,
-                    None,
-                    None,
-                ),
-            );
-        }
         state = step(state, position_read_flow::Event::EndpointAccepted);
         if request.network() != Network::MainnetBeta {
             state = step(state, position_read_flow::Event::NetworkRejected);
@@ -861,18 +853,6 @@ impl<'a> PositionBatchTask<'a> {
             position_batch_flow::State::Accepted,
             position_batch_flow::Event::Accept,
         );
-        if validate_endpoint(endpoint.as_str()).is_err() {
-            state = batch_step(state, position_batch_flow::Event::RequestInvalid);
-            return batch_finish(
-                state,
-                batch_failure_outcome(
-                    PositionReadResultClass::Refused,
-                    PositionReadError::InvalidRpcUrl,
-                    None,
-                    floor,
-                ),
-            );
-        }
         if input.demand().addresses().len() > MAX_BATCH_ACCOUNTS {
             state = batch_step(state, position_batch_flow::Event::RequestInvalid);
             return batch_finish(
@@ -1590,14 +1570,6 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, ()> {
         index += chunk;
     }
     Ok(out)
-}
-
-fn validate_endpoint(url: &str) -> Result<(), PositionReadError> {
-    let lower = url.to_ascii_lowercase();
-    if !valid_rpc_url(url) || lower.contains("devnet") || lower.contains("testnet") {
-        return Err(PositionReadError::InvalidRpcUrl);
-    }
-    Ok(())
 }
 
 fn step(

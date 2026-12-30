@@ -32,6 +32,7 @@ use uniclaviger_tx_submit::{
     RpcTransportError as SolRpcTransportError, SolanaRpcTransport, TxSubmitConfig,
 };
 
+use super::endpoint::{self, HostEndpoint};
 use super::{HostRetryPolicy, HostSleeper};
 
 /// Bounded default socket/request timeout used when the CLI does not override it.
@@ -58,6 +59,9 @@ impl UreqRpcTransport {
 
 impl RpcTransport for UreqRpcTransport {
     fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
+        if !endpoint::is_valid_outbound_url(&request.url) {
+            return Err(RpcTransportError::ConnectionFailed);
+        }
         match self
             .agent
             .post(&request.url)
@@ -146,6 +150,9 @@ impl SolanaRpcTransport for UreqSolanaRpcTransport {
         &self,
         request: &SolRpcHttpRequest,
     ) -> Result<SolRpcHttpResponse, SolRpcTransportError> {
+        if !endpoint::is_valid_outbound_url(&request.url) {
+            return Err(SolRpcTransportError::ConnectionFailed);
+        }
         match self
             .agent
             .post(&request.url)
@@ -231,7 +238,7 @@ struct ScheduledRpcOutcome {
 
 /// Host-side KLend account source backed by the generic RPC task.
 pub(super) struct HostKlendSource {
-    endpoint: Option<String>,
+    endpoint: Result<HostEndpoint, StopReason>,
     transport: Box<dyn RpcTransport>,
     retry_policy: HostRetryPolicy,
     sleeper: Box<dyn HostSleeper>,
@@ -239,7 +246,7 @@ pub(super) struct HostKlendSource {
 
 impl HostKlendSource {
     pub(super) fn new(
-        endpoint: Option<String>,
+        endpoint: Result<HostEndpoint, StopReason>,
         transport: Box<dyn RpcTransport>,
         retry_policy: HostRetryPolicy,
         sleeper: Box<dyn HostSleeper>,
@@ -253,11 +260,10 @@ impl HostKlendSource {
     }
 
     fn endpoint(&self) -> Result<&str, StopReason> {
-        self.endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|endpoint| !endpoint.is_empty())
-            .ok_or(StopReason::Unsupported)
+        match &self.endpoint {
+            Ok(endpoint) => Ok(endpoint.as_str()),
+            Err(reason) => Err(*reason),
+        }
     }
 
     /// Dispatch one RPC task with bounded retries and backoff for retryable
@@ -298,11 +304,14 @@ fn schedule_rpc(
 
 impl KlendAccountSource for HostKlendSource {
     fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
-        let Ok(url) = self.endpoint() else {
-            return ScanPage::Failed {
-                reason: StopReason::Unsupported,
-                context_slot: None,
-            };
+        let url = match self.endpoint() {
+            Ok(url) => url,
+            Err(reason) => {
+                return ScanPage::Failed {
+                    reason,
+                    context_slot: None,
+                };
+            }
         };
         let request = RpcCallRequest {
             url: url.to_string(),
@@ -317,11 +326,14 @@ impl KlendAccountSource for HostKlendSource {
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
-        let Ok(url) = self.endpoint() else {
-            return AccountResponse::Failed {
-                reason: StopReason::Unsupported,
-                context_slot: None,
-            };
+        let url = match self.endpoint() {
+            Ok(url) => url,
+            Err(reason) => {
+                return AccountResponse::Failed {
+                    reason,
+                    context_slot: None,
+                };
+            }
         };
         let request = RpcCallRequest {
             url: url.to_string(),
@@ -967,12 +979,12 @@ mod tests {
         policy: HostRetryPolicy,
         sleeper: RecordingSleeper,
     ) -> HostKlendSource {
-        HostKlendSource::new(
-            endpoint.map(str::to_string),
-            Box::new(transport),
-            policy,
-            Box::new(sleeper),
-        )
+        let endpoint = match endpoint {
+            None => Err(StopReason::Unsupported),
+            Some(raw) if raw.trim().is_empty() => Err(StopReason::Unsupported),
+            Some(raw) => endpoint::rpc_endpoint_state(raw),
+        };
+        HostKlendSource::new(endpoint, Box::new(transport), policy, Box::new(sleeper))
     }
 
     fn program_page_body(slot: u64, next_cursor: Option<&str>) -> String {
@@ -1351,6 +1363,38 @@ mod tests {
                 source.get_account(&AccountId::new(ACCOUNT_B)),
                 AccountResponse::Failed {
                     reason: StopReason::Unsupported,
+                    context_slot: None,
+                }
+            );
+            assert!(transport.requests().is_empty());
+            assert!(sleeper.sleeps().is_empty());
+        }
+    }
+
+    #[test]
+    fn host_rejected_endpoints_issue_zero_requests_and_no_backoff() {
+        for (endpoint, expected) in [
+            ("ftp://rpc.example.invalid/rpc", StopReason::Unsupported),
+            ("https://api.devnet.solana.com", StopReason::Unsupported),
+            ("http://[", StopReason::SourceFailed),
+        ] {
+            let transport = ScriptedRpcTransport::new([timeout_body()]);
+            let sleeper = RecordingSleeper::new();
+            let policy =
+                HostRetryPolicy::new(3, Duration::from_millis(10), Duration::from_millis(50));
+            let mut source =
+                make_source(Some(endpoint), transport.clone(), policy, sleeper.clone());
+            assert_eq!(
+                source.scan_program_accounts(&program_query(None)),
+                ScanPage::Failed {
+                    reason: expected,
+                    context_slot: None,
+                }
+            );
+            assert_eq!(
+                source.get_account(&AccountId::new(ACCOUNT_B)),
+                AccountResponse::Failed {
+                    reason: expected,
                     context_slot: None,
                 }
             );

@@ -40,6 +40,7 @@ use uniclaviger_terminal::{
 };
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
 
+use super::endpoint::EndpointSetting;
 use super::http;
 use super::rpc::{self, HostKlendSource};
 use super::{HostConfig, HostSleeper, HostTasks};
@@ -52,6 +53,7 @@ pub struct RealTaskRunner {
     store: LocalStore,
     portfolio_transport: Box<dyn HttpTransport>,
     portfolio_config: PortfolioConfig,
+    portfolio_endpoint_rejected: bool,
     klend_source: Box<dyn KlendAccountSource>,
     metrics_source: Box<dyn MetricsSource>,
     terminal: Box<dyn TerminalIo>,
@@ -73,6 +75,7 @@ impl RealTaskRunner {
             store,
             portfolio_transport: Box::new(OfflineHttpTransport),
             portfolio_config: PortfolioConfig::default(),
+            portfolio_endpoint_rejected: false,
             klend_source: Box::new(OfflineKlendSource),
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
@@ -126,31 +129,37 @@ impl RealTaskRunner {
         sleeper: Box<dyn HostSleeper>,
     ) -> Self {
         let klend_source = HostKlendSource::new(
-            config.rpc_url.clone(),
+            config.rpc_url.clone().into_rpc_state(),
             rpc_transport,
             config.retry_policy,
             sleeper,
         );
-        let portfolio_config = match config.portfolio_url.clone() {
-            Some(url) => PortfolioConfig::new(url),
-            None => PortfolioConfig::default(),
+        let (portfolio_config, portfolio_endpoint_rejected) = match &config.portfolio_url {
+            EndpointSetting::Endpoint(endpoint) => (PortfolioConfig::new(endpoint.as_str()), false),
+            EndpointSetting::Rejected(_) => (PortfolioConfig::new(""), true),
         };
-        let metrics_config = match config.metrics_url.clone() {
-            Some(url) => MetricsConfig::new(url),
-            None => MetricsConfig::default(),
+        let metrics_source: Box<dyn MetricsSource> = match &config.metrics_url {
+            EndpointSetting::Endpoint(endpoint) => Box::new(MetricsHttpSource::new(
+                metrics_transport,
+                MetricsConfig::new(endpoint.as_str()),
+            )),
+            EndpointSetting::Rejected(_) => Box::new(MetricsHttpSource::new(
+                Box::new(RejectedMetricsTransport),
+                MetricsConfig::default(),
+            )),
         };
-        let metrics_source = MetricsHttpSource::new(metrics_transport, metrics_config);
         Self {
             store,
             portfolio_transport,
             portfolio_config,
+            portfolio_endpoint_rejected,
             klend_source: Box::new(klend_source),
-            metrics_source: Box::new(metrics_source),
+            metrics_source,
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
             query_session: QueryTaskSession::new(),
             write_transport: rpc::ureq_solana_transport(config.rpc_timeout),
-            write_rpc_url: config.rpc_url.clone(),
+            write_rpc_url: config.rpc_url.clone().into_option_string(),
             signer_socket: config.signer_socket.clone(),
             execution_wiring: authorization::default_formal_execution_wiring(),
             execution: execution::PositionExecutionState::new().with_attempts(
@@ -182,6 +191,7 @@ impl RealTaskRunner {
             store,
             portfolio_transport: Box::new(OfflineHttpTransport),
             portfolio_config: PortfolioConfig::default(),
+            portfolio_endpoint_rejected: false,
             klend_source: Box::new(OfflineKlendSource),
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
@@ -208,6 +218,7 @@ impl RealTaskRunner {
             store,
             portfolio_transport,
             portfolio_config,
+            portfolio_endpoint_rejected: false,
             klend_source,
             metrics_source,
             terminal,
@@ -307,7 +318,7 @@ impl HostTasks for RealTaskRunner {
         input: PortfolioReadRequest,
     ) -> ExternalEvidence {
         let read_at = input.target.read_started_at;
-        if input.target.scope.network != Network::MainnetBeta {
+        if input.target.scope.network != Network::MainnetBeta || self.portfolio_endpoint_rejected {
             let offline = OfflineHttpTransport;
             return PortfolioTask::new(&offline, self.portfolio_config.clone())
                 .run(&input, read_at)
@@ -590,6 +601,19 @@ struct OfflineHttpTransport;
 impl HttpTransport for OfflineHttpTransport {
     fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         Err(TransportError::ConnectionFailed)
+    }
+}
+
+/// Host-rejected Metrics endpoint transport: the invalid candidate never
+/// reaches the injected or production network transport.
+struct RejectedMetricsTransport;
+
+impl MetricsHttpTransport for RejectedMetricsTransport {
+    fn send(
+        &self,
+        _request: &uniclaviger_metrics::HttpRequest,
+    ) -> Result<uniclaviger_metrics::HttpResponse, uniclaviger_metrics::TransportError> {
+        Err(uniclaviger_metrics::TransportError::ConnectionFailed)
     }
 }
 

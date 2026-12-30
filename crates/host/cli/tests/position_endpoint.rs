@@ -251,6 +251,7 @@ fn read_only_query_endpoint_rejects_non_mainnet_or_invalid_before_io() {
         "https://api.testnet.solana.com",
         "ftp://rpc.example.invalid/rpc",
         "not-a-url",
+        "http://[",
     ] {
         let rpc = ScriptedRpc::empty(endpoint);
         let sleeper = RecordingSleeper::new();

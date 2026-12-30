@@ -31,6 +31,9 @@ impl UreqGetClient {
     }
 
     fn get(&self, url: &str) -> Result<(u16, String), GetFailure> {
+        if !super::endpoint::is_valid_outbound_url(url) {
+            return Err(GetFailure::ConnectionFailed);
+        }
         match self.agent.get(url).call() {
             Ok(response) => {
                 let status = response.status();

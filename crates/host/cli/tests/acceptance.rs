@@ -4254,6 +4254,50 @@ fn live_query_default_rpc_failure_is_a_gap_without_fallback() {
 // T5 live portfolio and metrics HTTP assembly: replay, failures and overrides
 // ---------------------------------------------------------------------------
 
+#[test]
+fn live_query_rejected_host_endpoints_issue_zero_requests_without_fallback() {
+    let temp = TempDir::new("live-rejected-endpoints");
+    let mut bind_app = OfflineApp::new(
+        &temp.path,
+        ScriptedTransport::empty_all(1000),
+        ScriptedKlend::empty_complete(),
+    );
+    bind_app.bind_bound(WALLET_A);
+
+    let sleeper = RecordingSleeper::new();
+    let sleeper_probe = sleeper.clone();
+    let config = HostConfig::standard().with_cli_endpoint_candidates(
+        Some("http://["),
+        Some(RPC_ENDPOINT),
+        Some("http://["),
+        Some(PORTFOLIO_BASE),
+        Some("http://["),
+        Some(METRICS_BASE),
+    );
+    let rpc_transport =
+        ScriptedRpcTransport::new(|_| panic!("rejected RPC endpoint must issue zero requests"));
+    let portfolio_transport =
+        ScriptedTransport::new(|_| panic!("rejected portfolio endpoint must issue zero requests"));
+    let metrics_transport = ScriptedMetricsTransport::new(|_| {
+        panic!("rejected metrics endpoint must issue zero requests")
+    });
+    let (outcome, _) = run_live_query(
+        &temp.path,
+        default_scope(),
+        &config,
+        rpc_transport,
+        portfolio_transport,
+        metrics_transport,
+        sleeper,
+    );
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.expect("rejected endpoint report");
+    assert_eq!(report.status, Completeness::Error);
+    assert!(!report_may_claim_empty(&report));
+    assert!(has_issue(&report, IssueCode::SourceFailed));
+    assert!(sleeper_probe.sleeps().is_empty());
+}
+
 const PORTFOLIO_BASE: &str = "https://portfolio.recorded.test";
 const METRICS_BASE: &str = "https://metrics.recorded.test/v1";
 
