@@ -110,6 +110,80 @@ fn network_specific_flag_env_default_precedence_and_first_nonblank_rejects() {
     h.evm.clear_trace();
     h.solana.clear_trace();
     h.signer.assert_zero_contact();
+
+    // A selected Iris endpoint is used directly for every Iris request and
+    // never borrows Ethereum, Arbitrum or Solana settings.
+    let mut isolated = BridgeHarness::new("endpoint-iris-isolation");
+    let custom_iris = "https://bridge-iris-selected.invalid/base";
+    let custom_solana = "https://bridge-solana-other.invalid/rpc";
+    isolated.sol_url = custom_solana.to_string();
+    let (code, output) = run_env(
+        &mut isolated,
+        &[
+            "quote",
+            "--source",
+            "ethereum-mainnet",
+            "--destination",
+            "solana-mainnet-beta",
+            "--amount",
+            "100",
+            "--mode",
+            "fast",
+            "--json",
+        ],
+        Some(ETH_URL),
+        Some(ARB_URL),
+        Some(custom_iris),
+    );
+    assert_eq!(code, 0, "{output}");
+    let iris_trace = isolated.iris.trace();
+    assert!(!iris_trace.is_empty());
+    for url in &iris_trace {
+        assert!(url.starts_with(custom_iris), "unexpected Iris URL {url}");
+        assert!(!url.starts_with(ETH_URL));
+        assert!(!url.starts_with(ARB_URL));
+        assert!(!url.starts_with(custom_solana));
+    }
+    for entry in isolated.evm.trace() {
+        assert_ne!(entry.url, custom_iris);
+    }
+    for entry in isolated.solana.trace() {
+        assert_eq!(entry.url, custom_solana);
+        assert_ne!(entry.url, custom_iris);
+    }
+    isolated.signer.assert_zero_contact();
+
+    // A first non-blank invalid Iris flag or env candidate rejects with zero
+    // external I/O, never falling back to another layer or another network.
+    let base = [
+        "quote",
+        "--source",
+        "ethereum-mainnet",
+        "--destination",
+        "solana-mainnet-beta",
+        "--amount",
+        "100",
+    ];
+    for (extra, env_iris) in [
+        (
+            Some(["--iris-url", "https://bad.invalid#fragment"]),
+            Some(IRIS_URL),
+        ),
+        (None, Some("not-a-url")),
+    ] {
+        let mut h = BridgeHarness::new("endpoint-iris-invalid-zero-io");
+        let mut argv: Vec<&str> = base.to_vec();
+        if let Some(extra) = extra {
+            argv.extend_from_slice(&extra);
+        }
+        let (code, output) = run_env(&mut h, &argv, Some(ETH_URL), Some(ARB_URL), env_iris);
+        assert_eq!(code, 2, "{argv:?}: {output}");
+        assert_eq!(output, "invalid Iris URL");
+        assert!(h.iris.trace().is_empty());
+        assert!(h.evm.trace().is_empty());
+        assert!(h.solana.trace().is_empty());
+        h.signer.assert_zero_contact();
+    }
 }
 
 #[test]

@@ -4,10 +4,12 @@
 
 use serde_json::Value;
 use uniclaviger_data::bridge::{
-    BridgeMode, BridgeRoute, IrisAttestation, IrisAttestationStatus, MAX_BRIDGE_ATTESTATION_BYTES,
-    MessageId, UnknownReason, UnknownReasonCode,
+    BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS, BridgeMode, BridgeRoute,
+    BridgeSimulationDiagnosticCategory, BridgeSimulationDiagnostics, IrisAttestation,
+    IrisAttestationStatus, MAX_BRIDGE_ATTESTATION_BYTES, MessageId, UnknownReason,
+    UnknownReasonCode,
 };
-use uniclaviger_data::shapes::Timestamp;
+use uniclaviger_data::shapes::{SafeError, SafeErrorCode, Timestamp};
 
 use crate::message;
 use crate::task::{
@@ -19,6 +21,91 @@ use crate::task::{
 
 fn reason(code: UnknownReasonCode, message: &str) -> UnknownReason {
     UnknownReason::new(code, message).expect("static unknown reason text is valid")
+}
+
+/// Single owner of Iris base-endpoint format validation. The CLI grammar
+/// selects `--iris-url`, then the environment value, then the public default;
+/// this adapter validates the one received endpoint and stores its normalized
+/// base URL without any fallback or alternate source.
+pub(crate) fn normalize_base_url(base_url: String) -> Result<String, SafeError> {
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(char::is_whitespace)
+        || !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+    {
+        return Err(SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "invalid Iris endpoint",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for token in raw.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let sensitive = token.contains("://")
+            || token.contains('@')
+            || token.contains('?')
+            || token.contains('&')
+            || token.contains('=')
+            || lower.contains("authorization")
+            || lower.contains("bearer");
+        let token = if sensitive { "[redacted]" } else { token };
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        if out.chars().count() >= max_chars {
+            break;
+        }
+        let remaining = max_chars - out.chars().count();
+        let piece: String = token
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(remaining)
+            .collect();
+        if !piece.is_empty() {
+            out.push_str(&piece);
+            pending_space = true;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Project one Iris diagnostic into the bounded `bridge-output/v1` diagnostic
+/// contract. Classification and bounding stay here in the Iris adapter; Host
+/// carries the projected value without rewriting categories or messages.
+pub(crate) fn diagnostic_to_bridge(
+    diagnostic: &IrisDiagnostic,
+) -> Option<BridgeSimulationDiagnostics> {
+    use BridgeSimulationDiagnosticCategory as C;
+    let category = match diagnostic.category {
+        IrisFailureCategory::TransportTimeout | IrisFailureCategory::TransportUnavailable => {
+            C::IrisTransportError
+        }
+        IrisFailureCategory::HttpError => C::IrisHttpError,
+        IrisFailureCategory::NonJsonResponse => C::IrisNonJsonResponse,
+        IrisFailureCategory::ShapeMismatch => C::IrisShapeMismatch,
+    };
+    let message = diagnostic
+        .message
+        .as_deref()
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
+    let diagnostics =
+        BridgeSimulationDiagnostics::new(category, None, message, Vec::new(), None).ok()?;
+    Some(match diagnostic.http_status {
+        Some(status) => diagnostics.with_http_status(status),
+        None => diagnostics,
+    })
 }
 
 enum ParsedBody<T> {

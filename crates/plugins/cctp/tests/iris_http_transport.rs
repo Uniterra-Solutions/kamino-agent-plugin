@@ -13,7 +13,8 @@ use uniclaviger_cctp::{
     IrisHttpTransport, IrisTransportError,
 };
 use uniclaviger_data::bridge::{
-    BridgeChain, BridgeRoute, CctpDomain, MessageId, UnknownReasonCode,
+    BridgeChain, BridgeRoute, BridgeSimulationDiagnosticCategory, CctpDomain, MessageId,
+    UnknownReasonCode,
 };
 use uniclaviger_data::shapes::Timestamp;
 
@@ -94,6 +95,15 @@ const TX: &str =
 
 #[test]
 fn every_iris_query_request_carries_explicit_user_agent_and_accept_headers() {
+    assert!(IrisConfig::new("").is_err());
+    assert!(IrisConfig::new("ftp://iris.invalid").is_err());
+    assert!(IrisConfig::new("https://iris-api.circle.com/a b").is_err());
+    assert_eq!(
+        IrisConfig::new("https://iris-api.circle.com/")
+            .unwrap()
+            .base_url(),
+        "https://iris-api.circle.com"
+    );
     let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
     let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne).unwrap();
     let transport = RecordingTransport::new(Ok(IrisHttpResponse::new(404, "{}")));
@@ -145,6 +155,15 @@ fn iris_http_403_cloudflare_1010_is_structured_retryable_and_not_unsupported_for
     assert_eq!(diagnostic.category.as_str(), "iris_http_error");
     assert_eq!(diagnostic.http_status, Some(403));
     assert!(diagnostic.message.as_deref().unwrap().contains("1010"));
+    let projected = diagnostic
+        .bridge_diagnostics()
+        .expect("projected Iris diagnostic");
+    assert_eq!(
+        projected.category(),
+        BridgeSimulationDiagnosticCategory::IrisHttpError
+    );
+    assert_eq!(projected.http_status(), Some(403));
+    assert_eq!(projected.message(), Some("Iris HTTP 403 error code: 1010"));
 }
 
 #[test]
@@ -174,6 +193,13 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
     assert_eq!(diagnostic.category, IrisFailureCategory::NonJsonResponse);
     assert_eq!(diagnostic.http_status, Some(200));
     assert!(diagnostic.message.as_deref().unwrap().contains("HTML"));
+    assert_eq!(
+        diagnostic
+            .bridge_diagnostics()
+            .expect("projected Iris diagnostic")
+            .category(),
+        BridgeSimulationDiagnosticCategory::IrisNonJsonResponse
+    );
 
     let shape =
         RecordingTransport::new(Ok(IrisHttpResponse::new(200, r#"{"unexpected":true}"#)
@@ -196,6 +222,13 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
     let diagnostic = outcome.diagnostic.as_ref().expect("diagnostic");
     assert_eq!(diagnostic.category, IrisFailureCategory::ShapeMismatch);
     assert_eq!(diagnostic.http_status, Some(200));
+    assert_eq!(
+        diagnostic
+            .bridge_diagnostics()
+            .expect("projected Iris diagnostic")
+            .category(),
+        BridgeSimulationDiagnosticCategory::IrisShapeMismatch
+    );
     assert!(outcome.preserve_progress);
     assert_eq!(outcome.next_action.as_deref(), Some("wait_and_retry"));
 }
@@ -216,10 +249,34 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
         IrisAttestationResultClass::Unavailable
     );
     assert!(outcome.preserve_progress);
+    let timeout_diagnostic = outcome.diagnostic.as_ref().unwrap();
     assert_eq!(
-        outcome.diagnostic.as_ref().unwrap().category,
+        timeout_diagnostic.category,
         IrisFailureCategory::TransportTimeout
     );
+    assert_eq!(
+        timeout_diagnostic
+            .bridge_diagnostics()
+            .expect("projected Iris diagnostic")
+            .category(),
+        BridgeSimulationDiagnosticCategory::IrisTransportError
+    );
+    let long = format!("iris {}", "x".repeat(400));
+    let projected = uniclaviger_cctp::IrisDiagnostic {
+        category: IrisFailureCategory::TransportUnavailable,
+        http_status: None,
+        message: Some(format!("https://user:pass@iris.invalid?key=secret {long}")),
+    }
+    .bridge_diagnostics()
+    .expect("bounded diagnostic");
+    assert_eq!(
+        projected.category(),
+        BridgeSimulationDiagnosticCategory::IrisTransportError
+    );
+    let message = projected.message().unwrap();
+    assert!(!message.contains("secret"));
+    assert!(message.chars().count() <= 256);
+    assert!(!message.contains('\n'));
 
     let limited =
         RecordingTransport::new(Ok(IrisHttpResponse::new(429, "{}").with_retry_after(300)));

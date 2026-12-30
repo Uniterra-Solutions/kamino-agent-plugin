@@ -9,8 +9,9 @@
 use std::fmt;
 
 use uniclaviger_data::bridge::{
-    BridgeChain, BridgeFieldReason, BridgeMode, BridgeRoute, CctpDomain, Fact, IrisAttestation,
-    MessageId, NativeUsdcAsset, UnknownReason, UsdcAmount, UsdcFee,
+    BridgeChain, BridgeFieldReason, BridgeMode, BridgeRoute, BridgeSimulationDiagnostics,
+    CctpDomain, Fact, IrisAttestation, MessageId, NativeUsdcAsset, UnknownReason, UsdcAmount,
+    UsdcFee,
 };
 use uniclaviger_data::shapes::{SafeError, SafeErrorCode, Timestamp};
 use uniclaviger_kernel::machine;
@@ -729,6 +730,14 @@ pub struct IrisDiagnostic {
     pub message: Option<String>,
 }
 
+impl IrisDiagnostic {
+    /// Project this Iris diagnostic into the bounded bridge-output diagnostic
+    /// contract without rewriting its classification in the Host.
+    pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics> {
+        iris::diagnostic_to_bridge(self)
+    }
+}
+
 /// Transport-level Iris failure classes without third-party client types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrisTransportError {
@@ -756,20 +765,8 @@ pub struct IrisConfig {
 
 impl IrisConfig {
     pub fn new(base_url: impl Into<String>) -> Result<Self, SafeError> {
-        let base_url = base_url.into();
-        let trimmed = base_url.trim_end_matches('/');
-        if trimmed.is_empty()
-            || trimmed.len() > 2048
-            || trimmed.chars().any(char::is_whitespace)
-            || !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-        {
-            return Err(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                "invalid Iris endpoint",
-            ));
-        }
         Ok(Self {
-            base_url: trimmed.to_string(),
+            base_url: iris::normalize_base_url(base_url.into())?,
         })
     }
 

@@ -220,6 +220,10 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("src/task.rs", "pub category: IrisFailureCategory,"),
         ("src/task.rs", "pub http_status: Option<u16>,"),
         ("src/task.rs", "pub message: Option<String>,"),
+        (
+            "src/task.rs",
+            "pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics> {",
+        ),
         ("src/task.rs", "pub enum IrisTransportError {"),
         ("src/task.rs", "pub trait IrisHttpTransport {"),
         ("src/task.rs", "pub struct IrisConfig {"),

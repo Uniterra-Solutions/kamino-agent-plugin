@@ -11,11 +11,10 @@ use std::fmt;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use uniclaviger_cctp::{IrisDiagnostic, IrisFailureCategory};
 use uniclaviger_component_bridge_transfer::{BridgeTaskStep, BridgeTransferTask};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
-use uniclaviger_data::shapes::{RequestId, Timestamp};
+use uniclaviger_data::shapes::{RequestId, SafeError, Timestamp};
 use uniclaviger_data::signer::{
     EvmPublicKey, EvmSignature, SignMessageRequestV2, SignedMessageV2,
     SignerAllocateEventAccountRequest, SignerEventAccountAllocation, SignerEventAccountRetirement,
@@ -41,6 +40,7 @@ use super::{HostClock, HostRetryPolicy, HostSleeper};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeEndpointsError {
     Evm(EvmError),
+    Iris(SafeError),
     Bridge(BridgeError),
 }
 
@@ -48,6 +48,7 @@ impl fmt::Display for BridgeEndpointsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Evm(error) => error.fmt(formatter),
+            Self::Iris(error) => error.fmt(formatter),
             Self::Bridge(error) => error.fmt(formatter),
         }
     }
@@ -606,31 +607,6 @@ pub(crate) fn bridge_submit_solana_diagnostics(
         diagnostics = diagnostics.with_rpc_error_data(data);
     }
     Some(diagnostics)
-}
-
-pub(crate) fn bridge_iris_diagnostics(
-    diagnostic: &IrisDiagnostic,
-) -> Option<BridgeSimulationDiagnostics> {
-    let category = match diagnostic.category {
-        IrisFailureCategory::TransportTimeout | IrisFailureCategory::TransportUnavailable => {
-            BridgeSimulationDiagnosticCategory::IrisTransportError
-        }
-        IrisFailureCategory::HttpError => BridgeSimulationDiagnosticCategory::IrisHttpError,
-        IrisFailureCategory::NonJsonResponse => {
-            BridgeSimulationDiagnosticCategory::IrisNonJsonResponse
-        }
-        IrisFailureCategory::ShapeMismatch => BridgeSimulationDiagnosticCategory::IrisShapeMismatch,
-    };
-    let message = diagnostic
-        .message
-        .as_deref()
-        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
-    let diagnostics =
-        BridgeSimulationDiagnostics::new(category, None, message, Vec::new(), None).ok()?;
-    Some(match diagnostic.http_status {
-        Some(status) => diagnostics.with_http_status(status),
-        None => diagnostics,
-    })
 }
 
 fn classify_simulation_diagnostic(
