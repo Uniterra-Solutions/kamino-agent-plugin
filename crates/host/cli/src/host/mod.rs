@@ -37,9 +37,9 @@ use uniclaviger_data::bridge::{
 };
 
 use uniclaviger_component_positions_query::query_task::{
-    FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession,
-    FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput,
-    QueryTaskOutcome, QueryTaskReport, SectionKind, SectionRequirement,
+    AccountEvidenceRequirement, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
+    FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
+    QueryTask, QueryTaskInput, QueryTaskOutcome, QueryTaskReport, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -181,10 +181,10 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
-    /// Standard configuration: full Positions page contract, all portfolio
-    /// sections, a direct KLend account scan and the standard per-key-class
-    /// metrics plan. Endpoint overrides stay unset so Host built-in mainnet
-    /// defaults apply.
+    /// Standard configuration: full Positions page contract, all product
+    /// sections, a direct account scan and the standard per-key-class field
+    /// supplement plan. Endpoint overrides stay unset so Host built-in
+    /// mainnet defaults apply.
     pub fn standard() -> Self {
         let versions = loaded_versions();
         Self {
@@ -1437,11 +1437,12 @@ impl<'a> Host<'a> {
                 run.lifecycle.release_one();
                 QueryReply::sections(evidence)
             }
-            QueryDispatch::Klend(request) => {
+            QueryDispatch::AccountEvidence(requirement) => {
                 let task = CollectKlendTask::descriptor();
                 run.task_order.push(task.kind);
                 run.lifecycle.acquire("external:collect_klend");
-                let evidence = self.tasks.collect_klend(task, request.clone());
+                let request = account_evidence_request(requirement);
+                let evidence = self.tasks.collect_klend(task, request);
                 run.lifecycle.release_one();
                 QueryReply::accounts(evidence)
             }
@@ -1502,6 +1503,16 @@ fn portfolio_section(section: SectionKind) -> PortfolioSection {
         SectionKind::Liquidity => PortfolioSection::Liquidity,
         SectionKind::Staking => PortfolioSection::Staking,
         SectionKind::WithdrawTickets => PortfolioSection::WithdrawTickets,
+    }
+}
+
+/// Adapter mapping from the query requirement's neutral account-evidence
+/// requirement to the direct account-scan request value. No business judgement
+/// is made here.
+fn account_evidence_request(requirement: &AccountEvidenceRequirement) -> KlendReadRequest {
+    KlendReadRequest {
+        target: requirement.target.clone(),
+        program_id: requirement.program_id.clone(),
     }
 }
 

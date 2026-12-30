@@ -53,7 +53,7 @@ fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
     }
     QueryPlan {
         sections: SectionKind::ALL.to_vec(),
-        klend_program_id: AccountId::new(PROGRAM),
+        account_program_id: AccountId::new(PROGRAM),
         required_fields,
     }
 }
@@ -153,7 +153,7 @@ fn collect_dispatches(session: &mut QueryTaskSession) -> (QueryDispatch, QueryDi
     let first = dispatch(session.advance(QueryTaskInput::Next));
     let second = dispatch(session.advance(QueryTaskInput::Next));
     assert!(matches!(first, QueryDispatch::Sections(_)));
-    assert!(matches!(second, QueryDispatch::Klend(_)));
+    assert!(matches!(second, QueryDispatch::AccountEvidence(_)));
     (first, second)
 }
 

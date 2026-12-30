@@ -87,8 +87,9 @@ mod tests;
 pub mod query_task;
 
 pub use query_task::{
-    FieldSupplementGroup, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
-    FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
-    QueryTask, QueryTaskInput, QueryTaskOutcome, QueryTaskReport, QueryTaskSession, ReplyKind,
-    RequiredField, SectionKind, SectionRequirement, freeze_target_flow, query_flow,
+    AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
+    QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
+    QueryTaskReport, QueryTaskSession, ReplyKind, RequiredField, SectionKind, SectionRequirement,
+    freeze_target_flow, query_flow,
 };
