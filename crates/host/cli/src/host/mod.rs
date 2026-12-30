@@ -43,6 +43,7 @@ use uniclaviger_component_positions_query::query_task::{
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest, BindingTaskStart,
+    ViewBindingInput, ViewBindingOutcome, ViewBindingStart,
 };
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
@@ -657,6 +658,9 @@ pub trait HostTasks {
     /// Advance the component binding task machine by one declared input.
     fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome;
 
+    /// Advance the component View task machine by one declared input.
+    fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome;
+
     /// Advance the component query task machine by one declared input.
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
 
@@ -1002,12 +1006,16 @@ impl<'a> Host<'a> {
         let mut run = HostRun::new(now);
         let route = route_command(request.command);
         match route {
-            host_command_flow::State::BindRoute
-            | host_command_flow::State::ViewRoute
-            | host_command_flow::State::UnbindRoute => {
+            host_command_flow::State::ViewRoute => {
+                run.lifecycle.acquire("binding-task");
+                let report = self.run_view_binding_flow(&request, &mut run);
+                run.report = Some(report.report);
+                run.contract_errors.extend(report.contract_errors);
+                run.store_write = report.store_write;
+            }
+            host_command_flow::State::BindRoute | host_command_flow::State::UnbindRoute => {
                 let binding_request = match route {
                     host_command_flow::State::BindRoute => BindingTaskRequest::Bind,
-                    host_command_flow::State::ViewRoute => BindingTaskRequest::View,
                     host_command_flow::State::UnbindRoute => BindingTaskRequest::Unbind,
                     _ => unreachable!("binding route is exhaustive"),
                 };
@@ -1042,6 +1050,31 @@ impl<'a> Host<'a> {
             _ => unreachable!("output flow only ends in a terminal state"),
         };
         HostOutcome::from_run(&run, host_status)
+    }
+
+    fn run_view_binding_flow(
+        &mut self,
+        request: &HostRequest,
+        run: &mut HostRun,
+    ) -> BindingTaskReport {
+        let start = ViewBindingStart {
+            scope: request.scope.clone(),
+            observed_at: run.now,
+            page_version: self.config.page_version.clone(),
+        };
+        let mut outcome = self.call_view_binding(run, ViewBindingInput::Start(start));
+        loop {
+            outcome = match outcome {
+                ViewBindingOutcome::ReadRequired => {
+                    let result = self.call_read_binding(&request.scope, run);
+                    self.call_view_binding(run, ViewBindingInput::Read(result))
+                }
+                ViewBindingOutcome::Found(report)
+                | ViewBindingOutcome::Unbound(report)
+                | ViewBindingOutcome::SettingUnreadable(report)
+                | ViewBindingOutcome::Failed(report) => return report,
+            };
+        }
     }
 
     fn run_binding_flow(
@@ -1230,6 +1263,15 @@ impl<'a> Host<'a> {
     ) -> BindingTaskOutcome {
         run.task_order.push(TaskKind::BindingTask);
         self.tasks.binding_task(input)
+    }
+
+    fn call_view_binding(
+        &mut self,
+        run: &mut HostRun,
+        input: ViewBindingInput,
+    ) -> ViewBindingOutcome {
+        run.task_order.push(TaskKind::BindingTask);
+        self.tasks.view_binding(input)
     }
 
     fn call_query_task(&mut self, run: &mut HostRun, input: QueryTaskInput) -> QueryTaskOutcome {

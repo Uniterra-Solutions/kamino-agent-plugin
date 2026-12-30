@@ -211,6 +211,11 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "host_binding_flow",
             "binding_outcome_event",
             "BindingPending",
+            "ViewReadBinding",
+            "ViewRequested",
+            "BindingViewed",
+            "BindingTaskRequest::View",
+            "BindingIntent::View",
         ],
     );
     // Host calls only declared tasks: the shared-write descriptor is used once
@@ -226,6 +231,7 @@ fn host_has_no_direct_pure_function_dependency_edges() {
     assert!(!host_mod.contains("fn decide_binding"));
     assert!(!host_mod.contains("fn answer_confirmation"));
     assert!(host_mod.contains("fn binding_task("));
+    assert!(host_mod.contains("fn view_binding("));
     assert!(host_mod.contains("fn query_task("));
 
     // No concrete business rule discriminants or method branches in the Host

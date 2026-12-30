@@ -1,7 +1,45 @@
 //! Crate-internal safe error and process result helpers.
 
 use uniclaviger_data::contracts::ProcessResult;
-use uniclaviger_data::shapes::{AffectedItem, Issue, IssueCode, SafeError, SafeErrorCode};
+use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
+use uniclaviger_data::shapes::{
+    AffectedItem, Binding, CommandKind, Completeness, Coverage, FormatVersion, Issue, IssueCode,
+    PageVersion, Report, SafeError, SafeErrorCode, Scope, Timestamp,
+};
+
+/// Construct the owner's frozen binding report facts from one declared
+/// command, binding answer, scope and observation context.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn binding_report(
+    command: CommandKind,
+    binding: Binding,
+    scope: Scope,
+    observed_at: Timestamp,
+    page_version: PageVersion,
+    status: Completeness,
+    issues: Vec<Issue>,
+) -> Report {
+    Report {
+        schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
+        command,
+        binding,
+        scope: Some(scope),
+        target: None,
+        observed_at,
+        slot_range: None,
+        scope_version: page_version,
+        status,
+        coverage: Coverage {
+            sections: Vec::new(),
+            accounts: Vec::new(),
+            conflicts: Vec::new(),
+            slot_range: None,
+        },
+        groups: Vec::new(),
+        positions: Vec::new(),
+        issues,
+    }
+}
 
 /// Map a safe error to the stable user-facing issue row.
 pub(crate) fn issue_from_safe_error(error: &SafeError) -> Issue {

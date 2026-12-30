@@ -1,15 +1,16 @@
 //! Integration contract tests for the declared binding task state machines.
 //!
 //! These tests drive only the frozen outward contract: the public
-//! `binding_flow`/`bind_flow` machines and the public address validation task.
-//! Private pure helpers are exercised only by crate-internal unit tests.
+//! `binding_flow`/`bind_flow`/`view_flow` machines and the public address
+//! validation task. Private pure helpers are exercised only by crate-internal
+//! unit tests.
 
 use std::collections::BTreeSet;
 
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
 };
-use uniclaviger_component_wallet_binding::{bind_flow, binding_flow};
+use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, view_flow};
 use uniclaviger_data::contracts::AddressCandidate;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
@@ -168,6 +169,22 @@ fn bind_event_from_spec(name: &str) -> bind_flow::Event {
         .unwrap_or_else(|| panic!("unknown bind event {name}"))
 }
 
+fn view_state_from_spec(name: &str) -> view_flow::State {
+    view_flow::State::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == name)
+        .unwrap_or_else(|| panic!("unknown view state {name}"))
+}
+
+fn view_event_from_spec(name: &str) -> view_flow::Event {
+    view_flow::Event::ALL
+        .iter()
+        .copied()
+        .find(|event| event.name() == name)
+        .unwrap_or_else(|| panic!("unknown view event {name}"))
+}
+
 fn reject_cells(spec: &MachineSpec) -> BTreeSet<(String, String)> {
     spec.transitions
         .iter()
@@ -256,6 +273,43 @@ fn walk_bind_machine() -> WalkReport {
         report.ignored_cells,
         reject_cells(spec),
         "every non-declared bind cell must be an explicit reject"
+    );
+    report
+}
+
+fn walk_view_machine() -> WalkReport {
+    let spec: &MachineSpec = &view_flow::SPEC;
+    let declared: Vec<(view_flow::State, view_flow::Event, view_flow::State)> = spec
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                view_state_from_spec(transition.from),
+                view_event_from_spec(transition.event),
+                view_state_from_spec(transition.target),
+            )
+        })
+        .collect();
+    let report = walk_machine(
+        view_state_from_spec(spec.initial),
+        view_flow::State::ALL,
+        spec.terminal,
+        view_flow::Event::ALL,
+        &declared,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
+        16,
+    );
+    assert!(spec.open.is_empty(), "view_flow must not use open states");
+    assert_eq!(
+        report.ignored_cells,
+        reject_cells(spec),
+        "every non-declared view cell must be an explicit reject"
     );
     report
 }
@@ -360,6 +414,61 @@ fn bind_flow_is_bounded_exhaustively_closed_with_typed_results() {
 }
 
 #[test]
+fn view_flow_is_bounded_exhaustively_closed_without_write_permission() {
+    assert_eq!(validate_machine(&view_flow::SPEC), Ok(()));
+    let report = walk_view_machine();
+
+    let expected_states: BTreeSet<String> = view_flow::State::ALL
+        .iter()
+        .map(|state| state.name().to_string())
+        .collect();
+    assert_eq!(report.reachable_states, expected_states);
+    let declared_edges: BTreeSet<(String, String, String)> = view_flow::SPEC
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                transition.from.to_string(),
+                transition.event.to_string(),
+                transition.target.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(report.reachable_edges, declared_edges);
+    assert_eq!(
+        view_flow::SPEC.terminal,
+        &["Found", "Unbound", "SettingUnreadable"]
+    );
+    assert_eq!(
+        view_flow::SPEC.events,
+        &["Start", "ReadFound", "ReadUnbound", "ReadFailed"]
+    );
+    for forbidden in ["Store", "Commit", "StoreApplied", "Confirmed"] {
+        assert!(
+            !view_flow::SPEC.states.contains(&forbidden)
+                && !view_flow::SPEC.events.contains(&forbidden),
+            "View must have no write/commit permit: {forbidden}"
+        );
+    }
+    for state in view_flow::State::ALL {
+        let has_outgoing = view_flow::Event::ALL
+            .iter()
+            .any(|event| state.step(*event).is_some());
+        let is_terminal = view_flow::SPEC.terminal.contains(&state.name());
+        assert_eq!(
+            has_outgoing,
+            !is_terminal,
+            "state {} terminal={is_terminal} outgoing={has_outgoing}",
+            state.name()
+        );
+    }
+}
+
+#[test]
 fn binding_flow_golden_paths_cover_every_answer_class() {
     use binding_flow::{Event, State};
 
@@ -395,7 +504,6 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
             Event::BindingDifferent,
             State::AwaitConfirmation,
         ),
-        (State::ViewReadBinding, Event::BindingViewed, State::Current),
         (
             State::UnbindReadBinding,
             Event::UnbindBound,
@@ -429,6 +537,45 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
             State::Current,
         ),
     ]);
+
+    // View is its own closed machine: one Read permit leading to Found,
+    // Unbound or SettingUnreadable, with no store/commit event in the table.
+    use view_flow::{Event as ViewEvent, State as ViewState};
+    for (from, event, to) in [
+        (ViewState::Requested, ViewEvent::Start, ViewState::Read),
+        (ViewState::Read, ViewEvent::ReadFound, ViewState::Found),
+        (ViewState::Read, ViewEvent::ReadUnbound, ViewState::Unbound),
+        (
+            ViewState::Read,
+            ViewEvent::ReadFailed,
+            ViewState::SettingUnreadable,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "view_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (ViewState::Requested, ViewEvent::ReadFound),
+        (ViewState::Requested, ViewEvent::ReadUnbound),
+        (ViewState::Requested, ViewEvent::ReadFailed),
+        (ViewState::Read, ViewEvent::Start),
+        (ViewState::Found, ViewEvent::Start),
+        (ViewState::Unbound, ViewEvent::ReadFailed),
+        (ViewState::SettingUnreadable, ViewEvent::ReadFound),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "illegal view cell {} --{}--> must reject",
+            state.name(),
+            event.name()
+        );
+    }
 
     // Invalid input is refused through the public ValidateAddress task machine
     // and never produces a binding answer.

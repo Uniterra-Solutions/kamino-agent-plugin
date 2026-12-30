@@ -8,12 +8,13 @@
 //! * wiring: matching a lower task outcome class to the next declared Host
 //!   event, passing values between declared task inputs, and choosing the
 //!   action for a Host state;
-//! * business rules: none in the Host; the closed owner Bind machine and its
-//!   View/Unbind read decisions, proposal/consent checks, report/issue mapping,
-//!   query correlation/sealing and source validation live in the component
-//!   task machines (`binding_task`, `query_task`). The Host holds no second
-//!   binding stage machine or binding outcome adapter; it only sends declared
-//!   inputs and commits the requested effects;
+//! * business rules: none in the Host; the closed owner Bind and View
+//!   machines, the Unbind read decision, proposal/consent checks,
+//!   report/issue mapping, query correlation/sealing and source validation live
+//!   in the component task machines (`binding_task`, `query_task`). The Host
+//!   holds no second binding stage machine, binding outcome adapter or
+//!   unbound/unreadable branch; it only sends declared inputs (View sends only
+//!   the Read permit) and commits the requested effects;
 //! * lifecycle: resource acquisition and reverse-order release are driven by
 //!   `host_lifecycle_flow` and the HostLifecycle stack.
 

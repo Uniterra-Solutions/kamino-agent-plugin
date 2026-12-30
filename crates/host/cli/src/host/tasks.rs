@@ -10,7 +10,8 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskSession,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, ViewBindingInput, ViewBindingOutcome,
+    ViewBindingSession,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
@@ -66,6 +67,7 @@ pub struct RealTaskRunner {
     metrics_source: Box<dyn MetricsSource>,
     terminal: Box<dyn TerminalIo>,
     binding_session: BindingTaskSession,
+    view_session: ViewBindingSession,
     query_session: QueryTaskSession,
     write_transport: Box<dyn SolanaRpcTransport>,
     write_rpc_url: Option<String>,
@@ -87,6 +89,7 @@ impl RealTaskRunner {
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
+            view_session: ViewBindingSession::new(),
             query_session: QueryTaskSession::new(),
             write_transport: Box::new(OfflineSolanaTransport),
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
@@ -169,6 +172,7 @@ impl RealTaskRunner {
             metrics_source,
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
+            view_session: ViewBindingSession::new(),
             query_session: QueryTaskSession::new(),
             write_transport: rpc::ureq_solana_transport(config.rpc_timeout),
             write_rpc_url: config.rpc_url.clone().into_option_string(),
@@ -207,6 +211,7 @@ impl RealTaskRunner {
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
             binding_session: BindingTaskSession::new(),
+            view_session: ViewBindingSession::new(),
             query_session: QueryTaskSession::new(),
             write_transport,
             write_rpc_url: Some(endpoint.as_str().to_string()),
@@ -233,6 +238,7 @@ impl RealTaskRunner {
             metrics_source,
             terminal,
             binding_session: BindingTaskSession::new(),
+            view_session: ViewBindingSession::new(),
             query_session: QueryTaskSession::new(),
             write_transport: Box::new(OfflineSolanaTransport),
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
@@ -264,6 +270,10 @@ impl RealTaskRunner {
 impl HostTasks for RealTaskRunner {
     fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
         self.binding_session.advance(input)
+    }
+
+    fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
+        self.view_session.advance(input)
     }
 
     fn query_task(&mut self, _task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {

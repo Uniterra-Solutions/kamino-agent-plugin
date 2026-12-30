@@ -1,7 +1,9 @@
 //! Crate-internal unit tests for the Host's private wiring helpers.
 
 use super::*;
-use uniclaviger_component_wallet_binding::binding_task::BindingTaskSession;
+use uniclaviger_component_wallet_binding::binding_task::{
+    BindingTaskSession, ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
+};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -36,17 +38,19 @@ fn target(query_scope: Scope, query_wallet: WalletAddress) -> QueryTarget {
 }
 
 fn report_from_view() -> Report {
-    let mut session = BindingTaskSession::new();
-    let start = session.advance(BindingTaskInput::Start(binding_start(
-        BindingTaskRequest::View,
-    )));
-    assert!(matches!(start, BindingTaskOutcome::BindingReadRequired));
-    let read = session.advance(BindingTaskInput::Read(ProcessResult::Completed(Binding {
+    let mut session = ViewBindingSession::new();
+    let start = session.advance(ViewBindingInput::Start(ViewBindingStart {
+        scope: scope(),
+        observed_at: Timestamp::from_millis(NOW),
+        page_version: PageVersion::new(PAGE_VERSION),
+    }));
+    assert!(matches!(start, ViewBindingOutcome::ReadRequired));
+    let read = session.advance(ViewBindingInput::Read(ProcessResult::Completed(Binding {
         revision: Revision::INITIAL,
         state: BindingState::Unbound,
     })));
     match read {
-        BindingTaskOutcome::ReportReady(report) => report.report,
+        ViewBindingOutcome::Unbound(report) => report.report,
         other => panic!("view binding session did not report: {other:?}"),
     }
 }
@@ -153,7 +157,7 @@ fn binding_task_session_covers_direct_outcome_classes() {
 
     let mut report = BindingTaskSession::new();
     report.advance(BindingTaskInput::Start(binding_start(
-        BindingTaskRequest::View,
+        BindingTaskRequest::Unbind,
     )));
     seen.insert(outcome_class(&report.advance(BindingTaskInput::Read(
         ProcessResult::Completed(Binding {

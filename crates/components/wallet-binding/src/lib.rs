@@ -6,9 +6,9 @@
 //! returns the current single binding or hands back a revision-guarded
 //! conditional write proposal for the Host to pass to the exclusive store task.
 //!
-//! The outward contract is only the ValidateAddress task machine/session, the
-//! Bind/read binding task machines/session and their declared input/answer/outcome types.
-//! Internal modules and pure helpers are private:
+//! The outward contract is only the ValidateAddress, View and Bind task
+//! machines/sessions and their declared input/answer/outcome types. Internal
+//! modules and pure helpers are private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_wallet_binding::binding::decide_binding;
@@ -40,6 +40,18 @@
 //!
 //! ```compile_fail
 //! use uniclaviger_component_wallet_binding::binding::bind_flow;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_wallet_binding::binding::view_flow;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_wallet_binding::binding::classify_view_read;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_wallet_binding::binding::ViewReadClass;
 //! ```
 //!
 //! ```compile_fail
@@ -78,5 +90,6 @@ pub use address::{
 };
 pub use binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
-    BindingTaskSession, BindingTaskStart, bind_flow, binding_flow,
+    BindingTaskSession, BindingTaskStart, ViewBindingInput, ViewBindingOutcome, ViewBindingSession,
+    ViewBindingStart, bind_flow, binding_flow, view_flow,
 };
