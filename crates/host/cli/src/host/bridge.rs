@@ -1079,13 +1079,6 @@ pub(crate) fn event_account_for_transfer(
     WalletAddress::from_bytes(bytes)
 }
 
-pub(crate) fn preview_nonce(now: Timestamp) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{:x}-{:x}", now.as_millis(), seq, std::process::id())
-}
-
 /// All fields for one sealed bridge report. Missing fields receive exactly one
 /// reason from the override list or a fixed default reason.
 pub(crate) struct ReportParts {

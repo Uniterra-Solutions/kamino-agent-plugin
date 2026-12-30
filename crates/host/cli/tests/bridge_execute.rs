@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::SignatureBytes;
+use uniclaviger_evm::{DecodedEvmTransaction, decode_transaction};
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
@@ -1171,4 +1172,73 @@ fn claimed_and_unknown_previews_cannot_be_replaced_by_resimulation() {
             .map(|d| d.to_hex()),
         Some(digest_unknown)
     );
+}
+
+#[test]
+fn evm_pending_nonce_is_read_once_per_round_and_configured_unchanged() {
+    let mut h = BridgeHarness::new("evm-nonce-config");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let raw = build_burn_message(
+        BridgeChain::EthereumMainnet,
+        BridgeChain::SolanaMainnetBeta,
+        100_000_000,
+        derive_ata(&recipient).bytes(),
+        evm_word(h.signer.evm_address().as_str()),
+        [0x44u8; 32],
+        2000,
+        2000,
+        0,
+        600_000,
+        400_000_000,
+    );
+    h.evm
+        .set_auto_receipt_success(vec![evm_message_sent_log(&raw)]);
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionCount",
+        rpc::ScriptReply::Result(Value::String("0x1a".to_string())),
+    );
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionCount",
+        rpc::ScriptReply::Result(Value::String("0x2b".to_string())),
+    );
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    assert_eq!(h.evm.count_method("eth_getTransactionCount"), 1);
+    assert_eq!(h.signer.stats().sign_calls, 0);
+    assert!(h.evm.sent_transactions().is_empty());
+
+    let exec = execute_with_digest(argv, &digest);
+    let (code, output) = run_argv(&mut h, &exec);
+    assert_eq!(code, 0, "{output}");
+    let done: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(done["stepResult"], "confirmed");
+    assert_eq!(h.evm.count_method("eth_getTransactionCount"), 2);
+    let nonce_reads: Vec<_> = h
+        .evm
+        .trace()
+        .into_iter()
+        .filter(|entry| entry.method == "eth_getTransactionCount")
+        .collect();
+    assert_eq!(nonce_reads.len(), 2);
+    for entry in &nonce_reads {
+        assert_eq!(entry.url, ETH_URL);
+        assert_eq!(
+            entry.params,
+            json!([h.signer.evm_address().as_str(), "pending"])
+        );
+    }
+    let sent = h.evm.sent_transactions();
+    assert_eq!(sent.len(), 1);
+    match decode_transaction(&sent[0]).unwrap() {
+        DecodedEvmTransaction::Signed { transaction, .. } => {
+            assert_eq!(transaction.nonce(), 0x2b);
+        }
+        other => panic!("expected signed EVM transaction, got {other:?}"),
+    }
 }

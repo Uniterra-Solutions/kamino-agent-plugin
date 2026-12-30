@@ -111,6 +111,17 @@ pub(crate) fn retry_evm<T>(
     }
 }
 
+/// Read one pending EVM account nonce for the transaction configured in the
+/// same simulation round through the Host retry table. Callers configure the
+/// returned nonce unchanged into exactly one transaction.
+pub(crate) fn read_evm_transaction_nonce(
+    deps: &BridgeDependencies<'_>,
+    task: &EvmTask<'_>,
+    owner: &EvmAddress,
+) -> EvmOutcome<u64> {
+    retry_evm(deps, || task.read_nonce(owner))
+}
+
 pub(crate) fn retry_solana<T>(
     deps: &BridgeDependencies<'_>,
     mut call: impl FnMut() -> uniclaviger_tx_submit::TxSubmitOutcome<T>,

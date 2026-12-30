@@ -10,7 +10,6 @@
 #![allow(dead_code)]
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use uniclaviger_component_task_contract::contracts::{
@@ -216,7 +215,7 @@ pub(super) fn run_production_with(
                 parsed.signer_socket().cloned(),
             );
             let mut planner = KlendPlannerAdapter;
-            let mut nonce = ProductionNonce::new();
+            let mut nonce = RuntimeNow::system();
             let request_id = RuntimeNow::new(clock).request_id();
             run_ready(
                 parsed,
@@ -381,30 +380,6 @@ impl PositionPlannerPort for KlendPlannerAdapter {
     }
 }
 
-/// Process-local monotonic nonce source bound to the Host clock value. The
-/// nonce is public preview metadata, never secret material.
-struct ProductionNonce {
-    counter: u64,
-}
-
-impl ProductionNonce {
-    fn new() -> Self {
-        Self { counter: 0 }
-    }
-}
-
-impl PositionNonceSource for ProductionNonce {
-    fn next_nonce(&mut self, now: uniclaviger_data::shapes::Timestamp) -> String {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.counter = self.counter.wrapping_add(1);
-        let value = ((now.as_millis() as u128).wrapping_shl(32))
-            ^ u128::from(sequence)
-            ^ u128::from(std::process::id());
-        format!("{value:032x}")
-    }
-}
-
 struct ProductionSleeper;
 
 impl HostSleeper for ProductionSleeper {
@@ -526,7 +501,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
         signer_socket,
     );
     let mut planner = KlendPlannerAdapter;
-    let mut nonce = ProductionNonce::new();
+    let mut nonce = RuntimeNow::system();
     let request_id = clock.request_id();
     let terminal = run_ready(
         parsed,

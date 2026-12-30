@@ -46,14 +46,15 @@ use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SignatureStatuses, TxS
 use super::bridge_read::{
     MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata,
     effective_message_id, evm_task, fact_value, load_record_by_id, native_usdc_asset,
-    persist_record, read_mint_account, read_solana_account, read_solana_recipient,
-    recipient_from_input, retry_evm, retry_solana, solana_rent_fact, solana_tx_config,
+    persist_record, read_evm_transaction_nonce, read_mint_account, read_solana_account,
+    read_solana_recipient, recipient_from_input, retry_evm, retry_solana, solana_rent_fact,
+    solana_tx_config,
 };
 use super::{
     BridgeDependencies, ReportParts, RuntimeNow, bridge_error, bridge_evm_diagnostics,
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
     bridge_submit_solana_diagnostics, cctp_error, event_account_for_transfer, evm_error,
-    from_safe_result, parts_from_record, preview_nonce, seal_report, simulated_burn_message_id,
+    from_safe_result, parts_from_record, seal_report, simulated_burn_message_id,
     solana_event_message_matches_template, transfer_id_for_approve, transfer_id_for_transfer,
     tx_error, verify_evm_signature,
 };
@@ -531,7 +532,7 @@ fn evm_plan_and_receipt(
         BridgeStage::Simulate,
     )?;
     let nonce = evm_plan_outcome(
-        retry_evm(deps, || task.read_nonce(from)),
+        read_evm_transaction_nonce(deps, &task, from),
         BridgeStage::Simulate,
     )?;
     let quote = evm_plan_outcome(
@@ -1455,7 +1456,7 @@ fn simulate_task(
         BridgeTaskStep::NextTask(_) => return Err(unsupported_stage(BridgeStage::Simulate)),
     };
     let _ = saved_plan;
-    let nonce = preview_nonce(now);
+    let nonce = RuntimeNow::bridge_preview_nonce(now);
     let mut resolved_message_id = message_id;
     let prepared_receive = if step == BridgeWriteStep::Receive {
         match receive_proof_payload(deps, record, now) {
