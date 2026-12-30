@@ -1,33 +1,27 @@
-//! Profile-specific EVM RPC endpoint policy.
+//! Profile-bound EVM RPC endpoint validation.
 //!
-//! Resolution order is the network-specific flag, then that network's own
-//! environment value, then that profile's public default. Blank candidates are
-//! skipped; the first non-blank candidate must be a valid `http(s)` URL with a
-//! host and no credentials or fragment. An invalid first non-blank candidate
-//! is rejected immediately and never falls back to a lower layer or the other
-//! EVM network.
+//! The CLI grammar resolves each EVM network's endpoint from its own
+//! network-specific flag, then that network's environment value, then the
+//! immutable profile's public default; blank candidates are skipped and the
+//! first non-blank invalid candidate is rejected without any fallback, and
+//! Solana settings never participate. The Host runtime hands one already
+//! selected endpoint per profile to this adapter.
 //!
-//! This module takes candidate strings explicitly. It never reads process
-//! environment variables, config files or Solana endpoint settings.
+//! This module only validates that received endpoint string, binds it to the
+//! immutable profile and rejects interchange between Ethereum Mainnet,
+//! Arbitrum One and Solana. It never selects defaults, reads flags, process
+//! environment variables, config files or Solana endpoint settings, and never
+//! falls back to a lower layer or the other EVM network.
 
 use uniclaviger_data::bridge::BridgeChain;
 
 use crate::{EvmError, EvmProfile};
 
-/// Which layer selected the resolved EVM endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EndpointSource {
-    Flag,
-    Env,
-    PublicDefault,
-}
-
-/// One resolved, profile-bound EVM RPC endpoint.
+/// One profile-bound EVM RPC endpoint received from the Host runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedEndpoint {
     profile: BridgeChain,
     url: String,
-    source: EndpointSource,
 }
 
 impl ResolvedEndpoint {
@@ -37,10 +31,6 @@ impl ResolvedEndpoint {
 
     pub fn url(&self) -> &str {
         &self.url
-    }
-
-    pub fn source(&self) -> EndpointSource {
-        self.source
     }
 
     /// Reject an endpoint resolved for a different EVM profile.
@@ -112,38 +102,22 @@ pub fn verify_endpoint_policy(
     }
 }
 
-/// Resolve one profile's endpoint from its explicit flag and environment
-/// candidates or its public default.
+/// Validate one already-selected endpoint and bind it to `profile`.
+///
+/// Blank or malformed values are rejected with `EndpointRejected`; there is no
+/// default, environment candidate or alternate network fallback in this
+/// adapter.
 pub fn resolve_endpoint(
     profile: &EvmProfile,
-    flag: Option<&str>,
-    env: Option<&str>,
+    received: &str,
 ) -> Result<ResolvedEndpoint, EvmError> {
-    for (candidate, source) in [(flag, EndpointSource::Flag), (env, EndpointSource::Env)] {
-        let Some(raw) = candidate else {
-            continue;
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !valid_endpoint_url(trimmed) {
-            return Err(EvmError::EndpointRejected);
-        }
-        return Ok(ResolvedEndpoint {
-            profile: profile.chain(),
-            url: trimmed.to_string(),
-            source,
-        });
-    }
-    let default = profile.public_rpc_default();
-    if !valid_endpoint_url(default) {
+    let trimmed = received.trim();
+    if !valid_endpoint_url(trimmed) {
         return Err(EvmError::EndpointRejected);
     }
     Ok(ResolvedEndpoint {
         profile: profile.chain(),
-        url: default.to_string(),
-        source: EndpointSource::PublicDefault,
+        url: trimmed.to_string(),
     })
 }
 

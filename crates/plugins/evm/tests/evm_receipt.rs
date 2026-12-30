@@ -507,7 +507,12 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
     let expected = hash(0x11);
     let receipt_value = receipt_json(expected.as_str(), 1, vec![]);
     let transport = FakeTransport::ok(receipt_value);
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.transaction_receipt(&expected);
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -520,7 +525,12 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
     assert_eq!(body["params"], json!([expected.as_str()]));
 
     let transport = FakeTransport::ok(Value::Null);
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.transaction_receipt(&expected);
     assert_eq!(outcome.error, Some(EvmError::ReceiptNotFound));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -528,7 +538,12 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
 
     let other = hash(0x22);
     let transport = FakeTransport::ok(receipt_json(other.as_str(), 1, vec![]));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.transaction_receipt(&expected);
     assert_eq!(outcome.error, Some(EvmError::TransactionMismatch));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -541,7 +556,12 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
             body: String::new(),
         }),
     };
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.transaction_receipt(&expected);
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);

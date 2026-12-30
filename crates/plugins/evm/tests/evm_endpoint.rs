@@ -4,8 +4,8 @@ use serde_json::Value;
 use std::cell::RefCell;
 use uniclaviger_data::bridge::BridgeChain;
 use uniclaviger_evm::{
-    EndpointPolicyMetadata, EndpointSource, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile,
-    EvmProgress, EvmResultClass, EvmRpcTransport, EvmTask, EvmTransportError, resolve_endpoint,
+    EndpointPolicyMetadata, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
+    EvmResultClass, EvmRpcTransport, EvmTask, EvmTransportError, resolve_endpoint,
     verify_endpoint_policy,
 };
 
@@ -58,43 +58,33 @@ fn endpoint_precedence_and_blank_handling_follow_policy() {
     let eth = EvmProfile::ethereum_mainnet();
     let arb = EvmProfile::arbitrum_one();
 
-    let default = resolve_endpoint(eth, None, None).unwrap();
+    let default = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
     assert_eq!(default.profile(), BridgeChain::EthereumMainnet);
     assert_eq!(default.url(), eth.public_rpc_default());
-    assert_eq!(default.source(), EndpointSource::PublicDefault);
     assert_eq!(default.verify_profile(eth), Ok(()));
     assert_eq!(
         default.verify_profile(arb),
         Err(EvmError::EndpointProfileMismatch)
     );
 
-    let arb_default = resolve_endpoint(arb, None, None).unwrap();
+    let arb_default = resolve_endpoint(arb, arb.public_rpc_default()).unwrap();
     assert_eq!(arb_default.profile(), BridgeChain::ArbitrumOne);
     assert_eq!(arb_default.url(), arb.public_rpc_default());
-    assert_eq!(arb_default.source(), EndpointSource::PublicDefault);
 
-    let env = resolve_endpoint(eth, None, Some(" https://env.example/rpc ")).unwrap();
+    let env = resolve_endpoint(eth, " https://env.example/rpc ").unwrap();
     assert_eq!(env.url(), "https://env.example/rpc");
-    assert_eq!(env.source(), EndpointSource::Env);
 
-    let flag = resolve_endpoint(
-        eth,
-        Some("https://flag.example/rpc"),
-        Some("https://env.example/rpc"),
-    )
-    .unwrap();
+    let flag = resolve_endpoint(eth, "https://flag.example/rpc").unwrap();
     assert_eq!(flag.url(), "https://flag.example/rpc");
-    assert_eq!(flag.source(), EndpointSource::Flag);
 
-    let blank_flag = resolve_endpoint(eth, Some("   "), Some("https://env.example/rpc")).unwrap();
-    assert_eq!(blank_flag.url(), "https://env.example/rpc");
-    assert_eq!(blank_flag.source(), EndpointSource::Env);
+    // The adapter never chooses a default or lower layer for blank input.
+    assert_eq!(
+        resolve_endpoint(eth, "   "),
+        Err(EvmError::EndpointRejected)
+    );
+    assert_eq!(resolve_endpoint(eth, ""), Err(EvmError::EndpointRejected));
 
-    let blank_both = resolve_endpoint(eth, Some(""), Some("  \t")).unwrap();
-    assert_eq!(blank_both.url(), eth.public_rpc_default());
-    assert_eq!(blank_both.source(), EndpointSource::PublicDefault);
-
-    let localhost = resolve_endpoint(eth, Some("http://127.0.0.1:8545/rpc"), None).unwrap();
+    let localhost = resolve_endpoint(eth, "http://127.0.0.1:8545/rpc").unwrap();
     assert_eq!(localhost.url(), "http://127.0.0.1:8545/rpc");
 }
 
@@ -115,14 +105,9 @@ fn first_non_blank_invalid_endpoint_rejects_without_fallback() {
         "not-a-url",
     ] {
         assert_eq!(
-            resolve_endpoint(eth, Some(invalid), Some("https://env.example/rpc")),
+            resolve_endpoint(eth, invalid),
             Err(EvmError::EndpointRejected),
-            "invalid flag {invalid:?} must reject instead of using env"
-        );
-        assert_eq!(
-            resolve_endpoint(eth, None, Some(invalid)),
-            Err(EvmError::EndpointRejected),
-            "invalid env {invalid:?} must reject instead of using default"
+            "invalid endpoint {invalid:?} must reject without fallback"
         );
     }
 }
@@ -183,7 +168,11 @@ fn endpoint_policy_metadata_rejects_cross_wired_network_names() {
 #[test]
 fn task_rejects_endpoint_resolved_for_the_other_network() {
     let transport = FakeTransport::ok(Value::String("0x1".to_string()));
-    let arb_endpoint = resolve_endpoint(EvmProfile::arbitrum_one(), None, None).unwrap();
+    let arb_endpoint = resolve_endpoint(
+        EvmProfile::arbitrum_one(),
+        EvmProfile::arbitrum_one().public_rpc_default(),
+    )
+    .unwrap();
     let error = match EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), arb_endpoint) {
         Ok(_) => panic!("cross-profile endpoint must be rejected"),
         Err(error) => error,
@@ -191,7 +180,11 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
     assert_eq!(error, EvmError::EndpointProfileMismatch);
     assert!(transport.requests().is_empty());
 
-    let eth_endpoint = resolve_endpoint(EvmProfile::ethereum_mainnet(), None, None).unwrap();
+    let eth_endpoint = resolve_endpoint(
+        EvmProfile::ethereum_mainnet(),
+        EvmProfile::ethereum_mainnet().public_rpc_default(),
+    )
+    .unwrap();
     let error = match EvmTask::new(&transport, EvmProfile::arbitrum_one(), eth_endpoint) {
         Ok(_) => panic!("cross-profile endpoint must be rejected"),
         Err(error) => error,
@@ -203,11 +196,10 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
 #[test]
 fn chain_id_verification_succeeds_and_uses_resolved_endpoint() {
     let transport = FakeTransport::ok(Value::String("0x1".to_string()));
-    let task = EvmTask::with_endpoint_inputs(
+    let task = EvmTask::new(
         &transport,
         EvmProfile::ethereum_mainnet(),
-        Some("https://flag.example/eth"),
-        Some("https://env.example/eth"),
+        resolve_endpoint(EvmProfile::ethereum_mainnet(), "https://flag.example/eth").unwrap(),
     )
     .unwrap();
     let outcome = task.verify_chain_id();
@@ -230,7 +222,11 @@ fn wrong_rpc_network_is_rejected_and_preserves_network_and_progress() {
     let task = EvmTask::new(
         &transport,
         EvmProfile::arbitrum_one(),
-        resolve_endpoint(EvmProfile::arbitrum_one(), None, None).unwrap(),
+        resolve_endpoint(
+            EvmProfile::arbitrum_one(),
+            EvmProfile::arbitrum_one().public_rpc_default(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let outcome = task.verify_chain_id();
@@ -248,7 +244,11 @@ fn wrong_rpc_network_is_rejected_and_preserves_network_and_progress() {
 
 #[test]
 fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress() {
-    let endpoint = resolve_endpoint(EvmProfile::ethereum_mainnet(), None, None).unwrap();
+    let endpoint = resolve_endpoint(
+        EvmProfile::ethereum_mainnet(),
+        EvmProfile::ethereum_mainnet().public_rpc_default(),
+    )
+    .unwrap();
 
     let transport = FakeTransport::status(429);
     let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
@@ -312,7 +312,11 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
 
 #[test]
 fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
-    let endpoint = resolve_endpoint(EvmProfile::ethereum_mainnet(), None, None).unwrap();
+    let endpoint = resolve_endpoint(
+        EvmProfile::ethereum_mainnet(),
+        EvmProfile::ethereum_mainnet().public_rpc_default(),
+    )
+    .unwrap();
 
     let transport = FakeTransport::new(Ok(EvmHttpResponse {
         status: 200,

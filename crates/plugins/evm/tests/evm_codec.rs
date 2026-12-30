@@ -644,7 +644,7 @@ fn fee_quote_and_fee_bound_enforce_limits() {
 #[test]
 fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
     let eth = EvmProfile::ethereum_mainnet();
-    let endpoint = resolve_endpoint(eth, None, None).unwrap();
+    let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
 
     let transport = FakeTransport::ok(Value::String("0x1a".to_string()));
     let task = EvmTask::new(&transport, eth, endpoint.clone()).unwrap();
@@ -684,7 +684,7 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
     // Arbitrum One may report a zero priority fee; maxFee still carries 2x
     // base-fee headroom so a following block's base fee cannot stale-reject it.
     let arb = EvmProfile::arbitrum_one();
-    let arb_endpoint = resolve_endpoint(arb, None, None).unwrap();
+    let arb_endpoint = resolve_endpoint(arb, arb.public_rpc_default()).unwrap();
     let transport = FakeTransport::sequence(vec![
         serde_json::json!({"baseFeePerGas": "0x1312d00"}),
         Value::String("0x0".to_string()),
@@ -721,7 +721,12 @@ fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
     let expected = transaction_hash(&signed).unwrap();
 
     let transport = FakeTransport::ok(Value::String(expected.as_str().to_string()));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.send_raw_transaction(&signed);
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.result, Some(expected.clone()));
@@ -735,7 +740,12 @@ fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
 
     let other_hash = EvmTransactionHash::parse(&format!("0x{}", "ab".repeat(32))).unwrap();
     let transport = FakeTransport::ok(Value::String(other_hash.as_str().to_string()));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.send_raw_transaction(&signed);
     assert_eq!(outcome.error, Some(EvmError::TransactionMismatch));
     assert_eq!(outcome.result_class, EvmResultClass::Refused);
@@ -746,7 +756,11 @@ fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
     let arb_task = EvmTask::new(
         &transport,
         EvmProfile::arbitrum_one(),
-        resolve_endpoint(EvmProfile::arbitrum_one(), None, None).unwrap(),
+        resolve_endpoint(
+            EvmProfile::arbitrum_one(),
+            EvmProfile::arbitrum_one().public_rpc_default(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let outcome = arb_task.send_raw_transaction(&signed);
@@ -757,7 +771,12 @@ fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
 
     let arbitrary = raw_signed_tx(1, [0xde; 20], &[0x01, 0x02, 0x03, 0x04], &signature);
     let transport = FakeTransport::ok(Value::String(expected.as_str().to_string()));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.send_raw_transaction(&arbitrary);
     assert_eq!(outcome.error, Some(EvmError::UnsupportedCall));
     assert!(transport.requests().is_empty());

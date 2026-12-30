@@ -284,7 +284,12 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
     let eth = EvmProfile::ethereum_mainnet();
     let spender = spender(eth);
     let transport = FakeTransport::ok(Value::String(hex_word_u64(42_000_000)));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.read_allowance(&owner(), &spender);
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -315,7 +320,12 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
     assert_eq!(body["params"][1], "latest");
 
     let transport = FakeTransport::ok(Value::String(hex_word_u64(1)));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let wrong = EvmAddress::parse("0x6666666666666666666666666666666666666666").unwrap();
     let outcome = task.read_allowance(&owner(), &wrong);
     assert_eq!(outcome.error, Some(EvmError::SpenderNotAllowed));
@@ -328,7 +338,12 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
         status: 429,
         body: String::new(),
     }));
-    let task = EvmTask::new(&transport, eth, resolve_endpoint(eth, None, None).unwrap()).unwrap();
+    let task = EvmTask::new(
+        &transport,
+        eth,
+        resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
+    )
+    .unwrap();
     let outcome = task.read_allowance(&owner(), &spender);
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.result_class, EvmResultClass::RateLimited);

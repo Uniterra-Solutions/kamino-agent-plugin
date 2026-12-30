@@ -77,20 +77,16 @@ fn parse_invocation(
         }
         uniclaviger_terminal::BridgeParseOutcome::Parsed(parsed) => parsed,
     };
-    let solana_rpc_url = env_solana
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(uniclaviger_host::DEFAULT_MAINNET_RPC_URL)
-        .to_string();
     let endpoints = match BridgeEndpoints::from_parsed(
         parsed.ethereum_rpc_url(),
         parsed.arbitrum_rpc_url(),
         parsed.iris_url(),
-        Some(&solana_rpc_url),
+        env_solana,
     ) {
         Ok(endpoints) => endpoints,
         Err(_) => return ParsedCli::Syntax("invalid bridge endpoint"),
     };
+    let solana_rpc_url = endpoints.solana_rpc_url().to_string();
     ParsedCli::Ready {
         parsed,
         endpoints,
@@ -312,7 +308,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
     let env_iris = std::env::var("UNICLAVIGER_IRIS_URL").ok();
     let env_solana = std::env::var("UNICLAVIGER_RPC_URL").ok();
     let env_socket = std::env::var("UNICLAVIGER_SIGNER_SOCKET").ok();
-    let parsed = match parse_invocation(
+    let (parsed, endpoints, solana_rpc_url) = match parse_invocation(
         argv,
         env_eth.as_deref(),
         env_arb.as_deref(),
@@ -334,7 +330,6 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
             solana_rpc_url,
         } => (parsed, endpoints, solana_rpc_url),
     };
-    let (parsed, _endpoints, solana_rpc_url) = parsed;
     let signer_socket = parsed.signer_socket().cloned();
     let mut signer = match signer_port_from_socket(parsed.execution(), signer_socket) {
         Ok(port) => port,
@@ -367,17 +362,10 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
         arbitrum_transport: &arbitrum,
         iris_transport: &iris,
         signer: &mut signer,
-        solana_rpc_url: Some(solana_rpc_url),
+        solana_rpc_url: None,
         config: BridgeRunConfig::default(),
     };
-    match run_with_env_signer(
-        argv,
-        env_eth.as_deref(),
-        env_arb.as_deref(),
-        env_iris.as_deref(),
-        env_socket.as_deref(),
-        deps,
-    ) {
+    match run_ready(parsed, endpoints, solana_rpc_url, deps) {
         BridgeCliTerminal::Exit {
             code,
             stdout,

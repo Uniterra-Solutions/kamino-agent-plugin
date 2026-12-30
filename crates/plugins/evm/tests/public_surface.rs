@@ -273,7 +273,6 @@ fn public_surface_exports_every_declared_contract_type() {
         "EvmProfile",
         "ContractRole",
         "ResolvedEndpoint",
-        "EndpointSource",
         "EndpointPolicyMetadata",
         "resolve_endpoint",
         "verify_endpoint_policy",
@@ -328,6 +327,15 @@ fn public_surface_exports_every_declared_contract_type() {
     ] {
         assert!(lib.contains(required), "lib.rs must export {required}");
     }
+    let endpoint =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/endpoint.rs"))
+            .expect("read endpoint.rs");
+    assert!(endpoint.contains("pub fn resolve_endpoint("));
+    assert!(endpoint.contains("fn valid_endpoint_url("));
+    assert!(!endpoint.contains("EndpointSource"));
+    assert!(!endpoint.contains("for (candidate"));
+    assert!(!endpoint.contains("std::env"));
+    assert!(!endpoint.contains("DEFAULT_"));
 }
 
 #[test]

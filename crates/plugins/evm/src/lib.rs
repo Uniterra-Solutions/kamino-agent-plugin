@@ -3,10 +3,13 @@
 //! The plugin exposes two immutable, non-interchangeable EVM profiles
 //! (Ethereum Mainnet and Arbitrum One), each with its own chain id, CCTP
 //! domain, native USDC address, TokenMessengerV2/MessageTransmitterV2
-//! addresses, spender allowlist, public RPC default and network-specific
-//! endpoint policy. It owns only EVM ABI/calldata, allowance decisions, nonce
-//! and gas/fee bounds, receipt and event extraction, EIP-1559 transaction
-//! encoding/decoding and one fixed-order RPC task over an injected transport.
+//! addresses, spender allowlist and endpoint policy metadata. The CLI grammar
+//! and Host runtime select one endpoint per network; this adapter only
+//! validates that received endpoint, binds it to the immutable profile and
+//! rejects interchange between networks. It owns only EVM ABI/calldata,
+//! allowance decisions, nonce and gas/fee bounds, receipt and event
+//! extraction, EIP-1559 transaction encoding/decoding and one fixed-order RPC
+//! task over an injected transport.
 //!
 //! It never opens a socket, reads environment variables or files, sleeps,
 //! retries, polls, holds private keys, signs, reads Solana settings, supports
@@ -66,8 +69,7 @@ pub use encode::{
     signing_digest, transaction_hash, validate_signed_transaction_for_profile,
 };
 pub use endpoint::{
-    EndpointPolicyMetadata, EndpointSource, ResolvedEndpoint, resolve_endpoint,
-    verify_endpoint_policy,
+    EndpointPolicyMetadata, ResolvedEndpoint, resolve_endpoint, verify_endpoint_policy,
 };
 pub use event::{
     BurnMessageEvent, DEPOSIT_FOR_BURN_TOPIC, DepositForBurnEvent, MESSAGE_RECEIVED_TOPIC,
