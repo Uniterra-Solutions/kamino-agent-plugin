@@ -1,17 +1,24 @@
-//! Loaders and typed views for the files under `contracts/positions/`.
+//! Pure data shapes and neutral version constants for the files under
+//! `contracts/positions/`.
 //!
-//! The JSON files are the single source of truth for the page field catalog,
-//! source mapping, config/JSON versions, missing-value semantics and unit
-//! definitions. They are embedded at compile time so offline tests and later
-//! tasks read exactly the declared contract.
+//! The JSON files are decoded only by the store static resource adapter; this
+//! module holds only cross-boundary value shapes with no loader, cache or
+//! lookup behavior.
 //!
 //! ```compile_fail
 //! use uniclaviger_data::positions::FieldCatalog;
 //! let _ = FieldCatalog::select_for_query;
 //! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_data::positions::load_field_catalog;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_data::positions::field_catalog;
+//! ```
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use serde::Deserialize;
 use uniclaviger_kernel::data;
@@ -26,13 +33,6 @@ pub const CONFIG_VERSION: &str = "binding-config/v1";
 pub const JSON_SCHEMA_VERSION: &str = "cli-output/v1";
 /// Date of the public source comparison.
 pub const REFERENCE_DATE: &str = "2026-12-18";
-
-const VERSIONS_JSON: &str = include_str!("../../../../contracts/positions/versions.json");
-const FIELD_CATALOG_JSON: &str = include_str!("../../../../contracts/positions/field-catalog.json");
-const SOURCE_MAP_JSON: &str = include_str!("../../../../contracts/positions/source-map.json");
-const VALUE_SEMANTICS_JSON: &str =
-    include_str!("../../../../contracts/positions/value-semantics.json");
-const MINT_DECIMALS_JSON: &str = include_str!("../../../../contracts/positions/mint-decimals.json");
 
 data! {
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -114,18 +114,6 @@ data! {
     }
 }
 
-impl FieldCatalog {
-    pub fn get(&self, id: &str) -> Option<&FieldContract> {
-        self.fields.iter().find(|field| field.id == id)
-    }
-
-    pub fn pending_for(&self, id: &str) -> Option<&PendingVerification> {
-        self.pending_verification
-            .iter()
-            .find(|pending| pending.field_id == id)
-    }
-}
-
 data! {
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
     pub struct ValueSemantics {
@@ -198,16 +186,6 @@ data! {
     }
 }
 
-impl MintDecimalsCatalog {
-    /// Look up the mint-specific token decimals; unknown mints return `None`.
-    pub fn decimals_for(&self, mint: &str) -> Option<u8> {
-        self.mints
-            .iter()
-            .find(|entry| entry.mint == mint)
-            .map(|entry| entry.decimals)
-    }
-}
-
 data! {
     #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
     pub struct SourceMap {
@@ -262,62 +240,4 @@ data! {
         pub reason: String,
         pub impact: String,
     }
-}
-
-/// Parse the embedded versions file.
-pub fn load_versions() -> Result<ContractVersions, serde_json::Error> {
-    serde_json::from_str(VERSIONS_JSON)
-}
-
-/// Parse the embedded field catalog.
-pub fn load_field_catalog() -> Result<FieldCatalog, serde_json::Error> {
-    serde_json::from_str(FIELD_CATALOG_JSON)
-}
-
-/// Parse the embedded mint decimals catalog.
-pub fn load_mint_decimals() -> Result<MintDecimalsCatalog, serde_json::Error> {
-    serde_json::from_str(MINT_DECIMALS_JSON)
-}
-
-/// Parse the embedded source map.
-pub fn load_source_map() -> Result<SourceMap, serde_json::Error> {
-    serde_json::from_str(SOURCE_MAP_JSON)
-}
-
-/// Parse the embedded value semantics.
-pub fn load_value_semantics() -> Result<ValueSemantics, serde_json::Error> {
-    serde_json::from_str(VALUE_SEMANTICS_JSON)
-}
-
-static VERSIONS: OnceLock<ContractVersions> = OnceLock::new();
-static FIELD_CATALOG: OnceLock<FieldCatalog> = OnceLock::new();
-static SOURCE_MAP: OnceLock<SourceMap> = OnceLock::new();
-static VALUE_SEMANTICS: OnceLock<ValueSemantics> = OnceLock::new();
-static MINT_DECIMALS: OnceLock<MintDecimalsCatalog> = OnceLock::new();
-
-/// Cached versions contract; embedded JSON is validated by the contract test.
-pub fn versions() -> &'static ContractVersions {
-    VERSIONS.get_or_init(|| load_versions().expect("embedded versions contract must parse"))
-}
-
-/// Cached field catalog; embedded JSON is validated by the contract test.
-pub fn field_catalog() -> &'static FieldCatalog {
-    FIELD_CATALOG.get_or_init(|| load_field_catalog().expect("embedded field catalog must parse"))
-}
-
-/// Cached mint decimals catalog; embedded JSON is validated by the contract test.
-pub fn mint_decimals() -> &'static MintDecimalsCatalog {
-    MINT_DECIMALS
-        .get_or_init(|| load_mint_decimals().expect("embedded mint decimals catalog must parse"))
-}
-
-/// Cached source map; embedded JSON is validated by the contract test.
-pub fn source_map() -> &'static SourceMap {
-    SOURCE_MAP.get_or_init(|| load_source_map().expect("embedded source map must parse"))
-}
-
-/// Cached value semantics; embedded JSON is validated by the contract test.
-pub fn value_semantics() -> &'static ValueSemantics {
-    VALUE_SEMANTICS
-        .get_or_init(|| load_value_semantics().expect("embedded value semantics must parse"))
 }

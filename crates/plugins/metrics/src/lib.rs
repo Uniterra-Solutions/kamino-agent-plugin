@@ -170,7 +170,7 @@ use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason, UnexaminedScope,
 };
-use uniclaviger_data::positions::{FieldContract, PAGE_VERSION, field_catalog};
+use uniclaviger_data::positions::{FieldCatalog, FieldContract, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 
 mod http;
@@ -185,6 +185,11 @@ mod tests;
 pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 pub use http_source::{MetricsConfig, MetricsHttpSource};
 pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};
+
+/// Field lookup owned by the metrics plugin over Host-injected catalog values.
+fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
+    catalog.fields.iter().find(|field| field.id == id)
+}
 
 /// Quality attached to one metric fact by the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,15 +333,19 @@ pub struct MetricsCollection {
 /// Metrics read task wrapper over an injected source.
 pub struct MetricsReadTask<'a> {
     source: &'a dyn MetricsSource,
+    catalog: &'a FieldCatalog,
 }
 
 impl<'a> MetricsReadTask<'a> {
-    pub fn new(source: &'a dyn MetricsSource) -> Self {
-        Self { source }
+    pub fn new(source: &'a dyn MetricsSource, field_catalog: &'a FieldCatalog) -> Self {
+        Self {
+            source,
+            catalog: field_catalog,
+        }
     }
 
     pub fn run(&self, request: MetricsReadRequest) -> MetricsTaskOutcome {
-        collect_metrics_task(request, self.source)
+        collect_metrics_task(request, self.source, self.catalog)
     }
 }
 
@@ -356,8 +365,8 @@ fn advance_state(
 fn collect_metrics_task(
     request: MetricsReadRequest,
     source: &dyn MetricsSource,
+    catalog: &FieldCatalog,
 ) -> MetricsTaskOutcome {
-    let catalog = field_catalog();
     let mut flow = advance_state(
         metrics_read_flow::State::Accepted,
         metrics_read_flow::Event::Accept,
@@ -849,7 +858,7 @@ fn process_field(
     field_request: &FieldRequest,
     field: &FieldId,
     source: &dyn MetricsSource,
-    catalog: &uniclaviger_data::positions::FieldCatalog,
+    catalog: &FieldCatalog,
 ) -> Processed {
     if field_request.target != *target {
         let issue = field_issue(
@@ -896,7 +905,7 @@ fn process_field(
             .with_stop(StopReason::Rejected)
             .with_unexamined(unexamined_field(field, &field_request.key));
     }
-    let Some(contract) = catalog.get(field.as_str()) else {
+    let Some(contract) = catalog_field(catalog, field.as_str()) else {
         let issue = field_issue(
             IssueCode::UnmappedField,
             &field_request.key,

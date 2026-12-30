@@ -8,4 +8,6 @@ publish.workspace = true
 uniclaviger-kernel.workspace = true
 bs58.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true

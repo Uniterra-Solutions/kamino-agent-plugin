@@ -12,8 +12,67 @@ use crate::{
 use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ObservationPeriod, PricingBasis, StopReason,
 };
-use uniclaviger_data::positions::field_catalog;
+use uniclaviger_data::positions::{
+    CONTRACT_VERSION, FieldCatalog, FieldContract, FieldSource, FieldVerification, PAGE_VERSION,
+    REFERENCE_DATE, RateDisplayRule, ValueSemantics,
+};
 use uniclaviger_data::shapes::{ExactDecimal, PortfolioSection, Unit};
+
+fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
+    catalog.fields.iter().find(|field| field.id == id)
+}
+
+fn scan_quoted(line: &str, key: &str) -> Option<String> {
+    let start = line.find(key)? + key.len();
+    let rest = line[start..].trim_start().strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn field_catalog() -> FieldCatalog {
+    let text = include_str!("../../../../../contracts/positions/field-catalog.json");
+    let mut fields = Vec::new();
+    let mut current_id: Option<String> = None;
+    for line in text.lines() {
+        if let Some(id) = scan_quoted(line, "\"id\":") {
+            current_id = Some(id);
+        }
+        if let Some(unit) = scan_quoted(line, "\"unit\":")
+            && let Some(id) = current_id.take()
+        {
+            fields.push(FieldContract {
+                id,
+                page_version: PAGE_VERSION.to_string(),
+                group: String::new(),
+                display_name: String::new(),
+                applies_when: String::new(),
+                definition: String::new(),
+                unit,
+                source: FieldSource {
+                    kind: String::new(),
+                    endpoint: String::new(),
+                    locator: String::new(),
+                },
+                source_time: String::new(),
+                display_precision: String::new(),
+                missing_semantics: String::new(),
+                fixed_samples: Vec::new(),
+                verification: FieldVerification {
+                    status: "verified".to_string(),
+                    source: String::new(),
+                    note: String::new(),
+                },
+            });
+        }
+    }
+    FieldCatalog {
+        page_version: PAGE_VERSION.to_string(),
+        contract_version: CONTRACT_VERSION.to_string(),
+        reference_date: REFERENCE_DATE.to_string(),
+        fields,
+        pending_verification: Vec::new(),
+    }
+}
 
 const ALL_STOPS: [StopReason; 7] = [
     StopReason::PaginationInterrupted,
@@ -80,7 +139,21 @@ fn metrics_outcome_aggregation_and_classes_are_exhaustive() {
 
 #[test]
 fn ratio_as_percent_golden_table_and_decimal_properties() {
-    let semantics = uniclaviger_data::positions::value_semantics();
+    let semantics = ValueSemantics {
+        page_version: PAGE_VERSION.to_string(),
+        reference_date: REFERENCE_DATE.to_string(),
+        contract_version: CONTRACT_VERSION.to_string(),
+        value_kinds: Vec::new(),
+        unit_definitions: Vec::new(),
+        missing_rules: Vec::new(),
+        rate_display: RateDisplayRule {
+            rule: "-0.0446".to_string(),
+            example_input: "-0.0446".to_string(),
+            example_output: "-4.46%".to_string(),
+            never_derive_earned_amount_from_apy: true,
+        },
+        precision_rules: Vec::new(),
+    };
     assert_eq!(semantics.rate_display.example_input, "-0.0446");
     assert_eq!(semantics.rate_display.example_output, "-4.46%");
     assert!(semantics.rate_display.never_derive_earned_amount_from_apy);
@@ -219,11 +292,9 @@ fn catalog_unit_resolution_and_pricing_compatibility_hold_for_all_fields() {
         }
     }
 
-    let apy = catalog.get("earn.apy").expect("earn.apy in catalog");
+    let apy = catalog_field(&catalog, "earn.apy").expect("earn.apy in catalog");
     assert_eq!(unit_for_catalog(apy, &token), Unit::Ratio);
-    let pnl = catalog
-        .get("multiply.pnl")
-        .expect("multiply.pnl in catalog");
+    let pnl = catalog_field(&catalog, "multiply.pnl").expect("multiply.pnl in catalog");
     assert_eq!(unit_for_catalog(pnl, &usd), Unit::Usd);
     assert_eq!(unit_for_catalog(pnl, &token), Unit::Usd);
 

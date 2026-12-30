@@ -15,6 +15,7 @@ use crate::query::{
 };
 use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
+use uniclaviger_data::positions::FieldCatalog;
 use uniclaviger_data::shapes::*;
 
 /// Input to the query task. The binding read result is injected by the Host;
@@ -26,6 +27,7 @@ pub struct QueryStart {
     pub page_version: PageVersion,
     pub read_started_at: Timestamp,
     pub binding_result: ProcessResult<Binding>,
+    pub field_catalog: FieldCatalog,
 }
 
 /// One metrics field requirement with its explicit pricing basis.
@@ -321,6 +323,7 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     };
 
     let frozen_binding = Binding::bound(target.binding_revision, target.wallet.clone());
+    let field_catalog = start.field_catalog;
     let mut pending_dispatches = VecDeque::new();
     pending_dispatches.push_back(QueryDispatch::Portfolio(PortfolioReadRequest {
         target: target.clone(),
@@ -335,6 +338,7 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         stage: query_flow::State::AcquireTarget,
         target,
         frozen_binding,
+        field_catalog,
         plan,
         pending_collect: vec![TaskKind::CollectPortfolio, TaskKind::CollectKlend],
         collect_portfolio: None,
@@ -358,6 +362,7 @@ pub(crate) struct QuerySession {
     stage: query_flow::State,
     target: QueryTarget,
     frozen_binding: Binding,
+    field_catalog: FieldCatalog,
     plan: QueryPlan,
     pending_collect: Vec<TaskKind>,
     collect_portfolio: Option<ExternalEvidence>,
@@ -558,7 +563,7 @@ impl QuerySession {
 
     fn on_collected(&mut self) {
         let dataset = self.collect_dataset();
-        let assessment = assess_dataset(&dataset);
+        let assessment = assess_dataset(&dataset, &self.field_catalog);
         if !assessment.usable_facts {
             self.advance(query_flow::Event::NoUsableFacts);
             let report = self.emit_report(&dataset);
@@ -646,7 +651,7 @@ impl QuerySession {
     }
 
     fn emit_report(&mut self, dataset: &Dataset) -> Report {
-        let report = seal_dataset(&self.frozen_binding, dataset);
+        let report = seal_dataset(&self.frozen_binding, dataset, &self.field_catalog);
         self.reports_emitted += 1;
         report
     }

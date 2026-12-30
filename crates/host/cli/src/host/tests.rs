@@ -5,6 +5,7 @@ use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskSession, UnbindBindingInput, UnbindBindingOutcome, UnbindBindingSession,
     UnbindBindingStart, ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
+use uniclaviger_data::positions::PAGE_VERSION;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use requirements::field_requirement_from_contract;
 use uniclaviger_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
-use uniclaviger_data::positions::{FieldCatalog, FieldContract, field_catalog, source_map};
+use uniclaviger_data::positions::{FieldCatalog, FieldContract, PendingVerification, SourceMap};
 use uniclaviger_data::shapes::*;
 
 mod requirements;
@@ -65,8 +65,12 @@ uniclaviger_kernel::machine! {
 /// Reconcile attributed observations into unique position records and display
 /// groups.
 #[allow(dead_code)]
-fn reconcile(dataset: &Dataset) -> ReconciledPositions {
-    match reconcile_task(dataset.clone()) {
+fn reconcile(
+    dataset: &Dataset,
+    field_catalog: &FieldCatalog,
+    source_map: &SourceMap,
+) -> ReconciledPositions {
+    match reconcile_task(dataset.clone(), field_catalog.clone(), source_map.clone()) {
         ProcessResult::Completed(result) => result,
         ProcessResult::Refused(_) | ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {
             unreachable!("reconciliation always completes for a frozen dataset")
@@ -78,28 +82,45 @@ fn reconcile(dataset: &Dataset) -> ReconciledPositions {
 /// is driven through the declared [`reconcile_flow`] machine and always ends
 /// in a completed result carrying either clean records or explicit gaps.
 #[allow(dead_code)]
-fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
-    let mut session = ReconcileSession::new(dataset);
+fn reconcile_task(
+    dataset: Dataset,
+    field_catalog: FieldCatalog,
+    source_map: SourceMap,
+) -> ProcessResult<ReconciledPositions> {
+    let mut session = ReconcileSession::new(dataset, field_catalog, source_map);
     session.run_to_terminal();
     session.into_result()
 }
 
-/// Map a field id to its embedded page contract entry.
+/// Field applicability lookup owned by reconciliation.
+fn catalog_field<'a>(catalog: &'a FieldCatalog, field: &FieldId) -> Option<&'a FieldContract> {
+    catalog.fields.iter().find(|row| row.id == field.as_str())
+}
+
+/// Pending-verification lookup owned by reconciliation.
+fn catalog_pending<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a PendingVerification> {
+    catalog
+        .pending_verification
+        .iter()
+        .find(|pending| pending.field_id == id)
+}
+
+/// Map a field id to its decoded page contract entry.
 #[allow(dead_code)]
-fn map_field(field: &FieldId) -> Option<&'static FieldContract> {
-    field_catalog().get(field.as_str())
+fn map_field<'a>(catalog: &'a FieldCatalog, field: &FieldId) -> Option<&'a FieldContract> {
+    catalog_field(catalog, field)
 }
 
 /// Whether a field id is present in the page field catalog.
 #[allow(dead_code)]
-fn is_field_mapped(field: &FieldId) -> bool {
-    map_field(field).is_some()
+fn is_field_mapped(catalog: &FieldCatalog, field: &FieldId) -> bool {
+    map_field(catalog, field).is_some()
 }
 
 /// Typed field requirement extracted from the page contract.
 #[allow(dead_code)]
-fn field_requirement(field: &FieldId) -> Option<FieldRequirement> {
-    map_field(field).map(field_requirement_from_contract)
+fn field_requirement(catalog: &FieldCatalog, field: &FieldId) -> Option<FieldRequirement> {
+    map_field(catalog, field).map(field_requirement_from_contract)
 }
 
 /// Display group for an equity kind per `contracts/positions/source-map.json`.
@@ -118,8 +139,7 @@ fn group_for_kind(kind: EquityKind) -> PageGroup {
 }
 
 /// Display group for a portfolio section read from the embedded source map.
-fn group_for_section(section: PortfolioSection) -> PageGroup {
-    let map = source_map();
+fn group_for_section(section: PortfolioSection, map: &SourceMap) -> PageGroup {
     if let Some(entry) = map
         .sections
         .iter()
@@ -177,15 +197,14 @@ fn unit_matches_catalog(unit: &Unit, catalog_unit: &str) -> bool {
 
 /// Field ids observed in the dataset that are absent from the page catalog.
 #[allow(dead_code)]
-fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
-    let catalog = field_catalog();
+fn unmapped_fields(catalog: &FieldCatalog, dataset: &Dataset) -> Vec<FieldId> {
     let mut fields = BTreeSet::new();
     for observation in dataset
         .observations
         .iter()
         .chain(dataset.conflicts.iter().flat_map(|c| [&c.first, &c.second]))
     {
-        if catalog.get(observation.field.as_str()).is_none() {
+        if catalog_field(catalog, &observation.field).is_none() {
             fields.insert(observation.field.clone());
         }
     }
@@ -194,15 +213,14 @@ fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
 
 /// Issues for dataset observations whose field is absent from the page catalog.
 #[allow(dead_code)]
-fn unmapped_field_issues(dataset: &Dataset) -> Vec<Issue> {
-    let catalog = field_catalog();
+fn unmapped_field_issues(catalog: &FieldCatalog, dataset: &Dataset) -> Vec<Issue> {
     let mut issues = Vec::new();
     for observation in dataset
         .observations
         .iter()
         .chain(dataset.conflicts.iter().flat_map(|c| [&c.first, &c.second]))
     {
-        if catalog.get(observation.field.as_str()).is_none() {
+        if catalog_field(catalog, &observation.field).is_none() {
             issues.push(unmapped_field_issue(&observation.field, &observation.key));
         }
     }
@@ -215,9 +233,7 @@ fn unmapped_field_issues(dataset: &Dataset) -> Vec<Issue> {
 /// portfolio section without a mapped display group, yields a gap instead of
 /// being silently treated as covered.
 #[allow(dead_code)]
-fn validate_field_catalog() -> Vec<Issue> {
-    let catalog = field_catalog();
-    let map = source_map();
+fn validate_field_catalog(catalog: &FieldCatalog, map: &SourceMap) -> Vec<Issue> {
     let mut issues = Vec::new();
 
     if catalog.page_version != map.page_version {
@@ -235,7 +251,7 @@ fn validate_field_catalog() -> Vec<Issue> {
 
     for field in &catalog.fields {
         issues.extend(validate_field_contract(field));
-        if field.verification.status == "pending" && catalog.pending_for(&field.id).is_none() {
+        if field.verification.status == "pending" && catalog_pending(catalog, &field.id).is_none() {
             issues.push(Issue {
                 code: IssueCode::PendingVerification,
                 affected: vec![AffectedItem::Field(FieldId::new(field.id.clone()))],
@@ -492,16 +508,21 @@ fn page_group_from_str(value: &str) -> Option<PageGroup> {
     }
 }
 
-fn sections_for_group(group: PageGroup) -> Vec<PortfolioSection> {
+fn sections_for_group(group: PageGroup, map: &SourceMap) -> Vec<PortfolioSection> {
     PortfolioSection::ALL
         .iter()
         .copied()
-        .filter(|section| group_for_section(*section) == group)
+        .filter(|section| group_for_section(*section, map) == group)
         .collect()
 }
 
-fn group_is_complete(group: PageGroup, dataset: &Dataset, issues: &[Issue]) -> bool {
-    let sections = sections_for_group(group);
+fn group_is_complete(
+    group: PageGroup,
+    dataset: &Dataset,
+    issues: &[Issue],
+    map: &SourceMap,
+) -> bool {
+    let sections = sections_for_group(group, map);
     if sections.is_empty() {
         return false;
     }
@@ -576,7 +597,12 @@ fn breaks_group_count(code: IssueCode) -> bool {
     )
 }
 
-fn issue_applies_to_key(issue: &Issue, key: &PositionKey, observations: &[Observation]) -> bool {
+fn issue_applies_to_key(
+    issue: &Issue,
+    key: &PositionKey,
+    observations: &[Observation],
+    map: &SourceMap,
+) -> bool {
     issue.affected.iter().any(|affected| match affected {
         AffectedItem::All => true,
         AffectedItem::Position(position_key) => position_key == key,
@@ -592,7 +618,7 @@ fn issue_applies_to_key(issue: &Issue, key: &PositionKey, observations: &[Observ
             }
             PositionSubject::UnknownProduct(locator) => locator.product_id == *account,
         },
-        AffectedItem::Section(section) => group_for_section(*section) == group_for_key(key),
+        AffectedItem::Section(section) => group_for_section(*section, map) == group_for_key(key),
         AffectedItem::Field(field) => observations
             .iter()
             .any(|observation| observation.field == *field),
@@ -609,16 +635,15 @@ fn validate_observation_against_catalog(
         AffectedItem::Field(observation.field.clone()),
     ];
 
-    match catalog.get(observation.field.as_str()) {
+    match catalog_field(catalog, &observation.field) {
         None => {
             issues.push(unmapped_field_issue(&observation.field, &observation.key));
         }
         Some(contract) => {
             if contract.verification.status == "pending"
-                || catalog.pending_for(&contract.id).is_some()
+                || catalog_pending(catalog, &contract.id).is_some()
             {
-                let reason = catalog
-                    .pending_for(&contract.id)
+                let reason = catalog_pending(catalog, &contract.id)
                     .map(|pending| pending.reason.clone())
                     .unwrap_or_else(|| contract.verification.note.clone());
                 issues.push(Issue {
@@ -884,13 +909,12 @@ fn rekey_conflict(
     rekeyed
 }
 
-fn field_is_pending(field: &FieldId) -> bool {
-    let catalog = field_catalog();
-    match catalog.get(field.as_str()) {
+fn field_is_pending(catalog: &FieldCatalog, field: &FieldId) -> bool {
+    match catalog_field(catalog, field) {
         None => true,
         Some(contract) => {
             contract.verification.status == "pending"
-                || catalog.pending_for(field.as_str()).is_some()
+                || catalog_pending(catalog, field.as_str()).is_some()
         }
     }
 }
@@ -909,6 +933,7 @@ fn values_conflict(first: &Observation, second: &Observation) -> bool {
 fn canonicalize_record_observations(
     key: &PositionKey,
     observations: Vec<Observation>,
+    catalog: &FieldCatalog,
 ) -> (Vec<Observation>, Vec<ConflictingObservation>) {
     let mut by_line_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
         BTreeMap::new();
@@ -936,7 +961,7 @@ fn canonicalize_record_observations(
             .map(merge_equal_observations)
             .collect();
         merged.sort_by_key(observation_sort_key);
-        if !field_is_pending(&field) {
+        if !field_is_pending(catalog, &field) {
             for i in 0..merged.len() {
                 for j in (i + 1)..merged.len() {
                     if values_conflict(&merged[i], &merged[j]) {

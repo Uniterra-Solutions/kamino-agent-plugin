@@ -12,12 +12,79 @@ use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason,
 };
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{
+    CONTRACT_VERSION, FieldCatalog, FieldContract, FieldSource, FieldVerification, PAGE_VERSION,
+    REFERENCE_DATE,
+};
 use uniclaviger_data::shapes::*;
 use uniclaviger_metrics::{
     HttpRequest, HttpResponse, HttpTransport, MetricLookup, MetricsConfig, MetricsHttpSource,
     MetricsReadTask, MetricsSource, TransportError,
 };
+
+fn test_field_contract(id: &str, unit: &str, status: &str) -> FieldContract {
+    FieldContract {
+        id: id.to_string(),
+        page_version: PAGE_VERSION.to_string(),
+        group: "Test".to_string(),
+        display_name: id.to_string(),
+        applies_when: "test".to_string(),
+        definition: "test".to_string(),
+        unit: unit.to_string(),
+        source: FieldSource {
+            kind: "metrics_api".to_string(),
+            endpoint: "test".to_string(),
+            locator: "test".to_string(),
+        },
+        source_time: "test".to_string(),
+        display_precision: "test".to_string(),
+        missing_semantics: "test".to_string(),
+        fixed_samples: vec!["test".to_string()],
+        verification: FieldVerification {
+            status: status.to_string(),
+            source: "test".to_string(),
+            note: "test".to_string(),
+        },
+    }
+}
+
+fn field_catalog() -> FieldCatalog {
+    FieldCatalog {
+        page_version: PAGE_VERSION.to_string(),
+        contract_version: CONTRACT_VERSION.to_string(),
+        reference_date: REFERENCE_DATE.to_string(),
+        fields: [
+            ("borrowing.applicable_yield", "Ratio", "verified"),
+            (
+                "borrowing.apr_apy_rewards",
+                "PendingVerification",
+                "pending",
+            ),
+            ("borrowing.deposit_usd", "Usd", "verified"),
+            ("common.wallet", "Identifier", "verified"),
+            ("earn.apy", "Ratio", "verified"),
+            ("earn.balance_token", "TokenAmount(decimals)", "verified"),
+            ("earn.balance_usd", "Usd", "verified"),
+            ("earn.pnl_usd", "Usd", "verified"),
+            ("earn.total_earned", "PendingVerification", "pending"),
+            ("leverage.classification", "Text", "verified"),
+            ("liquidity.rewards_apy", "Ratio", "verified"),
+            ("liquidity.strategy_pnl", "Usd", "verified"),
+            ("liquidity.yield_rate", "Ratio", "verified"),
+            ("multiply.leverage", "Ratio", "verified"),
+            ("multiply.net_value", "Usd", "verified"),
+            ("multiply.pnl", "Usd", "verified"),
+            ("private_credit.product_label", "Text", "verified"),
+            ("staking.farm", "Identifier", "verified"),
+            ("unknown_product.name", "Text", "verified"),
+            ("withdraw_ticket.ticket_id", "Identifier", "verified"),
+        ]
+        .into_iter()
+        .map(|(id, unit, status)| test_field_contract(id, unit, status))
+        .collect(),
+        pending_verification: Vec::new(),
+    }
+}
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -207,8 +274,9 @@ fn run(
     config: MetricsConfig,
     request: MetricsReadRequest,
 ) -> uniclaviger_metrics::MetricsTaskOutcome {
-    let source = MetricsHttpSource::new(Box::new(transport.clone()), config);
-    MetricsReadTask::new(&source).run(request)
+    let catalog = field_catalog();
+    let source = MetricsHttpSource::new(Box::new(transport.clone()), config, &catalog);
+    MetricsReadTask::new(&source, &catalog).run(request)
 }
 
 #[test]
@@ -693,6 +761,7 @@ fn explicit_validated_base_uses_received_url_and_non_mainnet_issues_zero_request
     let source = MetricsHttpSource::new(
         Box::new(transport.clone()),
         MetricsConfig::new(DEFAULT_BASE),
+        &field_catalog(),
     );
     let lookup = source.lookup_for(
         &devnet_key,
@@ -726,6 +795,7 @@ fn unsupported_fields_and_wrong_subject_keys_issue_zero_requests() {
     let source = MetricsHttpSource::new(
         Box::new(transport.clone()),
         MetricsConfig::new(DEFAULT_BASE),
+        &field_catalog(),
     );
     for (key, field) in [
         (
@@ -805,7 +875,11 @@ fn failures_map_to_failed_lookups_and_preserve_partial_success() {
         let mut queue = VecDeque::new();
         queue.push_back(expected_response.clone());
         let transport = ScriptedTransport::queue(queue);
-        let source = MetricsHttpSource::new(Box::new(transport), MetricsConfig::new(BASE));
+        let source = MetricsHttpSource::new(
+            Box::new(transport),
+            MetricsConfig::new(BASE),
+            &field_catalog(),
+        );
         let lookup = source.lookup_for(
             &key,
             &FieldId::new("earn.pnl_usd"),

@@ -3996,35 +3996,4 @@ fn catalog_contracts_and_version_constants_are_frozen() {
     assert_eq!(CONFIG_VERSION, "binding-config/v1");
     assert_eq!(JSON_SCHEMA_VERSION, "cli-output/v1");
     assert_eq!(REFERENCE_DATE, "2026-12-18");
-
-    let versions = load_versions().unwrap();
-    assert_eq!(versions.contract_version, CONTRACT_VERSION);
-    assert_eq!(versions.page_version, PAGE_VERSION);
-    assert_eq!(versions.config_version, CONFIG_VERSION);
-    assert_eq!(versions.json_schema_version, JSON_SCHEMA_VERSION);
-    assert_eq!(versions.reference_date, REFERENCE_DATE);
-    assert_eq!(uniclaviger_data::positions::versions(), &versions);
-
-    let fields = load_field_catalog().unwrap();
-    assert_eq!(fields.page_version, PAGE_VERSION);
-    assert_eq!(fields.contract_version, CONTRACT_VERSION);
-    assert_eq!(fields.reference_date, REFERENCE_DATE);
-    assert_eq!(uniclaviger_data::positions::field_catalog(), &fields);
-
-    let mint_decimals = load_mint_decimals().unwrap();
-    assert_eq!(mint_decimals.page_version, PAGE_VERSION);
-    assert_eq!(mint_decimals.contract_version, CONTRACT_VERSION);
-    assert_eq!(mint_decimals.reference_date, REFERENCE_DATE);
-    assert_eq!(uniclaviger_data::positions::mint_decimals(), &mint_decimals);
-
-    let sources = load_source_map().unwrap();
-    assert_eq!(sources.page_version, PAGE_VERSION);
-    assert_eq!(sources.reference_date, REFERENCE_DATE);
-    assert_eq!(uniclaviger_data::positions::source_map(), &sources);
-
-    let semantics = load_value_semantics().unwrap();
-    assert_eq!(semantics.page_version, PAGE_VERSION);
-    assert_eq!(semantics.reference_date, REFERENCE_DATE);
-    assert_eq!(semantics.contract_version, CONTRACT_VERSION);
-    assert_eq!(uniclaviger_data::positions::value_semantics(), &semantics);
 }

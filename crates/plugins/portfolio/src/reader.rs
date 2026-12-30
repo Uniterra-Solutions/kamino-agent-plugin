@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use uniclaviger_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason, UnexaminedScope,
 };
+use uniclaviger_data::positions::MintDecimalsCatalog;
 use uniclaviger_data::shapes::*;
 
 use super::http::{HttpRequest, HttpTransport, TransportError};
@@ -45,11 +46,17 @@ impl PortfolioConfig {
 pub struct PortfolioTask<'a> {
     transport: &'a dyn HttpTransport,
     config: PortfolioConfig,
+    mint_decimals: &'a MintDecimalsCatalog,
 }
 
 impl<'a> PortfolioTask<'a> {
-    pub fn new(transport: &'a dyn HttpTransport, config: PortfolioConfig) -> Self {
-        Self { transport, config }
+    #[rustfmt::skip]
+    pub fn new(transport: &'a dyn HttpTransport, config: PortfolioConfig, mint_decimals: &'a MintDecimalsCatalog) -> Self {
+        Self {
+            transport,
+            config,
+            mint_decimals,
+        }
     }
 
     /// Run the task through its declared state machine, returning terminal
@@ -59,6 +66,7 @@ impl<'a> PortfolioTask<'a> {
         let mut reader = Reader {
             transport: self.transport,
             config: &self.config,
+            mint_decimals: self.mint_decimals,
             request,
             read_at,
             source,
@@ -78,6 +86,7 @@ impl<'a> PortfolioTask<'a> {
 struct Reader<'a> {
     transport: &'a dyn HttpTransport,
     config: &'a PortfolioConfig,
+    mint_decimals: &'a MintDecimalsCatalog,
     request: &'a PortfolioReadRequest,
     read_at: Timestamp,
     source: SourceRef,
@@ -459,6 +468,7 @@ impl<'a> Reader<'a> {
                         row_index: index,
                         price_available: true,
                         rate_available: true,
+                        mint_decimals: self.mint_decimals,
                     };
                     if item_name.is_some() || item_id.is_some() {
                         wire::translate_unknown_product_parts(&ctx, item_name, item_id)
@@ -746,6 +756,7 @@ impl<'a> Reader<'a> {
                     row_index: index,
                     price_available,
                     rate_available,
+                    mint_decimals: self.mint_decimals,
                 };
                 wire::translate_record(&ctx, record)
             };

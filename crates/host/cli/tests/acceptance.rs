@@ -32,8 +32,9 @@ use uniclaviger_component_wallet_binding::{
 };
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{
-    CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
-    field_catalog, source_map, value_semantics, versions,
+    CONFIG_VERSION, CONTRACT_VERSION, ContractVersions, FieldCatalog, FieldContract,
+    JSON_SCHEMA_VERSION, MintDecimalsCatalog, PAGE_VERSION, PendingVerification, REFERENCE_DATE,
+    SourceMap, ValueSemantics,
 };
 use uniclaviger_data::shapes::*;
 use uniclaviger_host::{
@@ -50,7 +51,12 @@ use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
 use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
-use uniclaviger_store::{LocalStore, StoreReadTask, StoreTaskOutcome, StoreWriteTask};
+use uniclaviger_store::{
+    LoadDecimalsOutcome, LoadDecimalsTask, LoadFieldCatalogOutcome, LoadFieldCatalogTask,
+    LoadSemanticsOutcome, LoadSemanticsTask, LoadSourcesOutcome, LoadSourcesTask,
+    LoadVersionsOutcome, LoadVersionsTask, LocalStore, StoreReadTask, StoreTaskOutcome,
+    StoreWriteTask,
+};
 use uniclaviger_terminal::TerminalIo;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -95,12 +101,67 @@ fn report_requires_retry(report: &Report) -> bool {
     report.issues.iter().any(|issue| issue.retryable)
 }
 
-fn map_field(field: &FieldId) -> Option<&'static uniclaviger_data::positions::FieldContract> {
-    field_catalog().get(field.as_str())
+fn versions() -> &'static ContractVersions {
+    static VERSIONS: std::sync::OnceLock<ContractVersions> = std::sync::OnceLock::new();
+    VERSIONS.get_or_init(|| match LoadVersionsTask::load() {
+        LoadVersionsOutcome::Versions(versions) => versions,
+        other => panic!("versions catalog must load, got {other:?}"),
+    })
+}
+
+fn field_catalog() -> &'static FieldCatalog {
+    static CATALOG: std::sync::OnceLock<FieldCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| match LoadFieldCatalogTask::load() {
+        LoadFieldCatalogOutcome::Fields(fields) => fields,
+        other => panic!("field catalog must load, got {other:?}"),
+    })
+}
+
+fn source_map() -> &'static SourceMap {
+    static SOURCES: std::sync::OnceLock<SourceMap> = std::sync::OnceLock::new();
+    SOURCES.get_or_init(|| match LoadSourcesTask::load() {
+        LoadSourcesOutcome::Sources(sources) => sources,
+        other => panic!("source map must load, got {other:?}"),
+    })
+}
+
+fn value_semantics() -> &'static ValueSemantics {
+    static SEMANTICS: std::sync::OnceLock<ValueSemantics> = std::sync::OnceLock::new();
+    SEMANTICS.get_or_init(|| match LoadSemanticsTask::load() {
+        LoadSemanticsOutcome::Units(semantics) => semantics,
+        other => panic!("value semantics must load, got {other:?}"),
+    })
+}
+
+fn mint_decimals() -> &'static MintDecimalsCatalog {
+    static DECIMALS: std::sync::OnceLock<MintDecimalsCatalog> = std::sync::OnceLock::new();
+    DECIMALS.get_or_init(|| match LoadDecimalsTask::load() {
+        LoadDecimalsOutcome::Decimals(decimals) => decimals,
+        other => panic!("decimals catalog must load, got {other:?}"),
+    })
+}
+
+fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
+    catalog.fields.iter().find(|field| field.id == id)
+}
+
+fn catalog_pending<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a PendingVerification> {
+    catalog
+        .pending_verification
+        .iter()
+        .find(|pending| pending.field_id == id)
+}
+
+fn map_field(field: &FieldId) -> Option<&'static FieldContract> {
+    catalog_field(field_catalog(), field.as_str())
 }
 
 fn reconcile(dataset: &Dataset) -> ReconciledPositions {
-    match ReconcileTask::run(dataset.clone()) {
+    match ReconcileTask::run(
+        dataset.clone(),
+        field_catalog().clone(),
+        source_map().clone(),
+    ) {
         ProcessResult::Completed(positions) => positions,
         other => panic!("reconciliation must complete, got {other:?}"),
     }
@@ -113,7 +174,7 @@ fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
         .iter()
         .chain(dataset.conflicts.iter().flat_map(|c| [&c.first, &c.second]))
     {
-        if field_catalog().get(observation.field.as_str()).is_none() {
+        if catalog_field(field_catalog(), observation.field.as_str()).is_none() {
             fields.insert(observation.field.clone());
         }
     }
@@ -2854,6 +2915,7 @@ fn public_sample_evidence(target: &QueryTarget) -> ExternalEvidence {
     uniclaviger_portfolio::PortfolioTask::new(
         &transport,
         PortfolioConfig::new("https://offline.test"),
+        mint_decimals(),
     )
     .run(
         &PortfolioReadRequest {
@@ -2952,8 +3014,7 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
         let id = FieldId::new(field.id.clone());
         assert!(map_field(&id).is_some(), "field {} not mapped", field.id);
         if field.verification.status == "pending" {
-            let pending = catalog
-                .pending_for(&field.id)
+            let pending = catalog_pending(catalog, &field.id)
                 .unwrap_or_else(|| panic!("pending field {} has no explanation", field.id));
             assert!(!pending.reason.trim().is_empty());
             assert!(!pending.impact.trim().is_empty());

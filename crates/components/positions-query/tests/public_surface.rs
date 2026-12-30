@@ -197,6 +197,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("query/session.rs", "field page_version"),
         declaration("query/session.rs", "field read_started_at"),
         declaration("query/session.rs", "field binding_result"),
+        declaration("query/session.rs", "field field_catalog"),
         declaration("query/session.rs", "struct MetricFieldRequirement"),
         declaration("query/session.rs", "field field"),
         declaration("query/session.rs", "field pricing"),

@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use uniclaviger_data::contracts::{Currency, ObservationPeriod, PricingBasis, StopReason};
-use uniclaviger_data::positions::field_catalog;
+use uniclaviger_data::positions::FieldCatalog;
 use uniclaviger_data::shapes::*;
 
 use super::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
@@ -41,14 +41,17 @@ impl MetricsConfig {
 pub struct MetricsHttpSource {
     transport: Box<dyn HttpTransport>,
     config: MetricsConfig,
+    catalog: FieldCatalog,
     cache: RefCell<BTreeMap<(i64, String), Result<HttpResponse, TransportError>>>,
 }
 
 impl MetricsHttpSource {
-    pub fn new(transport: Box<dyn HttpTransport>, config: MetricsConfig) -> Self {
+    #[rustfmt::skip]
+    pub fn new(transport: Box<dyn HttpTransport>, config: MetricsConfig, field_catalog: &FieldCatalog) -> Self {
         Self {
             transport,
             config,
+            catalog: field_catalog.clone(),
             cache: RefCell::new(BTreeMap::new()),
         }
     }
@@ -132,7 +135,7 @@ impl MetricsHttpSource {
 
 impl MetricsSource for MetricsHttpSource {
     fn lookup(&self, key: &PositionKey, field: &FieldId) -> MetricLookup {
-        let pricing = default_pricing_for(field.as_str());
+        let pricing = default_pricing_for(field.as_str(), &self.catalog);
         self.resolve(key, field, &pricing, Timestamp::from_millis(0))
     }
 
@@ -248,7 +251,7 @@ fn endpoint_url(base_url: &str, endpoint: Endpoint, key: &PositionKey) -> String
     }
 }
 
-fn default_pricing_for(field: &str) -> PricingBasis {
+fn default_pricing_for(field: &str, catalog: &FieldCatalog) -> PricingBasis {
     match field {
         "multiply.pnl" | "earn.pnl_usd" | "liquidity.strategy_pnl" => PricingBasis {
             currency: Currency::Usd,
@@ -259,13 +262,11 @@ fn default_pricing_for(field: &str) -> PricingBasis {
             period: ObservationPeriod::Current,
         },
         _ => {
-            let currency = match field_catalog()
-                .get(field)
-                .map(|contract| contract.unit.as_str())
-            {
-                Some("TokenAmount(decimals)") => Currency::Token,
-                _ => Currency::Usd,
-            };
+            let currency =
+                match super::catalog_field(catalog, field).map(|contract| contract.unit.as_str()) {
+                    Some("TokenAmount(decimals)") => Currency::Token,
+                    _ => Currency::Usd,
+                };
             PricingBasis {
                 currency,
                 period: ObservationPeriod::Unknown,

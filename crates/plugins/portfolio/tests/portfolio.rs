@@ -9,11 +9,35 @@ use std::rc::Rc;
 use uniclaviger_data::contracts::{
     EvidenceOutcome, ExternalEvidence, PortfolioReadRequest, StopReason,
 };
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{MintDecimalsCatalog, MintDecimalsEntry, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
 };
+
+fn mint_decimals_catalog() -> MintDecimalsCatalog {
+    MintDecimalsCatalog {
+        page_version: "portfolio-positions@2026-12-18.1".to_string(),
+        contract_version: "wallet-positions/v1".to_string(),
+        reference_date: "2026-12-18".to_string(),
+        source: "test".to_string(),
+        notes: "test".to_string(),
+        mints: vec![
+            ("USDC", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 6),
+            ("cbBTC", "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", 8),
+            ("WSOL", "So11111111111111111111111111111111111111112", 9),
+            ("USDT", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", 6),
+            ("KMNO", "KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS", 6),
+        ]
+        .into_iter()
+        .map(|(symbol, mint, decimals)| MintDecimalsEntry {
+            symbol: symbol.to_string(),
+            mint: mint.to_string(),
+            decimals,
+        })
+        .collect(),
+    }
+}
 
 const WALLET: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const READ_AT: i64 = 1_700_000_000_000;
@@ -87,7 +111,7 @@ where
 {
     let (transport, calls) = fake(handler);
     let config = PortfolioConfig::new("https://portfolio.test");
-    let evidence = PortfolioTask::new(&transport, config)
+    let evidence = PortfolioTask::new(&transport, config, &mint_decimals_catalog())
         .run(request, Timestamp::from_millis(READ_AT))
         .evidence;
     (evidence, calls)
@@ -1002,7 +1026,7 @@ fn multiply_record_keeps_valuation_ratios_lines_and_refresh_times() {
     let (transport, _) = fake(move |_| Ok(HttpResponse::ok(body.clone())));
     let config = PortfolioConfig::new("https://portfolio.test");
     let req = request(&[PortfolioSection::Multiply]);
-    let evidence = PortfolioTask::new(&transport, config)
+    let evidence = PortfolioTask::new(&transport, config, &mint_decimals_catalog())
         .run(&req, Timestamp::from_millis(READ_AT))
         .evidence;
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);

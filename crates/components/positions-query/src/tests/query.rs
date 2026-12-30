@@ -10,7 +10,7 @@ use crate::query::*;
 use crate::tests::support;
 use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
-use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
+use uniclaviger_data::positions::{FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -24,6 +24,17 @@ const PROGRAM_ID: &str = "2gdreoMtSHnPQVPxVzqaa1iKRh4ZZ6JQXJnWFRxh6hWi";
 const MINT_SOL: &str = "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK";
 const RESERVE_SOL: &str = "2M63RiFcaBhnuEY26tPQJUw7ALwr67d3etXXd5wWSctG";
 const TS: i64 = 1_700_000_000_000;
+
+fn field_catalog() -> FieldCatalog {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../contracts/positions/field-catalog.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect("read field catalog fixture"))
+        .expect("parse field catalog fixture")
+}
+
+fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {
+    crate::query::seal_dataset(binding, dataset, &field_catalog())
+}
 
 fn ts(offset: i64) -> Timestamp {
     Timestamp::from_millis(TS + offset)
@@ -279,6 +290,7 @@ fn start_bound(
         page_version: PageVersion::new(PAGE_VERSION),
         read_started_at: ts(0),
         binding_result: ProcessResult::Completed(Binding::bound(Revision(1), wallet(wallet_text))),
+        field_catalog: field_catalog(),
     };
     match start_query(start, plan) {
         StartOutcome::Started(session) => *session,
@@ -355,6 +367,7 @@ fn unbound_cleared_and_unreadable_bindings_prompt_with_zero_queries() {
             page_version: PageVersion::new(PAGE_VERSION),
             read_started_at: ts(0),
             binding_result: ProcessResult::Completed(binding),
+            field_catalog: field_catalog(),
         };
         match start_query(start, start_plan(Vec::new())) {
             StartOutcome::Unbound(error) => {
@@ -374,6 +387,7 @@ fn unbound_cleared_and_unreadable_bindings_prompt_with_zero_queries() {
             SafeErrorCode::SettingCorrupt,
             "settings corrupt",
         )),
+        field_catalog: field_catalog(),
     };
     match start_query(failed, start_plan(Vec::new())) {
         StartOutcome::SettingError(error) => {
@@ -808,6 +822,7 @@ fn fault_table_decision_table_matches_sealed_reports() {
                 page_version: PageVersion::new(PAGE_VERSION),
                 read_started_at: ts(0),
                 binding_result: ProcessResult::Completed(Binding::unbound(Revision(0))),
+                field_catalog: field_catalog(),
             };
             match start_query(start, start_plan(Vec::new())) {
                 StartOutcome::Unbound(error) => {
@@ -825,7 +840,7 @@ fn fault_table_decision_table_matches_sealed_reports() {
         }
 
         let dataset = fault_dataset(id).unwrap_or_else(|| panic!("missing builder for {id}"));
-        let assessment = assess_dataset(&dataset);
+        let assessment = crate::query::assess_dataset(&dataset, &field_catalog());
         let frozen_binding = Binding::bound(
             dataset.target.binding_revision,
             dataset.target.wallet.clone(),
@@ -1474,6 +1489,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
         page_version: PageVersion::new(PAGE_VERSION),
         read_started_at: ts(0),
         binding_result,
+        field_catalog: field_catalog(),
     };
     let plan = start_plan(required);
     let mut session = match start_query(start, plan) {

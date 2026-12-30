@@ -38,10 +38,8 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_data::contracts::{FieldRequirement, FieldRequirementStatus};
-//! use uniclaviger_data::positions::load_field_catalog;
-//! let catalog = load_field_catalog().unwrap();
-//! let _ = FieldRequirement::from_contract(catalog.get("common.wallet").unwrap());
+//! use uniclaviger_data::contracts::FieldRequirement;
+//! let _ = FieldRequirement::from_contract;
 //! ```
 
 /// Core cross-boundary shapes: identifiers, observations, evidence and reports.
