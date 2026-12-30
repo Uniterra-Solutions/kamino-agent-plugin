@@ -2,8 +2,10 @@
 //!
 //! The machine accepts discrete events only. It has no sleep, retry, polling
 //! or backoff state: timeout, retry and backoff scheduling belong to the Host
-//! outside this task. Every failure terminates with a fixed result class and
-//! never turns into an empty success.
+//! outside this task. Plugins return only these typed result classes, never a
+//! control retryable decision; the Host retry table selects retry versus stop.
+//! Every failure terminates with a fixed result class and never turns into an
+//! empty success.
 
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::write::SimulationOutcome;
@@ -29,7 +31,7 @@ machine! {
             ReachConnectionFailed, ReachConnectionReset, ReachRefused,
             ReachMalformed, ReachFailed
         }
-        open { Accepted, Dispatching, Receiving, Decoding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Dispatching,
@@ -63,6 +65,43 @@ machine! {
                 ReachRefused => Refused,
                 ReachMalformed => Malformed,
                 ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                Dispatch, Refuse, Receive, DecodeOk, DecodeFailed,
+                HttpRateLimited, HttpServerFailed, HttpRefused,
+                TransportTimeout, TransportFailed, TransportReset,
+                ReachComplete, ReachUnsupported, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Dispatching {
+                Accept, RejectUnsupported, Receive, DecodeOk, DecodeFailed,
+                HttpRateLimited, HttpServerFailed, HttpRefused,
+                ReachComplete, ReachUnsupported, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Receiving {
+                Accept, RejectUnsupported, Dispatch, Refuse, DecodeOk,
+                DecodeFailed, TransportTimeout, TransportFailed, TransportReset,
+                ReachComplete, ReachUnsupported, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Decoding {
+                Accept, RejectUnsupported, Dispatch, Refuse, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused,
+                TransportTimeout, TransportFailed, TransportReset,
+                ReachComplete, ReachUnsupported, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RejectUnsupported, Dispatch, Refuse, Receive, DecodeOk,
+                DecodeFailed, HttpRateLimited, HttpServerFailed, HttpRefused,
+                TransportTimeout, TransportFailed, TransportReset
             }
         }
     }

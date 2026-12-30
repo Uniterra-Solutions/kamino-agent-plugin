@@ -447,3 +447,43 @@ fn diagnostics_sanitizer_redacts_credentials_and_enforces_bounds() {
     }
     assert_eq!(diagnostics["unitsConsumed"], 123);
 }
+
+#[test]
+fn solana_simulation_failure_is_single_observation_with_no_host_retry() {
+    for (label, reply) in [
+        ("timeout", rpc::ScriptReply::Timeout),
+        ("rate-limited", rpc::ScriptReply::http(429, "{}")),
+        (
+            "rpc-error",
+            rpc::ScriptReply::error(-32_005, "rate limited"),
+        ),
+    ] {
+        let mut h = BridgeHarness::new(&format!("sim-no-retry-{label}"));
+        let payer = seed_solana_payer(&h);
+        h.config.retry_policy = uniclaviger_host::HostRetryPolicy::new(
+            3,
+            std::time::Duration::from_millis(100),
+            std::time::Duration::from_secs(1),
+        );
+        h.solana.push("simulateTransaction", reply);
+        let argv = solana_burn_argv(&h, &payer, "0.000001");
+        let (code, output) = run_argv(&mut h, &argv);
+        assert_eq!(code, 1, "{label}: {output}");
+        // simulate/send paths are never wrapped by the Host Solana retry
+        // table: one failure observation, zero sleeps, no signature or send.
+        assert_eq!(
+            h.solana.count_method("simulateTransaction"),
+            1,
+            "{label}: {output}"
+        );
+        assert_eq!(h.solana.count_method("sendTransaction"), 0, "{label}");
+        assert_eq!(h.solana.count_method("getSignatureStatuses"), 0, "{label}");
+        assert_eq!(h.sleeper.count(), 0, "{label}");
+        assert_eq!(h.signer.stats().sign_calls, 0, "{label}");
+        assert_eq!(h.signer.stats().event_allocate_calls, 0, "{label}");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["stepResult"], "simulation_failed", "{label}");
+        assert_eq!(value["submitted"], "false", "{label}");
+        assert!(value["confirmationDigest"].is_null(), "{label}");
+    }
+}

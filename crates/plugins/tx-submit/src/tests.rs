@@ -12,7 +12,7 @@ use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
     WriteErrorCode,
 };
-use uniclaviger_kernel::validate_machine;
+use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET, validate_machine};
 
 use crate::task::TxSubmitResultClass;
 use crate::{
@@ -867,9 +867,58 @@ fn rent_block_height_and_fee_queries_parse_answers_and_reject_failures() {
     assert!(rent_timeout.result.is_none());
 }
 
+fn declared_target<'a>(spec: &'a MachineSpec, state: &str, event: &str) -> Option<&'a str> {
+    spec.transitions
+        .iter()
+        .find(|transition| transition.from == state && transition.event == event)
+        .map(|transition| transition.target)
+}
+
+fn declared_step(target: &str) -> Option<&str> {
+    if target == REJECT_TARGET || target == IGNORE_TARGET {
+        None
+    } else {
+        Some(target)
+    }
+}
+
 #[test]
 fn task_machine_and_error_mappings_are_consistent() {
-    validate_machine(&tx_submit_flow::SPEC).unwrap();
+    let spec = &tx_submit_flow::SPEC;
+    validate_machine(spec).unwrap();
+    assert!(
+        spec.open.is_empty(),
+        "tx_submit_flow must close open states with explicit reject cells"
+    );
+    for state in tx_submit_flow::State::ALL {
+        for event in tx_submit_flow::Event::ALL {
+            let declared = declared_target(spec, state.name(), event.name());
+            if !spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(tx_submit_flow::State::name),
+                declared.and_then(declared_step),
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            if spec.terminal.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
     assert_eq!(
         tx_submit_flow::State::Accepted.step(tx_submit_flow::Event::Accept),
         Some(tx_submit_flow::State::Dispatching)

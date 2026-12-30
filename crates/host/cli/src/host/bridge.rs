@@ -24,7 +24,9 @@ use uniclaviger_data::signer::{
 use uniclaviger_evm::{EvmError, EvmOutcome, EvmResultClass, ResolvedEndpoint};
 use uniclaviger_signer_client::SignerClientError;
 use uniclaviger_store::LocalStore;
-use uniclaviger_tx_submit::{SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitOutcome};
+use uniclaviger_tx_submit::{
+    SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
+};
 
 #[path = "bridge_read.rs"]
 mod bridge_read;
@@ -323,6 +325,41 @@ pub(crate) fn retry_evm_outcome(result_class: EvmResultClass) -> HostEvmRetry {
         | EvmResultClass::MalformedResponse
         | EvmResultClass::Refused
         | EvmResultClass::Failed => HostEvmRetry::Stop,
+    }
+}
+
+/// Host retry decision for one single-endpoint Solana RPC read outcome. The
+/// tx-submit plugin returns typed result classes only; this Host table decides
+/// retry versus stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostSolanaRetry {
+    RetrySameEndpoint,
+    Stop,
+}
+
+impl HostSolanaRetry {
+    pub(crate) fn retries(self) -> bool {
+        matches!(self, Self::RetrySameEndpoint)
+    }
+}
+
+/// Host retry table for bridge Solana RPC read outcomes. Only transient
+/// rate-limit, server and transport failures are re-dispatched on the same
+/// endpoint; unsupported network, HTTP refusal, JSON-RPC errors, malformed
+/// responses, refusals, local validation failures and complete answers stop
+/// immediately. Possible-broadcast calls are never wrapped by this table.
+pub(crate) fn retry_solana_outcome(result_class: TxSubmitResultClass) -> HostSolanaRetry {
+    match result_class {
+        TxSubmitResultClass::RateLimited
+        | TxSubmitResultClass::ServerError
+        | TxSubmitResultClass::TimedOut
+        | TxSubmitResultClass::ConnectionFailed
+        | TxSubmitResultClass::ConnectionReset => HostSolanaRetry::RetrySameEndpoint,
+        TxSubmitResultClass::Complete
+        | TxSubmitResultClass::UnsupportedNetwork
+        | TxSubmitResultClass::Refused
+        | TxSubmitResultClass::Malformed
+        | TxSubmitResultClass::Failed => HostSolanaRetry::Stop,
     }
 }
 
@@ -1817,4 +1854,42 @@ pub fn project_bridge_outcome(
         rendered,
         exit_code,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostSolanaRetry, retry_solana_outcome};
+    use uniclaviger_tx_submit::TxSubmitResultClass;
+
+    #[test]
+    fn host_solana_retry_table_classifies_every_result_class() {
+        for class in [
+            TxSubmitResultClass::RateLimited,
+            TxSubmitResultClass::ServerError,
+            TxSubmitResultClass::TimedOut,
+            TxSubmitResultClass::ConnectionFailed,
+            TxSubmitResultClass::ConnectionReset,
+        ] {
+            assert_eq!(
+                retry_solana_outcome(class),
+                HostSolanaRetry::RetrySameEndpoint,
+                "{class:?}"
+            );
+            assert!(retry_solana_outcome(class).retries(), "{class:?}");
+        }
+        for class in [
+            TxSubmitResultClass::Complete,
+            TxSubmitResultClass::UnsupportedNetwork,
+            TxSubmitResultClass::Refused,
+            TxSubmitResultClass::Malformed,
+            TxSubmitResultClass::Failed,
+        ] {
+            assert_eq!(
+                retry_solana_outcome(class),
+                HostSolanaRetry::Stop,
+                "{class:?}"
+            );
+            assert!(!retry_solana_outcome(class).retries(), "{class:?}");
+        }
+    }
 }
