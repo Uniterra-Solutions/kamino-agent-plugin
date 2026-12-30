@@ -6,7 +6,11 @@
 //! * [`machine!`] declares a table-driven task machine. From one declaration it
 //!   derives the state/event enums, a `step` transition function, a
 //!   [`MachineSpec`] descriptor and compile-time validation for missing cells,
-//!   unreachable states, duplicate cells/targets and type mismatches.
+//!   unreachable states, duplicate cells, conflicting re-targets of one cell and
+//!   type mismatches. Several events of the same state may target the same
+//!   state; a non-terminal cell may also be declared explicitly as `reject` or
+//!   `ignore`, both of which keep `step` returning `None` instead of a
+//!   self-loop.
 //! * [`data!`] declares a boundary data shape. Every field has a type whose
 //!   boundary support is checked through the sealed [`BoundaryValue`] marker;
 //!   field visibility is recorded truthfully in the generated [`DataSpec`].
@@ -76,6 +80,52 @@
 //!                 Go => Done,
 //!                 Go => Done,
 //!             }
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! Conflicting targets for the same cell:
+//!
+//! ```compile_fail
+//! use uniclaviger_kernel::machine;
+//!
+//! machine! {
+//!     pub retargeted_flow {
+//!         initial: Start;
+//!         states { Start, Left, Right }
+//!         terminal {}
+//!         events { Go }
+//!         open {}
+//!         transitions {
+//!             Start {
+//!                 Go => Left,
+//!                 Go => Right,
+//!             }
+//!             Left { Go => Left }
+//!             Right { Go => Right }
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! Rejection cell for an undeclared event (untyped rejection):
+//!
+//! ```compile_fail
+//! use uniclaviger_kernel::machine;
+//!
+//! machine! {
+//!     pub untyped_rejection_flow {
+//!         initial: Start;
+//!         states { Start }
+//!         terminal { Done }
+//!         events { Go }
+//!         open {}
+//!         transitions {
+//!             Start { Go => Done }
+//!         }
+//!         reject {
+//!             Start { Missing }
 //!         }
 //!     }
 //! }
@@ -158,8 +208,12 @@ pub enum KernelError {
     MissingCell { state: String, event: String },
     /// A declared state cannot be reached from the initial state.
     UnreachableState { state: String },
-    /// The same `(state, event)` cell is answered more than once.
+    /// The same `(state, event)` cell is answered more than once with the same
+    /// target or outcome.
     DuplicateTarget { state: String, event: String },
+    /// The same `(state, event)` cell is answered more than once with
+    /// conflicting targets or explicit outcomes.
+    RetargetedCell { state: String, event: String },
     /// A declaration used an unknown name, an unsupported boundary type or a
     /// duplicate field.
     TypeMismatch { subject: String, detail: String },
@@ -174,6 +228,9 @@ impl fmt::Display for KernelError {
             Self::UnreachableState { state } => write!(f, "unreachable state {state}"),
             Self::DuplicateTarget { state, event } => {
                 write!(f, "duplicate target for state {state} and event {event}")
+            }
+            Self::RetargetedCell { state, event } => {
+                write!(f, "conflicting targets for state {state} and event {event}")
             }
             Self::TypeMismatch { subject, detail } => {
                 write!(f, "type mismatch in {subject}: {detail}")
@@ -200,10 +257,28 @@ pub struct MachineSpec {
     pub states: &'static [&'static str],
     pub terminal: &'static [&'static str],
     pub events: &'static [&'static str],
+    /// Declared cells. Explicit `reject`/`ignore` cells emitted by `machine!`
+    /// use [`REJECT_TARGET`] or [`IGNORE_TARGET`] instead of a state name.
     pub transitions: &'static [Transition],
-    /// States for which events without an explicit transition are intentionally
-    /// ignored instead of counting as a missing cell.
+    /// Legacy states for which events without an explicit cell are
+    /// intentionally ignored instead of counting as a missing cell. New or
+    /// tightened declarations list those cells explicitly with `reject` or
+    /// `ignore` instead of relying on `open`.
     pub open: &'static [&'static str],
+}
+
+/// Reserved [`Transition::target`] marker emitted by `machine!` for an explicit
+/// `reject` cell. Validator accepts it as a filled non-terminal cell while
+/// `State::step` still returns `None`.
+pub const REJECT_TARGET: &str = "<reject>";
+
+/// Reserved [`Transition::target`] marker emitted by `machine!` for an explicit
+/// `ignore` cell. Validator accepts it as a filled non-terminal cell while
+/// `State::step` still returns `None`.
+pub const IGNORE_TARGET: &str = "<ignore>";
+
+const fn is_explicit_outcome(target: &str) -> bool {
+    str_eq(target, REJECT_TARGET) || str_eq(target, IGNORE_TARGET)
 }
 
 const fn str_eq(a: &str, b: &str) -> bool {
@@ -311,7 +386,7 @@ pub const fn validate_machine_const(spec: &MachineSpec) -> bool {
         let t = &spec.transitions[i];
         if !in_list(spec.states, t.from)
             || !in_list(spec.events, t.event)
-            || !in_list(spec.states, t.target)
+            || (!in_list(spec.states, t.target) && !is_explicit_outcome(t.target))
             || in_list(spec.terminal, t.from)
         {
             return false;
@@ -365,7 +440,8 @@ pub const fn validate_machine_const(spec: &MachineSpec) -> bool {
         let mut t = 0;
         while t < spec.transitions.len() {
             let tr = &spec.transitions[t];
-            if in_prefix(&reached, reached_count, tr.from)
+            if !is_explicit_outcome(tr.target)
+                && in_prefix(&reached, reached_count, tr.from)
                 && !in_prefix(&reached, reached_count, tr.target)
             {
                 reached[reached_count] = tr.target;
@@ -450,7 +526,7 @@ pub fn validate_machine(spec: &MachineSpec) -> Result<(), KernelError> {
             });
         }
     }
-    let mut cells = BTreeSet::new();
+    let mut cells: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     for transition in spec.transitions {
         for (kind, name) in [("state", transition.from), ("event", transition.event)] {
             let pool = if kind == "state" { &states } else { &events };
@@ -461,7 +537,7 @@ pub fn validate_machine(spec: &MachineSpec) -> Result<(), KernelError> {
                 });
             }
         }
-        if !states.contains(transition.target) {
+        if !states.contains(transition.target) && !is_explicit_outcome(transition.target) {
             return Err(KernelError::TypeMismatch {
                 subject: spec.name.to_string(),
                 detail: format!("unknown target state {}", transition.target),
@@ -476,11 +552,22 @@ pub fn validate_machine(spec: &MachineSpec) -> Result<(), KernelError> {
                 ),
             });
         }
-        if !cells.insert((transition.from, transition.event)) {
-            return Err(KernelError::DuplicateTarget {
-                state: transition.from.to_string(),
-                event: transition.event.to_string(),
-            });
+        match cells.get(&(transition.from, transition.event)) {
+            Some(existing) if *existing != transition.target => {
+                return Err(KernelError::RetargetedCell {
+                    state: transition.from.to_string(),
+                    event: transition.event.to_string(),
+                });
+            }
+            Some(_) => {
+                return Err(KernelError::DuplicateTarget {
+                    state: transition.from.to_string(),
+                    event: transition.event.to_string(),
+                });
+            }
+            None => {
+                cells.insert((transition.from, transition.event), transition.target);
+            }
         }
     }
     for state in spec.states {
@@ -488,7 +575,7 @@ pub fn validate_machine(spec: &MachineSpec) -> Result<(), KernelError> {
             continue;
         }
         for event in spec.events {
-            if !cells.contains(&(*state, *event)) {
+            if !cells.contains_key(&(*state, *event)) {
                 return Err(KernelError::MissingCell {
                     state: state.to_string(),
                     event: event.to_string(),
@@ -501,6 +588,9 @@ pub fn validate_machine(spec: &MachineSpec) -> Result<(), KernelError> {
     loop {
         let mut changed = false;
         for transition in spec.transitions {
+            if is_explicit_outcome(transition.target) {
+                continue;
+            }
             if reached.contains(transition.from) && reached.insert(transition.target) {
                 changed = true;
             }
@@ -666,9 +756,13 @@ impl<
 ///
 /// The generated module exposes `State`, `Event`, `SPEC`, `NAME`, `step` and
 /// compile-time validation through [`validate_machine_const`]. States marked
-/// `terminal` have no outgoing transitions. States listed in `open` may ignore
-/// events they do not list; every other non-terminal state must answer every
-/// declared event or compilation fails with a missing-cell violation.
+/// `terminal` have no outgoing transitions. Several events of one state may
+/// target the same state. States listed in `open` keep the legacy behaviour of
+/// ignoring events they do not list; every other non-terminal state must answer
+/// every declared event either with a transition or with an explicit cell in
+/// the optional `reject` or `ignore` sections, otherwise compilation fails with
+/// a missing-cell violation. Explicit `reject` and `ignore` cells remain
+/// `None` in `State::step`; they are never generated as self-loops.
 #[macro_export]
 macro_rules! machine {
     (
@@ -688,6 +782,28 @@ macro_rules! machine {
                     }
                 )*
             }
+            $(
+                reject {
+                    $(
+                        $reject_from:ident {
+                            $(
+                                $reject_on:ident
+                            ),* $(,)?
+                        }
+                    )*
+                }
+            )?
+            $(
+                ignore {
+                    $(
+                        $ignore_from:ident {
+                            $(
+                                $ignore_on:ident
+                            ),* $(,)?
+                        }
+                    )*
+                }
+            )?
         }
     ) => {
         $(#[$meta])*
@@ -756,6 +872,16 @@ macro_rules! machine {
                         event: stringify!($on),
                         target: stringify!($to),
                     }, )* )*
+                    $( $( $( $crate::Transition {
+                        from: stringify!($reject_from),
+                        event: stringify!($reject_on),
+                        target: $crate::REJECT_TARGET,
+                    }, )* )* )?
+                    $( $( $( $crate::Transition {
+                        from: stringify!($ignore_from),
+                        event: stringify!($ignore_on),
+                        target: $crate::IGNORE_TARGET,
+                    }, )* )* )?
                 ],
                 open: &[$(stringify!($open),)*],
             };
