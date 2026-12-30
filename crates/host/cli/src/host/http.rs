@@ -1,13 +1,82 @@
-//! Host-owned blocking HTTP GET adapters for the portfolio and metrics
-//! plugins. Each plugin declares its own injected transport port; the Host
-//! adapts ureq (with TLS) to both without leaking client types.
+//! Host-owned shared HTTP URL format validation and blocking HTTP GET adapters
+//! for the portfolio and metrics plugins.
+//!
+//! This module is the single owner of outbound read-only endpoint URL format
+//! validation and the shared pre-I/O guard. Each plugin declares its own
+//! injected transport port and receives only one Host-validated URL plus a
+//! transport; the Host adapts ureq (with TLS) to both without leaking client
+//! types and never lets a plugin select a default or fall back.
 
 use std::error::Error as StdError;
+use std::fmt;
 use std::io;
 use std::time::Duration;
 
+use uniclaviger_data::contracts::StopReason;
 use uniclaviger_metrics as metrics_plugin;
 use uniclaviger_portfolio as portfolio_plugin;
+use uniclaviger_rpc::PositionReadEndpoint;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EndpointError {
+    Blank,
+    Unsupported,
+    Malformed,
+}
+
+impl EndpointError {
+    pub(super) fn stop_reason(self) -> StopReason {
+        match self {
+            EndpointError::Blank | EndpointError::Unsupported => StopReason::Unsupported,
+            EndpointError::Malformed => StopReason::SourceFailed,
+        }
+    }
+}
+
+/// One validated Host endpoint. `Debug` never prints the URL because provider
+/// URLs may contain credentials in their path or query.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct HostEndpoint {
+    url: String,
+}
+
+impl HostEndpoint {
+    pub(super) fn parse(raw: &str) -> Result<Self, EndpointError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(EndpointError::Blank);
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return Err(EndpointError::Unsupported);
+        }
+        if lower.contains("devnet") || lower.contains("testnet") {
+            return Err(EndpointError::Unsupported);
+        }
+        match PositionReadEndpoint::parse(trimmed) {
+            Ok(endpoint) => Ok(Self {
+                url: endpoint.as_str().to_string(),
+            }),
+            Err(_) => Err(EndpointError::Malformed),
+        }
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.url
+    }
+}
+
+impl fmt::Debug for HostEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HostEndpoint(<redacted>)")
+    }
+}
+
+/// Shared Host outbound URL guard used by the HTTP/RPC adapters before
+/// touching the network. Unvalidated values fail closed without a connection.
+pub(super) fn is_valid_outbound_url(url: &str) -> bool {
+    HostEndpoint::parse(url).is_ok()
+}
 
 struct UreqGetClient {
     agent: ureq::Agent,
@@ -31,7 +100,7 @@ impl UreqGetClient {
     }
 
     fn get(&self, url: &str) -> Result<(u16, String), GetFailure> {
-        if !super::endpoint::is_valid_outbound_url(url) {
+        if !is_valid_outbound_url(url) {
             return Err(GetFailure::ConnectionFailed);
         }
         match self.agent.get(url).call() {
@@ -87,11 +156,11 @@ fn classify_transport_error(transport: &ureq::Transport) -> GetFailure {
     }
 }
 
-struct PortfolioUreqTransport {
+struct UreqGetTransport {
     client: UreqGetClient,
 }
 
-impl portfolio_plugin::HttpTransport for PortfolioUreqTransport {
+impl portfolio_plugin::HttpTransport for UreqGetTransport {
     fn send(
         &self,
         request: &portfolio_plugin::HttpRequest,
@@ -106,11 +175,7 @@ impl portfolio_plugin::HttpTransport for PortfolioUreqTransport {
     }
 }
 
-struct MetricsUreqTransport {
-    client: UreqGetClient,
-}
-
-impl metrics_plugin::HttpTransport for MetricsUreqTransport {
+impl metrics_plugin::HttpTransport for UreqGetTransport {
     fn send(
         &self,
         request: &metrics_plugin::HttpRequest,
@@ -125,16 +190,38 @@ impl metrics_plugin::HttpTransport for MetricsUreqTransport {
     }
 }
 
+/// Shared fail-closed GET transport for offline, non-mainnet and Host-rejected
+/// endpoint paths. It issues zero external I/O requests.
+pub(super) struct RejectedHttpTransport;
+
+impl portfolio_plugin::HttpTransport for RejectedHttpTransport {
+    fn send(
+        &self,
+        _request: &portfolio_plugin::HttpRequest,
+    ) -> Result<portfolio_plugin::HttpResponse, portfolio_plugin::TransportError> {
+        Err(portfolio_plugin::TransportError::ConnectionFailed)
+    }
+}
+
+impl metrics_plugin::HttpTransport for RejectedHttpTransport {
+    fn send(
+        &self,
+        _request: &metrics_plugin::HttpRequest,
+    ) -> Result<metrics_plugin::HttpResponse, metrics_plugin::TransportError> {
+        Err(metrics_plugin::TransportError::ConnectionFailed)
+    }
+}
+
 pub(super) fn ureq_portfolio_transport(
     timeout: Duration,
 ) -> Box<dyn portfolio_plugin::HttpTransport> {
-    Box::new(PortfolioUreqTransport {
+    Box::new(UreqGetTransport {
         client: UreqGetClient::new(timeout),
     })
 }
 
 pub(super) fn ureq_metrics_transport(timeout: Duration) -> Box<dyn metrics_plugin::HttpTransport> {
-    Box::new(MetricsUreqTransport {
+    Box::new(UreqGetTransport {
         client: UreqGetClient::new(timeout),
     })
 }
@@ -166,6 +253,37 @@ mod tests {
         assert_eq!(
             bounded_timeout(Duration::from_secs(3)),
             Duration::from_secs(3)
+        );
+    }
+
+    #[test]
+    fn host_endpoint_validates_format_and_rejects_other_networks() {
+        let valid = HostEndpoint::parse("  https://rpc.example:8443/rpc?key=secret  ").unwrap();
+        assert_eq!(valid.as_str(), "https://rpc.example:8443/rpc?key=secret");
+        let debug = format!("{valid:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("secret"));
+        for raw in [
+            "",
+            "   ",
+            "ftp://rpc.example/rpc",
+            "https://user:pass@rpc.example/rpc",
+            "https://rpc.example/rpc#fragment",
+            "https://api.devnet.solana.com",
+            "https://api.testnet.solana.com",
+            "https://rpc.example/r pc",
+            "not-a-url",
+        ] {
+            assert!(HostEndpoint::parse(raw).is_err(), "raw={raw:?}");
+        }
+        assert_eq!(HostEndpoint::parse(""), Err(EndpointError::Blank));
+        assert_eq!(
+            HostEndpoint::parse("ftp://rpc.example/rpc"),
+            Err(EndpointError::Unsupported)
+        );
+        assert_eq!(
+            HostEndpoint::parse("https://user:pass@rpc.example/rpc"),
+            Err(EndpointError::Malformed)
         );
     }
 

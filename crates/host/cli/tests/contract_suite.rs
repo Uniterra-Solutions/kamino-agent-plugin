@@ -1030,7 +1030,7 @@ fn replay_metrics(
     };
     let source = metrics_plugin::MetricsHttpSource::new(
         Box::new(transport),
-        metrics_plugin::MetricsConfig::default(),
+        metrics_plugin::MetricsConfig::new(API_BASE),
     );
     let outcome = metrics_plugin::MetricsReadTask::new(&source).run(request);
     let calls = calls.borrow().clone();
@@ -1069,7 +1069,7 @@ fn replay_portfolio(entry: &ManifestEntry, body: &str) -> (ExternalEvidence, Vec
     };
     let outcome = portfolio_plugin::PortfolioTask::new(
         &transport,
-        portfolio_plugin::PortfolioConfig::default(),
+        portfolio_plugin::PortfolioConfig::new(API_BASE),
     )
     .run(&request, Timestamp::from_millis(READ_AT));
     let calls = calls.borrow().clone();
@@ -1146,7 +1146,7 @@ fn strategy_fixture_escaped_token_mints_decode_to_original_contract_values() {
 }
 
 #[test]
-fn every_manifest_fixture_replays_through_default_plugins() {
+fn every_manifest_fixture_replays_through_plugins() {
     let dir = contracts_dir();
     let entries = load_validated_manifest(&dir);
     let mut replayed = BTreeSet::new();
@@ -1324,7 +1324,7 @@ fn every_manifest_fixture_replays_through_default_plugins() {
 }
 
 #[test]
-fn default_plugin_urls_match_the_documented_real_endpoints() {
+fn explicit_validated_plugin_bases_match_the_documented_real_endpoints() {
     let dir = contracts_dir();
     let entries = load_validated_manifest(&dir);
 

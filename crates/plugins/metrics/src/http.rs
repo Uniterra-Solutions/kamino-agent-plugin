@@ -1,8 +1,10 @@
 //! HTTP boundary declared by the metrics plugin itself.
 //!
-//! The plugin only sees raw GET exchanges across this port; wiring supplies a
-//! concrete client in the Host layer. Status codes, transport errors, periods,
-//! currencies and field values are translated inside the plugin.
+//! The plugin only sees raw GET exchanges across this port; the Host runtime
+//! selects and validates the one Metrics API base URL and supplies the concrete
+//! transport, so the plugin carries no default endpoint, fallback or URL format
+//! revalidation. Status codes, transport errors, periods, currencies and field
+//! values are translated inside the plugin.
 
 /// One outbound GET request issued by the metrics source.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -20,35 +20,19 @@ use uniclaviger_data::shapes::*;
 use super::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 use super::{MetricFact, MetricLookup, MetricQuality, MetricsSource};
 
-/// Default mainnet metrics API base URL used when no explicit override is set.
-const DEFAULT_BASE_URL: &str = "https://api.kamino.finance";
-
-/// Metrics endpoint configuration. Defaults to the public mainnet base URL;
-/// an explicit blank base URL (`MetricsConfig::new("")`) leaves the source
-/// unsupported and issues zero requests.
+/// Metrics endpoint configuration carrying the one Host-validated Metrics API
+/// base URL. The plugin never selects a default, falls back or revalidates the
+/// endpoint URL format; only mainnet-beta is mapped and other networks issue
+/// zero requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetricsConfig {
-    base_url: Option<String>,
-}
-
-impl Default for MetricsConfig {
-    fn default() -> Self {
-        Self {
-            base_url: Some(DEFAULT_BASE_URL.to_string()),
-        }
-    }
+    base_url: String,
 }
 
 impl MetricsConfig {
     pub fn new(base_url: impl Into<String>) -> Self {
-        let base = base_url.into();
-        let trimmed = base.trim().trim_end_matches('/');
         Self {
-            base_url: if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            },
+            base_url: base_url.into(),
         }
     }
 }
@@ -85,13 +69,7 @@ impl MetricsHttpSource {
                 ),
             };
         }
-        let Some(base_url) = self.config.base_url.as_deref() else {
-            return MetricLookup::Failed {
-                stop: StopReason::Unsupported,
-                detail: "metrics endpoint base URL is not configured; no request was issued"
-                    .to_string(),
-            };
-        };
+        let base_url = self.config.base_url.as_str();
         let endpoint = match endpoint_for(field.as_str(), key) {
             EndpointResolution::Endpoint(endpoint) => endpoint,
             EndpointResolution::NotProvided(reason) => {

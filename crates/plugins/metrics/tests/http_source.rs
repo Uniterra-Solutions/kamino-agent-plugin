@@ -664,11 +664,11 @@ fn liquidity_pnl_and_strategy_metrics_fixtures_replay_real_endpoints() {
 }
 
 #[test]
-fn default_config_uses_public_mainnet_base_and_blank_or_non_mainnet_issues_zero_requests() {
+fn explicit_validated_base_uses_received_url_and_non_mainnet_issues_zero_requests() {
     let transport = ScriptedTransport::fixed(fixture(OBLIGATION_FIXTURE));
     let outcome = run(
         &transport,
-        MetricsConfig::default(),
+        MetricsConfig::new(DEFAULT_BASE),
         request(
             Network::MainnetBeta,
             obligation_key(EquityKind::Multiply),
@@ -684,26 +684,16 @@ fn default_config_uses_public_mainnet_base_and_blank_or_non_mainnet_issues_zero_
         format!("{DEFAULT_BASE}/v2/kamino-market/{MARKET}/obligations/{OBLIGATION}/pnl")
     );
 
-    let blocked = ScriptedTransport::fixed(fixture(OBLIGATION_FIXTURE));
-    let outcome = run(
-        &blocked,
-        MetricsConfig::new(""),
-        request(
-            Network::MainnetBeta,
-            obligation_key(EquityKind::Multiply),
-            &[("multiply.pnl", usd(ObservationPeriod::SinceInception))],
-        ),
-    );
-    assert_eq!(outcome.evidence().outcome, EvidenceOutcome::Unsupported);
-    assert!(blocked.requests().is_empty());
-
     let devnet_key = obligation_key(EquityKind::Multiply);
     let devnet_key = PositionKey {
         network: Network::Devnet,
         ..devnet_key
     };
     let transport = ScriptedTransport::new(|_| panic!("non-mainnet must issue zero requests"));
-    let source = MetricsHttpSource::new(Box::new(transport.clone()), MetricsConfig::default());
+    let source = MetricsHttpSource::new(
+        Box::new(transport.clone()),
+        MetricsConfig::new(DEFAULT_BASE),
+    );
     let lookup = source.lookup_for(
         &devnet_key,
         &FieldId::new("multiply.pnl"),
@@ -719,7 +709,7 @@ fn default_config_uses_public_mainnet_base_and_blank_or_non_mainnet_issues_zero_
     ));
     let outcome = run(
         &transport,
-        MetricsConfig::default(),
+        MetricsConfig::new(DEFAULT_BASE),
         request(
             Network::Devnet,
             devnet_key,
@@ -733,7 +723,10 @@ fn default_config_uses_public_mainnet_base_and_blank_or_non_mainnet_issues_zero_
 #[test]
 fn unsupported_fields_and_wrong_subject_keys_issue_zero_requests() {
     let transport = ScriptedTransport::new(|_| panic!("unsupported fields must issue no request"));
-    let source = MetricsHttpSource::new(Box::new(transport.clone()), MetricsConfig::default());
+    let source = MetricsHttpSource::new(
+        Box::new(transport.clone()),
+        MetricsConfig::new(DEFAULT_BASE),
+    );
     for (key, field) in [
         (
             obligation_key(EquityKind::Lending),

@@ -1,8 +1,11 @@
 //! HTTP boundary for the portfolio source plugin.
 //!
-//! Only the raw HTTP exchange crosses this boundary. Status codes, error
-//! bodies, network names and payload field names are translated into shared
-//! core evidence types by the plugin, never leaked to the host or components.
+//! Only the raw HTTP exchange crosses this boundary over an injected transport.
+//! The Host runtime selects and validates the one Portfolio API base URL; the
+//! plugin carries no default endpoint, fallback or URL format revalidation.
+//! Status codes, error bodies, network names and payload field names are
+//! translated into shared core evidence types by the plugin, never leaked to
+//! the host or components.
 
 /// One outbound GET request issued by the portfolio plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
