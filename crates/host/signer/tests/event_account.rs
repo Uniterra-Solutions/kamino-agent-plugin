@@ -476,3 +476,29 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     assert_eq!(identity.scheme(), SignatureScheme::Ed25519);
     assert_eq!(identity.state(), SignerState::Locked);
 }
+
+#[test]
+fn event_capability_expiry_boundary_is_monotonic_elapsed_ttl() {
+    let dir = TempDir::new("event-boundary");
+    let (mut engine, _) = engine_with_key(b"boundary passphrase", &dir);
+    let message = b"burn bytes for exact capability boundary";
+
+    let before = allocate(&mut engine, "bridge-event-299999", 1_000);
+    let before_request = sign_request(&before, "req-before", "bridge-event-299999", message);
+    assert!(matches!(
+        engine.sign_event_account(&before_request, 1_000 + 299_999),
+        SignerResponseV2::EventAccountSigned(_)
+    ));
+
+    let at = allocate(&mut engine, "bridge-event-300000", 1_000);
+    let at_request = sign_request(&at, "req-at", "bridge-event-300000", message);
+    assert_eq!(
+        engine.sign_event_account(&at_request, 1_000 + 300_000),
+        SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
+    );
+    assert!(engine.audit_events().iter().any(|event| {
+        event.is_event_account()
+            && event.event() == "event_account_sign"
+            && event.detail().contains("result=expired")
+    }));
+}

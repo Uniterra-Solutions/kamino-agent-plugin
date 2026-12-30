@@ -1,8 +1,10 @@
 //! Signer Host unlock cache and request policy.
 //!
-//! The engine is independent of sockets and wall-clock APIs: callers inject a
-//! monotonic millisecond timestamp so idle timeout, cooldown and key-change
-//! behavior can be tested deterministically without sleeping.
+//! The engine is independent of sockets and wall-clock APIs: callers inject
+//! one monotonic elapsed millisecond timestamp per runtime event so idle
+//! timeout, cooldown, event expiry and key-change behavior can be tested
+//! deterministically without sleeping. The elapsed time base is process-local
+//! and never mixed with the CLI Host wall-clock timestamp base.
 //!
 //! The legacy single-key startup is represented as one Solana Ed25519 slot.
 //! An optional EVM ECDSA slot has its own key file, unlock state, idle
@@ -394,6 +396,21 @@ impl<K> SlotRuntime<K> {
     }
 }
 
+/// Single monotonic elapsed deadline calculation for the Signer Host.
+fn elapsed_deadline(now_ms: u64, duration_ms: u64) -> u64 {
+    now_ms.saturating_add(duration_ms)
+}
+
+/// Single monotonic elapsed deadline comparison: reached at `now >= deadline`.
+fn elapsed_deadline_reached(now_ms: u64, deadline_ms: u64) -> bool {
+    now_ms >= deadline_ms
+}
+
+/// True while still before a monotonic elapsed deadline: `now < deadline`.
+fn before_elapsed_deadline(now_ms: u64, deadline_ms: u64) -> bool {
+    now_ms < deadline_ms
+}
+
 fn lock_runtime<K>(
     runtime: &mut SlotRuntime<K>,
     now_ms: u64,
@@ -432,7 +449,7 @@ fn tick_runtime<K>(
     }
     if runtime
         .idle_deadline_ms
-        .is_some_and(|deadline| now_ms >= deadline)
+        .is_some_and(|deadline| elapsed_deadline_reached(now_ms, deadline))
     {
         lock_runtime(runtime, now_ms, LockReason::IdleTimeout, slot, audit);
         return true;
@@ -450,7 +467,7 @@ fn unlock_runtime<K>(
     unlock: impl FnOnce(&mut PassphraseBytes) -> Result<(K, KeyFileSnapshot), WriteErrorCode>,
 ) -> ControlResponse {
     if let Some(cooldown_until) = runtime.cooldown_until_ms {
-        if now_ms < cooldown_until {
+        if before_elapsed_deadline(now_ms, cooldown_until) {
             passphrase.zeroize_now();
             audit.push(AuditEvent::new(
                 now_ms,
@@ -475,7 +492,7 @@ fn unlock_runtime<K>(
             runtime.state = signer_unlock_flow::State::Unlocked;
             runtime.unlocked_at_ms = Some(now_ms);
             runtime.last_successful_sign_ms = None;
-            runtime.idle_deadline_ms = Some(now_ms.saturating_add(config.idle_timeout_ms()));
+            runtime.idle_deadline_ms = Some(elapsed_deadline(now_ms, config.idle_timeout_ms()));
             runtime.failed_unlock_attempts = 0;
             runtime.cooldown_until_ms = None;
             audit.push(AuditEvent::new(now_ms, slot, "unlocked", "openssl"));
@@ -491,7 +508,7 @@ fn unlock_runtime<K>(
                 code.as_str(),
             ));
             if runtime.failed_unlock_attempts >= config.max_unlock_attempts() {
-                runtime.cooldown_until_ms = Some(now_ms.saturating_add(config.cooldown_ms()));
+                runtime.cooldown_until_ms = Some(elapsed_deadline(now_ms, config.cooldown_ms()));
             }
             ControlResponse::Error(code)
         }
@@ -940,7 +957,7 @@ impl SignerEngine {
             if matches!(
                 entry.state,
                 EventAccountState::Active | EventAccountState::Signed
-            ) && now_ms >= entry.expires_at_ms
+            ) && elapsed_deadline_reached(now_ms, entry.expires_at_ms)
             {
                 let had_key = entry.key.take().is_some();
                 entry.state = EventAccountState::Expired;
@@ -1051,7 +1068,7 @@ impl SignerEngine {
     }
 
     fn touch_slot_after_sign(&mut self, slot: SignerKeySlot, now_ms: u64) {
-        let deadline = now_ms.saturating_add(self.config.idle_timeout_ms());
+        let deadline = elapsed_deadline(now_ms, self.config.idle_timeout_ms());
         match slot {
             SignerKeySlot::SolanaEd25519 => {
                 self.solana.last_successful_sign_ms = Some(now_ms);
@@ -1360,7 +1377,7 @@ impl SignerEngine {
             }
         };
         let public_key = key.public_key().clone();
-        let expires_at_ms = now_ms.saturating_add(SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS);
+        let expires_at_ms = elapsed_deadline(now_ms, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS);
         let allocation = match SignerEventAccountAllocation::new(
             SIGNER_PROTOCOL_VERSION_V2,
             handle.clone(),
@@ -1469,7 +1486,7 @@ impl SignerEngine {
                 return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
             }
         }
-        if entry.expires_at_ms <= now_ms {
+        if elapsed_deadline_reached(now_ms, entry.expires_at_ms) {
             fail(self, "expired", Some(request.message_digest()));
             return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
         }

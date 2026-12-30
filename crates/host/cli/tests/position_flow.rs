@@ -329,15 +329,30 @@ fn run_session(
     ScriptedHostIo,
     FixedNonce,
 ) {
-    let endpoint = PositionReadEndpoint::parse(rpc.endpoint()).unwrap();
     let clock = TestClock::standard();
+    run_session_with_clock(root, rpc, request, output_mode, planner, &clock)
+}
+
+fn run_session_with_clock(
+    root: &TempRoot,
+    rpc: ScriptedRpc,
+    request: PositionRequest,
+    output_mode: OutputMode,
+    planner: &mut ScriptedPlanner,
+    clock: &TestClock,
+) -> (
+    uniclaviger_host::PositionHostOutcome,
+    ScriptedHostIo,
+    FixedNonce,
+) {
+    let endpoint = PositionReadEndpoint::parse(rpc.endpoint()).unwrap();
     let mut io = ScriptedHostIo::new();
     let mut tasks = RealTaskRunner::offline(root.store());
     let mut nonce = FixedNonce::fixture();
     let outcome = {
         let mut session = HostPositionSession::new(
             &mut tasks,
-            &clock,
+            clock,
             &mut io,
             endpoint,
             Box::new(rpc.read_transport()),
@@ -738,7 +753,7 @@ fn preview_store_failure_reports_simulated_with_no_usable_digest() {
 fn read_path_never_activates_position_tasks() {
     let root = TempRoot::new("pos-read-path");
     let mut tasks = RealTaskRunner::offline(root.store());
-    let clock = TestClock::standard();
+    let clock = TestClock::scripted([FIXED_NOW_MILLIS]);
     let mut io = ScriptedHostIo::new();
     let request = HostRequest {
         request_id: RequestId("req-read-path".to_string()),
@@ -752,6 +767,7 @@ fn read_path_never_activates_position_tasks() {
     };
     assert_eq!(outcome.status, HostStatus::Reported);
     assert_eq!(io.outputs.len(), 1);
+    assert_eq!(clock.reads(), 1, "one logical Host event reads now once");
     let forbidden = [
         TaskKind::ReadPositionSnapshot,
         TaskKind::DescribePositionOracles,
@@ -776,6 +792,36 @@ fn read_path_never_activates_position_tasks() {
 }
 
 // ------------------------------ positive evidence -------------------------
+
+#[test]
+fn position_session_reads_runtime_now_once_and_uses_same_value_everywhere() {
+    let root = TempRoot::new("pos-single-now");
+    let plan = fixture_plan();
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_read_responses(&rpc, &plan);
+    let request = request_for(
+        &plan,
+        Some(plan.wallet().clone()),
+        uniclaviger_data::position::PositionMode::Simulate,
+    );
+    let mut planner = ScriptedPlanner::failing(plan.clone());
+    let log = planner.log();
+    let clock = TestClock::scripted([FIXED_NOW_MILLIS]);
+    let (outcome, io, _nonce) =
+        run_session_with_clock(&root, rpc, request, OutputMode::Json, &mut planner, &clock);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(io.outputs.len(), 1);
+    assert_eq!(
+        clock.reads(),
+        1,
+        "a position session event reads the runtime clock once"
+    );
+    let log = log.borrow();
+    assert_eq!(
+        log.snapshots[0].chain().observed_at(),
+        Timestamp::from_millis(FIXED_NOW_MILLIS)
+    );
+}
 
 #[test]
 fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {

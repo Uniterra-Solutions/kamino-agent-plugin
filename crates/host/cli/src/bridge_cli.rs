@@ -17,7 +17,7 @@ use uniclaviger_host::host::bridge::{
     BridgeDependencies, BridgeEndpoints, BridgeHostOutcome, BridgeRunConfig, BridgeSignerPort,
     SignerClientPort,
 };
-use uniclaviger_host::{HostClock, HostSleeper, SystemClock};
+use uniclaviger_host::{HostClock, HostSleeper, RuntimeNow};
 use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
 use uniclaviger_signer_client::SignerClient;
 use uniclaviger_store::LocalStore;
@@ -345,7 +345,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let clock = SystemClock;
+    let clock = RuntimeNow::system();
     let sleeper = ProductionSleeper;
     let timeout = Duration::from_secs(10);
     let ethereum = UreqTransport::new(timeout);

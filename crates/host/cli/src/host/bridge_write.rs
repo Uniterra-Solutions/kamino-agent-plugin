@@ -50,7 +50,7 @@ use super::bridge_read::{
     recipient_from_input, retry_evm, retry_solana, solana_rent_fact, solana_tx_config,
 };
 use super::{
-    BridgeDependencies, ReportParts, bridge_error, bridge_evm_diagnostics,
+    BridgeDependencies, ReportParts, RuntimeNow, bridge_error, bridge_evm_diagnostics,
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
     bridge_submit_solana_diagnostics, cctp_error, event_account_for_transfer, evm_error,
     from_safe_result, parts_from_record, preview_nonce, seal_report, simulated_burn_message_id,
@@ -955,9 +955,10 @@ fn receive_proof_payload(
         transaction_hash: tx_text,
         expected_message_id: Some(canonical_message_id),
     };
+    let runtime = RuntimeNow::new(deps.clock);
+    let mut observed_now = runtime.now().max(now);
     let mut outcome = None;
     loop {
-        let observed_now = deps.clock.now().max(now);
         let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
         let mut queried = task.query_attestation(&request, observed_now, Some(observed_block));
         if allow_template_fallback
@@ -1009,10 +1010,11 @@ fn receive_proof_payload(
             break;
         }
         deps.sleeper.sleep(deps.config.iris_poll_interval);
-        let after = deps.clock.now();
+        let after = runtime.now();
         if after.as_millis() <= observed_now.as_millis() {
             break;
         }
+        observed_now = after.max(now);
     }
     let outcome = outcome.ok_or_else(|| unsupported_stage(BridgeStage::Receive))?;
     let iris_diagnostics = outcome
@@ -2716,6 +2718,7 @@ fn execute_task(
     let mut artifact: Option<SignatureArtifact> = None;
     let mut prechecked_identity: Option<SignerSlotIdentity> = None;
     let mut event_allocation: Option<SignerEventAccountAllocation> = None;
+    let runtime = RuntimeNow::new(deps.clock);
     loop {
         match next {
             BridgeTaskStep::Terminal(report) => {
@@ -2726,7 +2729,38 @@ fn execute_task(
                 return Ok(report);
             }
             BridgeTaskStep::NextTask(requirement) => {
-                let current_now = deps.clock.now().max(now);
+                // One logical requirement event reads the runtime clock once.
+                // Status polling owns its observation sampling point after
+                // the bounded poll loop; every other requirement samples at
+                // the requirement boundary before dispatch.
+                let status_observation = match &requirement {
+                    BridgeTaskRequirement::CheckStepStatus { step: cstep, tx } => {
+                        let mut attempts = 0usize;
+                        Some(loop {
+                            let observed = poll_step_status(deps, task.record(), *cstep, tx);
+                            if observed.kind != StepOutcomeKind::Pending {
+                                break observed;
+                            }
+                            attempts += 1;
+                            if attempts >= deps.config.status_max_attempts {
+                                break StatusObservation {
+                                    kind: StepOutcomeKind::Unknown,
+                                    message_id: None,
+                                    verified: None,
+                                    error: Some(bridge_error(
+                                        BridgeErrorCode::SubmitUnknown,
+                                        BridgeStage::Submit,
+                                        true,
+                                        "query the submitted transaction status later; never re-burn",
+                                    )),
+                                };
+                            }
+                            deps.sleeper.sleep(deps.config.status_poll_interval);
+                        })
+                    }
+                    _ => None,
+                };
+                let current_now = runtime.now().max(now);
                 match requirement {
                     BridgeTaskRequirement::LoadPreview { digest: pd } => {
                         match load_preview_store(deps, pd, current_now) {
@@ -3130,30 +3164,9 @@ fn execute_task(
                             }
                         }
                     }
-                    BridgeTaskRequirement::CheckStepStatus { step: cstep, tx } => {
-                        let mut attempts = 0usize;
-                        let observation = loop {
-                            let observed = poll_step_status(deps, task.record(), cstep, &tx);
-                            if observed.kind != StepOutcomeKind::Pending {
-                                break observed;
-                            }
-                            attempts += 1;
-                            if attempts >= deps.config.status_max_attempts {
-                                break StatusObservation {
-                                    kind: StepOutcomeKind::Unknown,
-                                    message_id: None,
-                                    verified: None,
-                                    error: Some(bridge_error(
-                                        BridgeErrorCode::SubmitUnknown,
-                                        BridgeStage::Submit,
-                                        true,
-                                        "query the submitted transaction status later; never re-burn",
-                                    )),
-                                };
-                            }
-                            deps.sleeper.sleep(deps.config.status_poll_interval);
-                        };
-                        let current_now = deps.clock.now().max(now);
+                    BridgeTaskRequirement::CheckStepStatus { step: _, tx } => {
+                        let observation = status_observation
+                            .expect("CheckStepStatus polls before reading the runtime clock");
                         match observation.kind {
                             StepOutcomeKind::Confirmed => {
                                 if let (Some(rev), Some(pd)) =

@@ -10,6 +10,7 @@
 
 mod support;
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use uniclaviger_component_positions_query::query_task::{
@@ -27,8 +28,8 @@ use uniclaviger_host::host::machine::{
     host_binding_flow, host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
 };
 use uniclaviger_host::{
-    FixedClock, Host, HostCommand, HostConfig, HostIo, HostLifecycle, HostOutcome, HostRequest,
-    HostStatus, HostTasks, KLEND_PROGRAM_ID,
+    FixedClock, Host, HostClock, HostCommand, HostConfig, HostIo, HostLifecycle, HostOutcome,
+    HostRequest, HostStatus, HostTasks, KLEND_PROGRAM_ID,
 };
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
@@ -1369,3 +1370,76 @@ fn host_lifecycle_releases_in_reverse_on_start_failure_interrupt_and_shutdown_fa
 }
 
 const INITIAL_REVISION: u64 = 0;
+
+struct CountingClock {
+    timestamp: Timestamp,
+    reads: Cell<usize>,
+}
+
+impl CountingClock {
+    fn new(timestamp: Timestamp) -> Self {
+        Self {
+            timestamp,
+            reads: Cell::new(0),
+        }
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.get()
+    }
+}
+
+impl HostClock for CountingClock {
+    fn now(&self) -> Timestamp {
+        self.reads.set(self.reads.get() + 1);
+        self.timestamp
+    }
+}
+
+#[test]
+fn host_run_reads_runtime_now_once_per_logical_event() {
+    let clock = CountingClock::new(Timestamp::from_millis(NOW));
+    let mut tasks = ScriptedTasks::new();
+    tasks.binding_outcomes.extend([
+        BindingTaskOutcome::BindingReadRequired,
+        report_outcome(CommandKind::ViewBinding, Vec::new(), None),
+    ]);
+    let mut io = ScriptedIo::new();
+    let outcome = {
+        let mut host = Host::new(&mut tasks, &clock, &mut io, HostConfig::standard());
+        host.run(request(HostCommand::View, OutputMode::Json))
+    };
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(clock.reads(), 1);
+}
+
+#[test]
+fn cli_runtime_now_has_a_single_read_entry() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                out.push((path, text));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    let mut clock_reads = Vec::new();
+    for (path, text) in files {
+        if text.contains(".clock.now()") {
+            clock_reads.push(
+                path.strip_prefix(&source_root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    clock_reads.sort();
+    assert_eq!(clock_reads, vec!["host/mod.rs"]);
+}

@@ -207,3 +207,28 @@ fn approve_flow_skips_when_sufficient_and_simulates_exact_spender_when_insuffici
     assert_eq!(h.evm.count_method("eth_estimateGas"), 1);
     assert_eq!(h.signer.stats().sign_calls, 0);
 }
+
+#[test]
+fn bridge_command_event_reads_runtime_now_once_and_observes_it() {
+    let mut h = BridgeHarness::new("bridge-single-now");
+    let before = h.clock.reads();
+    let argv = vec![
+        "quote".to_string(),
+        "--source".to_string(),
+        "ethereum-mainnet".to_string(),
+        "--destination".to_string(),
+        "solana-mainnet-beta".to_string(),
+        "--amount".to_string(),
+        "100".to_string(),
+        "--json".to_string(),
+    ];
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(
+        h.clock.reads() - before,
+        1,
+        "one bridge command event reads the runtime clock once"
+    );
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["observedAt"], 1_700_000_000_000i64);
+}

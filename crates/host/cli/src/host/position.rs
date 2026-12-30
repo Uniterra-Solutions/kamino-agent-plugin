@@ -41,6 +41,7 @@ use super::machine::host_position_flow;
 use super::rpc::HostPositionTransports;
 use super::{
     HostClock, HostIo, HostLifecycle, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
+    RuntimeNow,
 };
 
 const POSITION_SIGN_CONTEXT: &str = "kamino-position-v2";
@@ -356,7 +357,7 @@ impl<'a> HostPositionSession<'a> {
     }
 
     pub fn run(&mut self, input: PositionHostRequest) -> PositionHostOutcome {
-        let now = self.clock.now();
+        let now = RuntimeNow::new(self.clock).now();
         let mut run = PositionRun::new(now);
         run.enter("position-session");
         let output_ok = self.run_flow(&input, &mut run);

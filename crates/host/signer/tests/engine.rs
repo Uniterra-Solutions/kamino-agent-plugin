@@ -847,3 +847,63 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         SignerState::Unlocked
     );
 }
+
+#[test]
+fn signer_runtime_now_has_a_single_monotonic_entry() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let name = path
+                    .strip_prefix(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let text = std::fs::read_to_string(&path).unwrap();
+                out.push((name, text));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    let mut instant_starts = Vec::new();
+    let mut elapsed_reads = Vec::new();
+    let mut wall_clock_tokens = Vec::new();
+    for (name, text) in &files {
+        let starts = text.matches("Instant::now").count();
+        if starts > 0 {
+            instant_starts.push((name.clone(), starts));
+        }
+        let elapsed = text.matches(".elapsed()").count();
+        if elapsed > 0 {
+            elapsed_reads.push((name.clone(), elapsed));
+        }
+        if text.contains("SystemTime") || text.contains("UNIX_EPOCH") {
+            wall_clock_tokens.push(name.clone());
+        }
+    }
+    assert_eq!(instant_starts, vec![("server.rs".to_string(), 1)]);
+    assert_eq!(elapsed_reads, vec![("server.rs".to_string(), 1)]);
+    assert!(wall_clock_tokens.is_empty());
+    let server = files
+        .iter()
+        .find(|(name, _)| name == "server.rs")
+        .map(|(_, text)| text)
+        .expect("server source present");
+    assert!(server.contains("struct RuntimeNow {"));
+    assert!(server.contains("fn now_ms(&self) -> u64 {"));
+    let engine = files
+        .iter()
+        .find(|(name, _)| name == "engine.rs")
+        .map(|(_, text)| text)
+        .expect("engine source present");
+    assert!(!engine.contains("Instant::"));
+    assert!(!engine.contains("SystemTime"));
+}
