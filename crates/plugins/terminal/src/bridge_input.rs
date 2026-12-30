@@ -27,7 +27,7 @@ use uniclaviger_data::bridge::{
 };
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::shapes::WalletAddress;
-use uniclaviger_data::write::SignatureBytes;
+use uniclaviger_data::write::{SignatureBytes, SignerSocketPath};
 
 const DEFAULT_ETHEREUM_RPC_URL: &str = "https://ethereum-rpc.publicnode.com";
 const DEFAULT_ARBITRUM_RPC_URL: &str = "https://arb1.arbitrum.io/rpc";
@@ -228,6 +228,7 @@ pub struct ParsedBridgeCommand {
     ethereum_rpc_url: String,
     arbitrum_rpc_url: String,
     iris_url: String,
+    signer_socket: Option<SignerSocketPath>,
 }
 
 impl ParsedBridgeCommand {
@@ -257,6 +258,10 @@ impl ParsedBridgeCommand {
 
     pub fn iris_url(&self) -> &str {
         &self.iris_url
+    }
+
+    pub fn signer_socket(&self) -> Option<&SignerSocketPath> {
+        self.signer_socket.as_ref()
     }
 }
 
@@ -290,6 +295,61 @@ fn mark(seen: &mut BTreeSet<&'static str>, flag: &'static str) -> Result<(), &'s
 fn take_value(argv: &[String], index: &mut usize) -> Result<String, &'static str> {
     *index += 1;
     argv.get(*index).cloned().ok_or("missing value for option")
+}
+
+fn option_takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--source"
+            | "--destination"
+            | "--mode"
+            | "--amount"
+            | "--fee-bound"
+            | "--payer"
+            | "--recipient"
+            | "--token"
+            | "--spender"
+            | "--transfer-id"
+            | "--message-id"
+            | "--tx-hash"
+            | "--tx-signature"
+            | "--confirm-digest"
+            | "--ethereum-rpc-url"
+            | "--arbitrum-rpc-url"
+            | "--iris-url"
+    )
+}
+
+fn extract_signer_socket(
+    argv: &[String],
+) -> Result<(Vec<String>, Option<SignerSocketPath>), &'static str> {
+    let mut residual = Vec::with_capacity(argv.len());
+    let mut flag_socket: Option<SignerSocketPath> = None;
+    let mut index = 0usize;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if arg == "--signer-socket" {
+            if flag_socket.is_some() {
+                return Err("duplicate option");
+            }
+            let Some(value) = argv.get(index + 1) else {
+                return Err("missing signer socket path");
+            };
+            match SignerSocketPath::parse(value) {
+                Ok(socket) => flag_socket = Some(socket),
+                Err(_) => return Err("invalid signer socket path"),
+            }
+            index += 2;
+            continue;
+        }
+        residual.push(arg.clone());
+        index += 1;
+        if option_takes_value(arg) && index < argv.len() {
+            residual.push(argv[index].clone());
+            index += 1;
+        }
+    }
+    Ok((residual, flag_socket))
 }
 
 fn parse_chain(
@@ -680,6 +740,8 @@ fn parse_inner(
     arbitrum_env: Option<&str>,
     iris_env: Option<&str>,
 ) -> Result<Outcome, &'static str> {
+    let (residual, signer_socket) = extract_signer_socket(argv)?;
+    let argv = residual.as_slice();
     if super::argv_requests_help(argv) {
         return Ok(Outcome::Help);
     }
@@ -1042,5 +1104,6 @@ fn parse_inner(
         ethereum_rpc_url,
         arbitrum_rpc_url,
         iris_url,
+        signer_socket,
     }))
 }

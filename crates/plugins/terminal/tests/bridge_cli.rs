@@ -1262,6 +1262,17 @@ fn command_matrix_rejects_missing_wrong_and_incompatible_options() {
                 DIGEST_LOWER,
             ],
         ),
+        with_extra(&burn_argv(), &["--signer-socket"]),
+        with_extra(&burn_argv(), &["--signer-socket", "relative.sock"]),
+        with_extra(
+            &burn_argv(),
+            &[
+                "--signer-socket",
+                "/tmp/first.sock",
+                "--signer-socket",
+                "/tmp/second.sock",
+            ],
+        ),
     ];
     for argv in rejected {
         let outcome = parse_owned(&argv);
@@ -1273,6 +1284,21 @@ fn command_matrix_rejects_missing_wrong_and_incompatible_options() {
         assert!(!error.message().contains(EVM_HASH));
         assert!(!error.message().contains("a.example"));
     }
+    let signer_parsed = parsed(parse(&[
+        "receive",
+        "--transfer-id",
+        "transfer-0001",
+        "--destination",
+        "solana-mainnet-beta",
+        "--payer",
+        SOL_WALLET,
+        "--signer-socket",
+        "/tmp/socket",
+    ]));
+    assert_eq!(
+        signer_parsed.signer_socket().unwrap().as_str(),
+        "/tmp/socket"
+    );
 }
 
 #[test]

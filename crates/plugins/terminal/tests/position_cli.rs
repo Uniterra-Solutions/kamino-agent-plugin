@@ -648,7 +648,30 @@ fn input_matrix_rejects_missing_wrong_unit_mutual_exclusion_and_unknown_options(
             "--liquidity-base-units".into(),
             "40".into(),
             "--signer-socket".into(),
-            "/tmp/socket".into(),
+        ],
+        vec![
+            "deposit-collateral".into(),
+            "--market".into(),
+            MARKET.into(),
+            "--reserve".into(),
+            RESERVE.into(),
+            "--liquidity-base-units".into(),
+            "40".into(),
+            "--signer-socket".into(),
+            "relative.sock".into(),
+        ],
+        vec![
+            "deposit-collateral".into(),
+            "--market".into(),
+            MARKET.into(),
+            "--reserve".into(),
+            RESERVE.into(),
+            "--liquidity-base-units".into(),
+            "40".into(),
+            "--signer-socket".into(),
+            "/tmp/first.sock".into(),
+            "--signer-socket".into(),
+            "/tmp/second.sock".into(),
         ],
         vec!["transfer".into()],
         vec!["--config".into(), "".into()],
@@ -663,6 +686,25 @@ fn input_matrix_rejects_missing_wrong_unit_mutual_exclusion_and_unknown_options(
         assert!(!error.message().contains(MARKET));
         assert!(!error.message().contains(WALLET));
     }
+
+    // The terminal parser owns the shared execute-only signer socket flag
+    // syntax; a syntactically valid path parses and is exposed without echo.
+    let signer_argv = vec![
+        "deposit-collateral".into(),
+        "--market".into(),
+        MARKET.into(),
+        "--reserve".into(),
+        RESERVE.into(),
+        "--liquidity-base-units".into(),
+        "40".into(),
+        "--signer-socket".into(),
+        "/tmp/socket".into(),
+    ];
+    let signer_parsed = parsed(parse_owned(&signer_argv, None));
+    assert_eq!(
+        signer_parsed.signer_socket().unwrap().as_str(),
+        "/tmp/socket"
+    );
 
     // Read-only commands never enter the write grammar; even write-only flags
     // after them do not produce write-mode or confirmation errors.

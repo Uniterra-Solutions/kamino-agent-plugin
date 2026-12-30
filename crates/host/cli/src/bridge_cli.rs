@@ -13,7 +13,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use uniclaviger_cctp::{IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError};
-use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::signer::{SignerConnectionConfig, SignerSocketPath};
 use uniclaviger_data::write::MAX_SIGNER_FRAME_BYTES;
 use uniclaviger_evm::{EvmHttpRequest, EvmHttpResponse, EvmRpcTransport, EvmTransportError};
@@ -26,12 +25,10 @@ use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTranspor
 use uniclaviger_signer_client::SignerClient;
 use uniclaviger_store::LocalStore;
 use uniclaviger_terminal::{
-    BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand, RootHelpTopic, parse_bridge_argv,
-    show_help,
+    BridgeExecutionMode, ParsedBridgeCommand, RootHelpTopic, parse_bridge_argv, show_help,
 };
 use uniclaviger_tx_submit::{
-    Commitment, RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
-    SolanaRpcTransport, TxSubmitConfig,
+    RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse, SolanaRpcTransport,
 };
 
 pub(super) enum BridgeCliTerminal {
@@ -68,29 +65,6 @@ enum ParsedCli {
     },
 }
 
-fn option_takes_value(arg: &str) -> bool {
-    matches!(
-        arg,
-        "--source"
-            | "--destination"
-            | "--mode"
-            | "--amount"
-            | "--fee-bound"
-            | "--payer"
-            | "--recipient"
-            | "--token"
-            | "--spender"
-            | "--transfer-id"
-            | "--message-id"
-            | "--tx-hash"
-            | "--tx-signature"
-            | "--confirm-digest"
-            | "--ethereum-rpc-url"
-            | "--arbitrum-rpc-url"
-            | "--iris-url"
-    )
-}
-
 fn parse_invocation(
     argv: &[String],
     env_eth: Option<&str>,
@@ -99,12 +73,7 @@ fn parse_invocation(
     env_solana: Option<&str>,
     env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    let (residual, flag_socket) =
-        match signer_socket::extract_signer_socket(argv, option_takes_value) {
-            Ok(value) => value,
-            Err(message) => return ParsedCli::Syntax(message),
-        };
-    let outcome = parse_bridge_argv(&residual, env_eth, env_arb, env_iris);
+    let outcome = parse_bridge_argv(argv, env_eth, env_arb, env_iris);
     let parsed = match outcome {
         uniclaviger_terminal::BridgeParseOutcome::Help => return ParsedCli::Help,
         uniclaviger_terminal::BridgeParseOutcome::Syntax(error) => {
@@ -130,11 +99,14 @@ fn parse_invocation(
         parsed.execution(),
         uniclaviger_terminal::BridgeExecutionMode::Execute(_)
     );
-    let signer_socket =
-        match signer_socket::resolve_signer_socket(flag_socket, env_signer_socket, execute) {
-            Ok(socket) => socket,
-            Err(message) => return ParsedCli::Syntax(message),
-        };
+    let signer_socket = match signer_socket::resolve_signer_socket(
+        parsed.signer_socket().cloned(),
+        env_signer_socket,
+        execute,
+    ) {
+        Ok(socket) => socket,
+        Err(message) => return ParsedCli::Syntax(message),
+    };
     ParsedCli::Ready {
         parsed,
         endpoints,
@@ -149,8 +121,7 @@ pub(super) fn resolved_signer_socket(
     argv: &[String],
     env_signer_socket: Option<&str>,
 ) -> Result<Option<SignerSocketPath>, &'static str> {
-    let (residual, flag_socket) = signer_socket::extract_signer_socket(argv, option_takes_value)?;
-    let parsed = match parse_bridge_argv(&residual, None, None, None) {
+    let parsed = match parse_bridge_argv(argv, None, None, None) {
         uniclaviger_terminal::BridgeParseOutcome::Parsed(parsed) => parsed,
         uniclaviger_terminal::BridgeParseOutcome::Help
         | uniclaviger_terminal::BridgeParseOutcome::Syntax(_) => {
@@ -161,7 +132,11 @@ pub(super) fn resolved_signer_socket(
         parsed.execution(),
         uniclaviger_terminal::BridgeExecutionMode::Execute(_)
     );
-    signer_socket::resolve_signer_socket(flag_socket, env_signer_socket, execute)
+    signer_socket::resolve_signer_socket(
+        parsed.signer_socket().cloned(),
+        env_signer_socket,
+        execute,
+    )
 }
 
 fn run_ready(
@@ -462,15 +437,6 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
             ExitCode::from(hosted_exit_code(&outcome))
         }
     }
-}
-
-#[allow(dead_code)]
-fn _unused(
-    _: Option<BridgeCommandInput>,
-    _: Option<OutputMode>,
-    _: Option<TxSubmitConfig>,
-    _: Option<Commitment>,
-) {
 }
 
 #[cfg(test)]

@@ -25,7 +25,7 @@ use uniclaviger_data::position::{
     PositionRequest, WithdrawAmount,
 };
 use uniclaviger_data::shapes::{AccountId, Network, Scope, WalletAddress};
-use uniclaviger_data::write::ConfirmationDigest;
+use uniclaviger_data::write::{ConfirmationDigest, SignerSocketPath};
 
 const DEFAULT_RPC_URL: &str = "https://api.mainnet-beta.solana.com";
 const DEFAULT_CONFIG_ID: &str = "default";
@@ -125,6 +125,7 @@ pub struct ParsedPositionCommand {
     request: PositionRequest,
     rpc_url: String,
     output_mode: OutputMode,
+    signer_socket: Option<SignerSocketPath>,
 }
 
 impl ParsedPositionCommand {
@@ -138,6 +139,10 @@ impl ParsedPositionCommand {
 
     pub fn output_mode(&self) -> OutputMode {
         self.output_mode
+    }
+
+    pub fn signer_socket(&self) -> Option<&SignerSocketPath> {
+        self.signer_socket.as_ref()
     }
 }
 
@@ -168,6 +173,54 @@ fn mark(seen: &mut BTreeSet<&'static str>, flag: &'static str) -> Result<(), &'s
 fn take_value(argv: &[String], index: &mut usize) -> Result<String, &'static str> {
     *index += 1;
     argv.get(*index).cloned().ok_or("missing value for option")
+}
+
+fn option_takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--market"
+            | "--reserve"
+            | "--obligation"
+            | "--wallet"
+            | "--liquidity-base-units"
+            | "--collateral-base-units"
+            | "--confirm-digest"
+            | "--rpc-url"
+            | "--config"
+            | "--network"
+    )
+}
+
+fn extract_signer_socket(
+    argv: &[String],
+) -> Result<(Vec<String>, Option<SignerSocketPath>), &'static str> {
+    let mut residual = Vec::with_capacity(argv.len());
+    let mut flag_socket: Option<SignerSocketPath> = None;
+    let mut index = 0usize;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if arg == "--signer-socket" {
+            if flag_socket.is_some() {
+                return Err("duplicate option");
+            }
+            let Some(value) = argv.get(index + 1) else {
+                return Err("missing signer socket path");
+            };
+            match SignerSocketPath::parse(value) {
+                Ok(socket) => flag_socket = Some(socket),
+                Err(_) => return Err("invalid signer socket path"),
+            }
+            index += 2;
+            continue;
+        }
+        residual.push(arg.clone());
+        index += 1;
+        if option_takes_value(arg) && index < argv.len() {
+            residual.push(argv[index].clone());
+            index += 1;
+        }
+    }
+    Ok((residual, flag_socket))
 }
 
 fn parse_account(
@@ -315,6 +368,8 @@ enum Outcome {
 }
 
 fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'static str> {
+    let (residual, signer_socket) = extract_signer_socket(argv)?;
+    let argv = residual.as_slice();
     if super::argv_requests_help(argv) {
         return Ok(Outcome::Help);
     }
@@ -520,5 +575,6 @@ fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'
         } else {
             OutputMode::Text
         },
+        signer_socket,
     }))
 }
