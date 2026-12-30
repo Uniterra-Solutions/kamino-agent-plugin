@@ -6,12 +6,20 @@
 //! returns the current single binding or hands back a revision-guarded
 //! conditional write proposal for the Host to pass to the exclusive store task.
 //!
-//! The outward contract is only the ValidateAddress, View and Bind task
-//! machines/sessions and their declared input/answer/outcome types. Internal
-//! modules and pure helpers are private:
+//! The outward contract is only the ValidateAddress, View, Bind and Unbind
+//! task machines/sessions and their declared input/answer/outcome types.
+//! Internal modules and pure helpers are private:
 //!
 //! ```compile_fail
-//! use uniclaviger_component_wallet_binding::binding::decide_binding;
+//! use uniclaviger_component_wallet_binding::binding::classify_unbind_read;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_wallet_binding::binding::UnbindReadClass;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_wallet_binding::binding::unbind_flow;
 //! ```
 //!
 //! ```compile_fail
@@ -24,14 +32,6 @@
 //!
 //! ```compile_fail
 //! use uniclaviger_component_wallet_binding::binding::BindReadClass;
-//! ```
-//!
-//! ```compile_fail
-//! use uniclaviger_component_wallet_binding::binding::BindingDecision;
-//! ```
-//!
-//! ```compile_fail
-//! use uniclaviger_component_wallet_binding::binding::BindingIntent;
 //! ```
 //!
 //! ```compile_fail
@@ -63,10 +63,6 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_wallet_binding::binding_task::decide_binding;
-//! ```
-//!
-//! ```compile_fail
 //! use uniclaviger_component_wallet_binding::binding_is_bound;
 //! ```
 //!
@@ -89,7 +85,8 @@ pub use address::{
     validate_address_flow,
 };
 pub use binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
-    BindingTaskSession, BindingTaskStart, ViewBindingInput, ViewBindingOutcome, ViewBindingSession,
-    ViewBindingStart, bind_flow, binding_flow, view_flow,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskSession, BindingTaskStart,
+    UnbindBindingInput, UnbindBindingOutcome, UnbindBindingSession, UnbindBindingStart,
+    ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart, bind_flow,
+    binding_flow, unbind_flow, view_flow,
 };

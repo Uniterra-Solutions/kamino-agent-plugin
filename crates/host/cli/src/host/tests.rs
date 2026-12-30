@@ -2,7 +2,8 @@
 
 use super::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskSession, ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
+    BindingTaskSession, UnbindBindingInput, UnbindBindingOutcome, UnbindBindingSession,
+    UnbindBindingStart, ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -17,10 +18,9 @@ fn scope() -> Scope {
     Scope::new("config-unit", Network::MainnetBeta)
 }
 
-fn binding_start(request: BindingTaskRequest) -> BindingTaskStart {
+fn binding_start() -> BindingTaskStart {
     BindingTaskStart {
         scope: scope(),
-        request,
         observed_at: Timestamp::from_millis(NOW),
         page_version: PageVersion::new(PAGE_VERSION),
     }
@@ -94,9 +94,7 @@ fn outcome_class(outcome: &BindingTaskOutcome) -> &'static str {
 fn advance_bind_to_read(proposed: &str) -> BindingTaskSession {
     let mut session = BindingTaskSession::new();
     assert!(matches!(
-        session.advance(BindingTaskInput::Start(binding_start(
-            BindingTaskRequest::Bind
-        ))),
+        session.advance(BindingTaskInput::Start(binding_start())),
         BindingTaskOutcome::AddressInputRequired
     ));
     assert!(matches!(
@@ -119,14 +117,12 @@ fn binding_task_session_covers_direct_outcome_classes() {
     let mut seen = std::collections::BTreeSet::new();
 
     let mut started = BindingTaskSession::new();
-    seen.insert(outcome_class(&started.advance(BindingTaskInput::Start(
-        binding_start(BindingTaskRequest::Bind),
-    ))));
+    seen.insert(outcome_class(
+        &started.advance(BindingTaskInput::Start(binding_start())),
+    ));
 
     let mut input = BindingTaskSession::new();
-    input.advance(BindingTaskInput::Start(binding_start(
-        BindingTaskRequest::Bind,
-    )));
+    input.advance(BindingTaskInput::Start(binding_start()));
     seen.insert(outcome_class(&input.advance(
         BindingTaskInput::AddressInput(ProcessResult::Completed(AddressCandidate::from_input(
             WALLET_A.to_string(),
@@ -156,21 +152,62 @@ fn binding_task_session_covers_direct_outcome_classes() {
     seen.insert("StoreRequired");
 
     let mut report = BindingTaskSession::new();
-    report.advance(BindingTaskInput::Start(binding_start(
-        BindingTaskRequest::Unbind,
+    report.advance(BindingTaskInput::Start(binding_start()));
+    seen.insert(outcome_class(&report.advance(
+        BindingTaskInput::AddressInput(ProcessResult::Refused(SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "no public address was provided",
+        ))),
     )));
-    seen.insert(outcome_class(&report.advance(BindingTaskInput::Read(
-        ProcessResult::Completed(Binding {
-            revision: Revision::INITIAL,
-            state: BindingState::Unbound,
-        }),
-    ))));
 
     assert_eq!(
         seen.len(),
         6,
         "all six directly reachable binding outcome classes must appear: {seen:?}"
     );
+
+    // Unbind is its own closed session: read blocked/unbound/clear proposal,
+    // store conflict reread and all four typed terminals are exercised.
+    let unbind_start = || {
+        UnbindBindingInput::Start(UnbindBindingStart {
+            scope: scope(),
+            observed_at: Timestamp::from_millis(NOW),
+            page_version: PageVersion::new(PAGE_VERSION),
+        })
+    };
+    let mut unbind = UnbindBindingSession::new();
+    assert!(matches!(
+        unbind.advance(unbind_start()),
+        UnbindBindingOutcome::ReadRequired
+    ));
+    assert!(matches!(
+        unbind.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+            Binding {
+                revision: Revision::INITIAL,
+                state: BindingState::Unbound,
+            },
+        ))),
+        UnbindBindingOutcome::Unbound(_)
+    ));
+    let mut unbind_clear = UnbindBindingSession::new();
+    unbind_clear.advance(unbind_start());
+    assert!(matches!(
+        unbind_clear.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+            Binding {
+                revision: Revision(1),
+                state: BindingState::Bound(wallet(WALLET_A)),
+            },
+        ))),
+        UnbindBindingOutcome::StoreRequired(_)
+    ));
+    let mut unbind_failed = UnbindBindingSession::new();
+    unbind_failed.advance(unbind_start());
+    assert!(matches!(
+        unbind_failed.advance(UnbindBindingInput::Read(ProcessResult::Failed(
+            SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable"),
+        ))),
+        UnbindBindingOutcome::WriteFailed(_)
+    ));
 }
 
 #[test]

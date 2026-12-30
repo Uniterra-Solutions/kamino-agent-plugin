@@ -1,4 +1,5 @@
-//! Crate-internal tests for the pure binding decisions and the Bind/View machines.
+//! Crate-internal tests for the pure binding decisions and the Bind/View/Unbind
+//! machines.
 //!
 //! These scripted test doubles hand out read and confirmation answers in
 //! arbitrary order, including success, failure/refusal, undecidable
@@ -10,12 +11,13 @@ use std::collections::VecDeque;
 
 use crate::address::{ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession};
 use crate::binding::{
-    BindReadClass, BindingDecision, BindingIntent, ViewReadClass, binding_flow, classify_bind_read,
-    classify_view_read, decide_binding,
+    BindReadClass, UnbindReadClass, ViewReadClass, classify_bind_read, classify_unbind_read,
+    classify_view_read,
 };
 use crate::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
-    ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, BindingTaskStart, UnbindBindingInput,
+    UnbindBindingOutcome, UnbindBindingSession, UnbindBindingStart, ViewBindingInput,
+    ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConfirmationOutcome, ProcessResult,
@@ -41,7 +43,6 @@ fn started_bind(proposed: &str) -> BindingTaskSession {
     assert!(matches!(
         session.advance(BindingTaskInput::Start(BindingTaskStart {
             scope: scope(),
-            request: BindingTaskRequest::Bind,
             observed_at: Timestamp::from_millis(0),
             page_version: PageVersion::new(PAGE_VERSION),
         })),
@@ -205,10 +206,21 @@ fn scripted_read_answers_advance_in_arbitrary_order_without_losing_outcomes() {
 
             // Unbind proposes Clear only for a bound binding; unbound, cleared
             // and failed reads never propose a write.
-            let unbind = decide_binding(scope.clone(), BindingIntent::Unbind, answer.clone());
+            let unbind_class = classify_unbind_read(&scope, answer.clone());
+            let mut unbind = UnbindBindingSession::new();
+            assert!(matches!(
+                unbind.advance(UnbindBindingInput::Start(UnbindBindingStart {
+                    scope: scope.clone(),
+                    observed_at: Timestamp::from_millis(0),
+                    page_version: PageVersion::new(PAGE_VERSION),
+                })),
+                UnbindBindingOutcome::ReadRequired
+            ));
+            let unbind_outcome = unbind.advance(UnbindBindingInput::Read(answer.clone()));
             match (&completed_binding, expected_code) {
-                (Some(binding), _) if binding.wallet().is_some() => match unbind {
-                    BindingDecision::SubmitProposal(proposal) => {
+                (Some(binding), _) if binding.wallet().is_some() => match unbind_outcome {
+                    UnbindBindingOutcome::StoreRequired(proposal) => {
+                        assert!(matches!(unbind_class, UnbindReadClass::Clear { .. }));
                         assert_eq!(proposal.change, BindingChange::Clear);
                         assert_eq!(proposal.expected_revision, binding.revision);
                         assert_eq!(proposal.scope, scope);
@@ -216,12 +228,29 @@ fn scripted_read_answers_advance_in_arbitrary_order_without_losing_outcomes() {
                     other => panic!("unbind of bound binding must propose Clear, got {other:?}"),
                 },
                 (Some(binding), _) => {
-                    assert_eq!(unbind, BindingDecision::Current(binding.clone()));
+                    assert_eq!(unbind_class, UnbindReadClass::Unbound(binding.clone()));
+                    match unbind_outcome {
+                        UnbindBindingOutcome::Unbound(report) => {
+                            assert_eq!(report.report.binding, binding.clone());
+                            assert_eq!(report.report.status, Completeness::Complete);
+                        }
+                        other => panic!("unbound unbind must report Unbound, got {other:?}"),
+                    }
                 }
-                (None, Some(code)) => match unbind {
-                    BindingDecision::SettingError(err) => assert_eq!(err.code, code),
-                    other => panic!("non-completed read must be SettingError, got {other:?}"),
-                },
+                (None, Some(code)) => {
+                    assert!(matches!(
+                        unbind_class,
+                        UnbindReadClass::SettingUnreadable(err) if err.code == code
+                    ));
+                    match unbind_outcome {
+                        UnbindBindingOutcome::WriteFailed(report) => {
+                            assert_eq!(report.report.status, Completeness::Error);
+                            assert_eq!(report.report.binding, Binding::unbound(Revision::INITIAL));
+                            assert_eq!(report.report.issues[0].code, issue_code(code));
+                        }
+                        other => panic!("non-completed unbind must WriteFailed, got {other:?}"),
+                    }
+                }
                 _ => unreachable!(),
             }
 

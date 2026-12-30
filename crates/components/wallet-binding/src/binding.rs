@@ -12,9 +12,11 @@
 //! `Declined`, `InvalidInput`, `StaleRevision` and `WriteFailed`. The View
 //! operation advances only through the closed read-only [`view_flow`] table
 //! with terminals `Found`, `Unbound` and `SettingUnreadable`; it has no write
-//! or commit permit. The shared [`binding_flow`] table keeps the Unbind read
-//! decision (and the frozen generic read stages) until Unbind moves to its own
-//! machine; it has no open states either.
+//! or commit permit. The Unbind operation advances only through its own closed
+//! [`unbind_flow`] table (`Read` -> `(Commit)` -> `(Reread)`) with terminals
+//! `Cleared`, `Unbound`, `Conflict` and `WriteFailed`. The [`binding_flow`]
+//! table keeps only the frozen generic sequence stages used by the fixture and
+//! has no open states.
 
 use uniclaviger_data::contracts::{BindingChange, ConditionalWriteProposal, ProcessResult};
 use uniclaviger_data::shapes::*;
@@ -31,20 +33,19 @@ fn binding_is_unbound(binding: &Binding) -> bool {
 }
 
 uniclaviger_kernel::machine! {
-    /// Shared read-decision stages retained for Unbind and the frozen generic
-    /// sequence fixture. View has its own closed [`view_flow`] machine and
-    /// never enters this table. Every cell is declared or explicitly rejected;
-    /// there are no open states.
+    /// Frozen generic read-decision stages retained for the fixture sequence.
+    /// Every operation machine (Bind, View, Unbind) is independent; every cell
+    /// here is declared or explicitly rejected and there are no open states.
     pub binding_flow {
         initial: CheckInput;
         states {
-            CheckInput, ReadBinding, UnbindReadBinding, AwaitConfirmation
+            CheckInput, ReadBinding, AwaitConfirmation
         }
         terminal { Rejected, SettingError, Current, SubmitProposal }
         events {
-            InputRejected, InputValid, UnbindRequested,
+            InputRejected, InputValid,
             BindingUnreadable, BindingCurrent, BindingClearedOrAbsent,
-            BindingDifferent, UnbindBound, UnbindAlreadyUnbound,
+            BindingDifferent,
             Confirmed, Cancelled, Unconfirmed, ConfirmationRefused,
             ConfirmationUnavailable, ConfirmationFailed
         }
@@ -53,18 +54,12 @@ uniclaviger_kernel::machine! {
             CheckInput {
                 InputRejected => Rejected,
                 InputValid => ReadBinding,
-                UnbindRequested => UnbindReadBinding,
             }
             ReadBinding {
                 BindingUnreadable => SettingError,
                 BindingCurrent => Current,
                 BindingClearedOrAbsent => SubmitProposal,
                 BindingDifferent => AwaitConfirmation,
-            }
-            UnbindReadBinding {
-                BindingUnreadable => SettingError,
-                UnbindBound => SubmitProposal,
-                UnbindAlreadyUnbound => Current,
             }
             AwaitConfirmation {
                 Confirmed => SubmitProposal,
@@ -76,10 +71,9 @@ uniclaviger_kernel::machine! {
             }
         }
         reject {
-            CheckInput { BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            ReadBinding { InputRejected, InputValid, UnbindRequested, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            UnbindReadBinding { InputRejected, InputValid, UnbindRequested, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            AwaitConfirmation { InputRejected, InputValid, UnbindRequested, BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, UnbindBound, UnbindAlreadyUnbound }
+            CheckInput { BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            ReadBinding { InputRejected, InputValid, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            AwaitConfirmation { InputRejected, InputValid, BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent }
         }
     }
 }
@@ -178,63 +172,49 @@ uniclaviger_kernel::machine! {
     }
 }
 
-fn advance(state: binding_flow::State, event: binding_flow::Event) -> binding_flow::State {
-    state
-        .step(event)
-        .expect("binding_flow declares every used transition cell")
-}
-
-enum DecisionPayload {
-    Error(SafeError),
-    Binding(Binding),
-    Proposal(ConditionalWriteProposal),
-}
-
-fn finish_binding(state: binding_flow::State, payload: DecisionPayload) -> BindingDecision {
-    match (state, payload) {
-        (binding_flow::State::Rejected, DecisionPayload::Error(error)) => {
-            BindingDecision::Rejected(error)
+uniclaviger_kernel::machine! {
+    /// Unbind operation machine:
+    /// Requested -> Read -> (Commit) -> (Reread).
+    ///
+    /// Every non-terminal state answers every event with either a declared
+    /// transition or an explicit reject returning `None`; the typed terminals
+    /// are `Cleared`, `Unbound`, `Conflict` and `WriteFailed` and have no
+    /// outgoing cell. Only the current scope is cleared.
+    pub unbind_flow {
+        initial: Requested;
+        states { Requested, Read, Commit, Reread }
+        terminal { Cleared, Unbound, Conflict, WriteFailed }
+        events {
+            Start, ReadBound, ReadUnbound, ReadFailed,
+            StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted,
+            ConflictRereadSettled, UncertainRereadSettled
         }
-        (binding_flow::State::SettingError, DecisionPayload::Error(error)) => {
-            BindingDecision::SettingError(error)
+        open {}
+        transitions {
+            Requested {
+                Start => Read,
+            }
+            Read {
+                ReadBound => Commit,
+                ReadUnbound => Unbound,
+                ReadFailed => WriteFailed,
+            }
+            Commit {
+                StoreApplied => Cleared,
+                StoreConflict => Reread,
+                StoreUncertain => Reread,
+                StoreNotSubmitted => WriteFailed,
+            }
+            Reread {
+                ConflictRereadSettled => Conflict,
+                UncertainRereadSettled => WriteFailed,
+            }
         }
-        (binding_flow::State::Current, DecisionPayload::Binding(binding)) => {
-            BindingDecision::Current(binding)
-        }
-        (binding_flow::State::SubmitProposal, DecisionPayload::Proposal(proposal)) => {
-            BindingDecision::SubmitProposal(proposal)
-        }
-        (state, _) => {
-            unreachable!("binding_flow state {state:?} does not match its answer payload")
-        }
-    }
-}
-
-/// What the caller asked the shared binding read decision to do. Bind and
-/// View are owned by their closed [`bind_flow`] and [`view_flow`] machines.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum BindingIntent {
-    Unbind,
-}
-
-/// Terminal answer of the shared binding decision for View/Unbind.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum BindingDecision {
-    Rejected(SafeError),
-    SettingError(SafeError),
-    Current(Binding),
-    SubmitProposal(ConditionalWriteProposal),
-}
-
-impl BindingDecision {
-    /// Declared stage/terminal state corresponding to this answer.
-    #[cfg(test)]
-    pub(crate) fn machine_state(&self) -> binding_flow::State {
-        match self {
-            BindingDecision::Rejected(_) => binding_flow::State::Rejected,
-            BindingDecision::SettingError(_) => binding_flow::State::SettingError,
-            BindingDecision::Current(_) => binding_flow::State::Current,
-            BindingDecision::SubmitProposal(_) => binding_flow::State::SubmitProposal,
+        reject {
+            Requested { ReadBound, ReadUnbound, ReadFailed, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted, ConflictRereadSettled, UncertainRereadSettled }
+            Read { Start, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted, ConflictRereadSettled, UncertainRereadSettled }
+            Commit { Start, ReadBound, ReadUnbound, ReadFailed, ConflictRereadSettled, UncertainRereadSettled }
+            Reread { Start, ReadBound, ReadUnbound, ReadFailed, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted }
         }
     }
 }
@@ -285,44 +265,39 @@ pub(crate) fn classify_view_read(result: ProcessResult<Binding>) -> ViewReadClas
     }
 }
 
-/// Decide the next step from the injected read result for Unbind. A failed
-/// read is a setting error, never an unbound setting.
-pub(crate) fn decide_binding(
-    scope: Scope,
-    intent: BindingIntent,
-    read_result: ProcessResult<Binding>,
-) -> BindingDecision {
-    let read_state = match intent {
-        BindingIntent::Unbind => advance(
-            binding_flow::State::CheckInput,
-            binding_flow::Event::UnbindRequested,
-        ),
-    };
-    let binding = match read_result {
-        ProcessResult::Completed(binding) => binding,
+/// Pure read judgement of the Unbind operation. A completed read of a bound
+/// binding yields only the revision-guarded Clear proposal for the current
+/// scope; an unbound or already-cleared scope reports that binding without a
+/// write; any non-completed read is a setting failure and never clears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UnbindReadClass {
+    Clear {
+        binding: Binding,
+        proposal: ConditionalWriteProposal,
+    },
+    Unbound(Binding),
+    SettingUnreadable(SafeError),
+}
+
+/// Private pure Unbind read judgement. The session only maps the returned
+/// class to the declared [`unbind_flow`] event.
+pub(crate) fn classify_unbind_read(
+    scope: &Scope,
+    result: ProcessResult<Binding>,
+) -> UnbindReadClass {
+    match result {
+        ProcessResult::Completed(binding) if binding_is_bound(&binding) => {
+            let proposal = ConditionalWriteProposal {
+                scope: scope.clone(),
+                expected_revision: binding.revision,
+                change: BindingChange::Clear,
+            };
+            UnbindReadClass::Clear { binding, proposal }
+        }
+        ProcessResult::Completed(binding) => UnbindReadClass::Unbound(binding),
         ProcessResult::Refused(error)
         | ProcessResult::Unavailable(error)
-        | ProcessResult::Failed(error) => {
-            let state = advance(read_state, binding_flow::Event::BindingUnreadable);
-            return finish_binding(state, DecisionPayload::Error(error));
-        }
-    };
-
-    match intent {
-        BindingIntent::Unbind => {
-            if binding_is_bound(&binding) {
-                let proposal = ConditionalWriteProposal {
-                    scope,
-                    expected_revision: binding.revision,
-                    change: BindingChange::Clear,
-                };
-                let state = advance(read_state, binding_flow::Event::UnbindBound);
-                finish_binding(state, DecisionPayload::Proposal(proposal))
-            } else {
-                let state = advance(read_state, binding_flow::Event::UnbindAlreadyUnbound);
-                finish_binding(state, DecisionPayload::Binding(binding))
-            }
-        }
+        | ProcessResult::Failed(error) => UnbindReadClass::SettingUnreadable(error),
     }
 }
 

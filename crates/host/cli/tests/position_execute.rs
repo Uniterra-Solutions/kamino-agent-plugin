@@ -32,7 +32,8 @@ use uniclaviger_component_task_contract::contracts::{
     PreviewStoreTask, SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, ViewBindingInput, ViewBindingOutcome,
+    BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
+    ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
@@ -366,6 +367,9 @@ impl HostTasks for AuthorizedTasks {
     }
     fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
         self.inner.view_binding(input)
+    }
+    fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
+        self.inner.unbind_binding(input)
     }
     fn query_task(
         &mut self,

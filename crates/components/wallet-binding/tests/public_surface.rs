@@ -15,9 +15,11 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     // only as the declared task machines.
     "pub use crate::binding::bind_flow;",
     "pub use crate::binding::binding_flow;",
+    "pub use crate::binding::unbind_flow;",
     "pub use crate::binding::view_flow;",
     "pub bind_flow {",
     "pub binding_flow {",
+    "pub unbind_flow {",
     "pub view_flow {",
     "pub validate_address_flow {",
     // ValidateAddress task machine inputs, refusals and typed outcomes.
@@ -32,11 +34,15 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub enum ViewBindingOutcome {",
     "pub struct ViewBindingSession {",
     "pub fn advance(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {",
-    // Declared task inputs, answers, reports and host-facing session.
-    "pub enum BindingTaskRequest {",
+    // Unbind task machine inputs, outcomes, report facts and session.
+    "pub struct UnbindBindingStart {",
+    "pub enum UnbindBindingInput {",
+    "pub enum UnbindBindingOutcome {",
+    "pub struct UnbindBindingSession {",
+    "pub fn advance(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {",
+    // Declared Bind task inputs, answers, reports and host-facing session.
     "pub struct BindingTaskStart {",
     "pub scope: Scope,",
-    "pub request: BindingTaskRequest,",
     "pub observed_at: Timestamp,",
     "pub page_version: PageVersion,",
     "pub enum BindingTaskInput {",
@@ -100,10 +106,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
     for item in &allowed {
         let expected = match *item {
-            "pub fn new() -> Self {" => 3,
+            "pub fn new() -> Self {" => 4,
             "pub scope: Scope,"
             | "pub observed_at: Timestamp,"
-            | "pub page_version: PageVersion," => 2,
+            | "pub page_version: PageVersion," => 3,
             _ => 1,
         };
         assert_eq!(
@@ -165,15 +171,19 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             "BindingTaskInput",
             "BindingTaskOutcome",
             "BindingTaskReport",
-            "BindingTaskRequest",
             "BindingTaskSession",
             "BindingTaskStart",
+            "UnbindBindingInput",
+            "UnbindBindingOutcome",
+            "UnbindBindingSession",
+            "UnbindBindingStart",
             "ViewBindingInput",
             "ViewBindingOutcome",
             "ViewBindingSession",
             "ViewBindingStart",
             "bind_flow",
             "binding_flow",
+            "unbind_flow",
             "view_flow",
         ]
     );

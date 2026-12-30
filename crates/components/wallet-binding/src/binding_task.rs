@@ -1,22 +1,22 @@
-//! Host-facing binding task session.
+//! Host-facing binding task sessions.
 //!
-//! The session owns all local binding state (known revision, pending rebind,
+//! The sessions own all local binding state (known revision, pending rebind,
 //! proposal validation and store-outcome report mapping). The Host only sends
-//! one declared input at a time and receives a [`BindingTaskOutcome`] class;
-//! every branch deciding the next step or report is in this component, never
-//! in the Host.
+//! one declared input at a time and receives an outcome class; every branch
+//! deciding the next step or report is in this component, never in the Host.
 //!
 //! Bind advances through the closed [`bind_flow`] machine (Input -> Validate
 //! -> Read -> Confirm -> Commit -> Reread) and ends in one of its typed
 //! result states. View has its own closed read-only [`view_flow`] machine
-//! (`Requested` -> `Read` -> `Found` / `Unbound` / `SettingUnreadable`) and
-//! no write or commit permit; Unbind still uses the shared [`binding_flow`]
-//! read decision until its own operation machine is split out.
+//! (`Requested` -> `Read` -> `Found` / `Unbound` / `SettingUnreadable`) and no
+//! write or commit permit. Unbind has its own closed [`unbind_flow`] machine
+//! (`Requested` -> `Read` -> `(Commit)` -> `(Reread)`) with typed terminals
+//! `Cleared`, `Unbound`, `Conflict` and `WriteFailed`.
 
 use crate::address::{ValidateAddressOutcome, ValidateAddressRefusal};
 use crate::binding::{
-    BindReadClass, BindingDecision, BindingIntent, ViewReadClass, classify_bind_read,
-    classify_view_read, decide_binding,
+    BindReadClass, UnbindReadClass, ViewReadClass, classify_bind_read, classify_unbind_read,
+    classify_view_read,
 };
 use crate::results::{binding_report, issue_from_safe_error, process_result_error};
 use uniclaviger_data::contracts::*;
@@ -24,25 +24,18 @@ use uniclaviger_data::shapes::*;
 
 pub use crate::binding::bind_flow;
 pub use crate::binding::binding_flow;
+pub use crate::binding::unbind_flow;
 pub use crate::binding::view_flow;
 
-/// Which read-only binding command the Host routed here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BindingTaskRequest {
-    Bind,
-    Unbind,
-}
-
-/// Values the Host injects once when starting a binding task.
+/// Values the Host injects once when starting a Bind task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingTaskStart {
     pub scope: Scope,
-    pub request: BindingTaskRequest,
     pub observed_at: Timestamp,
     pub page_version: PageVersion,
 }
 
-/// One declared input event handed to the binding task machine.
+/// One declared input event handed to the Bind task machine.
 #[derive(Debug)]
 pub enum BindingTaskInput {
     Start(BindingTaskStart),
@@ -63,7 +56,7 @@ pub struct BindingTaskReport {
     pub store_write: Option<StoreWriteResult>,
 }
 
-/// Declared outcome class returned to the Host after each input.
+/// Declared outcome class returned to the Host after each Bind input.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum BindingTaskOutcome {
@@ -103,18 +96,16 @@ struct RereadContext {
     previous_binding: Binding,
 }
 
-/// Stateful binding task machine owned by the component layer.
+/// Stateful Bind task machine owned by the component layer.
 #[derive(Debug, Clone)]
 pub struct BindingTaskSession {
     started: bool,
     scope: Scope,
-    request: BindingTaskRequest,
     observed_at: Timestamp,
     page_version: PageVersion,
     command: CommandKind,
     bind_state: bind_flow::State,
     bind_wallet: Option<WalletAddress>,
-    intent: Option<BindingIntent>,
     pending: Option<PendingBind>,
     proposals: Option<ConditionalWriteProposal>,
     reread: Option<RereadContext>,
@@ -128,13 +119,11 @@ impl BindingTaskSession {
         Self {
             started: false,
             scope: Scope::new(String::new(), Network::MainnetBeta),
-            request: BindingTaskRequest::Bind,
             observed_at: Timestamp::from_millis(0),
             page_version: PageVersion::new(""),
             command: CommandKind::Bind,
             bind_state: bind_flow::State::Input,
             bind_wallet: None,
-            intent: None,
             pending: None,
             proposals: None,
             reread: None,
@@ -144,7 +133,7 @@ impl BindingTaskSession {
         }
     }
 
-    /// Advance the binding task with one declared input and return its outcome
+    /// Advance the Bind task with one declared input and return its outcome
     /// class for the Host table lookup.
     pub fn advance(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
         match input {
@@ -174,37 +163,25 @@ impl BindingTaskSession {
     fn start(&mut self, start: BindingTaskStart) -> BindingTaskOutcome {
         self.started = true;
         self.scope = start.scope;
-        self.request = start.request;
         self.observed_at = start.observed_at;
         self.page_version = start.page_version;
         self.bind_state = bind_flow::State::Input;
         self.bind_wallet = None;
-        self.intent = None;
         self.pending = None;
         self.proposals = None;
         self.reread = None;
         self.known_binding = None;
         self.store_write = None;
         self.contract_errors.clear();
-        self.command = match start.request {
-            BindingTaskRequest::Bind => CommandKind::Bind,
-            BindingTaskRequest::Unbind => CommandKind::Unbind,
-        };
-        match start.request {
-            BindingTaskRequest::Bind => {
-                let _ = self.bind_step(bind_flow::Event::Start);
-                BindingTaskOutcome::AddressInputRequired
-            }
-            BindingTaskRequest::Unbind => BindingTaskOutcome::BindingReadRequired,
-        }
+        self.command = CommandKind::Bind;
+        let _ = self.bind_step(bind_flow::Event::Start);
+        BindingTaskOutcome::AddressInputRequired
     }
 
     fn on_address_input(&mut self, result: ProcessResult<AddressCandidate>) -> BindingTaskOutcome {
         match result {
             ProcessResult::Completed(candidate) => {
-                if self.request != BindingTaskRequest::Bind
-                    || !self.bind_step(bind_flow::Event::AddressInputCompleted)
-                {
+                if !self.bind_step(bind_flow::Event::AddressInputCompleted) {
                     return self.contract_violation_report(
                         "address input arrived outside the Bind input stage",
                     );
@@ -212,9 +189,7 @@ impl BindingTaskSession {
                 BindingTaskOutcome::AddressValidationRequired(candidate)
             }
             other => {
-                if self.request != BindingTaskRequest::Bind
-                    || !self.bind_step(bind_flow::Event::AddressInputFailed)
-                {
+                if !self.bind_step(bind_flow::Event::AddressInputFailed) {
                     return self.contract_violation_report(
                         "address input arrived outside the Bind input stage",
                     );
@@ -237,9 +212,7 @@ impl BindingTaskSession {
     fn on_validation(&mut self, result: ValidateAddressOutcome) -> BindingTaskOutcome {
         match result {
             ValidateAddressOutcome::Succeeded(wallet) => {
-                if self.request != BindingTaskRequest::Bind
-                    || !self.bind_step(bind_flow::Event::ValidationSucceeded)
-                {
+                if !self.bind_step(bind_flow::Event::ValidationSucceeded) {
                     return self.contract_violation_report(
                         "address validation arrived outside the Bind validation stage",
                     );
@@ -251,9 +224,7 @@ impl BindingTaskSession {
                 ValidateAddressRefusal::InvalidAddress(error)
                 | ValidateAddressRefusal::SensitiveInput(error),
             ) => {
-                if self.request != BindingTaskRequest::Bind
-                    || !self.bind_step(bind_flow::Event::ValidationRefused)
-                {
+                if !self.bind_step(bind_flow::Event::ValidationRefused) {
                     return self.contract_violation_report(
                         "address validation arrived outside the Bind validation stage",
                     );
@@ -265,9 +236,7 @@ impl BindingTaskSession {
                 )
             }
             ValidateAddressOutcome::Failed(error) => {
-                if self.request != BindingTaskRequest::Bind
-                    || !self.bind_step(bind_flow::Event::ValidationFailed)
-                {
+                if !self.bind_step(bind_flow::Event::ValidationFailed) {
                     return self.contract_violation_report(
                         "address validation arrived outside the Bind validation stage",
                     );
@@ -282,90 +251,74 @@ impl BindingTaskSession {
     }
 
     fn on_read(&mut self, result: ProcessResult<Binding>) -> BindingTaskOutcome {
-        if self.request == BindingTaskRequest::Bind {
-            let Some(proposed) = self.bind_wallet.clone() else {
-                return self.contract_violation_report(
-                    "binding read arrived before a validated public address",
-                );
-            };
-            if self.bind_state != bind_flow::State::Read {
-                return self.contract_violation_report(
-                    "binding read arrived before a validated public address",
-                );
+        let Some(proposed) = self.bind_wallet.clone() else {
+            return self.contract_violation_report(
+                "binding read arrived before a validated public address",
+            );
+        };
+        if self.bind_state != bind_flow::State::Read {
+            return self.contract_violation_report(
+                "binding read arrived before a validated public address",
+            );
+        }
+        match &result {
+            ProcessResult::Completed(binding) => {
+                self.known_binding = Some(binding.clone());
             }
-            match &result {
-                ProcessResult::Completed(binding) => {
-                    self.known_binding = Some(binding.clone());
-                }
-                ProcessResult::Refused(_)
-                | ProcessResult::Unavailable(_)
-                | ProcessResult::Failed(_) => {}
-            }
-            return match result {
-                ProcessResult::Completed(binding) => {
-                    match classify_bind_read(&binding, &proposed) {
-                        BindReadClass::SameAddress => {
-                            if !self.bind_step(bind_flow::Event::ReadSameAddress) {
-                                return self
-                                    .contract_violation_report("Bind read answer was rejected");
-                            }
-                            self.report_complete(CommandKind::Bind, binding)
-                        }
-                        BindReadClass::UnboundOrCleared => {
-                            if !self.bind_step(bind_flow::Event::ReadUnboundOrCleared) {
-                                return self
-                                    .contract_violation_report("Bind read answer was rejected");
-                            }
-                            let proposal = ConditionalWriteProposal {
-                                scope: self.scope.clone(),
-                                expected_revision: binding.revision,
-                                change: BindingChange::Set(proposed),
-                            };
-                            self.proposals = Some(proposal.clone());
-                            BindingTaskOutcome::StoreRequired(proposal)
-                        }
-                        BindReadClass::DifferentAddress(current) => {
-                            if !self.bind_step(bind_flow::Event::ReadDifferentAddress) {
-                                return self
-                                    .contract_violation_report("Bind read answer was rejected");
-                            }
-                            let pending = PendingBind {
-                                confirmation: RebindConfirmation {
-                                    scope: self.scope.clone(),
-                                    current,
-                                    proposed,
-                                },
-                                expected_revision: binding.revision,
-                            };
-                            self.pending = Some(pending.clone());
-                            self.command = CommandKind::Rebind;
-                            BindingTaskOutcome::ConfirmationRequired(pending.confirmation)
-                        }
-                    }
-                }
-                ProcessResult::Refused(error)
-                | ProcessResult::Unavailable(error)
-                | ProcessResult::Failed(error) => {
-                    if !self.bind_step(bind_flow::Event::ReadFailed) {
+            ProcessResult::Refused(_)
+            | ProcessResult::Unavailable(_)
+            | ProcessResult::Failed(_) => {}
+        }
+        match result {
+            ProcessResult::Completed(binding) => match classify_bind_read(&binding, &proposed) {
+                BindReadClass::SameAddress => {
+                    if !self.bind_step(bind_flow::Event::ReadSameAddress) {
                         return self.contract_violation_report("Bind read answer was rejected");
                     }
-                    self.report_error(
-                        CommandKind::Bind,
-                        Binding::unbound(Revision::INITIAL),
-                        error,
-                    )
+                    self.report_complete(CommandKind::Bind, binding)
                 }
-            };
+                BindReadClass::UnboundOrCleared => {
+                    if !self.bind_step(bind_flow::Event::ReadUnboundOrCleared) {
+                        return self.contract_violation_report("Bind read answer was rejected");
+                    }
+                    let proposal = ConditionalWriteProposal {
+                        scope: self.scope.clone(),
+                        expected_revision: binding.revision,
+                        change: BindingChange::Set(proposed),
+                    };
+                    self.proposals = Some(proposal.clone());
+                    BindingTaskOutcome::StoreRequired(proposal)
+                }
+                BindReadClass::DifferentAddress(current) => {
+                    if !self.bind_step(bind_flow::Event::ReadDifferentAddress) {
+                        return self.contract_violation_report("Bind read answer was rejected");
+                    }
+                    let pending = PendingBind {
+                        confirmation: RebindConfirmation {
+                            scope: self.scope.clone(),
+                            current,
+                            proposed,
+                        },
+                        expected_revision: binding.revision,
+                    };
+                    self.pending = Some(pending.clone());
+                    self.command = CommandKind::Rebind;
+                    BindingTaskOutcome::ConfirmationRequired(pending.confirmation)
+                }
+            },
+            ProcessResult::Refused(error)
+            | ProcessResult::Unavailable(error)
+            | ProcessResult::Failed(error) => {
+                if !self.bind_step(bind_flow::Event::ReadFailed) {
+                    return self.contract_violation_report("Bind read answer was rejected");
+                }
+                self.report_error(
+                    CommandKind::Bind,
+                    Binding::unbound(Revision::INITIAL),
+                    error,
+                )
+            }
         }
-        if let ProcessResult::Completed(binding) = &result {
-            self.known_binding = Some(binding.clone());
-        }
-        let intent = match &self.request {
-            BindingTaskRequest::Unbind => BindingIntent::Unbind,
-            BindingTaskRequest::Bind => unreachable!("Bind is handled by bind_flow above"),
-        };
-        let decision = decide_binding(self.scope.clone(), intent, result);
-        self.continue_decision(decision)
     }
 
     fn on_confirmation(
@@ -376,8 +329,7 @@ impl BindingTaskSession {
             return self
                 .contract_violation_report("confirmation arrived without a pending rebound");
         };
-        if self.request != BindingTaskRequest::Bind || self.bind_state != bind_flow::State::Confirm
-        {
+        if self.bind_state != bind_flow::State::Confirm {
             return self
                 .contract_violation_report("confirmation arrived without a pending rebound");
         }
@@ -404,21 +356,6 @@ impl BindingTaskSession {
         BindingTaskOutcome::StoreRequired(proposal)
     }
 
-    fn continue_decision(&mut self, decision: BindingDecision) -> BindingTaskOutcome {
-        match decision {
-            BindingDecision::Rejected(error) | BindingDecision::SettingError(error) => {
-                self.report_error(self.command, Binding::unbound(Revision::INITIAL), error)
-            }
-            BindingDecision::Current(binding) => self.report_complete(self.command, binding),
-            BindingDecision::SubmitProposal(proposal) => self.submit_proposal(proposal),
-        }
-    }
-
-    fn submit_proposal(&mut self, proposal: ConditionalWriteProposal) -> BindingTaskOutcome {
-        self.proposals = Some(proposal.clone());
-        BindingTaskOutcome::StoreRequired(proposal)
-    }
-
     fn on_store(&mut self, result: StoreWriteResult) -> BindingTaskOutcome {
         self.store_write = Some(result.clone());
         let Some(proposal) = self.proposals.clone() else {
@@ -426,21 +363,19 @@ impl BindingTaskSession {
                 "store result arrived without a conditional write proposal",
             );
         };
-        if self.request == BindingTaskRequest::Bind {
-            if self.bind_state != bind_flow::State::Commit {
-                return self.contract_violation_report(
-                    "store result arrived without a conditional write proposal",
-                );
-            }
-            let event = match &result {
-                StoreWriteResult::Applied(_) => bind_flow::Event::StoreApplied,
-                StoreWriteResult::Conflict(_) => bind_flow::Event::StoreConflict,
-                StoreWriteResult::NotSubmitted(_) => bind_flow::Event::StoreNotSubmitted,
-                StoreWriteResult::Uncertain(_) => bind_flow::Event::StoreUncertain,
-            };
-            if !self.bind_step(event) {
-                return self.contract_violation_report("store result answer was rejected");
-            }
+        if self.bind_state != bind_flow::State::Commit {
+            return self.contract_violation_report(
+                "store result arrived without a conditional write proposal",
+            );
+        }
+        let event = match &result {
+            StoreWriteResult::Applied(_) => bind_flow::Event::StoreApplied,
+            StoreWriteResult::Conflict(_) => bind_flow::Event::StoreConflict,
+            StoreWriteResult::NotSubmitted(_) => bind_flow::Event::StoreNotSubmitted,
+            StoreWriteResult::Uncertain(_) => bind_flow::Event::StoreUncertain,
+        };
+        if !self.bind_step(event) {
+            return self.contract_violation_report("store result answer was rejected");
         }
         let derived_binding = Binding {
             revision: proposal.expected_revision,
@@ -498,20 +433,18 @@ impl BindingTaskSession {
                 "binding reread arrived without a pending store result",
             );
         };
-        if self.request == BindingTaskRequest::Bind {
-            if self.bind_state != bind_flow::State::Reread {
-                return self.contract_violation_report(
-                    "binding reread arrived without a pending store result",
-                );
-            }
-            let event = if context.error.code == SafeErrorCode::WriteConflict {
-                bind_flow::Event::StaleRereadSettled
-            } else {
-                bind_flow::Event::UncertainRereadSettled
-            };
-            if !self.bind_step(event) {
-                return self.contract_violation_report("binding reread answer was rejected");
-            }
+        if self.bind_state != bind_flow::State::Reread {
+            return self.contract_violation_report(
+                "binding reread arrived without a pending store result",
+            );
+        }
+        let event = if context.error.code == SafeErrorCode::WriteConflict {
+            bind_flow::Event::StaleRereadSettled
+        } else {
+            bind_flow::Event::UncertainRereadSettled
+        };
+        if !self.bind_step(event) {
+            return self.contract_violation_report("binding reread answer was rejected");
         }
         let binding = match result {
             ProcessResult::Completed(binding) => {
@@ -727,7 +660,289 @@ impl ViewBindingSession {
     }
 }
 
+/// Values the Host injects once when starting an Unbind task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnbindBindingStart {
+    pub scope: Scope,
+    pub observed_at: Timestamp,
+    pub page_version: PageVersion,
+}
+
+/// One declared input event handed to the Unbind task machine.
+#[derive(Debug)]
+pub enum UnbindBindingInput {
+    Start(UnbindBindingStart),
+    Read(ProcessResult<Binding>),
+    Store(StoreWriteResult),
+    Reread(ProcessResult<Binding>),
+}
+
+/// Declared outcome class returned to the Host after each Unbind input.
+///
+/// `Cleared`, `Unbound`, `Conflict` and `WriteFailed` are the typed terminals
+/// of the closed [`unbind_flow`] machine and carry the owner-built report;
+/// `Failed` reports an illegal/out-of-order input as a contract violation.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum UnbindBindingOutcome {
+    ReadRequired,
+    StoreRequired(ConditionalWriteProposal),
+    RereadRequired,
+    Cleared(BindingTaskReport),
+    Unbound(BindingTaskReport),
+    Conflict(BindingTaskReport),
+    WriteFailed(BindingTaskReport),
+    Failed(BindingTaskReport),
+}
+
+#[derive(Debug, Clone)]
+struct UnbindRereadContext {
+    error: SafeError,
+    previous_binding: Binding,
+    conflict: bool,
+}
+
+/// Stateful Unbind task machine owned by the component layer. It clears only
+/// the current scope through one revision-guarded conditional proposal and
+/// keeps all conditional-write failure and reread handling in this owner.
+#[derive(Debug, Clone)]
+pub struct UnbindBindingSession {
+    state: unbind_flow::State,
+    scope: Scope,
+    observed_at: Timestamp,
+    page_version: PageVersion,
+    proposal: Option<ConditionalWriteProposal>,
+    reread: Option<UnbindRereadContext>,
+    known_binding: Option<Binding>,
+    store_write: Option<StoreWriteResult>,
+    contract_errors: Vec<SafeError>,
+}
+
+impl UnbindBindingSession {
+    pub fn new() -> Self {
+        Self {
+            state: unbind_flow::State::Requested,
+            scope: Scope::new(String::new(), Network::MainnetBeta),
+            observed_at: Timestamp::from_millis(0),
+            page_version: PageVersion::new(""),
+            proposal: None,
+            reread: None,
+            known_binding: None,
+            store_write: None,
+            contract_errors: Vec::new(),
+        }
+    }
+
+    /// Advance the Unbind task with one declared input and return its outcome
+    /// class for the Host projection.
+    pub fn advance(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
+        match input {
+            UnbindBindingInput::Start(start) => self.start(start),
+            UnbindBindingInput::Read(result) => self.on_read(result),
+            UnbindBindingInput::Store(result) => self.on_store(result),
+            UnbindBindingInput::Reread(result) => self.on_reread(result),
+        }
+    }
+
+    fn unbind_step(&mut self, event: unbind_flow::Event) -> bool {
+        match self.state.step(event) {
+            Some(next) => {
+                self.state = next;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn start(&mut self, start: UnbindBindingStart) -> UnbindBindingOutcome {
+        if !self.unbind_step(unbind_flow::Event::Start) {
+            return self.contract_violation("unbind task can only start once from Requested");
+        }
+        self.scope = start.scope;
+        self.observed_at = start.observed_at;
+        self.page_version = start.page_version;
+        self.proposal = None;
+        self.reread = None;
+        self.known_binding = None;
+        self.store_write = None;
+        self.contract_errors.clear();
+        UnbindBindingOutcome::ReadRequired
+    }
+
+    fn on_read(&mut self, result: ProcessResult<Binding>) -> UnbindBindingOutcome {
+        match classify_unbind_read(&self.scope, result) {
+            UnbindReadClass::Clear { binding, proposal } => {
+                if !self.unbind_step(unbind_flow::Event::ReadBound) {
+                    return self.contract_violation("unbind read arrived outside the Read stage");
+                }
+                self.known_binding = Some(binding);
+                self.proposal = Some(proposal.clone());
+                UnbindBindingOutcome::StoreRequired(proposal)
+            }
+            UnbindReadClass::Unbound(binding) => {
+                if !self.unbind_step(unbind_flow::Event::ReadUnbound) {
+                    return self.contract_violation("unbind read arrived outside the Read stage");
+                }
+                self.known_binding = Some(binding.clone());
+                let report = self.report_complete(binding);
+                UnbindBindingOutcome::Unbound(report)
+            }
+            UnbindReadClass::SettingUnreadable(error) => {
+                if !self.unbind_step(unbind_flow::Event::ReadFailed) {
+                    return self.contract_violation("unbind read arrived outside the Read stage");
+                }
+                let report = self.report_error(Binding::unbound(Revision::INITIAL), error);
+                UnbindBindingOutcome::WriteFailed(report)
+            }
+        }
+    }
+
+    fn on_store(&mut self, result: StoreWriteResult) -> UnbindBindingOutcome {
+        self.store_write = Some(result.clone());
+        let Some(proposal) = self.proposal.clone() else {
+            return self
+                .contract_violation("store result arrived without a conditional write proposal");
+        };
+        if self.state != unbind_flow::State::Commit {
+            return self
+                .contract_violation("store result arrived without a conditional write proposal");
+        }
+        let event = match &result {
+            StoreWriteResult::Applied(_) => unbind_flow::Event::StoreApplied,
+            StoreWriteResult::Conflict(_) => unbind_flow::Event::StoreConflict,
+            StoreWriteResult::NotSubmitted(_) => unbind_flow::Event::StoreNotSubmitted,
+            StoreWriteResult::Uncertain(_) => unbind_flow::Event::StoreUncertain,
+        };
+        if !self.unbind_step(event) {
+            return self.contract_violation("store result answer was rejected");
+        }
+        let derived_binding = Binding {
+            revision: proposal.expected_revision,
+            state: match &proposal.change {
+                BindingChange::Set(wallet) => BindingState::Bound(wallet.clone()),
+                BindingChange::Clear => BindingState::Cleared,
+            },
+        };
+        let previous_binding = self
+            .known_binding
+            .clone()
+            .unwrap_or_else(|| derived_binding.clone());
+        match result {
+            StoreWriteResult::Applied(revision) => {
+                let binding = match &proposal.change {
+                    BindingChange::Set(wallet) => Binding::bound(revision, wallet.clone()),
+                    BindingChange::Clear => Binding::cleared(revision),
+                };
+                self.known_binding = Some(binding.clone());
+                let report = self.report_complete(binding);
+                UnbindBindingOutcome::Cleared(report)
+            }
+            StoreWriteResult::Conflict(conflict) => {
+                let error = SafeError::new(
+                    SafeErrorCode::WriteConflict,
+                    format!(
+                        "local binding setting revision changed from {} to {} before the write",
+                        conflict.expected, conflict.actual
+                    ),
+                );
+                self.reread = Some(UnbindRereadContext {
+                    error,
+                    previous_binding,
+                    conflict: true,
+                });
+                UnbindBindingOutcome::RereadRequired
+            }
+            StoreWriteResult::NotSubmitted(error) => {
+                let report = self.report_error(previous_binding, error);
+                UnbindBindingOutcome::WriteFailed(report)
+            }
+            StoreWriteResult::Uncertain(error) => {
+                self.reread = Some(UnbindRereadContext {
+                    error,
+                    previous_binding,
+                    conflict: false,
+                });
+                UnbindBindingOutcome::RereadRequired
+            }
+        }
+    }
+
+    fn on_reread(&mut self, result: ProcessResult<Binding>) -> UnbindBindingOutcome {
+        let Some(context) = self.reread.take() else {
+            return self
+                .contract_violation("binding reread arrived without a pending store result");
+        };
+        let event = if context.conflict {
+            unbind_flow::Event::ConflictRereadSettled
+        } else {
+            unbind_flow::Event::UncertainRereadSettled
+        };
+        if !self.unbind_step(event) {
+            return self
+                .contract_violation("binding reread arrived without a pending store result");
+        }
+        let binding = match result {
+            ProcessResult::Completed(binding) => {
+                self.known_binding = Some(binding.clone());
+                binding
+            }
+            ProcessResult::Refused(_)
+            | ProcessResult::Unavailable(_)
+            | ProcessResult::Failed(_) => context.previous_binding,
+        };
+        let report = self.report_error(binding, context.error);
+        if context.conflict {
+            UnbindBindingOutcome::Conflict(report)
+        } else {
+            UnbindBindingOutcome::WriteFailed(report)
+        }
+    }
+
+    fn report_complete(&self, binding: Binding) -> BindingTaskReport {
+        self.report_ready(binding, Completeness::Complete, Vec::new())
+    }
+
+    fn report_error(&self, binding: Binding, error: SafeError) -> BindingTaskReport {
+        let issue = issue_from_safe_error(&error);
+        self.report_ready(binding, Completeness::Error, vec![issue])
+    }
+
+    fn report_ready(
+        &self,
+        binding: Binding,
+        status: Completeness,
+        issues: Vec<Issue>,
+    ) -> BindingTaskReport {
+        BindingTaskReport {
+            report: binding_report(
+                CommandKind::Unbind,
+                binding,
+                self.scope.clone(),
+                self.observed_at,
+                self.page_version.clone(),
+                status,
+                issues,
+            ),
+            contract_errors: self.contract_errors.clone(),
+            store_write: self.store_write.clone(),
+        }
+    }
+
+    fn contract_violation(&mut self, message: &str) -> UnbindBindingOutcome {
+        let error = contract_violation(message);
+        self.contract_errors.push(error.clone());
+        let report = self.report_error(Binding::unbound(Revision::INITIAL), error);
+        UnbindBindingOutcome::Failed(report)
+    }
+}
+
 impl Default for ViewBindingSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Default for UnbindBindingSession {
     fn default() -> Self {
         Self::new()
     }

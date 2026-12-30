@@ -1,16 +1,16 @@
 //! Integration contract tests for the declared binding task state machines.
 //!
 //! These tests drive only the frozen outward contract: the public
-//! `binding_flow`/`bind_flow`/`view_flow` machines and the public address
-//! validation task. Private pure helpers are exercised only by crate-internal
-//! unit tests.
+//! `binding_flow`/`bind_flow`/`view_flow`/`unbind_flow` machines and the
+//! public address validation task. Private pure helpers are exercised only by
+//! crate-internal unit tests.
 
 use std::collections::BTreeSet;
 
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
 };
-use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, view_flow};
+use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, unbind_flow, view_flow};
 use uniclaviger_data::contracts::AddressCandidate;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
@@ -169,6 +169,22 @@ fn bind_event_from_spec(name: &str) -> bind_flow::Event {
         .unwrap_or_else(|| panic!("unknown bind event {name}"))
 }
 
+fn unbind_state_from_spec(name: &str) -> unbind_flow::State {
+    unbind_flow::State::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == name)
+        .unwrap_or_else(|| panic!("unknown unbind state {name}"))
+}
+
+fn unbind_event_from_spec(name: &str) -> unbind_flow::Event {
+    unbind_flow::Event::ALL
+        .iter()
+        .copied()
+        .find(|event| event.name() == name)
+        .unwrap_or_else(|| panic!("unknown unbind event {name}"))
+}
+
 fn view_state_from_spec(name: &str) -> view_flow::State {
     view_flow::State::ALL
         .iter()
@@ -273,6 +289,43 @@ fn walk_bind_machine() -> WalkReport {
         report.ignored_cells,
         reject_cells(spec),
         "every non-declared bind cell must be an explicit reject"
+    );
+    report
+}
+
+fn walk_unbind_machine() -> WalkReport {
+    let spec: &MachineSpec = &unbind_flow::SPEC;
+    let declared: Vec<(unbind_flow::State, unbind_flow::Event, unbind_flow::State)> = spec
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                unbind_state_from_spec(transition.from),
+                unbind_event_from_spec(transition.event),
+                unbind_state_from_spec(transition.target),
+            )
+        })
+        .collect();
+    let report = walk_machine(
+        unbind_state_from_spec(spec.initial),
+        unbind_flow::State::ALL,
+        spec.terminal,
+        unbind_flow::Event::ALL,
+        &declared,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
+        16,
+    );
+    assert!(spec.open.is_empty(), "unbind_flow must not use open states");
+    assert_eq!(
+        report.ignored_cells,
+        reject_cells(spec),
+        "every non-declared unbind cell must be an explicit reject"
     );
     report
 }
@@ -469,6 +522,52 @@ fn view_flow_is_bounded_exhaustively_closed_without_write_permission() {
 }
 
 #[test]
+fn unbind_flow_is_bounded_exhaustively_closed_with_typed_results() {
+    assert_eq!(validate_machine(&unbind_flow::SPEC), Ok(()));
+    let report = walk_unbind_machine();
+
+    let expected_states: BTreeSet<String> = unbind_flow::State::ALL
+        .iter()
+        .map(|state| state.name().to_string())
+        .collect();
+    assert_eq!(report.reachable_states, expected_states);
+    let declared_edges: BTreeSet<(String, String, String)> = unbind_flow::SPEC
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                transition.from.to_string(),
+                transition.event.to_string(),
+                transition.target.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(report.reachable_edges, declared_edges);
+    assert_eq!(
+        unbind_flow::SPEC.terminal,
+        &["Cleared", "Unbound", "Conflict", "WriteFailed"]
+    );
+    assert_eq!(unbind_flow::SPEC.initial, "Requested");
+    assert!(report.paths > 0);
+    for state in unbind_flow::State::ALL {
+        let has_outgoing = unbind_flow::Event::ALL
+            .iter()
+            .any(|event| state.step(*event).is_some());
+        let is_terminal = unbind_flow::SPEC.terminal.contains(&state.name());
+        assert_eq!(
+            has_outgoing,
+            !is_terminal,
+            "state {} terminal={is_terminal} outgoing={has_outgoing}",
+            state.name()
+        );
+    }
+}
+
+#[test]
 fn binding_flow_golden_paths_cover_every_answer_class() {
     use binding_flow::{Event, State};
 
@@ -503,16 +602,6 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
             State::ReadBinding,
             Event::BindingDifferent,
             State::AwaitConfirmation,
-        ),
-        (
-            State::UnbindReadBinding,
-            Event::UnbindBound,
-            State::SubmitProposal,
-        ),
-        (
-            State::UnbindReadBinding,
-            Event::UnbindAlreadyUnbound,
-            State::Current,
         ),
         (
             State::AwaitConfirmation,
@@ -572,6 +661,91 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
         assert!(
             state.step(event).is_none(),
             "illegal view cell {} --{}--> must reject",
+            state.name(),
+            event.name()
+        );
+    }
+
+    // Unbind is its own closed machine: Read -> (Commit) -> (Reread) with
+    // typed Cleared / Unbound / Conflict / WriteFailed terminals.
+    use unbind_flow::{Event as UnbindEvent, State as UnbindState};
+    for (from, event, to) in [
+        (
+            UnbindState::Requested,
+            UnbindEvent::Start,
+            UnbindState::Read,
+        ),
+        (
+            UnbindState::Read,
+            UnbindEvent::ReadBound,
+            UnbindState::Commit,
+        ),
+        (
+            UnbindState::Read,
+            UnbindEvent::ReadUnbound,
+            UnbindState::Unbound,
+        ),
+        (
+            UnbindState::Read,
+            UnbindEvent::ReadFailed,
+            UnbindState::WriteFailed,
+        ),
+        (
+            UnbindState::Commit,
+            UnbindEvent::StoreApplied,
+            UnbindState::Cleared,
+        ),
+        (
+            UnbindState::Commit,
+            UnbindEvent::StoreConflict,
+            UnbindState::Reread,
+        ),
+        (
+            UnbindState::Commit,
+            UnbindEvent::StoreUncertain,
+            UnbindState::Reread,
+        ),
+        (
+            UnbindState::Commit,
+            UnbindEvent::StoreNotSubmitted,
+            UnbindState::WriteFailed,
+        ),
+        (
+            UnbindState::Reread,
+            UnbindEvent::ConflictRereadSettled,
+            UnbindState::Conflict,
+        ),
+        (
+            UnbindState::Reread,
+            UnbindEvent::UncertainRereadSettled,
+            UnbindState::WriteFailed,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "unbind_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (UnbindState::Requested, UnbindEvent::ReadBound),
+        (UnbindState::Requested, UnbindEvent::StoreApplied),
+        (UnbindState::Read, UnbindEvent::Start),
+        (UnbindState::Read, UnbindEvent::StoreApplied),
+        (UnbindState::Commit, UnbindEvent::ReadBound),
+        (UnbindState::Commit, UnbindEvent::ConflictRereadSettled),
+        (UnbindState::Reread, UnbindEvent::StoreApplied),
+        (UnbindState::Cleared, UnbindEvent::Start),
+        (UnbindState::Unbound, UnbindEvent::ReadFailed),
+        (UnbindState::Conflict, UnbindEvent::ReadBound),
+        (UnbindState::WriteFailed, UnbindEvent::Start),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "illegal unbind cell {} --{}--> must reject",
             state.name(),
             event.name()
         );

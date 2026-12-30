@@ -11,7 +11,8 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, ViewBindingInput, ViewBindingOutcome,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, UnbindBindingInput,
+    UnbindBindingOutcome, ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_data::contracts::*;
@@ -72,6 +73,10 @@ impl HostTasks for ScriptedWriteTasks {
         self.view_outcomes
             .pop_front()
             .expect("usage view route scripts ViewBindingOutcome values")
+    }
+
+    fn unbind_binding(&mut self, _input: UnbindBindingInput) -> UnbindBindingOutcome {
+        unreachable!("write wiring harness never dispatches unbind tasks")
     }
 
     fn query_task(&mut self, _task: TaskDescriptor, _input: QueryTaskInput) -> QueryTaskOutcome {

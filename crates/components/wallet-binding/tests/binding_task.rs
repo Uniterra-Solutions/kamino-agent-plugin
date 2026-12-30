@@ -6,12 +6,13 @@
 //! construction. The Host tests only script the outcome classes below.
 
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
-    ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, BindingTaskStart, UnbindBindingInput,
+    UnbindBindingOutcome, UnbindBindingSession, UnbindBindingStart, ViewBindingInput,
+    ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal, ValidateAddressSession,
-    validate_address_flow,
+    unbind_flow, validate_address_flow,
 };
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
@@ -31,10 +32,17 @@ fn scope() -> Scope {
     Scope::new("config-default", Network::MainnetBeta)
 }
 
-fn start(request: BindingTaskRequest) -> BindingTaskInput {
+fn start() -> BindingTaskInput {
     BindingTaskInput::Start(BindingTaskStart {
         scope: scope(),
-        request,
+        observed_at: Timestamp::from_millis(NOW),
+        page_version: PageVersion::new(PAGE_VERSION),
+    })
+}
+
+fn unbind_start() -> UnbindBindingInput {
+    UnbindBindingInput::Start(UnbindBindingStart {
+        scope: scope(),
         observed_at: Timestamp::from_millis(NOW),
         page_version: PageVersion::new(PAGE_VERSION),
     })
@@ -73,7 +81,7 @@ fn bind_view_unbind_proposals_and_reports_preserve_rules() {
     // -> applied revision report.
     let mut session = BindingTaskSession::new();
     assert!(matches!(
-        session.advance(start(BindingTaskRequest::Bind)),
+        session.advance(start()),
         BindingTaskOutcome::AddressInputRequired
     ));
     let validated = match session.advance(BindingTaskInput::AddressInput(candidate(WALLET_A))) {
@@ -207,13 +215,17 @@ fn bind_view_unbind_proposals_and_reports_preserve_rules() {
     }
 
     // Unbind bound proposes Clear; unbound/cleared is a current no-op.
-    let mut unbind = BindingTaskSession::new();
-    unbind.advance(start(BindingTaskRequest::Unbind));
-    let clear = proposal(
-        unbind.advance(BindingTaskInput::Read(ProcessResult::Completed(
-            Binding::bound(Revision(1), wallet(WALLET_A)),
-        ))),
-    );
+    let mut unbind = UnbindBindingSession::new();
+    assert!(matches!(
+        unbind.advance(unbind_start()),
+        UnbindBindingOutcome::ReadRequired
+    ));
+    let clear = match unbind.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+        Binding::bound(Revision(1), wallet(WALLET_A)),
+    ))) {
+        UnbindBindingOutcome::StoreRequired(proposal) => proposal,
+        other => panic!("expected store required, got {other:?}"),
+    };
     assert_eq!(
         clear,
         ConditionalWriteProposal {
@@ -222,37 +234,179 @@ fn bind_view_unbind_proposals_and_reports_preserve_rules() {
             change: BindingChange::Clear,
         }
     );
-    let cleared = report(
-        unbind.advance(BindingTaskInput::Store(StoreWriteResult::Applied(
-            Revision(2),
-        ))),
-    );
+    let cleared = match unbind.advance(UnbindBindingInput::Store(StoreWriteResult::Applied(
+        Revision(2),
+    ))) {
+        UnbindBindingOutcome::Cleared(report) => report,
+        other => panic!("expected cleared report, got {other:?}"),
+    };
     assert_eq!(cleared.report.command, CommandKind::Unbind);
     assert_eq!(cleared.report.binding, Binding::cleared(Revision(2)));
     assert_eq!(cleared.report.status, Completeness::Complete);
+    assert_eq!(
+        cleared.store_write,
+        Some(StoreWriteResult::Applied(Revision(2)))
+    );
 
     for binding in [
         Binding::unbound(Revision::INITIAL),
         Binding::cleared(Revision(2)),
     ] {
-        let mut noop = BindingTaskSession::new();
-        noop.advance(start(BindingTaskRequest::Unbind));
-        let outcome = report(
-            noop.advance(BindingTaskInput::Read(ProcessResult::Completed(
-                binding.clone(),
-            ))),
-        );
+        let mut noop = UnbindBindingSession::new();
+        noop.advance(unbind_start());
+        let outcome = match noop.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+            binding.clone(),
+        ))) {
+            UnbindBindingOutcome::Unbound(report) => report,
+            other => panic!("unbound/cleared unbind must report Unbound, got {other:?}"),
+        };
         assert_eq!(outcome.report.status, Completeness::Complete);
         assert_eq!(outcome.report.binding, binding);
         assert_eq!(outcome.report.command, CommandKind::Unbind);
+        assert_eq!(outcome.store_write, None);
     }
+
+    // Unbind read failure is WriteFailed and never proposes a clear.
+    let mut failed_read = UnbindBindingSession::new();
+    failed_read.advance(unbind_start());
+    let failed = match failed_read.advance(UnbindBindingInput::Read(ProcessResult::Failed(
+        SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable"),
+    ))) {
+        UnbindBindingOutcome::WriteFailed(report) => report,
+        other => panic!("unreadable unbind read must WriteFailed, got {other:?}"),
+    };
+    assert_eq!(failed.report.status, Completeness::Error);
+    assert_eq!(failed.report.binding, Binding::unbound(Revision::INITIAL));
+    assert_eq!(failed.report.issues[0].code, IssueCode::SettingUnreadable);
+    assert_eq!(failed.store_write, None);
+
+    // Unbind conflict rereads and settles in Conflict; uncertain rereads
+    // settle in WriteFailed; NotSubmitted fails without a reread.
+    let conflict = WriteConflict {
+        expected: Revision(1),
+        actual: Revision(2),
+    };
+    let mut stale = UnbindBindingSession::new();
+    stale.advance(unbind_start());
+    stale.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+        Binding::bound(Revision(1), wallet(WALLET_A)),
+    )));
+    assert!(matches!(
+        stale.advance(UnbindBindingInput::Store(StoreWriteResult::Conflict(
+            conflict.clone()
+        ))),
+        UnbindBindingOutcome::RereadRequired
+    ));
+    let conflict_report = match stale.advance(UnbindBindingInput::Reread(ProcessResult::Completed(
+        Binding::bound(Revision(2), wallet(WALLET_B)),
+    ))) {
+        UnbindBindingOutcome::Conflict(report) => report,
+        other => panic!("conflict reread must settle in Conflict, got {other:?}"),
+    };
+    assert_eq!(conflict_report.report.command, CommandKind::Unbind);
+    assert_eq!(conflict_report.report.status, Completeness::Error);
+    assert_eq!(
+        conflict_report.report.binding,
+        Binding::bound(Revision(2), wallet(WALLET_B))
+    );
+    assert_eq!(
+        conflict_report.report.issues[0].code,
+        IssueCode::WriteConflict
+    );
+    assert_eq!(
+        conflict_report.report.issues[0].reason,
+        "local binding setting revision changed from 1 to 2 before the write"
+    );
+    assert_eq!(
+        conflict_report.store_write,
+        Some(StoreWriteResult::Conflict(conflict))
+    );
+
+    let mut uncertain = UnbindBindingSession::new();
+    uncertain.advance(unbind_start());
+    uncertain.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+        Binding::bound(Revision(1), wallet(WALLET_A)),
+    )));
+    assert!(matches!(
+        uncertain.advance(UnbindBindingInput::Store(StoreWriteResult::Uncertain(
+            SafeError::new(
+                SafeErrorCode::WriteUncertain,
+                "local binding write result could not be verified",
+            ),
+        ))),
+        UnbindBindingOutcome::RereadRequired
+    ));
+    let uncertain_report = match uncertain.advance(UnbindBindingInput::Reread(
+        ProcessResult::Completed(Binding::cleared(Revision(2))),
+    )) {
+        UnbindBindingOutcome::WriteFailed(report) => report,
+        other => panic!("uncertain reread must WriteFailed, got {other:?}"),
+    };
+    assert_eq!(uncertain_report.report.status, Completeness::Error);
+    assert_eq!(
+        uncertain_report.report.binding,
+        Binding::cleared(Revision(2))
+    );
+    assert_eq!(
+        uncertain_report.report.issues[0].code,
+        IssueCode::WriteUncertain
+    );
+
+    let mut not_submitted = UnbindBindingSession::new();
+    not_submitted.advance(unbind_start());
+    not_submitted.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+        Binding::bound(Revision(1), wallet(WALLET_A)),
+    )));
+    let error = SafeError::new(
+        SafeErrorCode::WriteNotSubmitted,
+        "local binding write was not submitted; existing setting preserved",
+    );
+    let not_submitted_report = match not_submitted.advance(UnbindBindingInput::Store(
+        StoreWriteResult::NotSubmitted(error.clone()),
+    )) {
+        UnbindBindingOutcome::WriteFailed(report) => report,
+        other => panic!("not-submitted unbind must WriteFailed, got {other:?}"),
+    };
+    assert_eq!(
+        not_submitted_report.report.binding,
+        Binding::bound(Revision(1), wallet(WALLET_A))
+    );
+    assert_eq!(
+        not_submitted_report.report.issues[0].code,
+        IssueCode::WriteNotSubmitted
+    );
+    assert_eq!(
+        not_submitted_report.store_write,
+        Some(StoreWriteResult::NotSubmitted(error))
+    );
+
+    // The closed unbind machine rejects out-of-order input as a contract
+    // violation and never supplies a second proposal.
+    let mut repeated = UnbindBindingSession::new();
+    repeated.advance(unbind_start());
+    repeated.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+        Binding::cleared(Revision(2)),
+    )));
+    match repeated.advance(UnbindBindingInput::Read(ProcessResult::Completed(
+        Binding::cleared(Revision(2)),
+    ))) {
+        UnbindBindingOutcome::Failed(report) => {
+            assert_eq!(report.report.status, Completeness::Error);
+            assert_eq!(report.report.issues[0].code, IssueCode::ContractViolation);
+            assert_eq!(report.store_write, None);
+            assert_eq!(report.contract_errors.len(), 1);
+        }
+        other => panic!("duplicate unbind read must fail the closed machine, got {other:?}"),
+    }
+    assert_eq!(validate_machine(&unbind_flow::SPEC), Ok(()));
+    assert!(unbind_flow::SPEC.open.is_empty());
 }
 
 #[test]
 fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
     // Same address keeps current without confirmation/write.
     let mut same = BindingTaskSession::new();
-    same.advance(start(BindingTaskRequest::Bind));
+    same.advance(start());
     same.advance(BindingTaskInput::AddressInput(candidate(WALLET_A)));
     same.advance(BindingTaskInput::Validation(
         ValidateAddressOutcome::Succeeded(wallet(WALLET_A)),
@@ -288,7 +442,7 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
         )),
     ] {
         let mut session = BindingTaskSession::new();
-        session.advance(start(BindingTaskRequest::Bind));
+        session.advance(start());
         session.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
         session.advance(BindingTaskInput::Validation(
             ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
@@ -317,7 +471,7 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
 
     // Explicit confirmation proposes the new wallet guarded by the old revision.
     let mut session = BindingTaskSession::new();
-    session.advance(start(BindingTaskRequest::Bind));
+    session.advance(start());
     session.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
     session.advance(BindingTaskInput::Validation(
         ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
@@ -351,7 +505,7 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
 
     // Conflict rereads the actual binding C and keeps a safe conflict issue.
     let mut stale = BindingTaskSession::new();
-    stale.advance(start(BindingTaskRequest::Bind));
+    stale.advance(start());
     stale.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
     stale.advance(BindingTaskInput::Validation(
         ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
@@ -393,7 +547,7 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
 
     // Conflict reread failure keeps the known previous binding.
     let mut stale_failed = BindingTaskSession::new();
-    stale_failed.advance(start(BindingTaskRequest::Bind));
+    stale_failed.advance(start());
     stale_failed.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
     stale_failed.advance(BindingTaskInput::Validation(
         ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
@@ -429,7 +583,7 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
 fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
     // Not submitted preserves the previous binding and never asks for reread.
     let mut not_submitted = BindingTaskSession::new();
-    not_submitted.advance(start(BindingTaskRequest::Bind));
+    not_submitted.advance(start());
     not_submitted.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
     not_submitted.advance(BindingTaskInput::Validation(
         ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
@@ -463,7 +617,7 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
 
     // Uncertain rereads actual B and keeps the uncertainty visible.
     let mut uncertain = BindingTaskSession::new();
-    uncertain.advance(start(BindingTaskRequest::Bind));
+    uncertain.advance(start());
     uncertain.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
     uncertain.advance(BindingTaskInput::Validation(
         ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
@@ -499,7 +653,7 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
     // raw input is ever embedded in the report.
     let secret = "[11,22,33,44,55,66,77,88]";
     let mut input_fail = BindingTaskSession::new();
-    input_fail.advance(start(BindingTaskRequest::Bind));
+    input_fail.advance(start());
     let refused = report(input_fail.advance(BindingTaskInput::AddressInput(
         ProcessResult::Refused(SafeError::new(
             SafeErrorCode::InvalidInput,
@@ -512,7 +666,7 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
     assert!(!format!("{refused:?}").contains(secret));
 
     let mut validation_fail = BindingTaskSession::new();
-    validation_fail.advance(start(BindingTaskRequest::Bind));
+    validation_fail.advance(start());
     let raw = match validation_fail.advance(BindingTaskInput::AddressInput(candidate(secret))) {
         BindingTaskOutcome::AddressValidationRequired(candidate) => candidate,
         other => panic!("expected validation, got {other:?}"),
