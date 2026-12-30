@@ -32,7 +32,8 @@ use uniclaviger_tx_submit::{
     RpcTransportError as SolRpcTransportError, SolanaRpcTransport, TxSubmitConfig,
 };
 
-use super::endpoint::{self, HostEndpoint};
+use super::endpoint;
+use super::http::{self, HostEndpoint};
 use super::{HostRetryPolicy, HostSleeper};
 
 /// Bounded default socket/request timeout used when the CLI does not override it.
@@ -59,7 +60,7 @@ impl UreqRpcTransport {
 
 impl RpcTransport for UreqRpcTransport {
     fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
-        if !endpoint::is_valid_outbound_url(&request.url) {
+        if !http::is_valid_outbound_url(&request.url) {
             return Err(RpcTransportError::ConnectionFailed);
         }
         match self
@@ -150,7 +151,7 @@ impl SolanaRpcTransport for UreqSolanaRpcTransport {
         &self,
         request: &SolRpcHttpRequest,
     ) -> Result<SolRpcHttpResponse, SolRpcTransportError> {
-        if !endpoint::is_valid_outbound_url(&request.url) {
+        if !http::is_valid_outbound_url(&request.url) {
             return Err(SolRpcTransportError::ConnectionFailed);
         }
         match self

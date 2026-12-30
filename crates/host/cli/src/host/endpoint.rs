@@ -1,10 +1,11 @@
-//! Host runtime endpoint selection and validation.
+//! Host runtime endpoint selection.
 //!
-//! This module is the single owner of built-in endpoint defaults, the
+//! This module is the single owner of built-in endpoint defaults and the
 //! flag-then-environment-then-default candidate order for the read-only
-//! query/position Solana RPC, Portfolio and Metrics endpoints, and their URL
-//! format validation. Plugins only receive one already-validated endpoint;
-//! no plugin default, fallback or alternate network setting participates.
+//! query/position Solana RPC, Portfolio and Metrics endpoints. URL format
+//! validation lives in the shared Host HTTP adapter (`host/http.rs`); plugins
+//! only receive one already-validated URL and transport, with no plugin
+//! default, fallback or alternate network setting participating.
 //!
 //! The terminal CLI grammar is the single owner of each bridge endpoint's
 //! network-specific flag > environment > public-default candidate selection
@@ -16,8 +17,6 @@
 //! bounded diagnostics), and resolves the bridge Solana mainnet candidate once
 //! here. Solana settings never participate in EVM or Iris resolution.
 
-use std::fmt;
-
 use uniclaviger_cctp::IrisConfig;
 use uniclaviger_data::bridge::{BridgeChain, BridgeError, BridgeErrorCode, BridgeStage};
 use uniclaviger_data::contracts::StopReason;
@@ -27,65 +26,21 @@ use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_tx_submit::{Commitment, TxSubmitConfig};
 
 use super::bridge::{BridgeEndpointsError, bridge_error};
+use super::http::{EndpointError, HostEndpoint};
 
 /// Host runtime built-in Portfolio API base endpoint on mainnet-beta.
 pub(super) const DEFAULT_PORTFOLIO_URL: &str = "https://api.kamino.finance";
 /// Host runtime built-in Metrics API base endpoint on mainnet-beta.
 pub(super) const DEFAULT_METRICS_URL: &str = "https://api.kamino.finance";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EndpointError {
-    Blank,
-    Unsupported,
-    Malformed,
+/// Built-in Portfolio endpoint validated by the shared HTTP adapter.
+pub(super) fn default_portfolio_endpoint() -> HostEndpoint {
+    HostEndpoint::parse(DEFAULT_PORTFOLIO_URL).expect("built-in portfolio endpoint is valid")
 }
 
-impl EndpointError {
-    pub(super) fn stop_reason(self) -> StopReason {
-        match self {
-            EndpointError::Blank | EndpointError::Unsupported => StopReason::Unsupported,
-            EndpointError::Malformed => StopReason::SourceFailed,
-        }
-    }
-}
-
-/// One validated Host endpoint. `Debug` never prints the URL because provider
-/// URLs may contain credentials in their path or query.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct HostEndpoint {
-    url: String,
-}
-
-impl HostEndpoint {
-    pub(super) fn parse(raw: &str) -> Result<Self, EndpointError> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err(EndpointError::Blank);
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-            return Err(EndpointError::Unsupported);
-        }
-        if lower.contains("devnet") || lower.contains("testnet") {
-            return Err(EndpointError::Unsupported);
-        }
-        match PositionReadEndpoint::parse(trimmed) {
-            Ok(endpoint) => Ok(Self {
-                url: endpoint.as_str().to_string(),
-            }),
-            Err(_) => Err(EndpointError::Malformed),
-        }
-    }
-
-    pub(super) fn as_str(&self) -> &str {
-        &self.url
-    }
-}
-
-impl fmt::Debug for HostEndpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HostEndpoint(<redacted>)")
-    }
+/// Built-in Metrics endpoint validated by the shared HTTP adapter.
+pub(super) fn default_metrics_endpoint() -> HostEndpoint {
+    HostEndpoint::parse(DEFAULT_METRICS_URL).expect("built-in metrics endpoint is valid")
 }
 
 /// Validated endpoint or a pre-classified Host rejection reason. The raw
@@ -138,12 +93,6 @@ pub(super) fn choose_candidate<'a>(flag: Option<&'a str>, env: Option<&'a str>) 
         }
     }
     None
-}
-
-/// Host outbound URL guard used by the HTTP/RPC adapters before touching the
-/// network. Unvalidated values fail closed without a connection attempt.
-pub(super) fn is_valid_outbound_url(url: &str) -> bool {
-    HostEndpoint::parse(url).is_ok()
 }
 
 /// Validate and construct the single immutable position RPC endpoint.
@@ -231,7 +180,7 @@ impl From<EvmError> for BridgeEndpointsError {
 
 #[cfg(test)]
 mod tests {
-    use super::{EndpointError, HostEndpoint, choose_candidate};
+    use super::choose_candidate;
 
     #[test]
     fn endpoint_candidate_uses_nonblank_flag_then_nonblank_env_then_none() {
@@ -252,36 +201,5 @@ mod tests {
         );
         assert_eq!(choose_candidate(Some(""), Some("   ")), None);
         assert_eq!(choose_candidate(None, None), None);
-    }
-
-    #[test]
-    fn host_endpoint_validates_format_and_rejects_other_networks() {
-        let valid = HostEndpoint::parse("  https://rpc.example:8443/rpc?key=secret  ").unwrap();
-        assert_eq!(valid.as_str(), "https://rpc.example:8443/rpc?key=secret");
-        let debug = format!("{valid:?}");
-        assert!(debug.contains("<redacted>"));
-        assert!(!debug.contains("secret"));
-        for raw in [
-            "",
-            "   ",
-            "ftp://rpc.example/rpc",
-            "https://user:pass@rpc.example/rpc",
-            "https://rpc.example/rpc#fragment",
-            "https://api.devnet.solana.com",
-            "https://api.testnet.solana.com",
-            "https://rpc.example/r pc",
-            "not-a-url",
-        ] {
-            assert!(HostEndpoint::parse(raw).is_err(), "raw={raw:?}");
-        }
-        assert_eq!(HostEndpoint::parse(""), Err(EndpointError::Blank));
-        assert_eq!(
-            HostEndpoint::parse("ftp://rpc.example/rpc"),
-            Err(EndpointError::Unsupported)
-        );
-        assert_eq!(
-            HostEndpoint::parse("https://user:pass@rpc.example/rpc"),
-            Err(EndpointError::Malformed)
-        );
     }
 }

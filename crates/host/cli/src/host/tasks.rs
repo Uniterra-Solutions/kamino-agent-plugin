@@ -29,9 +29,7 @@ use uniclaviger_metrics::{
     HttpTransport as MetricsHttpTransport, MetricLookup, MetricTable, MetricsConfig,
     MetricsHttpSource, MetricsReadTask, MetricsSource,
 };
-use uniclaviger_portfolio::{
-    HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, PortfolioTask, TransportError,
-};
+use uniclaviger_portfolio::{HttpTransport, PortfolioConfig, PortfolioTask};
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::AssembleRequest;
 use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
@@ -40,7 +38,7 @@ use uniclaviger_terminal::{
 };
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
 
-use super::endpoint::EndpointSetting;
+use super::endpoint::{self, EndpointSetting};
 use super::http;
 use super::rpc::{self, HostKlendSource};
 use super::{HostConfig, HostSleeper, HostTasks};
@@ -48,12 +46,19 @@ use super::{HostConfig, HostSleeper, HostTasks};
 mod authorization;
 mod execution;
 
+fn default_portfolio_config() -> PortfolioConfig {
+    PortfolioConfig::new(endpoint::default_portfolio_endpoint().as_str())
+}
+
+fn default_metrics_config() -> MetricsConfig {
+    MetricsConfig::new(endpoint::default_metrics_endpoint().as_str())
+}
+
 /// Concrete task runner for the real CLI and offline acceptance harnesses.
 pub struct RealTaskRunner {
     store: LocalStore,
     portfolio_transport: Box<dyn HttpTransport>,
     portfolio_config: PortfolioConfig,
-    portfolio_endpoint_rejected: bool,
     klend_source: Box<dyn KlendAccountSource>,
     metrics_source: Box<dyn MetricsSource>,
     terminal: Box<dyn TerminalIo>,
@@ -73,9 +78,8 @@ impl RealTaskRunner {
     pub fn offline(store: LocalStore) -> Self {
         Self {
             store,
-            portfolio_transport: Box::new(OfflineHttpTransport),
-            portfolio_config: PortfolioConfig::default(),
-            portfolio_endpoint_rejected: false,
+            portfolio_transport: Box::new(http::RejectedHttpTransport),
+            portfolio_config: default_portfolio_config(),
             klend_source: Box::new(OfflineKlendSource),
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
@@ -134,25 +138,30 @@ impl RealTaskRunner {
             config.retry_policy,
             sleeper,
         );
-        let (portfolio_config, portfolio_endpoint_rejected) = match &config.portfolio_url {
-            EndpointSetting::Endpoint(endpoint) => (PortfolioConfig::new(endpoint.as_str()), false),
-            EndpointSetting::Rejected(_) => (PortfolioConfig::new(""), true),
-        };
+        let (portfolio_transport, portfolio_config): (Box<dyn HttpTransport>, PortfolioConfig) =
+            match &config.portfolio_url {
+                EndpointSetting::Endpoint(endpoint) => {
+                    (portfolio_transport, PortfolioConfig::new(endpoint.as_str()))
+                }
+                EndpointSetting::Rejected(_) => (
+                    Box::new(http::RejectedHttpTransport),
+                    default_portfolio_config(),
+                ),
+            };
         let metrics_source: Box<dyn MetricsSource> = match &config.metrics_url {
             EndpointSetting::Endpoint(endpoint) => Box::new(MetricsHttpSource::new(
                 metrics_transport,
                 MetricsConfig::new(endpoint.as_str()),
             )),
             EndpointSetting::Rejected(_) => Box::new(MetricsHttpSource::new(
-                Box::new(RejectedMetricsTransport),
-                MetricsConfig::default(),
+                Box::new(http::RejectedHttpTransport),
+                default_metrics_config(),
             )),
         };
         Self {
             store,
             portfolio_transport,
             portfolio_config,
-            portfolio_endpoint_rejected,
             klend_source: Box::new(klend_source),
             metrics_source,
             terminal: Box::new(StdioTerminal),
@@ -189,9 +198,8 @@ impl RealTaskRunner {
     ) -> Self {
         Self {
             store,
-            portfolio_transport: Box::new(OfflineHttpTransport),
-            portfolio_config: PortfolioConfig::default(),
-            portfolio_endpoint_rejected: false,
+            portfolio_transport: Box::new(http::RejectedHttpTransport),
+            portfolio_config: default_portfolio_config(),
             klend_source: Box::new(OfflineKlendSource),
             metrics_source: Box::new(MetricTable::new()),
             terminal: Box::new(StdioTerminal),
@@ -218,7 +226,6 @@ impl RealTaskRunner {
             store,
             portfolio_transport,
             portfolio_config,
-            portfolio_endpoint_rejected: false,
             klend_source,
             metrics_source,
             terminal,
@@ -318,8 +325,8 @@ impl HostTasks for RealTaskRunner {
         input: PortfolioReadRequest,
     ) -> ExternalEvidence {
         let read_at = input.target.read_started_at;
-        if input.target.scope.network != Network::MainnetBeta || self.portfolio_endpoint_rejected {
-            let offline = OfflineHttpTransport;
+        if input.target.scope.network != Network::MainnetBeta {
+            let offline = http::RejectedHttpTransport;
             return PortfolioTask::new(&offline, self.portfolio_config.clone())
                 .run(&input, read_at)
                 .evidence;
@@ -593,27 +600,6 @@ impl SolanaRpcTransport for OfflineSolanaTransport {
     ) -> Result<uniclaviger_tx_submit::RpcHttpResponse, uniclaviger_tx_submit::RpcTransportError>
     {
         Err(uniclaviger_tx_submit::RpcTransportError::ConnectionFailed)
-    }
-}
-
-struct OfflineHttpTransport;
-
-impl HttpTransport for OfflineHttpTransport {
-    fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        Err(TransportError::ConnectionFailed)
-    }
-}
-
-/// Host-rejected Metrics endpoint transport: the invalid candidate never
-/// reaches the injected or production network transport.
-struct RejectedMetricsTransport;
-
-impl MetricsHttpTransport for RejectedMetricsTransport {
-    fn send(
-        &self,
-        _request: &uniclaviger_metrics::HttpRequest,
-    ) -> Result<uniclaviger_metrics::HttpResponse, uniclaviger_metrics::TransportError> {
-        Err(uniclaviger_metrics::TransportError::ConnectionFailed)
     }
 }
 

@@ -16,21 +16,13 @@ use super::task::{
 };
 use super::wire::{self, ParsedResponse, TranslateContext, WireFailure, portfolio_source};
 
-const DEFAULT_BASE_URL: &str = "https://api.kamino.finance";
-
-/// Plugin configuration. Only mainnet-beta has a trusted portfolio mapping;
-/// unsupported networks are reported and never mapped to mainnet.
+/// Plugin configuration carrying the one Host-validated Portfolio API base URL.
+/// The plugin never selects a default or alternate endpoint; only mainnet-beta
+/// has a trusted portfolio mapping, and unsupported networks are reported and
+/// never mapped to mainnet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortfolioConfig {
     base_url: String,
-}
-
-impl Default for PortfolioConfig {
-    fn default() -> Self {
-        Self {
-            base_url: DEFAULT_BASE_URL.to_string(),
-        }
-    }
 }
 
 impl PortfolioConfig {

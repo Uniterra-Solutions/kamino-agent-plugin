@@ -124,9 +124,10 @@ pub trait HostSleeper {
 ///
 /// The Host runtime owns all built-in endpoint defaults, candidate priority
 /// (flag, then environment, then default) and endpoint URL format validation
-/// for the Solana RPC, Portfolio and Metrics reads. Each plugin receives only
-/// one already-validated endpoint; a configured or default endpoint failure is
-/// a gap and never falls back to another endpoint or another network.
+/// for the Solana RPC, Portfolio and Metrics reads through the shared HTTP
+/// adapter. Each plugin receives only one already-validated URL and transport;
+/// a configured or default endpoint failure is a gap and never falls back to
+/// another endpoint or another network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
@@ -145,8 +146,8 @@ pub struct HostConfig {
 impl HostConfig {
     /// Standard configuration: full Positions page contract, all portfolio
     /// sections, a direct KLend account scan and the standard per-key-class
-    /// metrics plan. Endpoint overrides stay unset so plugin mainnet defaults
-    /// apply.
+    /// metrics plan. Endpoint overrides stay unset so Host built-in mainnet
+    /// defaults apply.
     pub fn standard() -> Self {
         Self {
             page_version: PageVersion::new(PAGE_VERSION),

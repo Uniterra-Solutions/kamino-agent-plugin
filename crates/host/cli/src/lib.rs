@@ -21,7 +21,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_host::host::tasks::OfflineHttpTransport;
+//! use uniclaviger_host::host::http::RejectedHttpTransport;
 //! ```
 //!
 //! ```compile_fail

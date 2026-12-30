@@ -11,6 +11,7 @@ use uniclaviger_portfolio::{
 };
 
 const REAL_WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+const MAINNET_BASE: &str = "https://api.kamino.finance";
 const NOW: i64 = 1_700_000_000_000;
 
 fn fixture(name: &str) -> String {
@@ -80,7 +81,7 @@ impl HttpTransport for TimeoutTransport {
 }
 
 #[test]
-fn portfolio_default_endpoint_replays_real_contract_fixture() {
+fn portfolio_mainnet_base_endpoint_replays_real_contract_fixture() {
     let body = fixture("contracts/portfolio-wallet-2026-12-18.json");
     let request = PortfolioReadRequest {
         target: target_for(REAL_WALLET),
@@ -90,7 +91,7 @@ fn portfolio_default_endpoint_replays_real_contract_fixture() {
         body,
         calls: std::cell::RefCell::new(Vec::new()),
     };
-    let outcome = PortfolioTask::new(&transport, PortfolioConfig::default())
+    let outcome = PortfolioTask::new(&transport, PortfolioConfig::new(MAINNET_BASE))
         .run(&request, Timestamp::from_millis(NOW));
 
     assert_eq!(
@@ -383,7 +384,7 @@ fn portfolio_default_endpoint_replays_real_contract_fixture() {
         body: fixture("contracts/portfolio-wallet-2026-12-18.json"),
         calls: std::cell::RefCell::new(Vec::new()),
     };
-    let replay = PortfolioTask::new(&second_transport, PortfolioConfig::default())
+    let replay = PortfolioTask::new(&second_transport, PortfolioConfig::new(MAINNET_BASE))
         .run(&request, Timestamp::from_millis(NOW));
     assert_eq!(replay.evidence, outcome.evidence);
 }
@@ -405,8 +406,8 @@ fn real_contract_http_and_timeout_failures_are_gaps_not_empty() {
             status,
             calls: std::cell::RefCell::new(Vec::new()),
         };
-        let outcome =
-            PortfolioTask::new(&transport, PortfolioConfig::default()).run(&request, read_at);
+        let outcome = PortfolioTask::new(&transport, PortfolioConfig::new(MAINNET_BASE))
+            .run(&request, read_at);
         assert_eq!(outcome.evidence.outcome, expected_outcome);
         assert!(outcome.evidence.observations.is_empty());
         assert!(
@@ -423,8 +424,8 @@ fn real_contract_http_and_timeout_failures_are_gaps_not_empty() {
     let timeout_transport = TimeoutTransport {
         calls: std::cell::RefCell::new(Vec::new()),
     };
-    let timed_out =
-        PortfolioTask::new(&timeout_transport, PortfolioConfig::default()).run(&request, read_at);
+    let timed_out = PortfolioTask::new(&timeout_transport, PortfolioConfig::new(MAINNET_BASE))
+        .run(&request, read_at);
     assert_eq!(timed_out.evidence.outcome, EvidenceOutcome::TimedOut);
     assert!(timed_out.evidence.observations.is_empty());
     assert!(
