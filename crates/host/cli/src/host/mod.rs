@@ -352,6 +352,31 @@ impl<'a> RuntimeNow<'a> {
     pub fn request_id(&self) -> RequestId {
         RequestId(format!("req-{}", self.now().as_millis()))
     }
+
+    /// Deterministic bridge source request identity for one transfer seed.
+    /// The format and deterministic seed point are frozen.
+    fn bridge_source_request_id(tag: &str, digest_seed: &str) -> RequestId {
+        RequestId(format!(
+            "req-bridge-{}-{}",
+            tag,
+            &bridge::sha256_hex(&[tag, digest_seed])[..24]
+        ))
+    }
+
+    /// Bridge step signer request identity; the original format is frozen.
+    fn bridge_signer_request_id(digest_hex: &str, step: &str) -> RequestId {
+        RequestId(format!("bridge-{}-{}", &digest_hex[..16], step))
+    }
+
+    /// Bridge Solana owner signer request identity for the same step digest.
+    fn bridge_owner_request_id(digest_hex: &str, step: &str) -> RequestId {
+        RequestId(format!("bridge-{}-{}-0", &digest_hex[..16], step))
+    }
+
+    /// Bridge Solana burn event-account request identity for the same step.
+    fn bridge_event_request_id(digest_hex: &str, step: &str) -> RequestId {
+        RequestId(format!("bridge-{}-{}-event", &digest_hex[..16], step))
+    }
 }
 
 impl HostClock for RuntimeNow<'_> {

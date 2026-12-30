@@ -29,7 +29,7 @@ use uniclaviger_host::host::machine::{
 };
 use uniclaviger_host::{
     FixedClock, Host, HostClock, HostCommand, HostConfig, HostIo, HostLifecycle, HostOutcome,
-    HostRequest, HostStatus, HostTasks, KLEND_PROGRAM_ID,
+    HostRequest, HostStatus, HostTasks, KLEND_PROGRAM_ID, RuntimeNow,
 };
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
@@ -977,6 +977,10 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
     assert_eq!(h.tasks.read_scopes, vec![scope()]);
     assert_eq!(h.tasks.query_starts.len(), 1);
     assert_eq!(
+        h.tasks.query_starts,
+        vec![format!("{:?}:req-wiring:{NOW}:{}", scope(), PAGE_VERSION)]
+    );
+    assert_eq!(
         h.tasks.query_plans,
         vec![QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID))]
     );
@@ -1442,4 +1446,64 @@ fn cli_runtime_now_has_a_single_read_entry() {
     }
     clock_reads.sort();
     assert_eq!(clock_reads, vec!["host/mod.rs"]);
+}
+
+#[test]
+fn runtime_now_request_id_preserves_req_millis_format_and_reads_once() {
+    let clock = CountingClock::new(Timestamp::from_millis(NOW));
+    let request_id = RuntimeNow::new(&clock).request_id();
+    assert_eq!(request_id, RequestId(format!("req-{NOW}")));
+    assert_eq!(clock.reads(), 1);
+}
+
+#[test]
+fn cli_runtime_request_id_has_a_single_construction_entry() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                out.push((path, text));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    let mut constructors = Vec::new();
+    let mut runtime_source = String::new();
+    for (path, text) in files {
+        let relative = path
+            .strip_prefix(&source_root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if relative == "host/mod.rs" {
+            runtime_source = text.clone();
+        }
+        let count = text.matches("RequestId(format!").count();
+        if count > 0 {
+            constructors.push((relative, count));
+        }
+        assert!(
+            !text.contains("RequestId::new("),
+            "request ids must be built by the runtime entry only"
+        );
+    }
+    constructors.sort();
+    assert_eq!(constructors, vec![("host/mod.rs".to_string(), 5)]);
+    for format in [
+        "\"req-{}\"",
+        "\"req-bridge-{}-{}\"",
+        "\"bridge-{}-{}\"",
+        "\"bridge-{}-{}-0\"",
+        "\"bridge-{}-{}-event\"",
+    ] {
+        assert!(
+            runtime_source.contains(format),
+            "missing frozen request id format {format}"
+        );
+    }
 }

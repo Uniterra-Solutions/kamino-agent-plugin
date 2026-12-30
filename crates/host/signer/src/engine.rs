@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
-use uniclaviger_data::shapes::Network;
+use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_data::signer::{
     EvmAddress, EvmPublicKey, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS, SIGNER_PROTOCOL_VERSION,
     SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest, SignMessageRequestV2, SignatureScheme,
@@ -1040,7 +1040,7 @@ impl SignerEngine {
         &mut self,
         now_ms: u64,
         slot: SignerKeySlot,
-        request_id: &str,
+        request_id: &RequestId,
         digest_hex: &str,
         result: &str,
     ) {
@@ -1048,7 +1048,10 @@ impl SignerEngine {
             now_ms,
             slot,
             "sign_failed",
-            format!("request_id={request_id} digest={digest_hex} result={result}"),
+            format!(
+                "request_id={} digest={digest_hex} result={result}",
+                request_id.0
+            ),
         ));
     }
 
@@ -1056,14 +1059,17 @@ impl SignerEngine {
         &mut self,
         now_ms: u64,
         slot: SignerKeySlot,
-        request_id: &str,
+        request_id: &RequestId,
         digest_hex: &str,
     ) {
         self.audit.push(AuditEvent::new(
             now_ms,
             slot,
             "sign_ok",
-            format!("request_id={request_id} digest={digest_hex} result=signed"),
+            format!(
+                "request_id={} digest={digest_hex} result=signed",
+                request_id.0
+            ),
         ));
     }
 
@@ -1086,14 +1092,14 @@ impl SignerEngine {
     /// Validate and sign one exact unsigned v1 message with the Solana slot.
     /// Only successful signing refreshes the Solana idle deadline.
     pub fn sign(&mut self, request: &SignMessageRequest, now_ms: u64) -> SignerResponse {
-        let request_id = request.request_id().0.clone();
+        let request_id = request.request_id();
         let digest_hex = request.message_digest().to_hex();
         self.tick(now_ms);
         if self.solana.state != signer_unlock_flow::State::Unlocked {
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
-                &request_id,
+                request_id,
                 &digest_hex,
                 WriteErrorCode::SignerLocked.as_str(),
             );
@@ -1108,7 +1114,7 @@ impl SignerEngine {
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
-                &request_id,
+                request_id,
                 &digest_hex,
                 code.as_str(),
             );
@@ -1118,7 +1124,7 @@ impl SignerEngine {
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
-                &request_id,
+                request_id,
                 &digest_hex,
                 WriteErrorCode::UnsupportedNetwork.as_str(),
             );
@@ -1126,13 +1132,13 @@ impl SignerEngine {
         }
         if request.message_bytes().is_empty()
             || request.message_bytes().len() > MAX_TRANSACTION_BYTES
-            || request.request_id().0.is_empty()
+            || request_id.0.is_empty()
             || request.context().is_empty()
         {
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
-                &request_id,
+                request_id,
                 &digest_hex,
                 WriteErrorCode::ContractViolation.as_str(),
             );
@@ -1145,7 +1151,7 @@ impl SignerEngine {
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
-                &request_id,
+                request_id,
                 &digest_hex,
                 WriteErrorCode::ContractViolation.as_str(),
             );
@@ -1156,7 +1162,7 @@ impl SignerEngine {
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
-                &request_id,
+                request_id,
                 &digest_hex,
                 WriteErrorCode::SignerLocked.as_str(),
             );
@@ -1168,35 +1174,32 @@ impl SignerEngine {
                 self.audit_sign_failed(
                     now_ms,
                     SignerKeySlot::SolanaEd25519,
-                    &request_id,
+                    request_id,
                     &digest_hex,
                     code.as_str(),
                 );
                 return SignerResponse::Error(code);
             }
         };
-        let signed = match SignedMessage::new(
-            request.request_id().clone(),
-            signature,
-            key.public_key().clone(),
-        ) {
-            Ok(signed) => signed,
-            Err(_) => {
-                self.audit_sign_failed(
-                    now_ms,
-                    SignerKeySlot::SolanaEd25519,
-                    &request_id,
-                    &digest_hex,
-                    WriteErrorCode::ContractViolation.as_str(),
-                );
-                return SignerResponse::Error(WriteErrorCode::ContractViolation);
-            }
-        };
+        let signed =
+            match SignedMessage::new(request_id.clone(), signature, key.public_key().clone()) {
+                Ok(signed) => signed,
+                Err(_) => {
+                    self.audit_sign_failed(
+                        now_ms,
+                        SignerKeySlot::SolanaEd25519,
+                        request_id,
+                        &digest_hex,
+                        WriteErrorCode::ContractViolation.as_str(),
+                    );
+                    return SignerResponse::Error(WriteErrorCode::ContractViolation);
+                }
+            };
         self.touch_slot_after_sign(SignerKeySlot::SolanaEd25519, now_ms);
         self.audit_sign_ok(
             now_ms,
             SignerKeySlot::SolanaEd25519,
-            &request_id,
+            request_id,
             &digest_hex,
         );
         SignerResponse::Signed(signed)
@@ -1206,7 +1209,7 @@ impl SignerEngine {
     /// expected public identity, digest and capability. The requested slot
     /// must itself be unlocked; unlocking the other slot grants no capability.
     pub fn sign_v2(&mut self, request: &SignMessageRequestV2, now_ms: u64) -> SignerResponseV2 {
-        let request_id = request.request_id().0.clone();
+        let request_id = request.request_id();
         let digest_hex = request.message_digest().to_hex();
         let slot = request.slot();
         self.tick(now_ms);
@@ -1214,12 +1217,12 @@ impl SignerEngine {
         let identity = match self.identity_v2() {
             Ok(identity) => identity,
             Err(error) => {
-                self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+                self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
                 return SignerResponseV2::Error(error);
             }
         };
         if let Err(error) = identity.validate_request(request) {
-            self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+            self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
             return SignerResponseV2::Error(error);
         }
 
@@ -1229,7 +1232,7 @@ impl SignerEngine {
             expected.copy_from_slice(&digest);
             if request.message_digest().bytes() != expected {
                 let error = SignerProtocolError::InvalidRequest;
-                self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+                self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
                 return SignerResponseV2::Error(error);
             }
         }
@@ -1247,7 +1250,7 @@ impl SignerEngine {
                 match outcome {
                     Ok((signature, public_key)) => SignedMessageV2::new(
                         SIGNER_PROTOCOL_VERSION_V2,
-                        request.request_id().clone(),
+                        request_id.clone(),
                         request.message_digest(),
                         SignatureScheme::Ed25519,
                         SignerChain::SolanaMainnetBeta,
@@ -1282,7 +1285,7 @@ impl SignerEngine {
                 match outcome {
                     Ok((signature, public_key, address)) => SignedMessageV2::new(
                         SIGNER_PROTOCOL_VERSION_V2,
-                        request.request_id().clone(),
+                        request_id.clone(),
                         request.message_digest(),
                         SignatureScheme::EvmEcdsa,
                         request.chain(),
@@ -1303,11 +1306,11 @@ impl SignerEngine {
         match signed {
             Ok(signed) => {
                 self.touch_slot_after_sign(slot, now_ms);
-                self.audit_sign_ok(now_ms, slot, &request_id, &digest_hex);
+                self.audit_sign_ok(now_ms, slot, request_id, &digest_hex);
                 SignerResponseV2::Signed(signed)
             }
             Err(error) => {
-                self.audit_sign_failed(now_ms, slot, &request_id, &digest_hex, error.as_str());
+                self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
                 SignerResponseV2::Error(error)
             }
         }

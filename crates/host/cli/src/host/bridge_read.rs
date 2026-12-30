@@ -1556,7 +1556,7 @@ fn source_facts_from_raw(
         mode,
         fee_bound,
     );
-    let source_request_id = super::source_request_id("source", transfer_id.as_str());
+    let source_request_id = RuntimeNow::bridge_source_request_id("source", transfer_id.as_str());
     let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(raw)).ok()?;
     let approve_state = BridgeStepState::Skipped;
     let approve =

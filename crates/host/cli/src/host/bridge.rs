@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use uniclaviger_component_bridge_transfer::{BridgeTaskStep, BridgeTransferTask};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
-use uniclaviger_data::shapes::{RequestId, SafeError, Timestamp};
+use uniclaviger_data::shapes::{SafeError, Timestamp};
 use uniclaviger_data::signer::{
     EvmPublicKey, EvmSignature, SignMessageRequestV2, SignedMessageV2,
     SignerAllocateEventAccountRequest, SignerEventAccountAllocation, SignerEventAccountRetirement,
@@ -1041,14 +1041,6 @@ pub(crate) fn transfer_id_for_approve(
     ]);
     BridgeTransferId::parse(&format!("approve-{}", &digest[..40]))
         .expect("deterministic approve transfer id is valid")
-}
-
-pub(crate) fn source_request_id(tag: &str, digest_seed: &str) -> RequestId {
-    RequestId(format!(
-        "req-bridge-{}-{}",
-        tag,
-        &sha256_hex(&[tag, digest_seed])[..24]
-    ))
 }
 
 pub(crate) fn simulated_burn_message_id(

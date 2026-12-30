@@ -10,6 +10,7 @@ use bridge_support::rpc::evm_receipt_value;
 use bridge_support::*;
 use serde_json::Value;
 use uniclaviger_data::bridge::*;
+use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{RequestId, Revision, Timestamp, WalletAddress};
 use uniclaviger_host::HostRetryPolicy;
 use uniclaviger_host::host::bridge::BridgeRunConfig;
@@ -783,4 +784,47 @@ fn host_solana_retry_table_retries_only_transient_result_classes_on_same_endpoin
     );
     assert_eq!(h.sleeper.count(), 0);
     h.signer.assert_zero_contact();
+}
+
+#[test]
+fn bridge_source_request_id_round_matches_record_preview_and_frozen_format() {
+    let mut h = BridgeHarness::new("fault-source-request-id");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let argv = burn_argv(&h, &recipient);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let sim: Value = serde_json::from_str(&output).unwrap();
+    let transfer_id = sim["transferId"].as_str().unwrap().to_string();
+    let preview_digest = sim["confirmationDigest"].as_str().unwrap().to_string();
+    let loaded = BridgeRecordTask::new(&h.root.store()).load(
+        &BridgeTransferId::parse(&transfer_id).unwrap(),
+        Timestamp::from_millis(1_700_000_000_000),
+    );
+    let record = match loaded {
+        ProcessResult::Completed((_revision, record)) => record,
+        other => panic!("record load failed: {other:?}"),
+    };
+    let expected_digest = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for part in ["burn", transfer_id.as_str()] {
+            hasher.update((part.len() as u32).to_be_bytes());
+            hasher.update(part.as_bytes());
+        }
+        format!("{:x}", hasher.finalize())
+    };
+    let expected = RequestId(format!("req-bridge-burn-{}", &expected_digest[..24]));
+    assert_eq!(record.source_request_id(), &expected);
+    let preview_text = std::fs::read_to_string(
+        h.root
+            .path()
+            .join("store/bridge-previews/v1")
+            .join(format!("{preview_digest}.json")),
+    )
+    .unwrap();
+    let preview: Value = serde_json::from_str(&preview_text).unwrap();
+    assert_eq!(preview["sourceRequestId"], expected.0);
+    assert_eq!(preview["transferId"], transfer_id);
+    assert_eq!(preview["step"], "burn");
 }

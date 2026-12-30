@@ -118,6 +118,11 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
         SignerResponse::Signed(signed) => {
             assert_eq!(signed.request_id(), &RequestId("req-1".to_string()));
             assert_eq!(signed.signer_public_key(), &key.public_key);
+            assert!(engine.audit_events().iter().any(|event| {
+                event.event() == "sign_ok"
+                    && event.detail().contains("request_id=req-1 ")
+                    && event.detail().ends_with("result=signed")
+            }));
             signed.signature()
         }
         other => panic!("unexpected response {other:?}"),
@@ -139,6 +144,11 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
         engine.sign(&bad_request, 350_000),
         SignerResponse::Error(WriteErrorCode::ContractViolation)
     );
+    assert!(engine.audit_events().iter().any(|event| {
+        event.event() == "sign_failed"
+            && event.detail().contains("request_id=req-bad ")
+            && event.detail().ends_with("result=ContractViolation")
+    }));
     assert_eq!(engine.idle_deadline_ms(), Some(400_000));
     let _ = engine.identity().unwrap();
     assert_eq!(engine.idle_deadline_ms(), Some(400_000));
@@ -487,6 +497,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         other => panic!("unexpected EVM sign response {other:?}"),
     };
     assert_eq!(signed_evm.validate_against_request(&evm_request), Ok(()));
+    assert_eq!(signed_evm.request_id(), evm_request.request_id());
     assert_eq!(signed_evm.chain(), SignerChain::EthereumMainnet);
     assert_eq!(signed_evm.slot(), SignerKeySlot::EvmEcdsa);
     assert_eq!(signed_evm.scheme(), SignatureScheme::EvmEcdsa);
@@ -529,6 +540,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         SignerResponseV2::Signed(signed) => signed,
         other => panic!("unexpected Arbitrum sign response {other:?}"),
     };
+    assert_eq!(signed_arb.request_id(), arb_request.request_id());
     assert_eq!(signed_arb.chain(), SignerChain::ArbitrumOne);
     verify_evm_digest(
         &evm_key.public_key,
@@ -548,6 +560,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         other => panic!("unexpected Solana sign response {other:?}"),
     };
     assert_eq!(signed_sol.validate_against_request(&sol_request), Ok(()));
+    assert_eq!(signed_sol.request_id(), sol_request.request_id());
     let SignerSignature::Ed25519(sol_signature) = signed_sol.signature() else {
         panic!("expected Ed25519 signature");
     };
@@ -641,6 +654,16 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         event.slot() == SignerKeySlot::EvmEcdsa
             && event.event() == "unlocked"
             && event.detail() == "openssl"
+    }));
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::EvmEcdsa
+            && event.event() == "sign_ok"
+            && event.detail().contains("request_id=req-v2-evm ")
+    }));
+    assert!(engine.audit_events().iter().any(|event| {
+        event.slot() == SignerKeySlot::SolanaEd25519
+            && event.event() == "sign_ok"
+            && event.detail().contains("request_id=req-v2-sol ")
     }));
 }
 
@@ -906,4 +929,35 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
         .expect("engine source present");
     assert!(!engine.contains("Instant::"));
     assert!(!engine.contains("SystemTime"));
+}
+
+#[test]
+fn signer_never_constructs_or_concatenates_request_ids() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                out.push((path, text));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    let mut engine_source = String::new();
+    for (path, text) in files {
+        assert!(
+            !text.contains("RequestId(format!(") && !text.contains("RequestId::new("),
+            "Signer Host must not mint request ids: {}",
+            path.display()
+        );
+        if path.file_name().is_some_and(|name| name == "engine.rs") {
+            engine_source = text;
+        }
+    }
+    assert_eq!(engine_source.matches("request.request_id()").count(), 3);
+    assert!(!engine_source.contains(".request_id().0.clone()"));
 }
