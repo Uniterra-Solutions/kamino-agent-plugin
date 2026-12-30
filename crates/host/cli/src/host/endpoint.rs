@@ -6,10 +6,12 @@
 //! format validation. Plugins only receive one already-validated endpoint;
 //! no plugin default, fallback or alternate network setting participates.
 //!
-//! The frozen terminal grammar resolves the bridge command flags and the
-//! bridge Host re-verifies each selected EVM endpoint against its own immutable
-//! profile and binds the Solana mainnet endpoint separately. Solana settings
-//! never participate in EVM or Iris resolution.
+//! The terminal CLI grammar resolves each bridge EVM endpoint from its own
+//! network-specific flag, environment value and public default and rejects the
+//! first non-blank invalid candidate without fallback. This Host runtime hands
+//! those selected endpoints to the EVM adapter only for validation and
+//! immutable profile binding, resolves the bridge Solana mainnet candidate once
+//! here, and never lets Solana settings participate in EVM or Iris resolution.
 
 use std::fmt;
 
@@ -173,10 +175,9 @@ impl BridgeEndpoints {
         iris_url: &str,
         solana_rpc_url: Option<&str>,
     ) -> Result<Self, BridgeEndpointsError> {
-        let ethereum =
-            resolve_endpoint(EvmProfile::ethereum_mainnet(), Some(ethereum_rpc_url), None)
-                .map_err(BridgeEndpointsError::Evm)?;
-        let arbitrum = resolve_endpoint(EvmProfile::arbitrum_one(), Some(arbitrum_rpc_url), None)
+        let ethereum = resolve_endpoint(EvmProfile::ethereum_mainnet(), ethereum_rpc_url)
+            .map_err(BridgeEndpointsError::Evm)?;
+        let arbitrum = resolve_endpoint(EvmProfile::arbitrum_one(), arbitrum_rpc_url)
             .map_err(BridgeEndpointsError::Evm)?;
         let iris = IrisConfig::new(iris_url).map_err(|_: SafeError| {
             BridgeEndpointsError::Bridge(bridge_error(
@@ -186,10 +187,8 @@ impl BridgeEndpoints {
                 "invalid Iris endpoint",
             ))
         })?;
-        let solana = solana_rpc_url
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(crate::host::DEFAULT_MAINNET_RPC_URL);
+        let solana =
+            choose_candidate(solana_rpc_url, None).unwrap_or(crate::host::DEFAULT_MAINNET_RPC_URL);
         TxSubmitConfig::new(Network::MainnetBeta, solana, Commitment::Confirmed).map_err(|_| {
             BridgeEndpointsError::Bridge(bridge_error(
                 BridgeErrorCode::InvalidInput,

@@ -20,7 +20,7 @@ use crate::encode::{
     encode_hex_prefixed, parse_hex_quantity_u64, parse_hex_quantity_u128, transaction_hash,
     validate_signed_transaction_for_profile,
 };
-use crate::endpoint::{ResolvedEndpoint, resolve_endpoint};
+use crate::endpoint::ResolvedEndpoint;
 use crate::nonce_gas::EvmFeeQuote;
 use crate::receipt::{EvmReceipt, parse_receipt};
 use crate::{
@@ -446,16 +446,6 @@ impl<'a> EvmTask<'a> {
             profile,
             endpoint,
         })
-    }
-
-    pub fn with_endpoint_inputs(
-        transport: &'a dyn EvmRpcTransport,
-        profile: &'static EvmProfile,
-        flag: Option<&str>,
-        env: Option<&str>,
-    ) -> Result<Self, EvmError> {
-        let endpoint = resolve_endpoint(profile, flag, env)?;
-        Self::new(transport, profile, endpoint)
     }
 
     pub fn profile(&self) -> &'static EvmProfile {
