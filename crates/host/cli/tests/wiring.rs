@@ -19,7 +19,8 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, ViewBindingInput, ViewBindingOutcome,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, UnbindBindingInput,
+    UnbindBindingOutcome, ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal,
@@ -159,6 +160,7 @@ struct ScriptedTasks {
     query_replies: Vec<QueryReply>,
     intruder_replies: Vec<QueryReply>,
     binding_outcomes: VecDeque<BindingTaskOutcome>,
+    unbind_outcomes: VecDeque<UnbindBindingOutcome>,
     view_outcomes: VecDeque<ViewBindingOutcome>,
     query_outcomes: VecDeque<QueryTaskOutcome>,
     intruder_errors: VecDeque<SafeError>,
@@ -193,6 +195,7 @@ impl ScriptedTasks {
             query_replies: Vec::new(),
             intruder_replies: Vec::new(),
             binding_outcomes: VecDeque::new(),
+            unbind_outcomes: VecDeque::new(),
             view_outcomes: VecDeque::new(),
             query_outcomes: VecDeque::new(),
             intruder_errors: VecDeque::new(),
@@ -229,7 +232,7 @@ impl HostTasks for ScriptedTasks {
         self.calls
             .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
         let label = match &input {
-            BindingTaskInput::Start(start) => format!("Start:{:?}", start.request),
+            BindingTaskInput::Start(_) => "Start:Bind".to_string(),
             BindingTaskInput::AddressInput(result) => {
                 format!("AddressInput:{}", process_class(result))
             }
@@ -260,6 +263,21 @@ impl HostTasks for ScriptedTasks {
         self.view_outcomes
             .pop_front()
             .expect("unexpected view binding task call: script an outcome")
+    }
+
+    fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
+        self.calls
+            .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
+        let label = match &input {
+            UnbindBindingInput::Start(_) => "Start:Unbind".to_string(),
+            UnbindBindingInput::Read(result) => format!("Read:{}", process_class(result)),
+            UnbindBindingInput::Store(result) => format!("Store:{}", store_class(result)),
+            UnbindBindingInput::Reread(result) => format!("Reread:{}", process_class(result)),
+        };
+        self.binding_inputs.push(label);
+        self.unbind_outcomes
+            .pop_front()
+            .expect("unexpected unbind binding task call: script an outcome")
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -525,6 +543,18 @@ fn view_outcome(command: CommandKind, contract_errors: Vec<SafeError>) -> ViewBi
     })
 }
 
+fn unbind_outcome(
+    command: CommandKind,
+    contract_errors: Vec<SafeError>,
+    store_write: Option<StoreWriteResult>,
+) -> UnbindBindingOutcome {
+    UnbindBindingOutcome::Cleared(BindingTaskReport {
+        report: sample_report(command),
+        contract_errors,
+        store_write,
+    })
+}
+
 #[test]
 fn host_binding_routes_tasks_in_order_passes_values_and_releases_reverse() {
     let mut h = Harness::new();
@@ -666,9 +696,9 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
         expected_revision: Revision(1),
         change: BindingChange::Clear,
     };
-    unbind.tasks.binding_outcomes.extend([
-        BindingTaskOutcome::BindingReadRequired,
-        BindingTaskOutcome::StoreRequired(clear.clone()),
+    unbind.tasks.unbind_outcomes.extend([
+        UnbindBindingOutcome::ReadRequired,
+        UnbindBindingOutcome::StoreRequired(clear.clone()),
     ]);
     unbind
         .tasks
@@ -676,11 +706,11 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
         .push_back(StoreWriteResult::Applied(Revision(2)));
     unbind
         .tasks
-        .binding_outcomes
-        .push_back(report_outcome(CommandKind::Unbind, Vec::new(), None));
+        .unbind_outcomes
+        .push_back(unbind_outcome(CommandKind::Unbind, Vec::new(), None));
     let outcome = unbind.run(request(HostCommand::Unbind, OutputMode::Json));
     assert_eq!(outcome.status, HostStatus::Reported);
-    assert_eq!(unbind.tasks.proposals, vec![clear]);
+    assert_eq!(unbind.tasks.proposals, vec![clear.clone()]);
     assert_eq!(
         unbind.tasks.kinds(),
         vec![
@@ -701,6 +731,73 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
         vec!["setting-write", "output-task", "binding-task"]
     );
     assert_single_write_authority(&unbind.tasks);
+
+    // Unbind conflict asks one owner-permitted reread and still releases the
+    // write and output resources in reverse order without a second decision.
+    let mut rereread = Harness::new();
+    rereread
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::bound(
+            Revision(1),
+            wallet(WALLET_A),
+        )));
+    rereread
+        .tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::bound(
+            Revision(2),
+            wallet(WALLET_B),
+        )));
+    rereread.tasks.unbind_outcomes.extend([
+        UnbindBindingOutcome::ReadRequired,
+        UnbindBindingOutcome::StoreRequired(clear.clone()),
+        UnbindBindingOutcome::RereadRequired,
+    ]);
+    let conflict = StoreWriteResult::Conflict(WriteConflict {
+        expected: Revision(1),
+        actual: Revision(2),
+    });
+    rereread.tasks.store_results.push_back(conflict.clone());
+    rereread
+        .tasks
+        .unbind_outcomes
+        .push_back(UnbindBindingOutcome::Conflict(BindingTaskReport {
+            report: sample_report(CommandKind::Unbind),
+            contract_errors: Vec::new(),
+            store_write: Some(conflict),
+        }));
+    let outcome = rereread.run(request(HostCommand::Unbind, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(rereread.tasks.proposals, vec![clear]);
+    assert_eq!(
+        rereread.tasks.kinds(),
+        vec![
+            TaskKind::BindingTask,
+            TaskKind::ReadBinding,
+            TaskKind::BindingTask,
+            TaskKind::StoreBinding,
+            TaskKind::BindingTask,
+            TaskKind::ReadBinding,
+            TaskKind::BindingTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(
+        rereread.tasks.binding_inputs,
+        vec![
+            "Start:Unbind",
+            "Read:Completed",
+            "Store:Conflict",
+            "Reread:Completed"
+        ]
+    );
+    assert_eq!(rereread.tasks.read_scopes, vec![scope(), scope()]);
+    assert_eq!(
+        outcome.released_resources,
+        vec!["setting-write", "output-task", "binding-task"]
+    );
+    assert_single_write_authority(&rereread.tasks);
 }
 
 #[test]

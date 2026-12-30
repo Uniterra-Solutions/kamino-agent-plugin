@@ -20,12 +20,13 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, ViewBindingInput, ViewBindingOutcome,
+    BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
+    ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession, validate_address_flow,
 };
-use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, view_flow};
+use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, unbind_flow, view_flow};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
@@ -1288,6 +1289,10 @@ impl HostTasks for RacingTasks {
         self.inner.view_binding(input)
     }
 
+    fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
+        self.inner.unbind_binding(input)
+    }
+
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
         self.inner.query_task(task, input)
     }
@@ -2392,6 +2397,10 @@ impl HostTasks for SwitchingTasks {
 
     fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
         self.inner.view_binding(input)
+    }
+
+    fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
+        self.inner.unbind_binding(input)
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -4011,6 +4020,118 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
     }
     assert!(host_mod_source.contains("fn view_binding("));
     assert!(host_tasks_source.contains("self.view_session.advance(input)"));
+
+    // Unbind is its own closed unbind_flow machine: Requested --Start--> Read
+    // -> (Commit) -> (Reread) with typed Cleared / Unbound / Conflict /
+    // WriteFailed terminals, explicit rejects and no Host second judgement or
+    // reread branch.
+    let unbind_spec = &unbind_flow::SPEC;
+    assert_eq!(unbind_spec.initial, "Requested");
+    assert!(unbind_spec.open.is_empty());
+    assert_eq!(
+        unbind_spec.terminal,
+        &["Cleared", "Unbound", "Conflict", "WriteFailed"]
+    );
+    for (from, event, to) in [
+        (
+            unbind_flow::State::Requested,
+            unbind_flow::Event::Start,
+            unbind_flow::State::Read,
+        ),
+        (
+            unbind_flow::State::Read,
+            unbind_flow::Event::ReadBound,
+            unbind_flow::State::Commit,
+        ),
+        (
+            unbind_flow::State::Read,
+            unbind_flow::Event::ReadUnbound,
+            unbind_flow::State::Unbound,
+        ),
+        (
+            unbind_flow::State::Read,
+            unbind_flow::Event::ReadFailed,
+            unbind_flow::State::WriteFailed,
+        ),
+        (
+            unbind_flow::State::Commit,
+            unbind_flow::Event::StoreApplied,
+            unbind_flow::State::Cleared,
+        ),
+        (
+            unbind_flow::State::Commit,
+            unbind_flow::Event::StoreConflict,
+            unbind_flow::State::Reread,
+        ),
+        (
+            unbind_flow::State::Commit,
+            unbind_flow::Event::StoreUncertain,
+            unbind_flow::State::Reread,
+        ),
+        (
+            unbind_flow::State::Commit,
+            unbind_flow::Event::StoreNotSubmitted,
+            unbind_flow::State::WriteFailed,
+        ),
+        (
+            unbind_flow::State::Reread,
+            unbind_flow::Event::ConflictRereadSettled,
+            unbind_flow::State::Conflict,
+        ),
+        (
+            unbind_flow::State::Reread,
+            unbind_flow::Event::UncertainRereadSettled,
+            unbind_flow::State::WriteFailed,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "unbind_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (unbind_flow::State::Requested, unbind_flow::Event::ReadBound),
+        (
+            unbind_flow::State::Requested,
+            unbind_flow::Event::StoreApplied,
+        ),
+        (unbind_flow::State::Read, unbind_flow::Event::Start),
+        (unbind_flow::State::Read, unbind_flow::Event::StoreApplied),
+        (unbind_flow::State::Commit, unbind_flow::Event::ReadBound),
+        (unbind_flow::State::Reread, unbind_flow::Event::StoreApplied),
+        (unbind_flow::State::Cleared, unbind_flow::Event::Start),
+        (unbind_flow::State::Unbound, unbind_flow::Event::ReadFailed),
+        (unbind_flow::State::Conflict, unbind_flow::Event::ReadBound),
+        (unbind_flow::State::WriteFailed, unbind_flow::Event::Start),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed unbind_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    for source in [&host_mod_source, &host_tasks_source] {
+        for forbidden in [
+            "BindingTaskRequest::Unbind",
+            "UnbindReadBinding",
+            "UnbindRequested",
+            "UnbindBound",
+            "UnbindAlreadyUnbound",
+            "BindingDecision",
+            "BindingIntent",
+            "decide_binding",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep an old Unbind path or second decision: {forbidden}"
+            );
+        }
+    }
+    assert!(host_mod_source.contains("fn unbind_binding("));
+    assert!(host_tasks_source.contains("self.unbind_session.advance(input)"));
 
     fn query_state_by_name(name: &str) -> query_flow::State {
         query_flow::State::ALL

@@ -42,8 +42,9 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest, BindingTaskStart,
-    ViewBindingInput, ViewBindingOutcome, ViewBindingStart,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskStart, UnbindBindingInput,
+    UnbindBindingOutcome, UnbindBindingStart, ViewBindingInput, ViewBindingOutcome,
+    ViewBindingStart,
 };
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
@@ -661,6 +662,9 @@ pub trait HostTasks {
     /// Advance the component View task machine by one declared input.
     fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome;
 
+    /// Advance the component Unbind task machine by one declared input.
+    fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome;
+
     /// Advance the component query task machine by one declared input.
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
 
@@ -1013,14 +1017,16 @@ impl<'a> Host<'a> {
                 run.contract_errors.extend(report.contract_errors);
                 run.store_write = report.store_write;
             }
-            host_command_flow::State::BindRoute | host_command_flow::State::UnbindRoute => {
-                let binding_request = match route {
-                    host_command_flow::State::BindRoute => BindingTaskRequest::Bind,
-                    host_command_flow::State::UnbindRoute => BindingTaskRequest::Unbind,
-                    _ => unreachable!("binding route is exhaustive"),
-                };
+            host_command_flow::State::BindRoute => {
                 run.lifecycle.acquire("binding-task");
-                let report = self.run_binding_flow(&request, &mut run, binding_request);
+                let report = self.run_binding_flow(&request, &mut run);
+                run.report = Some(report.report);
+                run.contract_errors.extend(report.contract_errors);
+                run.store_write = report.store_write;
+            }
+            host_command_flow::State::UnbindRoute => {
+                run.lifecycle.acquire("binding-task");
+                let report = self.run_unbind_binding_flow(&request, &mut run);
                 run.report = Some(report.report);
                 run.contract_errors.extend(report.contract_errors);
                 run.store_write = report.store_write;
@@ -1077,15 +1083,45 @@ impl<'a> Host<'a> {
         }
     }
 
-    fn run_binding_flow(
+    fn run_unbind_binding_flow(
         &mut self,
         request: &HostRequest,
         run: &mut HostRun,
-        binding_request: BindingTaskRequest,
     ) -> BindingTaskReport {
+        let start = UnbindBindingStart {
+            scope: request.scope.clone(),
+            observed_at: run.now,
+            page_version: self.config.page_version.clone(),
+        };
+        let mut outcome = self.call_unbind_binding(run, UnbindBindingInput::Start(start));
+        loop {
+            outcome = match outcome {
+                UnbindBindingOutcome::ReadRequired => {
+                    let result = self.call_read_binding(&request.scope, run);
+                    self.call_unbind_binding(run, UnbindBindingInput::Read(result))
+                }
+                UnbindBindingOutcome::RereadRequired => {
+                    let result = self.call_read_binding(&request.scope, run);
+                    self.call_unbind_binding(run, UnbindBindingInput::Reread(result))
+                }
+                UnbindBindingOutcome::StoreRequired(proposal) => {
+                    run.lifecycle.acquire("setting-write");
+                    let result = self.call_store_binding(proposal, run);
+                    run.lifecycle.release_one();
+                    self.call_unbind_binding(run, UnbindBindingInput::Store(result))
+                }
+                UnbindBindingOutcome::Cleared(report)
+                | UnbindBindingOutcome::Unbound(report)
+                | UnbindBindingOutcome::Conflict(report)
+                | UnbindBindingOutcome::WriteFailed(report)
+                | UnbindBindingOutcome::Failed(report) => return report,
+            };
+        }
+    }
+
+    fn run_binding_flow(&mut self, request: &HostRequest, run: &mut HostRun) -> BindingTaskReport {
         let start = BindingTaskStart {
             scope: request.scope.clone(),
-            request: binding_request,
             observed_at: run.now,
             page_version: self.config.page_version.clone(),
         };
@@ -1272,6 +1308,15 @@ impl<'a> Host<'a> {
     ) -> ViewBindingOutcome {
         run.task_order.push(TaskKind::BindingTask);
         self.tasks.view_binding(input)
+    }
+
+    fn call_unbind_binding(
+        &mut self,
+        run: &mut HostRun,
+        input: UnbindBindingInput,
+    ) -> UnbindBindingOutcome {
+        run.task_order.push(TaskKind::BindingTask);
+        self.tasks.unbind_binding(input)
     }
 
     fn call_query_task(&mut self, run: &mut HostRun, input: QueryTaskInput) -> QueryTaskOutcome {
