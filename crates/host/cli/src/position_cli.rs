@@ -27,7 +27,7 @@ use uniclaviger_data::shapes::{AccountId, RequestId, Slot, Timestamp};
 use uniclaviger_host::{
     HostClock, HostIo, HostPositionSession, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
     PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
-    RealTaskRunner, SystemClock, TerminalHostIo,
+    RealTaskRunner, RuntimeNow, TerminalHostIo,
 };
 use uniclaviger_klend::{KlendAccountSource, PositionPlannerTask as KlendPlannerTask};
 use uniclaviger_rpc::{
@@ -217,7 +217,7 @@ pub(super) fn run_production_with(
             );
             let mut planner = KlendPlannerAdapter;
             let mut nonce = ProductionNonce::new();
-            let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
+            let request_id = RuntimeNow::new(clock).request_id();
             run_ready(
                 parsed,
                 endpoint,
@@ -509,7 +509,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
     };
     let (parsed, endpoint) = parsed;
     let signer_socket = parsed.signer_socket().cloned();
-    let clock = SystemClock;
+    let clock = RuntimeNow::system();
     let store = match LocalStore::at_default_location() {
         Ok(store) => store,
         Err(_) => {
@@ -527,7 +527,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
     );
     let mut planner = KlendPlannerAdapter;
     let mut nonce = ProductionNonce::new();
-    let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
+    let request_id = clock.request_id();
     let terminal = run_ready(
         parsed,
         endpoint,

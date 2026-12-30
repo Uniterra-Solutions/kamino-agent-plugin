@@ -1,10 +1,9 @@
 use std::process::ExitCode;
 
 use uniclaviger_data::contracts::OutputMode;
-use uniclaviger_data::shapes::{Completeness, RequestId, Scope};
+use uniclaviger_data::shapes::{Completeness, Scope};
 use uniclaviger_host::{
-    Host, HostClock, HostCommand, HostConfig, HostRequest, RealTaskRunner, SystemClock,
-    TerminalHostIo,
+    Host, HostCommand, HostConfig, HostRequest, RealTaskRunner, RuntimeNow, TerminalHostIo,
 };
 use uniclaviger_store::LocalStore;
 use uniclaviger_terminal::{
@@ -72,7 +71,7 @@ fn run() -> Result<ExitCode, &'static str> {
 }
 
 fn run_command(parsed: uniclaviger_terminal::ParsedRootCommand) -> Result<ExitCode, &'static str> {
-    let clock = SystemClock;
+    let clock = RuntimeNow::system();
     let store =
         LocalStore::at_default_location().map_err(|_| "local setting location is unavailable")?;
     let rpc_url = parsed.rpc_url().map(str::to_string);
@@ -86,7 +85,7 @@ fn run_command(parsed: uniclaviger_terminal::ParsedRootCommand) -> Result<ExitCo
     } else {
         OutputMode::Text
     };
-    let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
+    let request_id = clock.request_id();
     let scope = Scope::new(parsed.config_id().to_string(), parsed.network());
     let command = match parsed.command() {
         RootCommand::Bind => HostCommand::Bind,

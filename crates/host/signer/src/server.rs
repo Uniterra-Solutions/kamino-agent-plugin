@@ -794,6 +794,26 @@ fn handle_control_connection(
     }
 }
 
+/// Signer Host runtime `now` entry. The service samples one monotonic
+/// elapsed-millisecond value from this single entry per timer or readiness
+/// event and passes it to every consumer. This elapsed base is process-local
+/// and is never subtracted from the CLI Host wall-clock timestamp base.
+struct RuntimeNow {
+    start: Instant,
+}
+
+impl RuntimeNow {
+    fn start() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+}
+
 struct SocketCleanup {
     sign: String,
     control: String,
@@ -844,7 +864,7 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
     // Validate directory privacy and key file metadata before binding.
     ensure_private_dir(Path::new(&sign_socket))?;
     ensure_private_dir(Path::new(&control_socket))?;
-    let start = Instant::now();
+    let runtime = RuntimeNow::start();
     let mut engine = SignerEngine::new(config.clone(), 0)?;
     let sign_listener = bind_private_socket(Path::new(&sign_socket))?;
     let control_listener = match bind_private_socket(Path::new(&control_socket)) {
@@ -868,7 +888,7 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
     let _ = std::io::stdout().flush();
 
     loop {
-        let now_ms = start.elapsed().as_millis() as u64;
+        let now_ms = runtime.now_ms();
         engine.tick(now_ms);
         flush_audit(&engine, &mut printed_audit);
         if signal_received() {
@@ -884,7 +904,10 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
             _ => 100,
         };
         let (sign_ready, control_ready) = PollSet::wait(sign_fd, control_fd, timeout_ms.max(1))?;
-        let now_ms = start.elapsed().as_millis() as u64;
+        if !sign_ready && !control_ready {
+            continue;
+        }
+        let now_ms = runtime.now_ms();
         if sign_ready {
             loop {
                 match sign_listener.accept() {

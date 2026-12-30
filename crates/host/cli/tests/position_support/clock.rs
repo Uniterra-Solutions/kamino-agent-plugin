@@ -1,7 +1,7 @@
 //! Deterministic clock, sleeper and fixed chain values for position tests.
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
@@ -44,12 +44,14 @@ enum ClockMode {
 #[derive(Debug, Clone)]
 pub struct TestClock {
     mode: Rc<RefCell<ClockMode>>,
+    reads: Rc<Cell<usize>>,
 }
 
 impl TestClock {
     pub fn fixed(millis: i64) -> Self {
         Self {
             mode: Rc::new(RefCell::new(ClockMode::Fixed { millis })),
+            reads: Rc::new(Cell::new(0)),
         }
     }
 
@@ -65,6 +67,7 @@ impl TestClock {
                 current: start,
                 step: step_millis,
             })),
+            reads: Rc::new(Cell::new(0)),
         }
     }
 
@@ -75,7 +78,12 @@ impl TestClock {
         let last = times.back().copied().unwrap_or(FIXED_NOW_MILLIS);
         Self {
             mode: Rc::new(RefCell::new(ClockMode::Scripted { times, last })),
+            reads: Rc::new(Cell::new(0)),
         }
+    }
+
+    pub fn reads(&self) -> usize {
+        self.reads.get()
     }
 
     pub fn set_millis(&self, millis: i64) {
@@ -95,6 +103,7 @@ impl TestClock {
 
 impl HostClock for TestClock {
     fn now(&self) -> Timestamp {
+        self.reads.set(self.reads.get() + 1);
         let mut mode = self.mode.borrow_mut();
         match &mut *mode {
             ClockMode::Fixed { millis } => Timestamp::from_millis(*millis),

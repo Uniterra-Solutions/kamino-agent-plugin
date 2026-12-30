@@ -326,6 +326,42 @@ impl HostClock for SystemClock {
     }
 }
 
+/// CLI Host runtime `now` entry. Production constructs one through
+/// [`RuntimeNow::system`]; every CLI runtime read goes through this single
+/// entry. A logical event captures one [`Timestamp`] and passes it to all
+/// consumers; injected test clocks still implement [`HostClock`] unchanged.
+pub struct RuntimeNow<'a> {
+    clock: &'a dyn HostClock,
+}
+
+impl<'a> RuntimeNow<'a> {
+    pub fn new(clock: &'a dyn HostClock) -> Self {
+        Self { clock }
+    }
+
+    pub fn system() -> RuntimeNow<'static> {
+        RuntimeNow {
+            clock: &SYSTEM_CLOCK,
+        }
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    pub fn request_id(&self) -> RequestId {
+        RequestId(format!("req-{}", self.now().as_millis()))
+    }
+}
+
+impl HostClock for RuntimeNow<'_> {
+    fn now(&self) -> Timestamp {
+        RuntimeNow::now(self)
+    }
+}
+
+static SYSTEM_CLOCK: SystemClock = SystemClock;
+
 /// Controlled clock for offline tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedClock {
@@ -785,7 +821,7 @@ impl<'a> Host<'a> {
 
     /// Run exactly one exclusive command and end after output success/failure.
     pub fn run(&mut self, request: HostRequest) -> HostOutcome {
-        let now = self.clock.now();
+        let now = RuntimeNow::new(self.clock).now();
         let mut run = HostRun::new(now);
         let route = route_command(request.command);
         match route {

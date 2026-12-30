@@ -9,12 +9,14 @@ use uniclaviger_host::{HostClock, HostSleeper};
 #[derive(Clone)]
 pub struct TestClock {
     now: Rc<Cell<i64>>,
+    reads: Rc<Cell<usize>>,
 }
 
 impl TestClock {
     pub fn new(millis: i64) -> Self {
         Self {
             now: Rc::new(Cell::new(millis)),
+            reads: Rc::new(Cell::new(0)),
         }
     }
     pub fn now(&self) -> Timestamp {
@@ -26,10 +28,14 @@ impl TestClock {
     pub fn advance(&self, millis: i64) {
         self.now.set(self.now.get() + millis);
     }
+    pub fn reads(&self) -> usize {
+        self.reads.get()
+    }
 }
 
 impl HostClock for TestClock {
     fn now(&self) -> Timestamp {
+        self.reads.set(self.reads.get() + 1);
         Timestamp::from_millis(self.now.get())
     }
 }

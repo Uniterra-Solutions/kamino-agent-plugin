@@ -36,7 +36,7 @@ mod bridge_write;
 use uniclaviger_data::bridge::ChainAddress;
 
 pub use super::endpoint::BridgeEndpoints;
-use super::{HostClock, HostRetryPolicy, HostSleeper};
+use super::{HostClock, HostRetryPolicy, HostSleeper, RuntimeNow};
 
 /// Independent profile endpoint assembly rejected input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1772,7 +1772,8 @@ fn run_command(
     parsed: &uniclaviger_terminal::ParsedBridgeCommand,
     deps: &mut BridgeDependencies<'_>,
 ) -> BridgeReport {
-    let now = deps.clock.now();
+    let runtime = RuntimeNow::new(deps.clock);
+    let now = runtime.now();
     let result = match parsed.input() {
         uniclaviger_terminal::BridgeCommandInput::Routes { .. }
         | uniclaviger_terminal::BridgeCommandInput::Quote { .. }
@@ -1790,7 +1791,7 @@ fn run_command(
     };
     result.unwrap_or_else(|error| {
         let command = parsed.command();
-        let observed = deps.clock.now();
+        let observed = runtime.now();
         let mut parts = ReportParts::new(
             command,
             BridgeStepResult::Failed,

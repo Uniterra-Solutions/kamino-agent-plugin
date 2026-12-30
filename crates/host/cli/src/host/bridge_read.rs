@@ -29,9 +29,9 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, ReportParts, bridge_error, cctp_error, evm_error,
-    from_safe_result, parts_from_record, record_with_attested_message_fact, retry_evm_outcome,
-    retry_solana_outcome, seal_report, tx_error,
+    BridgeDependencies, BridgeRunConfig, ReportParts, RuntimeNow, bridge_error, cctp_error,
+    evm_error, from_safe_result, parts_from_record, record_with_attested_message_fact,
+    retry_evm_outcome, retry_solana_outcome, seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -1834,10 +1834,11 @@ fn query_attestation_with_wait(
         observed_at: start,
         rebound_message_id: None,
     };
+    let runtime = RuntimeNow::new(deps.clock);
+    let mut observed_now = runtime.now();
     loop {
-        let now = deps.clock.now();
-        let effective_now = if now.as_millis() >= start.as_millis() {
-            now
+        let effective_now = if observed_now.as_millis() >= start.as_millis() {
+            observed_now
         } else {
             start
         };
@@ -1904,10 +1905,11 @@ fn query_attestation_with_wait(
             return last;
         }
         deps.sleeper.sleep(deps.config.iris_poll_interval);
-        let after = deps.clock.now();
+        let after = runtime.now();
         if after.as_millis() <= effective_now.as_millis() {
             return last;
         }
+        observed_now = after;
     }
 }
 
