@@ -262,11 +262,7 @@ impl RealTaskRunner {
 }
 
 impl HostTasks for RealTaskRunner {
-    fn binding_task(
-        &mut self,
-        _task: TaskDescriptor,
-        input: BindingTaskInput,
-    ) -> BindingTaskOutcome {
+    fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
         self.binding_session.advance(input)
     }
 

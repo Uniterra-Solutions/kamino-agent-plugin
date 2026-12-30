@@ -331,7 +331,7 @@ impl AuthorizedTasks {
 }
 
 impl HostTasks for AuthorizedTasks {
-    fn binding_task(&mut self, _: TaskDescriptor, _: BindingTaskInput) -> BindingTaskOutcome {
+    fn binding_task(&mut self, _: BindingTaskInput) -> BindingTaskOutcome {
         unimplemented!("position harness never dispatches binding tasks")
     }
     fn query_task(

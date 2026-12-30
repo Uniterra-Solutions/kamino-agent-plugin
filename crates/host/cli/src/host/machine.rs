@@ -8,9 +8,12 @@
 //! * wiring: matching a lower task outcome class to the next declared Host
 //!   event, passing values between declared task inputs, and choosing the
 //!   action for a Host state;
-//! * business rules: none in the Host; binding decisions, proposal checks,
-//!   report/issue mapping, query correlation/sealing and source validation all
-//!   live in the component task machines (`binding_task`, `query_task`);
+//! * business rules: none in the Host; the closed owner Bind machine and its
+//!   View/Unbind read decisions, proposal/consent checks, report/issue mapping,
+//!   query correlation/sealing and source validation live in the component
+//!   task machines (`binding_task`, `query_task`). The Host holds no second
+//!   binding stage machine or binding outcome adapter; it only sends declared
+//!   inputs and commits the requested effects;
 //! * lifecycle: resource acquisition and reverse-order release are driven by
 //!   `host_lifecycle_flow` and the HostLifecycle stack.
 
@@ -28,85 +31,6 @@ uniclaviger_kernel::machine! {
                 ViewCommand => ViewRoute,
                 UnbindCommand => UnbindRoute,
                 QueryCommand => QueryRoute,
-            }
-        }
-    }
-}
-
-uniclaviger_kernel::machine! {
-    /// Binding-task advancement driven only by component task outcome classes.
-    pub host_binding_flow {
-        initial: Start;
-        states { Start, Input, Validate, Read, Confirm, Store, Reread }
-        terminal { BindingReportReady }
-        events {
-            AddressInputRequired, AddressValidationRequired, BindingReadRequired,
-            ConfirmationRequired, StoreRequired, BindingRereadRequired, ReportReady
-        }
-        open {}
-        transitions {
-            Start {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
-            }
-            Input {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
-            }
-            Validate {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
-            }
-            Read {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
-            }
-            Confirm {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
-            }
-            Store {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
-            }
-            Reread {
-                AddressInputRequired => Input,
-                AddressValidationRequired => Validate,
-                BindingReadRequired => Read,
-                ConfirmationRequired => Confirm,
-                StoreRequired => Store,
-                BindingRereadRequired => Reread,
-                ReportReady => BindingReportReady,
             }
         }
     }

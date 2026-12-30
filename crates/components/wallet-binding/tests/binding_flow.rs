@@ -1,15 +1,15 @@
-//! Integration contract tests for the declared binding task state machine.
+//! Integration contract tests for the declared binding task state machines.
 //!
 //! These tests drive only the frozen outward contract: the public
-//! `binding_flow` machine and the public address validation task. Private pure
-//! helpers are exercised only by crate-internal unit tests.
+//! `binding_flow`/`bind_flow` machines and the public address validation task.
+//! Private pure helpers are exercised only by crate-internal unit tests.
 
 use std::collections::BTreeSet;
 
-use uniclaviger_component_wallet_binding::binding_flow;
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
 };
+use uniclaviger_component_wallet_binding::{bind_flow, binding_flow};
 use uniclaviger_data::contracts::AddressCandidate;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
@@ -67,6 +67,7 @@ where
                     event_name(event)
                 );
             }
+            return;
         }
 
         if depth == max_depth {
@@ -100,8 +101,8 @@ where
                     );
                 }
                 None => {
-                    // A missing cell may only be an ignored event in an open
-                    // state, never a declared transition silently dropped.
+                    // A missing cell may only be an explicit reject cell,
+                    // never a declared transition silently dropped.
                     let declared_edge = declared
                         .iter()
                         .any(|(from, on, _)| *from == current && *on == event);
@@ -135,7 +136,7 @@ where
     report
 }
 
-fn state_from_spec(name: &str) -> binding_flow::State {
+fn binding_state_from_spec(name: &str) -> binding_flow::State {
     binding_flow::State::ALL
         .iter()
         .copied()
@@ -143,12 +144,39 @@ fn state_from_spec(name: &str) -> binding_flow::State {
         .unwrap_or_else(|| panic!("unknown binding state {name}"))
 }
 
-fn event_from_spec(name: &str) -> binding_flow::Event {
+fn binding_event_from_spec(name: &str) -> binding_flow::Event {
     binding_flow::Event::ALL
         .iter()
         .copied()
         .find(|event| event.name() == name)
         .unwrap_or_else(|| panic!("unknown binding event {name}"))
+}
+
+fn bind_state_from_spec(name: &str) -> bind_flow::State {
+    bind_flow::State::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == name)
+        .unwrap_or_else(|| panic!("unknown bind state {name}"))
+}
+
+fn bind_event_from_spec(name: &str) -> bind_flow::Event {
+    bind_flow::Event::ALL
+        .iter()
+        .copied()
+        .find(|event| event.name() == name)
+        .unwrap_or_else(|| panic!("unknown bind event {name}"))
+}
+
+fn reject_cells(spec: &MachineSpec) -> BTreeSet<(String, String)> {
+    spec.transitions
+        .iter()
+        .filter(|transition| {
+            transition.target == uniclaviger_kernel::REJECT_TARGET
+                || transition.target == uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| (transition.from.to_string(), transition.event.to_string()))
+        .collect()
 }
 
 fn walk_binding_machine() -> WalkReport {
@@ -160,16 +188,20 @@ fn walk_binding_machine() -> WalkReport {
     )> = spec
         .transitions
         .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
         .map(|transition| {
             (
-                state_from_spec(transition.from),
-                event_from_spec(transition.event),
-                state_from_spec(transition.target),
+                binding_state_from_spec(transition.from),
+                binding_event_from_spec(transition.event),
+                binding_state_from_spec(transition.target),
             )
         })
         .collect();
-    walk_machine(
-        state_from_spec(spec.initial),
+    let report = walk_machine(
+        binding_state_from_spec(spec.initial),
         binding_flow::State::ALL,
         spec.terminal,
         binding_flow::Event::ALL,
@@ -178,7 +210,54 @@ fn walk_binding_machine() -> WalkReport {
         |event| event.name(),
         |state, event| state.step(event),
         16,
-    )
+    );
+    assert!(
+        spec.open.is_empty(),
+        "binding_flow must not use open states"
+    );
+    assert_eq!(
+        report.ignored_cells,
+        reject_cells(spec),
+        "every non-declared binding cell must be an explicit reject"
+    );
+    report
+}
+
+fn walk_bind_machine() -> WalkReport {
+    let spec: &MachineSpec = &bind_flow::SPEC;
+    let declared: Vec<(bind_flow::State, bind_flow::Event, bind_flow::State)> = spec
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                bind_state_from_spec(transition.from),
+                bind_event_from_spec(transition.event),
+                bind_state_from_spec(transition.target),
+            )
+        })
+        .collect();
+    let report = walk_machine(
+        bind_state_from_spec(spec.initial),
+        bind_flow::State::ALL,
+        spec.terminal,
+        bind_flow::Event::ALL,
+        &declared,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
+        16,
+    );
+    assert!(spec.open.is_empty(), "bind_flow must not use open states");
+    assert_eq!(
+        report.ignored_cells,
+        reject_cells(spec),
+        "every non-declared bind cell must be an explicit reject"
+    );
+    report
 }
 
 #[test]
@@ -195,6 +274,10 @@ fn binding_flow_is_bounded_exhaustively_reachable() {
     let declared_edges: BTreeSet<(String, String, String)> = binding_flow::SPEC
         .transitions
         .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
         .map(|transition| {
             (
                 transition.from.to_string(),
@@ -214,6 +297,59 @@ fn binding_flow_is_bounded_exhaustively_reachable() {
             .iter()
             .any(|event| state.step(*event).is_some());
         let is_terminal = binding_flow::SPEC.terminal.contains(&state.name());
+        assert_eq!(
+            has_outgoing,
+            !is_terminal,
+            "state {} terminal={is_terminal} outgoing={has_outgoing}",
+            state.name()
+        );
+    }
+}
+
+#[test]
+fn bind_flow_is_bounded_exhaustively_closed_with_typed_results() {
+    assert_eq!(validate_machine(&bind_flow::SPEC), Ok(()));
+    let report = walk_bind_machine();
+
+    let expected_states: BTreeSet<String> = bind_flow::State::ALL
+        .iter()
+        .map(|state| state.name().to_string())
+        .collect();
+    assert_eq!(report.reachable_states, expected_states);
+
+    let declared_edges: BTreeSet<(String, String, String)> = bind_flow::SPEC
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                transition.from.to_string(),
+                transition.event.to_string(),
+                transition.target.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(report.reachable_edges, declared_edges);
+    assert!(report.paths > 0);
+    assert_eq!(
+        bind_flow::SPEC.terminal,
+        &[
+            "Bound",
+            "Unchanged",
+            "Declined",
+            "InvalidInput",
+            "StaleRevision",
+            "WriteFailed"
+        ]
+    );
+    for state in bind_flow::State::ALL {
+        let has_outgoing = bind_flow::Event::ALL
+            .iter()
+            .any(|event| state.step(*event).is_some());
+        let is_terminal = bind_flow::SPEC.terminal.contains(&state.name());
         assert_eq!(
             has_outgoing,
             !is_terminal,
@@ -300,4 +436,78 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
         AddressCandidate::from_input("[1,2,3,4]".to_string()),
     ));
     assert!(matches!(refused, ValidateAddressOutcome::Refused(_)));
+}
+
+#[test]
+fn bind_flow_golden_paths_cover_every_typed_result() {
+    use bind_flow::{Event, State};
+
+    fn assert_steps(steps: &[(State, Event, State)]) {
+        for (from, event, to) in steps {
+            assert_eq!(
+                from.step(*event),
+                Some(*to),
+                "golden step {} --{}--> {}",
+                from.name(),
+                event.name(),
+                to.name()
+            );
+        }
+    }
+
+    assert_steps(&[
+        (State::Input, Event::Start, State::Input),
+        (State::Input, Event::AddressInputCompleted, State::Validate),
+        (State::Input, Event::AddressInputFailed, State::InvalidInput),
+        (State::Validate, Event::ValidationSucceeded, State::Read),
+        (
+            State::Validate,
+            Event::ValidationRefused,
+            State::InvalidInput,
+        ),
+        (State::Validate, Event::ValidationFailed, State::WriteFailed),
+        (State::Read, Event::ReadSameAddress, State::Unchanged),
+        (State::Read, Event::ReadUnboundOrCleared, State::Commit),
+        (State::Read, Event::ReadDifferentAddress, State::Confirm),
+        (State::Read, Event::ReadFailed, State::WriteFailed),
+        (State::Confirm, Event::Confirmed, State::Commit),
+        (State::Confirm, Event::Declined, State::Declined),
+        (State::Commit, Event::StoreApplied, State::Bound),
+        (State::Commit, Event::StoreConflict, State::Reread),
+        (State::Commit, Event::StoreUncertain, State::Reread),
+        (State::Commit, Event::StoreNotSubmitted, State::WriteFailed),
+        (
+            State::Reread,
+            Event::StaleRereadSettled,
+            State::StaleRevision,
+        ),
+        (
+            State::Reread,
+            Event::UncertainRereadSettled,
+            State::WriteFailed,
+        ),
+    ]);
+
+    // Illegal cells are explicit rejects returning None rather than self-loops.
+    for (state, event) in [
+        (State::Bound, Event::Start),
+        (State::Unchanged, Event::ReadSameAddress),
+        (State::Declined, Event::Confirmed),
+        (State::InvalidInput, Event::Start),
+        (State::StaleRevision, Event::ReadFailed),
+        (State::WriteFailed, Event::Start),
+        (State::Input, Event::StoreApplied),
+        (State::Validate, Event::ReadDifferentAddress),
+        (State::Read, Event::Confirmed),
+        (State::Confirm, Event::StoreApplied),
+        (State::Commit, Event::Confirmed),
+        (State::Reread, Event::StoreApplied),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "illegal cell {} --{}--> must reject",
+            state.name(),
+            event.name()
+        );
+    }
 }

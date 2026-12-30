@@ -7,12 +7,13 @@
 //! [`ConditionalWriteProposal`] for the Host to pass to the exclusive store
 //! task. Unknown, corrupt or unreadable settings never become "unbound".
 //!
-//! Every binding decision advances through the declared [`binding_flow`] table
-//! and no destination state is computed outside that table.
+//! The Bind operation advances only through the closed [`bind_flow`] table and
+//! collects its typed results in the terminations `Bound`, `Unchanged`,
+//! `Declined`, `InvalidInput`, `StaleRevision` and `WriteFailed`. The shared
+//! [`binding_flow`] table keeps the View/Unbind read decisions until those
+//! operations move to their own machines; it has no open states either.
 
-use uniclaviger_data::contracts::{
-    BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult, RebindConfirmation,
-};
+use uniclaviger_data::contracts::{BindingChange, ConditionalWriteProposal, ProcessResult};
 use uniclaviger_data::shapes::*;
 
 /// Whether the binding currently holds a verified public address.
@@ -29,11 +30,11 @@ fn binding_is_unbound(binding: &Binding) -> bool {
 uniclaviger_kernel::machine! {
     /// Binding task stages shared with the Host table.
     ///
-    /// Intent reaches the read stage explicitly: binding input validation uses
-    /// `CheckInput`, viewing binds to `ViewReadBinding`, unbinding binds to
-    /// `UnbindReadBinding`, and binding/rebinding uses `ReadBinding`. Every
+    /// Intent reaches the read stage explicitly: viewing binds to
+    /// `ViewReadBinding` and unbinding binds to `UnbindReadBinding`. Every
     /// answer class, including failed or refused confirmation answers, has a
-    /// declared cell instead of a branch outside the table.
+    /// declared cell instead of a branch outside the table. The remaining
+    /// cells are explicit rejects returning `None`, never open states.
     pub binding_flow {
         initial: CheckInput;
         states {
@@ -48,10 +49,7 @@ uniclaviger_kernel::machine! {
             Confirmed, Cancelled, Unconfirmed, ConfirmationRefused,
             ConfirmationUnavailable, ConfirmationFailed
         }
-        open {
-            CheckInput, ReadBinding, ViewReadBinding, UnbindReadBinding,
-            AwaitConfirmation
-        }
+        open {}
         transitions {
             CheckInput {
                 InputRejected => Rejected,
@@ -83,6 +81,77 @@ uniclaviger_kernel::machine! {
                 ConfirmationFailed => Current,
             }
         }
+        reject {
+            CheckInput { BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, BindingViewed, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            ReadBinding { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingViewed, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            ViewReadBinding { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            UnbindReadBinding { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, BindingViewed, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            AwaitConfirmation { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, BindingViewed, UnbindBound, UnbindAlreadyUnbound }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// Bind operation machine:
+    /// Input -> Validate -> Read -> (Confirm) -> Commit -> (Reread).
+    ///
+    /// Every non-terminal state answers every event with either a declared
+    /// transition or an explicit reject returning `None`; the terminals are
+    /// the typed results `Bound`, `Unchanged`, `Declined`, `InvalidInput`,
+    /// `StaleRevision` and `WriteFailed` and have no outgoing cell.
+    pub bind_flow {
+        initial: Input;
+        states { Input, Validate, Read, Confirm, Commit, Reread }
+        terminal { Bound, Unchanged, Declined, InvalidInput, StaleRevision, WriteFailed }
+        events {
+            Start, AddressInputCompleted, AddressInputFailed,
+            ValidationSucceeded, ValidationRefused, ValidationFailed,
+            ReadSameAddress, ReadUnboundOrCleared, ReadDifferentAddress,
+            ReadFailed, Confirmed, Declined, StoreApplied, StoreConflict,
+            StoreUncertain, StoreNotSubmitted, StaleRereadSettled,
+            UncertainRereadSettled
+        }
+        open {}
+        transitions {
+            Input {
+                Start => Input,
+                AddressInputCompleted => Validate,
+                AddressInputFailed => InvalidInput,
+            }
+            Validate {
+                ValidationSucceeded => Read,
+                ValidationRefused => InvalidInput,
+                ValidationFailed => WriteFailed,
+            }
+            Read {
+                ReadSameAddress => Unchanged,
+                ReadUnboundOrCleared => Commit,
+                ReadDifferentAddress => Confirm,
+                ReadFailed => WriteFailed,
+            }
+            Confirm {
+                Confirmed => Commit,
+                Declined => Declined,
+            }
+            Commit {
+                StoreApplied => Bound,
+                StoreConflict => Reread,
+                StoreUncertain => Reread,
+                StoreNotSubmitted => WriteFailed,
+            }
+            Reread {
+                StaleRereadSettled => StaleRevision,
+                UncertainRereadSettled => WriteFailed,
+            }
+        }
+        reject {
+            Input { ValidationSucceeded, ValidationRefused, ValidationFailed, ReadSameAddress, ReadUnboundOrCleared, ReadDifferentAddress, ReadFailed, Confirmed, Declined, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted, StaleRereadSettled, UncertainRereadSettled }
+            Validate { Start, AddressInputCompleted, AddressInputFailed, ReadSameAddress, ReadUnboundOrCleared, ReadDifferentAddress, ReadFailed, Confirmed, Declined, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted, StaleRereadSettled, UncertainRereadSettled }
+            Read { Start, AddressInputCompleted, AddressInputFailed, ValidationSucceeded, ValidationRefused, ValidationFailed, Confirmed, Declined, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted, StaleRereadSettled, UncertainRereadSettled }
+            Confirm { Start, AddressInputCompleted, AddressInputFailed, ValidationSucceeded, ValidationRefused, ValidationFailed, ReadSameAddress, ReadUnboundOrCleared, ReadDifferentAddress, ReadFailed, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted, StaleRereadSettled, UncertainRereadSettled }
+            Commit { Start, AddressInputCompleted, AddressInputFailed, ValidationSucceeded, ValidationRefused, ValidationFailed, ReadSameAddress, ReadUnboundOrCleared, ReadDifferentAddress, ReadFailed, Confirmed, Declined, StaleRereadSettled, UncertainRereadSettled }
+            Reread { Start, AddressInputCompleted, AddressInputFailed, ValidationSucceeded, ValidationRefused, ValidationFailed, ReadSameAddress, ReadUnboundOrCleared, ReadDifferentAddress, ReadFailed, Confirmed, Declined, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted }
+        }
     }
 }
 
@@ -96,7 +165,6 @@ enum DecisionPayload {
     Error(SafeError),
     Binding(Binding),
     Proposal(ConditionalWriteProposal),
-    Pending(PendingRebind),
 }
 
 fn finish_binding(state: binding_flow::State, payload: DecisionPayload) -> BindingDecision {
@@ -113,62 +181,26 @@ fn finish_binding(state: binding_flow::State, payload: DecisionPayload) -> Bindi
         (binding_flow::State::SubmitProposal, DecisionPayload::Proposal(proposal)) => {
             BindingDecision::SubmitProposal(proposal)
         }
-        (binding_flow::State::AwaitConfirmation, DecisionPayload::Pending(pending)) => {
-            BindingDecision::AwaitConfirmation(pending)
-        }
         (state, _) => {
             unreachable!("binding_flow state {state:?} does not match its answer payload")
         }
     }
 }
 
-/// What the caller asked the binding task to do after input validation.
+/// What the caller asked the binding task to do on the shared View/Unbind
+/// read decision path. Bind is owned by the closed [`bind_flow`] machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BindingIntent {
     View,
-    Bind(WalletAddress),
     Unbind,
 }
 
-/// A verified rebind waiting for explicit confirmation. The old revision is
-/// retained so a stale confirmation can only produce a proposal that the store
-/// will reject as a conflict if a newer write landed in the meantime.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingRebind {
-    pub(crate) confirmation: RebindConfirmation,
-    pub(crate) expected_revision: Revision,
-}
-
-impl PendingRebind {
-    /// Proposal produced only after explicit confirmation.
-    fn proposal(&self) -> ConditionalWriteProposal {
-        ConditionalWriteProposal {
-            scope: self.confirmation.scope.clone(),
-            expected_revision: self.expected_revision,
-            change: BindingChange::Set(self.confirmation.proposed.clone()),
-        }
-    }
-
-    /// Cancellation, no answer and non-interactive unconfirmed all keep the
-    /// current value and produce no write proposal.
-    #[cfg(test)]
-    pub(crate) fn answer(&self, outcome: ConfirmationOutcome) -> BindingDecision {
-        let event = match outcome {
-            ConfirmationOutcome::Confirmed => binding_flow::Event::Confirmed,
-            ConfirmationOutcome::Cancelled => binding_flow::Event::Cancelled,
-            ConfirmationOutcome::Unconfirmed => binding_flow::Event::Unconfirmed,
-        };
-        confirmation_decision(self, event)
-    }
-}
-
-/// Terminal answer of the binding component for one invocation.
+/// Terminal answer of the shared binding decision for View/Unbind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BindingDecision {
     Rejected(SafeError),
     SettingError(SafeError),
     Current(Binding),
-    AwaitConfirmation(PendingRebind),
     SubmitProposal(ConditionalWriteProposal),
 }
 
@@ -180,14 +212,34 @@ impl BindingDecision {
             BindingDecision::Rejected(_) => binding_flow::State::Rejected,
             BindingDecision::SettingError(_) => binding_flow::State::SettingError,
             BindingDecision::Current(_) => binding_flow::State::Current,
-            BindingDecision::AwaitConfirmation(_) => binding_flow::State::AwaitConfirmation,
             BindingDecision::SubmitProposal(_) => binding_flow::State::SubmitProposal,
         }
     }
 }
 
-/// Decide the next step from the injected read result. A failed read is a
-/// setting error, never an unbound setting.
+/// Declared next-state answer for one completed Bind read in the owner's pure
+/// judgement: same address is unchanged, absent/cleared commits a set
+/// proposal, a different address waits for explicit consent, and any
+/// non-completed read fails without writing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BindReadClass {
+    SameAddress,
+    UnboundOrCleared,
+    DifferentAddress(WalletAddress),
+}
+
+/// Private pure Bind read judgement. The session only maps the returned class
+/// to the declared [`bind_flow`] event.
+pub(crate) fn classify_bind_read(binding: &Binding, proposed: &WalletAddress) -> BindReadClass {
+    match binding.wallet() {
+        Some(current) if current == proposed => BindReadClass::SameAddress,
+        Some(current) => BindReadClass::DifferentAddress(current.clone()),
+        None => BindReadClass::UnboundOrCleared,
+    }
+}
+
+/// Decide the next step from the injected read result for View/Unbind. A
+/// failed read is a setting error, never an unbound setting.
 pub(crate) fn decide_binding(
     scope: Scope,
     intent: BindingIntent,
@@ -201,10 +253,6 @@ pub(crate) fn decide_binding(
         BindingIntent::Unbind => advance(
             binding_flow::State::CheckInput,
             binding_flow::Event::UnbindRequested,
-        ),
-        BindingIntent::Bind(_) => advance(
-            binding_flow::State::CheckInput,
-            binding_flow::Event::InputValid,
         ),
     };
     let binding = match read_result {
@@ -236,68 +284,7 @@ pub(crate) fn decide_binding(
                 finish_binding(state, DecisionPayload::Binding(binding))
             }
         }
-        BindingIntent::Bind(proposed) => match binding.wallet() {
-            Some(current) if *current == proposed => {
-                let state = advance(read_state, binding_flow::Event::BindingCurrent);
-                finish_binding(state, DecisionPayload::Binding(binding))
-            }
-            Some(current) => {
-                let pending = PendingRebind {
-                    confirmation: RebindConfirmation {
-                        scope,
-                        current: current.clone(),
-                        proposed,
-                    },
-                    expected_revision: binding.revision,
-                };
-                let state = advance(read_state, binding_flow::Event::BindingDifferent);
-                finish_binding(state, DecisionPayload::Pending(pending))
-            }
-            None => {
-                let proposal = ConditionalWriteProposal {
-                    scope,
-                    expected_revision: binding.revision,
-                    change: BindingChange::Set(proposed),
-                };
-                let state = advance(read_state, binding_flow::Event::BindingClearedOrAbsent);
-                finish_binding(state, DecisionPayload::Proposal(proposal))
-            }
-        },
     }
-}
-
-fn confirmation_decision(pending: &PendingRebind, event: binding_flow::Event) -> BindingDecision {
-    let state = advance(binding_flow::State::AwaitConfirmation, event);
-    match state {
-        binding_flow::State::SubmitProposal => BindingDecision::SubmitProposal(pending.proposal()),
-        binding_flow::State::Current => BindingDecision::Current(Binding::bound(
-            pending.expected_revision,
-            pending.confirmation.current.clone(),
-        )),
-        other => {
-            unreachable!("confirmation transition landed in undeclared answer state {other:?}")
-        }
-    }
-}
-
-/// Consume the confirmation task result. Only a completed explicit
-/// `Confirmed` answer yields a proposal; every other answer keeps the old
-/// value.
-pub(crate) fn answer_confirmation(
-    pending: &PendingRebind,
-    result: ProcessResult<ConfirmationOutcome>,
-) -> BindingDecision {
-    let event = match result {
-        ProcessResult::Completed(ConfirmationOutcome::Confirmed) => binding_flow::Event::Confirmed,
-        ProcessResult::Completed(ConfirmationOutcome::Cancelled) => binding_flow::Event::Cancelled,
-        ProcessResult::Completed(ConfirmationOutcome::Unconfirmed) => {
-            binding_flow::Event::Unconfirmed
-        }
-        ProcessResult::Refused(_) => binding_flow::Event::ConfirmationRefused,
-        ProcessResult::Unavailable(_) => binding_flow::Event::ConfirmationUnavailable,
-        ProcessResult::Failed(_) => binding_flow::Event::ConfirmationFailed,
-    };
-    confirmation_decision(pending, event)
 }
 
 #[cfg(test)]

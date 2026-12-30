@@ -26,7 +26,7 @@ pub use position::{
 };
 pub use tasks::RealTaskRunner;
 
-use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query_flow};
+use machine::{host_command_flow, host_output_flow, host_query_flow};
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -42,8 +42,7 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
-    BindingTaskStart,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest, BindingTaskStart,
 };
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
@@ -656,8 +655,7 @@ impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
 /// return shared boundary shapes. The Host never reaches into pure functions.
 pub trait HostTasks {
     /// Advance the component binding task machine by one declared input.
-    fn binding_task(&mut self, task: TaskDescriptor, input: BindingTaskInput)
-    -> BindingTaskOutcome;
+    fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome;
 
     /// Advance the component query task machine by one declared input.
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
@@ -942,14 +940,6 @@ impl HostRun {
     }
 }
 
-#[derive(Default)]
-struct BindingPending {
-    candidate: Option<AddressCandidate>,
-    confirmation: Option<RebindConfirmation>,
-    proposal: Option<ConditionalWriteProposal>,
-    report: Option<BindingTaskReport>,
-}
-
 struct QueryPending {
     binding_result: Option<ProcessResult<Binding>>,
     dispatch: Option<QueryDispatch>,
@@ -1060,72 +1050,43 @@ impl<'a> Host<'a> {
         run: &mut HostRun,
         binding_request: BindingTaskRequest,
     ) -> BindingTaskReport {
-        let mut state = host_binding_flow::State::Start;
-        let mut pending = BindingPending::default();
+        let start = BindingTaskStart {
+            scope: request.scope.clone(),
+            request: binding_request,
+            observed_at: run.now,
+            page_version: self.config.page_version.clone(),
+        };
+        let mut outcome = self.call_binding_task(run, BindingTaskInput::Start(start));
         loop {
-            let outcome = match state {
-                host_binding_flow::State::Start => {
-                    let start = BindingTaskStart {
-                        scope: request.scope.clone(),
-                        request: binding_request,
-                        observed_at: run.now,
-                        page_version: self.config.page_version.clone(),
-                    };
-                    self.call_binding_task(run, BindingTaskInput::Start(start))
-                }
-                host_binding_flow::State::Input => {
+            outcome = match outcome {
+                BindingTaskOutcome::AddressInputRequired => {
                     let result = self.io.read_address();
                     self.call_binding_task(run, BindingTaskInput::AddressInput(result))
                 }
-                host_binding_flow::State::Validate => {
-                    let candidate = pending
-                        .candidate
-                        .take()
-                        .expect("binding flow validated a candidate after it was supplied");
+                BindingTaskOutcome::AddressValidationRequired(candidate) => {
                     let result = self.call_validate(candidate, run);
                     self.call_binding_task(run, BindingTaskInput::Validation(result))
                 }
-                host_binding_flow::State::Read => {
+                BindingTaskOutcome::BindingReadRequired => {
                     let result = self.call_read_binding(&request.scope, run);
                     self.call_binding_task(run, BindingTaskInput::Read(result))
                 }
-                host_binding_flow::State::Confirm => {
-                    let confirmation = pending
-                        .confirmation
-                        .clone()
-                        .expect("binding flow confirmed after confirmation was requested");
+                BindingTaskOutcome::ConfirmationRequired(confirmation) => {
                     let result = self.call_confirm_rebind(&confirmation, run);
                     self.call_binding_task(run, BindingTaskInput::Confirmation(result))
                 }
-                host_binding_flow::State::Store => {
-                    let proposal = pending
-                        .proposal
-                        .take()
-                        .expect("binding flow stored after proposal was requested");
+                BindingTaskOutcome::StoreRequired(proposal) => {
                     run.lifecycle.acquire("setting-write");
                     let result = self.call_store_binding(proposal, run);
                     run.lifecycle.release_one();
                     self.call_binding_task(run, BindingTaskInput::Store(result))
                 }
-                host_binding_flow::State::Reread => {
+                BindingTaskOutcome::BindingRereadRequired => {
                     let result = self.call_read_binding(&request.scope, run);
                     self.call_binding_task(run, BindingTaskInput::Reread(result))
                 }
-                host_binding_flow::State::BindingReportReady => {
-                    unreachable!("binding flow loop stops before its terminal state")
-                }
+                BindingTaskOutcome::ReportReady(report) => return report,
             };
-            let event = binding_outcome_event(outcome, &mut pending);
-            state = state
-                .step(event)
-                .expect("host_binding_flow declares every outcome cell");
-            // Wiring: the Host flow loop ends only at its declared terminal state.
-            if state == host_binding_flow::State::BindingReportReady {
-                return pending
-                    .report
-                    .take()
-                    .expect("binding report was supplied with the terminal event");
-            }
         }
     }
 
@@ -1267,9 +1228,8 @@ impl<'a> Host<'a> {
         run: &mut HostRun,
         input: BindingTaskInput,
     ) -> BindingTaskOutcome {
-        let task = BindingTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.binding_task(task, input)
+        run.task_order.push(TaskKind::BindingTask);
+        self.tasks.binding_task(input)
     }
 
     fn call_query_task(&mut self, run: &mut HostRun, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -1395,37 +1355,6 @@ fn route_command(command: HostCommand) -> host_command_flow::State {
     host_command_flow::State::Received
         .step(event)
         .expect("host_command_flow declares every command cell")
-}
-
-/// Wiring: carry payload values from the binding outcome class to the next
-/// declared Host event. No binding rule is evaluated here.
-fn binding_outcome_event(
-    outcome: BindingTaskOutcome,
-    pending: &mut BindingPending,
-) -> host_binding_flow::Event {
-    match outcome {
-        BindingTaskOutcome::AddressInputRequired => host_binding_flow::Event::AddressInputRequired,
-        BindingTaskOutcome::AddressValidationRequired(candidate) => {
-            pending.candidate = Some(candidate);
-            host_binding_flow::Event::AddressValidationRequired
-        }
-        BindingTaskOutcome::BindingReadRequired => host_binding_flow::Event::BindingReadRequired,
-        BindingTaskOutcome::ConfirmationRequired(confirmation) => {
-            pending.confirmation = Some(confirmation);
-            host_binding_flow::Event::ConfirmationRequired
-        }
-        BindingTaskOutcome::StoreRequired(proposal) => {
-            pending.proposal = Some(proposal);
-            host_binding_flow::Event::StoreRequired
-        }
-        BindingTaskOutcome::BindingRereadRequired => {
-            host_binding_flow::Event::BindingRereadRequired
-        }
-        BindingTaskOutcome::ReportReady(report) => {
-            pending.report = Some(report);
-            host_binding_flow::Event::ReportReady
-        }
-    }
 }
 
 /// Wiring: carry payload values from the query outcome class to the next

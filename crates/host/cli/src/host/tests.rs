@@ -51,36 +51,6 @@ fn report_from_view() -> Report {
     }
 }
 
-fn proposal_from_bind() -> ConditionalWriteProposal {
-    let mut session = BindingTaskSession::new();
-    let start = session.advance(BindingTaskInput::Start(binding_start(
-        BindingTaskRequest::Bind,
-    )));
-    assert!(matches!(start, BindingTaskOutcome::AddressInputRequired));
-    let input = session.advance(BindingTaskInput::AddressInput(ProcessResult::Completed(
-        AddressCandidate::from_input(WALLET_A.to_string()),
-    )));
-    assert!(matches!(
-        input,
-        BindingTaskOutcome::AddressValidationRequired(_)
-    ));
-    let validation = session.advance(BindingTaskInput::Validation(
-        ValidateAddressOutcome::Succeeded(wallet(WALLET_A)),
-    ));
-    assert!(matches!(
-        validation,
-        BindingTaskOutcome::BindingReadRequired
-    ));
-    let read = session.advance(BindingTaskInput::Read(ProcessResult::Completed(Binding {
-        revision: Revision::INITIAL,
-        state: BindingState::Unbound,
-    })));
-    match read {
-        BindingTaskOutcome::StoreRequired(proposal) => proposal,
-        other => panic!("unbound bind session did not propose a store: {other:?}"),
-    }
-}
-
 #[test]
 fn route_command_maps_every_declared_command_exhaustively() {
     let cases = [
@@ -105,91 +75,97 @@ fn route_command_maps_every_declared_command_exhaustively() {
     );
 }
 
-#[test]
-fn binding_outcome_event_maps_every_outcome_class_and_captures_payloads() {
-    let confirmation = RebindConfirmation {
-        scope: scope(),
-        current: wallet(WALLET_A),
-        proposed: wallet(WALLET_B),
-    };
-    let proposal = proposal_from_bind();
-    let expected_proposal = proposal.clone();
-    let report = report_from_view();
-    let expected_report = report.clone();
-    let outcomes = [
-        (
-            BindingTaskOutcome::AddressInputRequired,
-            host_binding_flow::Event::AddressInputRequired,
-        ),
-        (
-            BindingTaskOutcome::AddressValidationRequired(AddressCandidate::from_input(
-                WALLET_A.to_string(),
-            )),
-            host_binding_flow::Event::AddressValidationRequired,
-        ),
-        (
-            BindingTaskOutcome::BindingReadRequired,
-            host_binding_flow::Event::BindingReadRequired,
-        ),
-        (
-            BindingTaskOutcome::ConfirmationRequired(confirmation.clone()),
-            host_binding_flow::Event::ConfirmationRequired,
-        ),
-        (
-            BindingTaskOutcome::StoreRequired(proposal),
-            host_binding_flow::Event::StoreRequired,
-        ),
-        (
-            BindingTaskOutcome::BindingRereadRequired,
-            host_binding_flow::Event::BindingRereadRequired,
-        ),
-        (
-            BindingTaskOutcome::ReportReady(BindingTaskReport {
-                report: report.clone(),
-                contract_errors: Vec::new(),
-                store_write: None,
-            }),
-            host_binding_flow::Event::ReportReady,
-        ),
-    ];
-
-    let mut seen = std::collections::BTreeSet::new();
-    for (outcome, expected_event) in outcomes {
-        let mut pending = BindingPending::default();
-        let event = binding_outcome_event(outcome, &mut pending);
-        assert_eq!(event, expected_event);
-        assert!(seen.insert(event.name()));
-        match expected_event {
-            host_binding_flow::Event::AddressValidationRequired => {
-                assert_eq!(
-                    pending.candidate.as_ref().map(AddressCandidate::raw_input),
-                    Some(WALLET_A)
-                );
-            }
-            host_binding_flow::Event::ConfirmationRequired => {
-                assert_eq!(pending.confirmation, Some(confirmation.clone()));
-            }
-            host_binding_flow::Event::StoreRequired => {
-                assert_eq!(pending.proposal, Some(expected_proposal.clone()));
-            }
-            host_binding_flow::Event::ReportReady => {
-                assert_eq!(
-                    pending.report.as_ref().map(|report| &report.report),
-                    Some(&expected_report)
-                );
-            }
-            _ => {
-                assert!(pending.candidate.is_none());
-                assert!(pending.confirmation.is_none());
-                assert!(pending.proposal.is_none());
-                assert!(pending.report.is_none());
-            }
-        }
+fn outcome_class(outcome: &BindingTaskOutcome) -> &'static str {
+    match outcome {
+        BindingTaskOutcome::AddressInputRequired => "AddressInputRequired",
+        BindingTaskOutcome::AddressValidationRequired(_) => "AddressValidationRequired",
+        BindingTaskOutcome::BindingReadRequired => "BindingReadRequired",
+        BindingTaskOutcome::ConfirmationRequired(_) => "ConfirmationRequired",
+        BindingTaskOutcome::StoreRequired(_) => "StoreRequired",
+        BindingTaskOutcome::BindingRereadRequired => "BindingRereadRequired",
+        BindingTaskOutcome::ReportReady(_) => "ReportReady",
     }
+}
+
+fn advance_bind_to_read(proposed: &str) -> BindingTaskSession {
+    let mut session = BindingTaskSession::new();
+    assert!(matches!(
+        session.advance(BindingTaskInput::Start(binding_start(
+            BindingTaskRequest::Bind
+        ))),
+        BindingTaskOutcome::AddressInputRequired
+    ));
+    assert!(matches!(
+        session.advance(BindingTaskInput::AddressInput(ProcessResult::Completed(
+            AddressCandidate::from_input(proposed.to_string())
+        ))),
+        BindingTaskOutcome::AddressValidationRequired(_)
+    ));
+    assert!(matches!(
+        session.advance(BindingTaskInput::Validation(
+            ValidateAddressOutcome::Succeeded(wallet(proposed))
+        )),
+        BindingTaskOutcome::BindingReadRequired
+    ));
+    session
+}
+
+#[test]
+fn binding_task_session_covers_direct_outcome_classes() {
+    let mut seen = std::collections::BTreeSet::new();
+
+    let mut started = BindingTaskSession::new();
+    seen.insert(outcome_class(&started.advance(BindingTaskInput::Start(
+        binding_start(BindingTaskRequest::Bind),
+    ))));
+
+    let mut input = BindingTaskSession::new();
+    input.advance(BindingTaskInput::Start(binding_start(
+        BindingTaskRequest::Bind,
+    )));
+    seen.insert(outcome_class(&input.advance(
+        BindingTaskInput::AddressInput(ProcessResult::Completed(AddressCandidate::from_input(
+            WALLET_A.to_string(),
+        ))),
+    )));
+
+    let mut confirming = advance_bind_to_read(WALLET_B);
+    seen.insert("BindingReadRequired");
+    seen.insert(outcome_class(&confirming.advance(BindingTaskInput::Read(
+        ProcessResult::Completed(Binding {
+            revision: Revision(1),
+            state: BindingState::Bound(wallet(WALLET_A)),
+        }),
+    ))));
+
+    let mut unbound = advance_bind_to_read(WALLET_A);
+    let written = match unbound.advance(BindingTaskInput::Read(ProcessResult::Completed(Binding {
+        revision: Revision::INITIAL,
+        state: BindingState::Unbound,
+    }))) {
+        BindingTaskOutcome::StoreRequired(written) => written,
+        other => panic!("unbound bind must report StoreRequired, got {other:?}"),
+    };
+    assert_eq!(written.scope, scope());
+    assert_eq!(written.expected_revision, Revision::INITIAL);
+    assert!(format!("{:?}", written.change).starts_with("Set("));
+    seen.insert("StoreRequired");
+
+    let mut report = BindingTaskSession::new();
+    report.advance(BindingTaskInput::Start(binding_start(
+        BindingTaskRequest::View,
+    )));
+    seen.insert(outcome_class(&report.advance(BindingTaskInput::Read(
+        ProcessResult::Completed(Binding {
+            revision: Revision::INITIAL,
+            state: BindingState::Unbound,
+        }),
+    ))));
+
     assert_eq!(
         seen.len(),
-        host_binding_flow::Event::ALL.len(),
-        "every declared binding flow event must be reachable from one outcome class"
+        6,
+        "all six directly reachable binding outcome classes must appear: {seen:?}"
     );
 }
 

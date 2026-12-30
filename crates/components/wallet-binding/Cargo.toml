@@ -5,6 +5,5 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-uniclaviger-component-task-contract.workspace = true
 uniclaviger-data.workspace = true
 uniclaviger-kernel.workspace = true
