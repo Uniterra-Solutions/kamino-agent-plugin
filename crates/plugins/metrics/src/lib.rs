@@ -185,8 +185,8 @@ mod tests;
 pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 pub use http_source::{MetricsConfig, MetricsHttpSource};
 pub use task::{
-    MetricsResultClass, MetricsTaskOutcome, metrics_read_flow, read_obligation_pnl_flow,
-    read_vault_metrics_flow, read_vault_pnl_flow,
+    MetricsResultClass, MetricsTaskOutcome, metrics_read_flow, read_liquidity_pnl_flow,
+    read_obligation_pnl_flow, read_vault_metrics_flow, read_vault_pnl_flow,
 };
 
 /// Field lookup owned by the metrics plugin over Host-injected catalog values.
@@ -893,6 +893,10 @@ fn is_vault_metrics_field(field: &FieldId) -> bool {
     matches!(field.as_str(), "earn.apy")
 }
 
+fn is_liquidity_pnl_field(field: &FieldId) -> bool {
+    matches!(field.as_str(), "liquidity.strategy_pnl")
+}
+
 fn advance_obligation_pnl(
     state: read_obligation_pnl_flow::State,
     event: read_obligation_pnl_flow::Event,
@@ -1084,6 +1088,72 @@ fn vault_metrics_terminal(
         FieldVerdict::Failed => (
             read_vault_metrics_flow::State::Failed,
             read_vault_metrics_flow::Event::ReachFailed,
+        ),
+    }
+}
+
+fn advance_liquidity_pnl(
+    state: read_liquidity_pnl_flow::State,
+    event: read_liquidity_pnl_flow::Event,
+) -> read_liquidity_pnl_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "read_liquidity_pnl_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+fn liquidity_pnl_terminal(
+    verdict: FieldVerdict,
+) -> (
+    read_liquidity_pnl_flow::State,
+    read_liquidity_pnl_flow::Event,
+) {
+    match verdict {
+        FieldVerdict::Fields => (
+            read_liquidity_pnl_flow::State::Fields,
+            read_liquidity_pnl_flow::Event::ReachFields,
+        ),
+        FieldVerdict::NotProvided => (
+            read_liquidity_pnl_flow::State::NotProvided,
+            read_liquidity_pnl_flow::Event::ReachNotProvided,
+        ),
+        FieldVerdict::WrongUnit => (
+            read_liquidity_pnl_flow::State::WrongUnit,
+            read_liquidity_pnl_flow::Event::ReachWrongUnit,
+        ),
+        FieldVerdict::UnknownPeriod => (
+            read_liquidity_pnl_flow::State::UnknownPeriod,
+            read_liquidity_pnl_flow::Event::ReachUnknownPeriod,
+        ),
+        FieldVerdict::BadShape => (
+            read_liquidity_pnl_flow::State::BadShape,
+            read_liquidity_pnl_flow::Event::ReachBadShape,
+        ),
+        FieldVerdict::Refused => (
+            read_liquidity_pnl_flow::State::Refused,
+            read_liquidity_pnl_flow::Event::ReachRefused,
+        ),
+        FieldVerdict::UnavailableTimeout => (
+            read_liquidity_pnl_flow::State::UnavailableTimeout,
+            read_liquidity_pnl_flow::Event::ReachTimeout,
+        ),
+        FieldVerdict::StoppedByBudget => (
+            read_liquidity_pnl_flow::State::StoppedByBudget,
+            read_liquidity_pnl_flow::Event::ReachBudget,
+        ),
+        FieldVerdict::StoppedDuplicateCursor => (
+            read_liquidity_pnl_flow::State::StoppedDuplicateCursor,
+            read_liquidity_pnl_flow::Event::ReachDuplicateCursor,
+        ),
+        FieldVerdict::Unsupported => (
+            read_liquidity_pnl_flow::State::Unsupported,
+            read_liquidity_pnl_flow::Event::ReachUnsupported,
+        ),
+        FieldVerdict::Failed => (
+            read_liquidity_pnl_flow::State::Failed,
+            read_liquidity_pnl_flow::Event::ReachFailed,
         ),
     }
 }
@@ -1415,6 +1485,43 @@ fn read_vault_metrics(
     processed
 }
 
+fn read_liquidity_pnl(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    source: &dyn MetricsSource,
+    catalog: &FieldCatalog,
+) -> Processed {
+    let mut flow = read_liquidity_pnl_flow::State::Requested;
+    let processed = match precheck_field(target, field_request, field, catalog) {
+        Err(processed) => {
+            flow = advance_liquidity_pnl(flow, read_liquidity_pnl_flow::Event::SkipGet);
+            processed
+        }
+        Ok((contract, expected_unit)) => {
+            flow = advance_liquidity_pnl(flow, read_liquidity_pnl_flow::Event::Get);
+            let processed = lookup_field(
+                target,
+                field_request,
+                field,
+                contract,
+                expected_unit,
+                source,
+            );
+            flow = advance_liquidity_pnl(flow, read_liquidity_pnl_flow::Event::LookupComplete);
+            processed
+        }
+    };
+    flow = advance_liquidity_pnl(flow, read_liquidity_pnl_flow::Event::Decide);
+    let (terminal, event) = liquidity_pnl_terminal(processed.verdict);
+    flow = advance_liquidity_pnl(flow, event);
+    debug_assert_eq!(
+        flow, terminal,
+        "ReadLiquidityPnl terminal state must match its field verdict"
+    );
+    processed
+}
+
 fn process_field(
     target: &QueryTarget,
     field_request: &FieldRequest,
@@ -1430,6 +1537,9 @@ fn process_field(
     }
     if is_vault_metrics_field(field) {
         return read_vault_metrics(target, field_request, field, source, catalog);
+    }
+    if is_liquidity_pnl_field(field) {
+        return read_liquidity_pnl(target, field_request, field, source, catalog);
     }
     match precheck_field(target, field_request, field, catalog) {
         Ok((contract, expected_unit)) => lookup_field(
