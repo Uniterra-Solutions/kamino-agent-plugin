@@ -22,10 +22,10 @@ use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
 };
 use uniclaviger_rpc::{
-    PositionBatchOutcome, PositionBatchTask, PositionReadEndpoint, PositionReadError,
-    PositionReadOutcome, PositionReadRequest, PositionReadResultClass, PositionReadTask,
-    RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass,
-    RpcTask, RpcTransport, RpcTransportError,
+    PositionBatchTask, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
+    PositionReadRequest, PositionReadResultClass, PositionReadTask, RpcCallOutcome, RpcCallRequest,
+    RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass, RpcTask, RpcTransport,
+    RpcTransportError,
 };
 use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
@@ -230,6 +230,115 @@ pub(super) fn system_sleeper() -> Box<dyn HostSleeper> {
     Box::new(SystemSleeper)
 }
 
+/// Host retry decision for one single-endpoint RPC read. Plugins return typed
+/// result classes only; this Host table decides retry versus stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostRpcRetry {
+    RetrySameEndpoint,
+    Stop,
+}
+
+impl HostRpcRetry {
+    fn retries(self) -> bool {
+        matches!(self, Self::RetrySameEndpoint)
+    }
+}
+
+/// Host-owned bounded retry loop shared by every single-endpoint RPC read.
+/// Every attempt re-dispatches the same request to the same endpoint and the
+/// final typed outcome is returned unchanged.
+fn schedule_retry<T>(
+    retry_policy: HostRetryPolicy,
+    sleeper: &dyn HostSleeper,
+    mut attempt_fn: impl FnMut() -> T,
+    retry: impl Fn(&T) -> HostRpcRetry,
+) -> (T, usize) {
+    let max_attempts = retry_policy.max_attempts();
+    let mut attempt = 1usize;
+    loop {
+        let outcome = attempt_fn();
+        if !retry(&outcome).retries() || attempt >= max_attempts {
+            return (outcome, attempt);
+        }
+        let delay = retry_policy.retry_delay(attempt - 1);
+        sleeper.sleep(delay);
+        attempt += 1;
+    }
+}
+
+/// Host retry table for the generic RPC exchange outcomes. Only plausibly
+/// transient failures are retried; refusals, unsupported queries, duplicate
+/// cursors and complete answers stop immediately.
+fn retry_rpc_exchange(outcome: &RpcCallOutcome) -> HostRpcRetry {
+    match outcome.result_class {
+        RpcResultClass::Complete
+        | RpcResultClass::Refused
+        | RpcResultClass::StoppedDuplicateCursor
+        | RpcResultClass::Unsupported => HostRpcRetry::Stop,
+        RpcResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
+        RpcResultClass::StoppedByBudget => {
+            if matches!(outcome.stop_reason, Some(StopReason::LimitReached)) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+        RpcResultClass::Failed => {
+            if matches!(
+                outcome.stop_reason,
+                Some(
+                    StopReason::SourceFailed
+                        | StopReason::PaginationInterrupted
+                        | StopReason::Timeout
+                )
+            ) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+    }
+}
+
+/// Host retry table for the complete position read and single final batch
+/// outcomes. Both typed results share the same transient-failure classes.
+fn retry_position_result(
+    class: PositionReadResultClass,
+    error: Option<PositionReadError>,
+) -> HostRpcRetry {
+    match class {
+        PositionReadResultClass::Complete
+        | PositionReadResultClass::Refused
+        | PositionReadResultClass::StoppedDuplicateCursor
+        | PositionReadResultClass::Unsupported => HostRpcRetry::Stop,
+        PositionReadResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
+        PositionReadResultClass::StoppedByBudget => {
+            if matches!(error, Some(PositionReadError::RateLimited)) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+        PositionReadResultClass::Failed => {
+            if matches!(
+                error,
+                Some(PositionReadError::TransportFailed | PositionReadError::ServerFailed)
+            ) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+    }
+}
+
+fn retry_raw_rpc(attempt: &RawRpcAttempt) -> HostRpcRetry {
+    match attempt {
+        RawRpcAttempt::Retryable => HostRpcRetry::RetrySameEndpoint,
+        RawRpcAttempt::Result(_) | RawRpcAttempt::Failed => HostRpcRetry::Stop,
+    }
+}
+
 /// One scheduled RPC dispatch result: final outcome plus the attempt count.
 struct ScheduledRpcOutcome {
     outcome: RpcCallOutcome,
@@ -287,20 +396,13 @@ fn schedule_rpc(
     sleeper: &dyn HostSleeper,
     request: &RpcCallRequest,
 ) -> ScheduledRpcOutcome {
-    let max_attempts = retry_policy.max_attempts();
-    let mut attempt = 1usize;
-    loop {
-        let outcome = RpcTask::new(transport).run(request).outcome;
-        if !is_retryable(&outcome) || attempt >= max_attempts {
-            return ScheduledRpcOutcome {
-                outcome,
-                attempts: attempt,
-            };
-        }
-        let delay = retry_policy.retry_delay(attempt - 1);
-        sleeper.sleep(delay);
-        attempt += 1;
-    }
+    let (outcome, attempts) = schedule_retry(
+        retry_policy,
+        sleeper,
+        || RpcTask::new(transport).run(request).outcome,
+        retry_rpc_exchange,
+    );
+    ScheduledRpcOutcome { outcome, attempts }
 }
 
 impl KlendAccountSource for HostKlendSource {
@@ -343,28 +445,6 @@ impl KlendAccountSource for HostKlendSource {
             },
         };
         map_account_response(self.schedule(&request).outcome)
-    }
-}
-
-/// Retry table: only failures that are plausibly transient are retried.
-/// Refusals, unsupported queries, duplicate cursors and complete answers are
-/// returned immediately.
-fn is_retryable(outcome: &RpcCallOutcome) -> bool {
-    match outcome.result_class {
-        RpcResultClass::Complete
-        | RpcResultClass::Refused
-        | RpcResultClass::StoppedDuplicateCursor
-        | RpcResultClass::Unsupported => false,
-        RpcResultClass::UnavailableTimeout => true,
-        RpcResultClass::StoppedByBudget => {
-            matches!(outcome.stop_reason, Some(StopReason::LimitReached))
-        }
-        RpcResultClass::Failed => matches!(
-            outcome.stop_reason,
-            Some(
-                StopReason::SourceFailed | StopReason::PaginationInterrupted | StopReason::Timeout
-            )
-        ),
     }
 }
 
@@ -432,6 +512,14 @@ fn map_account_response(outcome: RpcCallOutcome) -> AccountResponse {
 
 const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 
+/// Typed classification of one raw Host RPC read attempt. The Host retry
+/// table decides whether `Retryable` is re-dispatched on the same endpoint.
+enum RawRpcAttempt {
+    Result(Value),
+    Retryable,
+    Failed,
+}
+
 /// Host-owned position read adapter bound to one immutable endpoint.
 ///
 /// Every retry re-dispatches the same request to the same endpoint with the
@@ -485,6 +573,51 @@ impl HostPositionReader {
         .map_err(|_| PositionError::UnsupportedConfiguration)
     }
 
+    fn raw_rpc_attempt(&self, body: &str) -> RawRpcAttempt {
+        match self.transport.post(&RpcHttpRequest {
+            url: self.endpoint.as_str().to_string(),
+            body: body.to_string(),
+        }) {
+            Ok(response) if (200..300).contains(&response.status) => {
+                let Ok(value) = serde_json::from_str::<Value>(&response.body) else {
+                    return RawRpcAttempt::Failed;
+                };
+                if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+                    || value.get("id").and_then(Value::as_u64) != Some(1)
+                {
+                    return RawRpcAttempt::Failed;
+                }
+                match value.get("error") {
+                    Some(error) => {
+                        if error.get("code").and_then(Value::as_i64) == Some(-32005) {
+                            RawRpcAttempt::Retryable
+                        } else {
+                            RawRpcAttempt::Failed
+                        }
+                    }
+                    None => match value.get("result") {
+                        Some(result) => RawRpcAttempt::Result(result.clone()),
+                        None => RawRpcAttempt::Failed,
+                    },
+                }
+            }
+            Ok(response) => {
+                if response.status == 429
+                    || response.status == 408
+                    || response.status == 504
+                    || (500..600).contains(&response.status)
+                {
+                    RawRpcAttempt::Retryable
+                } else {
+                    RawRpcAttempt::Failed
+                }
+            }
+            Err(RpcTransportError::Timeout) | Err(RpcTransportError::ConnectionFailed) => {
+                RawRpcAttempt::Retryable
+            }
+        }
+    }
+
     fn raw_rpc_result(&self, method: &str, params: Value) -> Result<Value, PositionError> {
         let body = json!({
             "jsonrpc": "2.0",
@@ -493,64 +626,17 @@ impl HostPositionReader {
             "params": params,
         })
         .to_string();
-        let max_attempts = self.retry_policy.max_attempts();
-        let mut attempt = 1usize;
-        loop {
-            let mut retryable = false;
-            let result = match self.transport.post(&RpcHttpRequest {
-                url: self.endpoint.as_str().to_string(),
-                body: body.clone(),
-            }) {
-                Ok(response) if (200..300).contains(&response.status) => {
-                    let value: Value = serde_json::from_str(&response.body)
-                        .map_err(|_| PositionError::SnapshotIncomplete)?;
-                    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-                        || value.get("id").and_then(Value::as_u64) != Some(1)
-                    {
-                        return Err(PositionError::SnapshotIncomplete);
-                    }
-                    match value.get("error") {
-                        Some(error) => {
-                            let code = error.get("code").and_then(Value::as_i64);
-                            if code == Some(-32005) {
-                                retryable = true;
-                                None
-                            } else {
-                                return Err(PositionError::SnapshotIncomplete);
-                            }
-                        }
-                        None => match value.get("result") {
-                            Some(result) => Some(result.clone()),
-                            None => return Err(PositionError::SnapshotIncomplete),
-                        },
-                    }
-                }
-                Ok(response) => {
-                    if response.status == 429
-                        || response.status == 408
-                        || response.status == 504
-                        || (500..600).contains(&response.status)
-                    {
-                        retryable = true;
-                    } else {
-                        return Err(PositionError::SnapshotIncomplete);
-                    }
-                    None
-                }
-                Err(RpcTransportError::Timeout) | Err(RpcTransportError::ConnectionFailed) => {
-                    retryable = true;
-                    None
-                }
-            };
-            if let Some(result) = result {
-                return Ok(result);
+        let (attempt, _attempts) = schedule_retry(
+            self.retry_policy,
+            self.sleeper.as_ref(),
+            || self.raw_rpc_attempt(&body),
+            retry_raw_rpc,
+        );
+        match attempt {
+            RawRpcAttempt::Result(result) => Ok(result),
+            RawRpcAttempt::Retryable | RawRpcAttempt::Failed => {
+                Err(PositionError::SnapshotIncomplete)
             }
-            if !retryable || attempt >= max_attempts {
-                return Err(PositionError::SnapshotIncomplete);
-            }
-            let delay = self.retry_policy.retry_delay(attempt - 1);
-            self.sleeper.sleep(delay);
-            attempt += 1;
         }
     }
 
@@ -590,17 +676,13 @@ impl HostPositionReader {
                 error: Some(PositionReadError::InvalidRpcUrl),
             };
         }
-        let max_attempts = self.retry_policy.max_attempts();
-        let mut attempt = 1usize;
-        loop {
-            let outcome = PositionReadTask::new(self.transport.as_ref()).run(request);
-            if !is_retryable_position_read(&outcome) || attempt >= max_attempts {
-                return outcome;
-            }
-            let delay = self.retry_policy.retry_delay(attempt - 1);
-            self.sleeper.sleep(delay);
-            attempt += 1;
-        }
+        let (outcome, _attempts) = schedule_retry(
+            self.retry_policy,
+            self.sleeper.as_ref(),
+            || PositionReadTask::new(self.transport.as_ref()).run(request),
+            |outcome| retry_position_result(outcome.result_class, outcome.error),
+        );
+        outcome
     }
 }
 
@@ -624,35 +706,16 @@ pub(super) struct HostPositionBatchSource<'a> {
 
 impl KlendBatchSource for HostPositionBatchSource<'_> {
     fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
-        let max_attempts = self.reader.retry_policy.max_attempts();
-        let mut attempt = 1usize;
-        loop {
-            let outcome = PositionBatchTask::new(self.reader.transport.as_ref())
-                .run(&self.reader.endpoint, &input);
-            if !is_retryable_position_batch(&outcome) || attempt >= max_attempts {
-                return outcome.task_result();
-            }
-            let delay = self.reader.retry_policy.retry_delay(attempt - 1);
-            self.reader.sleeper.sleep(delay);
-            attempt += 1;
-        }
-    }
-}
-
-fn is_retryable_position_batch(outcome: &PositionBatchOutcome) -> bool {
-    match outcome.result_class {
-        PositionReadResultClass::Complete
-        | PositionReadResultClass::Refused
-        | PositionReadResultClass::Unsupported
-        | PositionReadResultClass::StoppedDuplicateCursor => false,
-        PositionReadResultClass::UnavailableTimeout => true,
-        PositionReadResultClass::StoppedByBudget => {
-            matches!(outcome.error, Some(PositionReadError::RateLimited))
-        }
-        PositionReadResultClass::Failed => matches!(
-            outcome.error,
-            Some(PositionReadError::TransportFailed | PositionReadError::ServerFailed)
-        ),
+        let (outcome, _attempts) = schedule_retry(
+            self.reader.retry_policy,
+            self.reader.sleeper.as_ref(),
+            || {
+                PositionBatchTask::new(self.reader.transport.as_ref())
+                    .run(&self.reader.endpoint, &input)
+            },
+            |outcome| retry_position_result(outcome.result_class, outcome.error),
+        );
+        outcome.task_result()
     }
 }
 
@@ -859,25 +922,6 @@ impl HostPositionTransports {
 
     pub(super) fn tx_transport(&self) -> &dyn SolanaRpcTransport {
         self.tx_transport.as_ref()
-    }
-}
-
-/// Retry table for the position read task: only plausibly transient
-/// idempotent read failures are retried within the Host policy bound.
-fn is_retryable_position_read(outcome: &PositionReadOutcome) -> bool {
-    match outcome.result_class {
-        PositionReadResultClass::Complete
-        | PositionReadResultClass::Refused
-        | PositionReadResultClass::StoppedDuplicateCursor
-        | PositionReadResultClass::Unsupported => false,
-        PositionReadResultClass::UnavailableTimeout => true,
-        PositionReadResultClass::StoppedByBudget => {
-            matches!(outcome.error, Some(PositionReadError::RateLimited))
-        }
-        PositionReadResultClass::Failed => matches!(
-            outcome.error,
-            Some(PositionReadError::TransportFailed | PositionReadError::ServerFailed)
-        ),
     }
 }
 
@@ -1432,6 +1476,7 @@ mod position_tests {
     use std::rc::Rc;
 
     use serde_json::json;
+    use uniclaviger_data::position::{AccountDemand, ScanEvidence};
     use uniclaviger_rpc::{PositionReadError, PositionReadRequest, PositionReadResultClass};
 
     use super::*;
@@ -1705,5 +1750,48 @@ mod position_tests {
         let read_calls = read.calls();
         assert_eq!(read_calls.len(), 3);
         assert!(read_calls.iter().all(|call| call.url == ENDPOINT));
+
+        // The single final batch uses the same Host retry table: server
+        // failure and timeout are retried on the same endpoint and body.
+        let batch_read = ScriptedRead::new([
+            https(500, "{}"),
+            Err(RpcTransportError::Timeout),
+            https(200, &batch_empty()),
+        ]);
+        let batch_sleeper = Sleeper::default();
+        let batch_transports = HostPositionTransports::new(
+            endpoint(ENDPOINT),
+            Box::new(batch_read.clone()),
+            Box::new(ScriptedTx::new()),
+            HostRetryPolicy::new(3, Duration::from_millis(10), Duration::from_millis(50)),
+            Box::new(batch_sleeper.clone()),
+        );
+        let scan = ScanEvidence::new(
+            AccountId::new("KLend2g3cP87fffoy8q1mMqGKjrxjC8boSyAYavgmjD"),
+            Slot(500),
+            vec![Slot(500)],
+            Vec::new(),
+            Vec::new(),
+            true,
+            true,
+        )
+        .unwrap();
+        let demand = AccountDemand::new(Some(Slot(450)), vec![AccountId::new(RESERVE)]).unwrap();
+        let input =
+            PositionBatchInput::new(scan, Some(Slot(500)), Some(Slot(450)), demand).unwrap();
+        let mut batch_source = batch_transports.batch_source();
+        assert!(matches!(
+            batch_source.read_batch(input),
+            PositionTaskResult::Completed(_)
+        ));
+        let batch_calls = batch_read.calls();
+        assert_eq!(batch_calls.len(), 3);
+        assert!(batch_calls.iter().all(|call| call.url == ENDPOINT));
+        assert_eq!(batch_calls[0].body, batch_calls[1].body);
+        assert_eq!(batch_calls[1].body, batch_calls[2].body);
+        assert_eq!(
+            *batch_sleeper.sleeps.borrow(),
+            vec![Duration::from_millis(10), Duration::from_millis(20)]
+        );
     }
 }

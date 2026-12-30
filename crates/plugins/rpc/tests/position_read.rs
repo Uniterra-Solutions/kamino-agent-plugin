@@ -853,6 +853,25 @@ fn complete_read_sends_exact_filters_context_floor_and_returns_scanned_and_batch
 fn read_machine_is_valid_and_every_result_class_maps_to_its_terminal() {
     let spec: &MachineSpec = &position_read_flow::SPEC;
     validate_machine(spec).unwrap();
+    assert!(
+        spec.open.is_empty(),
+        "position_read_flow must close open states"
+    );
+    for state in position_read_flow::State::ALL {
+        if spec.terminal.contains(&state.name()) {
+            continue;
+        }
+        for event in position_read_flow::Event::ALL {
+            assert!(
+                spec.transitions.iter().any(|transition| {
+                    transition.from == state.name() && transition.event == event.name()
+                }),
+                "position_read_flow missing explicit cell ({}, {})",
+                state.name(),
+                event.name()
+            );
+        }
+    }
     let classes = [
         PositionReadResultClass::Complete,
         PositionReadResultClass::UnavailableTimeout,
