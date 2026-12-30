@@ -24,7 +24,9 @@ use uniclaviger_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostRequest, HostRetryPolicy, HostSleeper,
     HostStatus, HostTasks,
 };
-use uniclaviger_store::{ReadBindingOutcome, StoreReadOutcome};
+use uniclaviger_store::{
+    CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreTaskOutcome,
+};
 use uniclaviger_terminal::WriteConfirmationAnswer;
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
@@ -103,12 +105,11 @@ impl HostTasks for ScriptedWriteTasks {
         ProcessResult::Failed(SafeError::new(SafeErrorCode::ContractViolation, "unused"))
     }
 
-    fn store_binding(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
-        StoreWriteResult::NotSubmitted(SafeError::new(SafeErrorCode::ContractViolation, "unused"))
+    fn store_binding(&mut self, _input: ConditionalWriteProposal) -> StoreTaskOutcome {
+        StoreTaskOutcome::new(CommitBindingOutcome::NotSubmitted(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "unused",
+        )))
     }
 
     fn collect_portfolio(

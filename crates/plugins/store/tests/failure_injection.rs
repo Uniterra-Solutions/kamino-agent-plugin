@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_store::{
-    LocalStore, ReadBindingOutcome, StoreReadTask, StoreWriteTask, read_binding_flow,
-    store_write_flow,
+    CommitBindingOutcome, LocalStore, ReadBindingOutcome, StoreReadTask, StoreWriteTask,
+    commit_binding_flow, read_binding_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -77,7 +77,7 @@ fn store_write_failure_never_overwrites_existing_setting() {
         change: BindingChange::Set(wallet(WALLET_B)),
     };
     let outcome = StoreWriteTask::new(&blocked_store).run(&blocked_proposal);
-    assert_eq!(outcome.terminal, store_write_flow::State::NotSubmitted);
+    assert_eq!(outcome.terminal, commit_binding_flow::State::NotSubmitted);
     assert_eq!(outcome.result_class.terminal_state(), outcome.terminal);
     assert!(matches!(outcome.result, StoreWriteResult::NotSubmitted(_)));
 
@@ -87,8 +87,55 @@ fn store_write_failure_never_overwrites_existing_setting() {
         expected_revision: Revision(0),
         change: BindingChange::Set(wallet(WALLET_B)),
     });
-    assert_eq!(conflict.terminal, store_write_flow::State::Conflict);
+    assert_eq!(
+        conflict.terminal,
+        commit_binding_flow::State::RevisionConflict
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // Corrupt and insecure current settings refuse commit with their typed
+    // terminals and preserve the stored bytes.
+    let corrupt_dir = TempDir::new("write-corrupt");
+    let corrupt_store = LocalStore::new(&corrupt_dir.path);
+    let corrupt_path = setting_path(&corrupt_dir.path, &scope());
+    std::fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
+    let corrupt_bytes = b"{not-json".to_vec();
+    std::fs::write(&corrupt_path, &corrupt_bytes).unwrap();
+    let corrupt = StoreWriteTask::new(&corrupt_store).run(&ConditionalWriteProposal {
+        scope: scope(),
+        expected_revision: Revision(0),
+        change: BindingChange::Set(wallet(WALLET_B)),
+    });
+    assert_eq!(corrupt.terminal, commit_binding_flow::State::Corrupt);
+    assert!(matches!(
+        &corrupt.outcome,
+        CommitBindingOutcome::Corrupt(error) if error.code == SafeErrorCode::SettingCorrupt
+    ));
+    assert!(matches!(
+        &corrupt.result,
+        StoreWriteResult::NotSubmitted(error) if error.code == SafeErrorCode::SettingCorrupt
+    ));
+    assert_eq!(std::fs::read(&corrupt_path).unwrap(), corrupt_bytes);
+
+    let insecure_dir = TempDir::new("write-insecure");
+    let insecure_store = LocalStore::new(&insecure_dir.path);
+    let insecure_path = setting_path(&insecure_dir.path, &scope());
+    std::fs::create_dir_all(&insecure_path).unwrap();
+    let insecure = StoreWriteTask::new(&insecure_store).run(&ConditionalWriteProposal {
+        scope: scope(),
+        expected_revision: Revision(0),
+        change: BindingChange::Set(wallet(WALLET_B)),
+    });
+    assert_eq!(insecure.terminal, commit_binding_flow::State::Insecure);
+    assert!(matches!(
+        &insecure.outcome,
+        CommitBindingOutcome::Insecure(error) if error.code == SafeErrorCode::SettingUnreadable
+    ));
+    assert!(matches!(
+        &insecure.result,
+        StoreWriteResult::NotSubmitted(error) if error.code == SafeErrorCode::SettingUnreadable
+    ));
+    assert!(insecure_path.is_dir());
 }
 
 #[test]

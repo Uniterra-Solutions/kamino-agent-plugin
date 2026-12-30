@@ -16,7 +16,7 @@ use uniclaviger_data::contracts::{
 use uniclaviger_data::shapes::*;
 
 use crate::setting::encode_binding_config;
-use crate::task::store_write_flow;
+use crate::task::commit_binding_flow;
 use crate::{LocalStore, StoreReadTask, StoreWriteTask, default_config_root, resolve_config_root};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -677,7 +677,7 @@ fn default_config_location_is_absolute_outside_the_working_tree() {
 }
 
 #[test]
-fn store_write_flow_failure_terminal_classes_are_declared() {
+fn commit_binding_flow_failure_terminal_classes_are_declared() {
     let temp = TempDir::new("flow");
     let store = temp.store();
     let scope = mainnet_scope();
@@ -689,11 +689,11 @@ fn store_write_flow_failure_terminal_classes_are_declared() {
         Revision::INITIAL,
         &wallet(WALLET_B),
     ));
-    assert_eq!(outcome.terminal, store_write_flow::State::NotSubmitted);
+    assert_eq!(outcome.terminal, commit_binding_flow::State::NotSubmitted);
     assert_eq!(
         StoreWriteTask::new(&store)
             .run(&clear_proposal(&scope, Revision(0)))
             .terminal,
-        store_write_flow::State::Applied
+        commit_binding_flow::State::Committed
     );
 }

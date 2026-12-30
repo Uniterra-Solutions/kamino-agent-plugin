@@ -50,7 +50,7 @@ use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
 use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
-use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
+use uniclaviger_store::{LocalStore, StoreReadTask, StoreTaskOutcome, StoreWriteTask};
 use uniclaviger_terminal::TerminalIo;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -1332,12 +1332,8 @@ impl HostTasks for RacingTasks {
         requested
     }
 
-    fn store_binding(
-        &mut self,
-        task: TaskDescriptor,
-        input: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
-        self.inner.store_binding(task, input)
+    fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
+        self.inner.store_binding(input)
     }
 
     fn collect_portfolio(
@@ -2426,12 +2422,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.confirm_rebind(input)
     }
 
-    fn store_binding(
-        &mut self,
-        task: TaskDescriptor,
-        input: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
-        self.inner.store_binding(task, input)
+    fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
+        self.inner.store_binding(input)
     }
 
     fn collect_portfolio(

@@ -39,7 +39,7 @@ use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddress
 use uniclaviger_data::contracts::{
     ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence, KlendReadRequest,
     MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest, ProcessResult,
-    RebindConfirmation, RenderedOutput, StoreWriteResult,
+    RebindConfirmation, RenderedOutput,
 };
 use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeInput, OracleFeedView, OraclePlanEvidence, OraclePriceIndex,
@@ -71,7 +71,7 @@ use uniclaviger_rpc::{
     RpcHttpResponse, RpcTransport, RpcTransportError,
 };
 use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
-use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
+use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask, StoreTaskOutcome};
 use uniclaviger_tx_submit::SendOutcome;
 
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
@@ -366,11 +366,7 @@ impl HostTasks for AuthorizedTasks {
     fn confirm_rebind(&mut self, _: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
         unimplemented!("position harness never confirms rebind")
     }
-    fn store_binding(
-        &mut self,
-        _: TaskDescriptor,
-        _: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
+    fn store_binding(&mut self, _: ConditionalWriteProposal) -> StoreTaskOutcome {
         unimplemented!("position harness never stores binding")
     }
     fn collect_portfolio(

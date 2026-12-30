@@ -37,7 +37,9 @@ use uniclaviger_metrics::{
 use uniclaviger_portfolio::{HttpTransport, PortfolioConfig, PortfolioTask};
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::AssembleRequest;
-use uniclaviger_store::{LocalStore, StoreReadOutcome, StoreReadTask, StoreWriteTask};
+use uniclaviger_store::{
+    LocalStore, StoreReadOutcome, StoreReadTask, StoreTaskOutcome, StoreWriteTask,
+};
 use uniclaviger_terminal::{ConfirmRebindTask, OutputProjectionTask, StdioTerminal, TerminalIo};
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
 
@@ -312,20 +314,8 @@ impl HostTasks for RealTaskRunner {
             .result
     }
 
-    fn store_binding(
-        &mut self,
-        task: TaskDescriptor,
-        input: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
-        if task.kind != TaskKind::StoreBinding
-            || task.authority != WriteAuthority::HostExclusiveSharedWrite
-        {
-            return StoreWriteResult::NotSubmitted(SafeError::new(
-                SafeErrorCode::ContractViolation,
-                "store task declaration lacks shared write authority",
-            ));
-        }
-        StoreWriteTask::new(&self.store).run(&input).result
+    fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
+        StoreWriteTask::new(&self.store).run(&input)
     }
 
     fn collect_portfolio(

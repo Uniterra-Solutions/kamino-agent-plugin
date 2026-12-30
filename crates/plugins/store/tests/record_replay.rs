@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_store::{
-    LocalStore, StoreReadTask, StoreWriteTask, read_binding_flow, store_write_flow,
+    LocalStore, StoreReadTask, StoreWriteTask, commit_binding_flow, read_binding_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -66,28 +66,28 @@ fn store_replays_recorded_interaction_in_fresh_temporary_stores() {
             expected_revision: Revision(0),
             change: BindingChange::Set(wallet(WALLET_A)),
         });
-        assert_eq!(set_a.terminal, store_write_flow::State::Applied);
+        assert_eq!(set_a.terminal, commit_binding_flow::State::Committed);
         outcomes.push(set_a.result);
         let stale = StoreWriteTask::new(&store).run(&ConditionalWriteProposal {
             scope: scope(),
             expected_revision: Revision(0),
             change: BindingChange::Set(wallet(WALLET_B)),
         });
-        assert_eq!(stale.terminal, store_write_flow::State::Conflict);
+        assert_eq!(stale.terminal, commit_binding_flow::State::RevisionConflict);
         outcomes.push(stale.result);
         let set_b = StoreWriteTask::new(&store).run(&ConditionalWriteProposal {
             scope: scope(),
             expected_revision: Revision(1),
             change: BindingChange::Set(wallet(WALLET_B)),
         });
-        assert_eq!(set_b.terminal, store_write_flow::State::Applied);
+        assert_eq!(set_b.terminal, commit_binding_flow::State::Committed);
         outcomes.push(set_b.result);
         let cleared = StoreWriteTask::new(&store).run(&ConditionalWriteProposal {
             scope: scope(),
             expected_revision: Revision(2),
             change: BindingChange::Clear,
         });
-        assert_eq!(cleared.terminal, store_write_flow::State::Applied);
+        assert_eq!(cleared.terminal, commit_binding_flow::State::Committed);
         outcomes.push(cleared.result);
         (
             outcomes,

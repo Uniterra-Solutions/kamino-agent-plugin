@@ -40,7 +40,7 @@ use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::{
     ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence, KlendReadRequest,
     MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest, ProcessResult,
-    RebindConfirmation, RenderedOutput, StoreWriteResult,
+    RebindConfirmation, RenderedOutput,
 };
 use uniclaviger_data::position::{
     PlannedPosition, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
@@ -61,7 +61,7 @@ use uniclaviger_host::{
     PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::PositionReadEndpoint;
-use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask};
+use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask, StoreTaskOutcome};
 use uniclaviger_tx_submit::SendOutcome;
 
 use position_cli::{
@@ -394,12 +394,8 @@ impl HostTasks for AuthorizedTasks {
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
         self.inner.confirm_rebind(input)
     }
-    fn store_binding(
-        &mut self,
-        task: TaskDescriptor,
-        input: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
-        self.inner.store_binding(task, input)
+    fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
+        self.inner.store_binding(input)
     }
     fn collect_portfolio(
         &mut self,
