@@ -7,8 +7,7 @@ use std::str::FromStr;
 use uniclaviger_component_task_contract::contracts::{
     CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ConfirmRebindTask,
     CreateQueryTargetTask, ProjectOutputTask, ReadBindingTask, ReconcilePositionsTask,
-    SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, ValidateAddressTask,
-    WriteAuthority,
+    SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
@@ -595,23 +594,12 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         ConfirmationOutcome::Cancelled
     );
 
-    let descriptor = ValidateAddressTask::descriptor();
-    assert_eq!(descriptor.kind, TaskKind::ValidateAddress);
-    assert_eq!(descriptor.authority, WriteAuthority::ReadOnly);
-    assert!(descriptor.input_type.contains("AddressCandidate"));
-    assert!(descriptor.output_type.contains("ProcessResult"));
-
     assert_eq!(ReadBindingTask::KIND, TaskKind::ReadBinding);
     assert_eq!(ConfirmRebindTask::KIND, TaskKind::ConfirmRebind);
     assert_eq!(StoreBindingTask::KIND, TaskKind::StoreBinding);
     assert_eq!(
         StoreBindingTask::AUTHORITY,
         WriteAuthority::HostExclusiveSharedWrite
-    );
-    assert_eq!(
-        ValidateAddressTask::AUTHORITY,
-        WriteAuthority::ReadOnly,
-        "validation must not write"
     );
     assert_eq!(ReadBindingTask::AUTHORITY, WriteAuthority::ReadOnly);
     assert_eq!(ConfirmRebindTask::AUTHORITY, WriteAuthority::ReadOnly);
@@ -625,7 +613,6 @@ fn abstract_task_declarations_and_conditional_write_contract() {
 
     // Only the store task owns shared write authority.
     let authorities = [
-        ValidateAddressTask::AUTHORITY,
         ReadBindingTask::AUTHORITY,
         ConfirmRebindTask::AUTHORITY,
         StoreBindingTask::AUTHORITY,

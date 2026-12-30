@@ -6,16 +6,16 @@
 //! returns the current single binding or hands back a revision-guarded
 //! conditional write proposal for the Host to pass to the exclusive store task.
 //!
-//! The outward contract is only the binding task machine/session, the address
-//! validation task and their declared input/answer/outcome types. Internal
-//! modules and pure helpers are private:
+//! The outward contract is only the ValidateAddress task machine/session, the
+//! binding task machine/session and their declared input/answer/outcome types.
+//! Internal modules and pure helpers are private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_wallet_binding::binding::decide_binding;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_wallet_binding::binding::validate_public_address;
+//! use uniclaviger_component_wallet_binding::address::classify_candidate;
 //! ```
 //!
 //! ```compile_fail
@@ -39,7 +39,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_wallet_binding::address::validate_address_candidate;
+//! use uniclaviger_component_wallet_binding::address::looks_like_sensitive_input;
 //! ```
 //!
 //! ```compile_fail
@@ -68,7 +68,11 @@ mod tests;
 /// Host-facing binding task machine, session and answer classes.
 pub mod binding_task;
 
+pub use address::{
+    ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal, ValidateAddressSession,
+    validate_address_flow,
+};
 pub use binding_task::{
-    AddressValidationTask, BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
-    BindingTaskRequest, BindingTaskSession, BindingTaskStart, binding_flow,
+    BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
+    BindingTaskSession, BindingTaskStart, binding_flow,
 };

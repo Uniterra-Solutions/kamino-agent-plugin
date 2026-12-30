@@ -64,9 +64,9 @@ fn proposal_from_bind() -> ConditionalWriteProposal {
         input,
         BindingTaskOutcome::AddressValidationRequired(_)
     ));
-    let validation = session.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_A),
-    )));
+    let validation = session.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_A)),
+    ));
     assert!(matches!(
         validation,
         BindingTaskOutcome::BindingReadRequired

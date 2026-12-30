@@ -9,11 +9,19 @@ use std::path::{Path, PathBuf};
 const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     // Crate root: only the task machine module and its declared re-exports.
     "pub mod binding_task;",
+    "pub use address::{",
     "pub use binding_task::{",
-    // Task machine dependency edge stayed private at the module root and is
-    // re-exported only as the declared task machine.
+    // Task machine declarations live in private modules and are re-exported
+    // only as the declared task machines.
     "pub use crate::binding::binding_flow;",
     "pub binding_flow {",
+    "pub validate_address_flow {",
+    // ValidateAddress task machine inputs, refusals and typed outcomes.
+    "pub enum ValidateAddressInput {",
+    "pub enum ValidateAddressRefusal {",
+    "pub enum ValidateAddressOutcome {",
+    "pub struct ValidateAddressSession {",
+    "pub fn advance(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {",
     // Declared task inputs, answers, reports and host-facing session.
     "pub enum BindingTaskRequest {",
     "pub struct BindingTaskStart {",
@@ -30,9 +38,7 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub struct BindingTaskSession {",
     "pub fn new() -> Self {",
     "pub fn advance(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {",
-    // Declared address validation task and binding task contract handle.
-    "pub struct AddressValidationTask;",
-    "pub fn run(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {",
+    // Declared binding task contract handle.
     "pub struct BindingTask;",
 ];
 
@@ -85,9 +91,14 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         *counts.entry(text).or_insert(0) += 1;
     }
     for item in &allowed {
+        let expected = if *item == "pub fn new() -> Self {" {
+            2
+        } else {
+            1
+        };
         assert_eq!(
             counts.get(*item).copied().unwrap_or(0),
-            1,
+            expected,
             "frozen public item missing or duplicated: {item}"
         );
     }
@@ -101,6 +112,29 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             .filter(|line| line.starts_with("pub mod "))
             .collect::<Vec<_>>(),
         vec!["pub mod binding_task;"]
+    );
+    let address_exports = lib
+        .split_once("pub use address::{")
+        .expect("crate root re-exports address task machine")
+        .1
+        .split_once("};")
+        .expect("closed address re-export block")
+        .0;
+    let mut address_names: Vec<&str> = address_exports
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    address_names.sort_unstable();
+    assert_eq!(
+        address_names,
+        vec![
+            "ValidateAddressInput",
+            "ValidateAddressOutcome",
+            "ValidateAddressRefusal",
+            "ValidateAddressSession",
+            "validate_address_flow",
+        ]
     );
     let export_block = lib
         .split_once("pub use binding_task::{")
@@ -118,7 +152,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     assert_eq!(
         exports,
         vec![
-            "AddressValidationTask",
             "BindingTask",
             "BindingTaskInput",
             "BindingTaskOutcome",

@@ -32,11 +32,12 @@ use uniclaviger_component_task_contract::contracts::{
     PreviewStoreTask, SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
 use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::{
-    AddressCandidate, ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence,
-    KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
-    ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
+    ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence, KlendReadRequest,
+    MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest, ProcessResult,
+    RebindConfirmation, RenderedOutput, StoreWriteResult,
 };
 use uniclaviger_data::position::{
     PlannedPosition, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
@@ -379,12 +380,8 @@ impl HostTasks for AuthorizedTasks {
     ) -> SafeError {
         self.inner.query_task_intruder(task, reply)
     }
-    fn validate_address(
-        &mut self,
-        task: TaskDescriptor,
-        input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
-        self.inner.validate_address(task, input)
+    fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
+        self.inner.validate_address(input)
     }
     fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
         self.inner.read_binding(task, input)

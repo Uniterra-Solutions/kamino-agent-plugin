@@ -6,9 +6,11 @@
 
 use std::collections::BTreeSet;
 
-use uniclaviger_component_wallet_binding::AddressValidationTask;
 use uniclaviger_component_wallet_binding::binding_flow;
-use uniclaviger_data::contracts::{AddressCandidate, ProcessResult};
+use uniclaviger_component_wallet_binding::{
+    ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
+};
+use uniclaviger_data::contracts::AddressCandidate;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
 #[derive(Debug, Default)]
@@ -292,8 +294,10 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
         ),
     ]);
 
-    // Invalid input is refused through the public validation task and never
-    // produces a binding answer.
-    let refused = AddressValidationTask::run(AddressCandidate::from_input("[1,2,3,4]".to_string()));
-    assert!(matches!(refused, ProcessResult::Refused(_)));
+    // Invalid input is refused through the public ValidateAddress task machine
+    // and never produces a binding answer.
+    let refused = ValidateAddressSession::new().advance(ValidateAddressInput::Start(
+        AddressCandidate::from_input("[1,2,3,4]".to_string()),
+    ));
+    assert!(matches!(refused, ValidateAddressOutcome::Refused(_)));
 }

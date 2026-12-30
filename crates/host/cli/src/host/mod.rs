@@ -45,6 +45,7 @@ use uniclaviger_component_wallet_binding::binding_task::{
     BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskRequest,
     BindingTaskStart,
 };
+use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
@@ -664,11 +665,7 @@ pub trait HostTasks {
     /// Record one external result that arrived outside a Host dispatch.
     fn query_task_intruder(&mut self, task: TaskDescriptor, reply: QueryReply) -> SafeError;
 
-    fn validate_address(
-        &mut self,
-        task: TaskDescriptor,
-        input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress>;
+    fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
     fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding>;
     fn confirm_rebind(
         &mut self,
@@ -1291,10 +1288,10 @@ impl<'a> Host<'a> {
         &mut self,
         candidate: AddressCandidate,
         run: &mut HostRun,
-    ) -> ProcessResult<WalletAddress> {
-        let task = ValidateAddressTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.validate_address(task, candidate)
+    ) -> ValidateAddressOutcome {
+        run.task_order.push(TaskKind::ValidateAddress);
+        self.tasks
+            .validate_address(ValidateAddressInput::Start(candidate))
     }
 
     fn call_read_binding(&mut self, scope: &Scope, run: &mut HostRun) -> ProcessResult<Binding> {

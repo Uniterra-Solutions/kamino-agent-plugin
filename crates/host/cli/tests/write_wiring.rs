@@ -13,6 +13,7 @@ use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
 };
+use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
@@ -77,12 +78,8 @@ impl HostTasks for ScriptedWriteTasks {
         SafeError::new(SafeErrorCode::ContractViolation, "unused")
     }
 
-    fn validate_address(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
-        ProcessResult::Completed(wallet())
+    fn validate_address(&mut self, _input: ValidateAddressInput) -> ValidateAddressOutcome {
+        ValidateAddressOutcome::Succeeded(wallet())
     }
 
     fn read_binding(&mut self, _task: TaskDescriptor, _input: Scope) -> ProcessResult<Binding> {
