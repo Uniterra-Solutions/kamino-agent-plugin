@@ -232,3 +232,63 @@ fn bridge_command_event_reads_runtime_now_once_and_observes_it() {
     let value: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(value["observedAt"], 1_700_000_000_000i64);
 }
+
+#[test]
+fn bridge_preview_nonce_is_runtime_constructed_from_the_round_timestamp() {
+    let mut h = BridgeHarness::new("flow-preview-nonce");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    let argv = vec![
+        "burn".to_string(),
+        "--source".to_string(),
+        "ethereum-mainnet".to_string(),
+        "--destination".to_string(),
+        "solana-mainnet-beta".to_string(),
+        "--payer".to_string(),
+        h.signer.evm_address().as_str().to_string(),
+        "--recipient".to_string(),
+        recipient.as_str().to_string(),
+        "--amount".to_string(),
+        "100".to_string(),
+        "--fee-bound".to_string(),
+        "0.5".to_string(),
+        "--json".to_string(),
+    ];
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    let digest = value["confirmationDigest"].as_str().unwrap();
+    let preview_text = std::fs::read_to_string(
+        h.root
+            .path()
+            .join("store/bridge-previews/v1")
+            .join(format!("{digest}.json")),
+    )
+    .unwrap();
+    let preview: Value = serde_json::from_str(&preview_text).unwrap();
+    let nonce = preview["nonce"].as_str().unwrap();
+    let parts: Vec<&str> = nonce.split('-').collect();
+    assert_eq!(
+        parts.len(),
+        3,
+        "frozen bridge preview nonce format: {nonce}"
+    );
+    assert_eq!(parts[0], "1700000000000");
+    assert!(u64::from_str_radix(parts[1], 16).unwrap() >= 1);
+    assert_eq!(parts[2], format!("{:x}", std::process::id()));
+    assert_eq!(preview["issuedAt"], 1_700_000_000_000i64);
+
+    // One simulation round reads the pending EVM nonce once through the Host
+    // runtime and configures that round's transaction.
+    assert_eq!(h.evm.count_method("eth_getTransactionCount"), 1);
+    let trace = h.evm.trace();
+    let nonce_request = trace
+        .iter()
+        .find(|entry| entry.method == "eth_getTransactionCount")
+        .unwrap();
+    assert_eq!(nonce_request.url, ETH_URL);
+    assert_eq!(
+        nonce_request.params,
+        serde_json::json!([h.signer.evm_address().as_str(), "pending"])
+    );
+}

@@ -542,11 +542,17 @@ impl<'a> EvmTask<'a> {
         )
     }
 
-    /// Read the pending nonce for one owner address.
+    /// Read the pending nonce for one owner address. This is the single
+    /// pending-nonce request answered by the EVM adapter; the Host runtime
+    /// configures the returned value unchanged into one transaction.
     pub fn read_nonce(&self, owner: &EvmAddress) -> EvmOutcome<u64> {
-        let owner_text = owner.as_str().to_string();
         self.run_call(
-            || Ok(("eth_getTransactionCount", json!([owner_text, "pending"]))),
+            || {
+                Ok((
+                    "eth_getTransactionCount",
+                    json!([owner.as_str(), "pending"]),
+                ))
+            },
             |result| {
                 let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
                 parse_hex_quantity_u64(text)

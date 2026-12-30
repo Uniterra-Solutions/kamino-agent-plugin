@@ -377,11 +377,42 @@ impl<'a> RuntimeNow<'a> {
     fn bridge_event_request_id(digest_hex: &str, step: &str) -> RequestId {
         RequestId(format!("bridge-{}-{}-event", &digest_hex[..16], step))
     }
+
+    /// Process-local preview sequence shared by the CLI runtime nonce
+    /// constructors. The monotonic counter lives only here.
+    fn next_preview_sequence() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Bridge preview nonce bound to one sampled runtime timestamp. The
+    /// original format is frozen.
+    fn bridge_preview_nonce(now: Timestamp) -> String {
+        let seq = Self::next_preview_sequence();
+        format!("{}-{:x}-{:x}", now.as_millis(), seq, std::process::id())
+    }
+
+    /// Position confirmation nonce bound to one sampled runtime timestamp.
+    /// The original fixed-width hex format is frozen.
+    fn position_preview_nonce(now: Timestamp) -> String {
+        let seq = Self::next_preview_sequence();
+        let value = ((now.as_millis() as u128).wrapping_shl(32))
+            ^ u128::from(seq)
+            ^ u128::from(std::process::id());
+        format!("{value:032x}")
+    }
 }
 
 impl HostClock for RuntimeNow<'_> {
     fn now(&self) -> Timestamp {
         RuntimeNow::now(self)
+    }
+}
+
+impl PositionNonceSource for RuntimeNow<'_> {
+    fn next_nonce(&mut self, now: Timestamp) -> String {
+        RuntimeNow::position_preview_nonce(now)
     }
 }
 

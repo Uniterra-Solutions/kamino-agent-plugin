@@ -781,3 +781,41 @@ fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
     assert_eq!(outcome.error, Some(EvmError::UnsupportedCall));
     assert!(transport.requests().is_empty());
 }
+
+#[test]
+fn pending_nonce_read_is_single_request_and_encodes_unchanged() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
+    let transport = FakeTransport::ok(Value::String("0x1a".to_string()));
+    let task = EvmTask::new(&transport, eth, endpoint).unwrap();
+    let outcome = task.read_nonce(&owner());
+    assert_eq!(outcome.result_class, EvmResultClass::Complete);
+    let nonce = outcome.result.unwrap();
+    assert_eq!(nonce, 26);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["jsonrpc"], "2.0");
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["method"], "eth_getTransactionCount");
+    assert_eq!(
+        body["params"],
+        serde_json::json!([owner().as_str(), "pending"])
+    );
+
+    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let fee = EvmFeeQuote::new(30_000_000_000, 1_000_000_000).unwrap();
+    let tx =
+        EvmTransaction::new(BridgeChain::EthereumMainnet, nonce, &fee, 210_000, &call).unwrap();
+    assert_eq!(tx.nonce(), 26);
+    let unsigned = encode_unsigned_transaction(&tx);
+    assert_eq!(unsigned[0], 0x02);
+    match decode_transaction(&unsigned).unwrap() {
+        DecodedEvmTransaction::Unsigned(decoded) => {
+            assert_eq!(decoded, tx);
+            assert_eq!(decoded.nonce(), 26);
+        }
+        other => panic!("expected unsigned EVM transaction, got {other:?}"),
+    }
+    assert_eq!(signing_digest(&tx), keccak256(&unsigned));
+}

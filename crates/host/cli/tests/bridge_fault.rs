@@ -828,3 +828,117 @@ fn bridge_source_request_id_round_matches_record_preview_and_frozen_format() {
     assert_eq!(preview["transferId"], transfer_id);
     assert_eq!(preview["step"], "burn");
 }
+
+#[test]
+fn host_evm_nonce_request_retries_on_same_endpoint_and_stays_in_runtime() {
+    let mut h = BridgeHarness::new("fault-evm-nonce-retry");
+    let payer = h.signer.evm_address();
+    h.config.retry_policy =
+        HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+    h.evm.push_on(
+        ETH_URL,
+        "eth_call",
+        rpc::ScriptReply::Result(Value::String(format!("0x{:064x}", 10u64))),
+    );
+    h.evm.push_on(
+        ETH_URL,
+        "eth_getTransactionCount",
+        rpc::ScriptReply::Timeout,
+    );
+    let argv = vec![
+        "approve".into(),
+        "--source".into(),
+        "ethereum-mainnet".into(),
+        "--destination".into(),
+        "solana-mainnet-beta".into(),
+        "--payer".into(),
+        payer.as_str().into(),
+        "--token".into(),
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48".into(),
+        "--spender".into(),
+        TOKEN_MESSENGER_EVM.into(),
+        "--amount".into(),
+        "100".into(),
+        "--json".into(),
+    ];
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["stepResult"], "simulated");
+    assert_eq!(h.evm.count_method("eth_getTransactionCount"), 2);
+    assert_eq!(h.sleeper.count(), 1);
+    assert_eq!(h.sleeper.sleeps()[0], Duration::from_millis(100));
+    for entry in h
+        .evm
+        .trace()
+        .into_iter()
+        .filter(|entry| entry.method == "eth_getTransactionCount")
+    {
+        assert_eq!(entry.url, ETH_URL);
+        assert_eq!(entry.params, serde_json::json!([payer.as_str(), "pending"]));
+    }
+    assert_eq!(h.signer.stats().sign_calls, 0);
+    assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
+}
+
+#[test]
+fn bridge_preview_nonce_and_evm_nonce_request_have_single_runtime_entries() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let relative = path
+                    .strip_prefix(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((relative, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    let mut next_counters = Vec::new();
+    let mut nonce_readers = Vec::new();
+    let mut runtime_source = String::new();
+    for (relative, text) in &files {
+        let next = text.matches("static NEXT: AtomicU64").count();
+        if next > 0 {
+            next_counters.push((relative.clone(), next));
+        }
+        if text.contains(".read_nonce(") {
+            nonce_readers.push(relative.clone());
+        }
+        if relative == "host/mod.rs" {
+            runtime_source = text.clone();
+        }
+    }
+    assert_eq!(next_counters, vec![("host/mod.rs".to_string(), 1)]);
+    assert_eq!(nonce_readers, vec!["host/bridge_read.rs".to_string()]);
+    assert!(runtime_source.contains("fn bridge_preview_nonce(now: Timestamp) -> String {"));
+    assert!(runtime_source.contains("\"{}-{:x}-{:x}\""));
+    assert!(runtime_source.contains("fn position_preview_nonce(now: Timestamp) -> String {"));
+    assert!(runtime_source.contains("format!(\"{value:032x}\")"));
+    assert!(runtime_source.contains("impl PositionNonceSource for RuntimeNow<'_> {"));
+    let bridge = files
+        .iter()
+        .find(|(relative, _)| relative == "host/bridge.rs")
+        .map(|(_, text)| text)
+        .expect("bridge runtime source present");
+    assert!(!bridge.contains("preview_nonce"));
+    let position_cli = files
+        .iter()
+        .find(|(relative, _)| relative == "position_cli.rs")
+        .map(|(_, text)| text)
+        .expect("position runtime source present");
+    assert!(!position_cli.contains("AtomicU64"));
+    assert!(!position_cli.contains("std::process::id"));
+    assert!(!position_cli.contains("format!(\"{value:032x}\")"));
+}
