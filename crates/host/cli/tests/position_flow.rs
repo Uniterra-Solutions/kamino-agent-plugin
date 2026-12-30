@@ -1041,6 +1041,81 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
 }
 
 #[test]
+fn explicit_wallet_selects_without_reading_or_writing_binding() {
+    let root = TempRoot::new("pos-explicit-wallet");
+    root.write_file("default/mainnet-beta.json", b"{not-json");
+    let before = root
+        .snapshot_files()
+        .into_iter()
+        .find(|file| file.relative_path == "default/mainnet-beta.json")
+        .expect("corrupt binding fixture");
+    let plan = compilable_plan();
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_full_happy_script(&rpc, &plan, 5_000, 2_000_000);
+    let request = request_for(
+        &plan,
+        Some(plan.wallet().clone()),
+        uniclaviger_data::position::PositionMode::Simulate,
+    );
+    let mut planner = ScriptedPlanner::new(plan.clone());
+    let (outcome, _io, _nonce) =
+        run_session(&root, rpc.clone(), request, OutputMode::Json, &mut planner);
+    assert_eq!(outcome.status, HostStatus::Reported);
+    let report = outcome.report.as_ref().expect("decision report");
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert_eq!(report.wallet_opt(), Some(plan.wallet()));
+    assert!(
+        !outcome.task_order.contains(&TaskKind::ReadBinding),
+        "explicit wallet is a pure Select with no binding read"
+    );
+    let after = root
+        .snapshot_files()
+        .into_iter()
+        .find(|file| file.relative_path == "default/mainnet-beta.json")
+        .expect("corrupt binding fixture");
+    assert_eq!(after, before, "explicit wallet never rewrites the binding");
+}
+
+#[test]
+fn unbound_and_unreadable_binding_resolution_keep_original_position_refusal() {
+    for corrupt in [false, true] {
+        let root = TempRoot::new("pos-unresolved-wallet");
+        if corrupt {
+            root.write_file("default/mainnet-beta.json", b"{not-json");
+        }
+        let before = root.snapshot_files();
+        let plan = fixture_plan();
+        let rpc = ScriptedRpc::empty(ENDPOINT);
+        let request = request_for(
+            &plan,
+            None,
+            uniclaviger_data::position::PositionMode::Simulate,
+        );
+        let mut planner = ScriptedPlanner::failing(plan.clone());
+        let (outcome, io, nonce) =
+            run_session(&root, rpc.clone(), request, OutputMode::Json, &mut planner);
+        assert_eq!(outcome.status, HostStatus::Reported);
+        assert!(outcome.output_written);
+        assert_eq!(io.outputs.len(), 1);
+        let report = outcome.report.as_ref().expect("sealed refusal report");
+        assert_eq!(report.status(), PositionStatus::Refused);
+        assert_eq!(
+            report.error(),
+            Some(PositionError::UnsupportedConfiguration)
+        );
+        assert_eq!(report.submitted(), Some(false));
+        assert!(report.signature().is_none());
+        assert_eq!(nonce.calls, 0);
+        assert!(
+            rpc.methods().is_empty(),
+            "resolution failure reads no chain"
+        );
+        assert_eq!(outcome.task_order, vec![TaskKind::ProjectPositionOutput]);
+        assert_eq!(root.snapshot_files(), before);
+    }
+}
+
+#[test]
 fn scripted_read_task_compatibility_remains_complete() {
     // Guard that the injected read transport still satisfies the declared
     // complete position read contract used by the Host adapter.

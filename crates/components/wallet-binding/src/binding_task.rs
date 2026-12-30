@@ -11,12 +11,17 @@
 //! (`Requested` -> `Read` -> `Found` / `Unbound` / `SettingUnreadable`) and no
 //! write or commit permit. Unbind has its own closed [`unbind_flow`] machine
 //! (`Requested` -> `Read` -> `(Commit)` -> `(Reread)`) with typed terminals
-//! `Cleared`, `Unbound`, `Conflict` and `WriteFailed`.
+//! `Cleared`, `Unbound`, `Conflict` and `WriteFailed`. ResolveWallet has its
+//! own closed [`resolve_wallet_flow`] machine: an explicit wallet is a pure
+//! `Select` with no read permit, otherwise the binding is read once and
+//! classified into `Selected`, `Unbound` or `SettingUnreadable` without ever
+//! writing the binding back.
 
 use crate::address::{ValidateAddressOutcome, ValidateAddressRefusal};
 use crate::binding::{
-    BindReadClass, UnbindReadClass, ViewReadClass, classify_bind_read, classify_unbind_read,
-    classify_view_read,
+    BindReadClass, ExplicitWalletChoice, ResolveWalletReadClass, UnbindReadClass, ViewReadClass,
+    classify_bind_read, classify_resolve_wallet_read, classify_unbind_read, classify_view_read,
+    judge_explicit_wallet,
 };
 use crate::results::{binding_report, issue_from_safe_error, process_result_error};
 use uniclaviger_data::contracts::*;
@@ -24,6 +29,7 @@ use uniclaviger_data::shapes::*;
 
 pub use crate::binding::bind_flow;
 pub use crate::binding::binding_flow;
+pub use crate::binding::resolve_wallet_flow;
 pub use crate::binding::unbind_flow;
 pub use crate::binding::view_flow;
 
@@ -933,6 +939,143 @@ impl UnbindBindingSession {
         self.contract_errors.push(error.clone());
         let report = self.report_error(Binding::unbound(Revision::INITIAL), error);
         UnbindBindingOutcome::Failed(report)
+    }
+}
+
+/// Values the Host injects once when starting a ResolveWallet task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolveWalletStart {
+    pub scope: Scope,
+    pub explicit_wallet: Option<WalletAddress>,
+}
+
+/// One declared input event handed to the ResolveWallet task machine.
+#[derive(Debug)]
+pub enum ResolveWalletInput {
+    Start(ResolveWalletStart),
+    Read(ProcessResult<Binding>),
+}
+
+/// Declared terminal answer returned to the Host after each ResolveWallet
+/// input. `ReadRequired` is the only effect permit and is emitted only when no
+/// explicit wallet was supplied. `Selected` carries the selected public
+/// wallet plus the original binding facts when the selection came from a read;
+/// `Unbound` preserves the completed unbound/cleared binding; `SettingUnreadable`
+/// preserves the read error; `Failed` reports a contract violation. An explicit
+/// wallet is never written back to the binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveWalletOutcome {
+    ReadRequired,
+    Selected {
+        wallet: WalletAddress,
+        binding: Option<Binding>,
+    },
+    Unbound(Binding),
+    SettingUnreadable(SafeError),
+    Failed(SafeError),
+}
+
+/// Stateful ResolveWallet task machine owned by the component layer. It has no
+/// write permit: an explicit wallet is selected purely, otherwise it asks for
+/// one scope binding read and classifies the answer.
+#[derive(Debug, Clone)]
+pub struct ResolveWalletSession {
+    state: resolve_wallet_flow::State,
+}
+
+impl ResolveWalletSession {
+    pub fn new() -> Self {
+        Self {
+            state: resolve_wallet_flow::State::Requested,
+        }
+    }
+
+    /// Advance the ResolveWallet task with one declared input and return its
+    /// typed terminal answer or the single Read permit.
+    pub fn advance(&mut self, input: ResolveWalletInput) -> ResolveWalletOutcome {
+        match input {
+            ResolveWalletInput::Start(start) => self.start(start),
+            ResolveWalletInput::Read(result) => self.on_read(result),
+        }
+    }
+
+    fn resolve_step(&mut self, event: resolve_wallet_flow::Event) -> bool {
+        match self.state.step(event) {
+            Some(next) => {
+                self.state = next;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn start(&mut self, start: ResolveWalletStart) -> ResolveWalletOutcome {
+        if !self.resolve_step(resolve_wallet_flow::Event::Start) {
+            return self
+                .contract_violation("resolve wallet task can only start once from Requested");
+        }
+        match judge_explicit_wallet(start.explicit_wallet.as_ref()) {
+            ExplicitWalletChoice::Selected(wallet) => {
+                if !self.resolve_step(resolve_wallet_flow::Event::ExplicitProvided) {
+                    return self.contract_violation("resolve wallet explicit answer was rejected");
+                }
+                if !self.resolve_step(resolve_wallet_flow::Event::SelectExplicit) {
+                    return self.contract_violation("resolve wallet select answer was rejected");
+                }
+                ResolveWalletOutcome::Selected {
+                    wallet,
+                    binding: None,
+                }
+            }
+            ExplicitWalletChoice::ReadRequired => {
+                if !self.resolve_step(resolve_wallet_flow::Event::ExplicitAbsent) {
+                    return self.contract_violation("resolve wallet read permit was rejected");
+                }
+                ResolveWalletOutcome::ReadRequired
+            }
+        }
+    }
+
+    fn on_read(&mut self, result: ProcessResult<Binding>) -> ResolveWalletOutcome {
+        match classify_resolve_wallet_read(result) {
+            ResolveWalletReadClass::Selected { wallet, binding } => {
+                if !self.resolve_step(resolve_wallet_flow::Event::ReadSelected) {
+                    return self
+                        .contract_violation("resolve wallet read arrived outside the Read stage");
+                }
+                ResolveWalletOutcome::Selected {
+                    wallet,
+                    binding: Some(binding),
+                }
+            }
+            ResolveWalletReadClass::Unbound(binding) => {
+                if !self.resolve_step(resolve_wallet_flow::Event::ReadUnbound) {
+                    return self
+                        .contract_violation("resolve wallet read arrived outside the Read stage");
+                }
+                ResolveWalletOutcome::Unbound(binding)
+            }
+            ResolveWalletReadClass::SettingUnreadable(error) => {
+                if !self.resolve_step(resolve_wallet_flow::Event::ReadFailed) {
+                    return self
+                        .contract_violation("resolve wallet read arrived outside the Read stage");
+                }
+                ResolveWalletOutcome::SettingUnreadable(error)
+            }
+        }
+    }
+
+    fn contract_violation(&mut self, message: &str) -> ResolveWalletOutcome {
+        ResolveWalletOutcome::Failed(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            message.to_string(),
+        ))
+    }
+}
+
+impl Default for ResolveWalletSession {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

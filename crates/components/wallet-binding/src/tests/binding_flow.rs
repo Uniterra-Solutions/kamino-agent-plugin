@@ -11,11 +11,13 @@ use std::collections::VecDeque;
 
 use crate::address::{ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession};
 use crate::binding::{
-    BindReadClass, UnbindReadClass, ViewReadClass, classify_bind_read, classify_unbind_read,
-    classify_view_read,
+    BindReadClass, ExplicitWalletChoice, ResolveWalletReadClass, UnbindReadClass, ViewReadClass,
+    classify_bind_read, classify_resolve_wallet_read, classify_unbind_read, classify_view_read,
+    judge_explicit_wallet,
 };
 use crate::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, BindingTaskStart, UnbindBindingInput,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, BindingTaskStart, ResolveWalletInput,
+    ResolveWalletOutcome, ResolveWalletSession, ResolveWalletStart, UnbindBindingInput,
     UnbindBindingOutcome, UnbindBindingSession, UnbindBindingStart, ViewBindingInput,
     ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
@@ -451,4 +453,136 @@ fn scripted_confirmation_answers_in_arbitrary_order_including_delayed() {
             other => panic!("unexpected delivered tick {other}"),
         }
     }
+}
+
+#[test]
+fn resolve_wallet_machine_selects_explicit_priority_or_reads_once_without_writeback() {
+    let explicit = wallet(WALLET_A);
+    assert_eq!(
+        judge_explicit_wallet(Some(&explicit)),
+        ExplicitWalletChoice::Selected(explicit.clone())
+    );
+    assert_eq!(
+        judge_explicit_wallet(None),
+        ExplicitWalletChoice::ReadRequired
+    );
+
+    let mut explicit_session = ResolveWalletSession::new();
+    let outcome = explicit_session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope(),
+        explicit_wallet: Some(explicit.clone()),
+    }));
+    assert_eq!(
+        outcome,
+        ResolveWalletOutcome::Selected {
+            wallet: explicit.clone(),
+            binding: None
+        }
+    );
+    // Explicit selection never asks for a binding read and rejects a late read.
+    match explicit_session.advance(ResolveWalletInput::Read(ProcessResult::Completed(
+        Binding::bound(Revision(1), wallet(WALLET_B)),
+    ))) {
+        ResolveWalletOutcome::Failed(error) => {
+            assert_eq!(error.code, SafeErrorCode::ContractViolation)
+        }
+        other => panic!("late explicit read must fail closed, got {other:?}"),
+    }
+
+    let bound = Binding::bound(Revision(4), wallet(WALLET_A));
+    assert_eq!(
+        classify_resolve_wallet_read(ProcessResult::Completed(bound.clone())),
+        ResolveWalletReadClass::Selected {
+            wallet: wallet(WALLET_A),
+            binding: bound.clone()
+        }
+    );
+    for binding in [
+        Binding::unbound(Revision::INITIAL),
+        Binding::cleared(Revision(3)),
+    ] {
+        assert_eq!(
+            classify_resolve_wallet_read(ProcessResult::Completed(binding.clone())),
+            ResolveWalletReadClass::Unbound(binding)
+        );
+    }
+    for result in [
+        ProcessResult::Refused(SafeError::new(SafeErrorCode::SettingCorrupt, "bad setting")),
+        ProcessResult::Unavailable(SafeError::new(
+            SafeErrorCode::SettingUnreadable,
+            "unreadable",
+        )),
+        ProcessResult::Failed(SafeError::new(SafeErrorCode::SettingUnreadable, "failed")),
+    ] {
+        let error = expected_error_code(&result);
+        assert!(matches!(
+            classify_resolve_wallet_read(result),
+            ResolveWalletReadClass::SettingUnreadable(err) if Some(err.code) == error
+        ));
+    }
+
+    let mut read_session = ResolveWalletSession::new();
+    assert_eq!(
+        read_session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+            scope: scope(),
+            explicit_wallet: None,
+        })),
+        ResolveWalletOutcome::ReadRequired
+    );
+    assert_eq!(
+        read_session.advance(ResolveWalletInput::Read(ProcessResult::Completed(
+            bound.clone()
+        ))),
+        ResolveWalletOutcome::Selected {
+            wallet: wallet(WALLET_A),
+            binding: Some(bound.clone())
+        }
+    );
+
+    let mut unbound_session = ResolveWalletSession::new();
+    unbound_session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope(),
+        explicit_wallet: None,
+    }));
+    let cleared = Binding::cleared(Revision(2));
+    assert_eq!(
+        unbound_session.advance(ResolveWalletInput::Read(ProcessResult::Completed(
+            cleared.clone()
+        ))),
+        ResolveWalletOutcome::Unbound(cleared)
+    );
+
+    let mut unreadable_session = ResolveWalletSession::new();
+    unreadable_session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope(),
+        explicit_wallet: None,
+    }));
+    let error = SafeError::new(SafeErrorCode::SettingCorrupt, "bad setting");
+    assert_eq!(
+        unreadable_session.advance(ResolveWalletInput::Read(ProcessResult::Refused(
+            error.clone()
+        ))),
+        ResolveWalletOutcome::SettingUnreadable(error)
+    );
+
+    // Repeated Start and out-of-order Read reject without a second read or write.
+    let mut repeated = ResolveWalletSession::new();
+    repeated.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope(),
+        explicit_wallet: Some(explicit),
+    }));
+    match repeated.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope(),
+        explicit_wallet: None,
+    })) {
+        ResolveWalletOutcome::Failed(error) => {
+            assert_eq!(error.code, SafeErrorCode::ContractViolation)
+        }
+        other => panic!("repeated resolve Start must fail closed, got {other:?}"),
+    }
+    let mut premature = ResolveWalletSession::new();
+    assert!(matches!(
+        premature.advance(ResolveWalletInput::Read(ProcessResult::Completed(bound))),
+        ResolveWalletOutcome::Failed(error) if error.code == SafeErrorCode::ContractViolation
+    ));
 }

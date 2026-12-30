@@ -11,10 +11,11 @@
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
     DescribePositionOraclesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
-    QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBatchTask,
+    QuotePositionFeeTask, QuotePositionRentTask, ReadBindingTask, ReadPositionBatchTask,
     ReadPositionBlockHeightTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
+use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
     PositionPolicySession, PositionTask, PositionTaskRequirement, PositionTaskStep,
 };
@@ -374,21 +375,37 @@ impl<'a> HostPositionSession<'a> {
 
     fn run_flow(&mut self, input: &PositionHostRequest, run: &mut PositionRun) -> bool {
         let authority = self.tasks.position_execution_authority();
-        let (request, used_binding) = if PositionRequest::wallet(&input.request).is_some() {
-            (input.request.clone(), false)
-        } else {
-            match super::position_io::resolve_wallet(&self.store, &input.request) {
-                Ok((wallet, used)) => match super::position_io::with_wallet(&input.request, wallet)
-                {
-                    Ok(request) => (request, used),
-                    Err(_) => (input.request.clone(), false),
-                },
-                Err(_) => (input.request.clone(), false),
-            }
+        let scope = input.request.scope().clone();
+        let explicit_wallet = PositionRequest::wallet(&input.request).cloned();
+        let resolution = {
+            let tasks = &mut *self.tasks;
+            let mut read = |read_scope: &uniclaviger_data::shapes::Scope| {
+                tasks.read_binding(ReadBindingTask::descriptor(), read_scope.clone())
+            };
+            super::position_io::run_resolve_wallet(&scope, explicit_wallet, &mut read)
         };
-        if used_binding {
+        let from_binding = matches!(
+            &resolution,
+            ResolveWalletOutcome::Selected {
+                binding: Some(_),
+                ..
+            }
+        );
+        if from_binding {
             run.record(TaskKind::ReadBinding);
         }
+        let request = match resolution {
+            ResolveWalletOutcome::Selected { wallet, .. } => {
+                match super::position_io::with_wallet(&input.request, wallet) {
+                    Ok(request) => request,
+                    Err(_) => input.request.clone(),
+                }
+            }
+            ResolveWalletOutcome::Unbound(_)
+            | ResolveWalletOutcome::SettingUnreadable(_)
+            | ResolveWalletOutcome::Failed(_)
+            | ResolveWalletOutcome::ReadRequired => input.request.clone(),
+        };
         let mut task = match PositionTask::new(request.clone(), authority) {
             Ok(task) => task,
             Err(error) => {

@@ -6,13 +6,14 @@
 //! construction. The Host tests only script the outcome classes below.
 
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, BindingTaskStart, UnbindBindingInput,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskSession, BindingTaskStart, ResolveWalletInput,
+    ResolveWalletOutcome, ResolveWalletSession, ResolveWalletStart, UnbindBindingInput,
     UnbindBindingOutcome, UnbindBindingSession, UnbindBindingStart, ViewBindingInput,
     ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal, ValidateAddressSession,
-    unbind_flow, validate_address_flow,
+    resolve_wallet_flow, unbind_flow, validate_address_flow,
 };
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
@@ -757,4 +758,93 @@ fn address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_wi
         ValidateAddressOutcome::Refused(ValidateAddressRefusal::InvalidAddress(_)) => {}
         other => panic!("malformed address must be refused as InvalidAddress, got {other:?}"),
     }
+}
+
+#[test]
+fn resolve_wallet_selects_explicit_without_read_and_classifies_read_answers() {
+    let explicit = wallet(WALLET_A);
+    let mut session = ResolveWalletSession::new();
+    let outcome = session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope(),
+        explicit_wallet: Some(explicit.clone()),
+    }));
+    assert_eq!(
+        outcome,
+        ResolveWalletOutcome::Selected {
+            wallet: explicit.clone(),
+            binding: None
+        }
+    );
+    // The explicit value has priority and is not written back or replaced.
+    assert!(matches!(
+        session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+            scope: scope(),
+            explicit_wallet: None,
+        })),
+        ResolveWalletOutcome::Failed(error) if error.code == SafeErrorCode::ContractViolation
+    ));
+
+    let mut selected = ResolveWalletSession::new();
+    assert_eq!(
+        selected.advance(ResolveWalletInput::Start(ResolveWalletStart {
+            scope: scope(),
+            explicit_wallet: None,
+        })),
+        ResolveWalletOutcome::ReadRequired
+    );
+    let bound = Binding::bound(Revision(5), wallet(WALLET_B));
+    assert_eq!(
+        selected.advance(ResolveWalletInput::Read(ProcessResult::Completed(
+            bound.clone()
+        ))),
+        ResolveWalletOutcome::Selected {
+            wallet: wallet(WALLET_B),
+            binding: Some(bound)
+        }
+    );
+
+    for binding in [
+        Binding::unbound(Revision::INITIAL),
+        Binding::cleared(Revision(2)),
+    ] {
+        let mut unbound = ResolveWalletSession::new();
+        assert_eq!(
+            unbound.advance(ResolveWalletInput::Start(ResolveWalletStart {
+                scope: scope(),
+                explicit_wallet: None,
+            })),
+            ResolveWalletOutcome::ReadRequired
+        );
+        assert_eq!(
+            unbound.advance(ResolveWalletInput::Read(ProcessResult::Completed(
+                binding.clone()
+            ))),
+            ResolveWalletOutcome::Unbound(binding)
+        );
+    }
+
+    for error in [
+        SafeError::new(SafeErrorCode::SettingCorrupt, "corrupt"),
+        SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable"),
+        SafeError::new(SafeErrorCode::SettingInvalidVersion, "bad version"),
+    ] {
+        let mut unreadable = ResolveWalletSession::new();
+        unreadable.advance(ResolveWalletInput::Start(ResolveWalletStart {
+            scope: scope(),
+            explicit_wallet: None,
+        }));
+        assert_eq!(
+            unreadable.advance(ResolveWalletInput::Read(ProcessResult::Refused(
+                error.clone()
+            ))),
+            ResolveWalletOutcome::SettingUnreadable(error)
+        );
+    }
+
+    assert_eq!(validate_machine(&resolve_wallet_flow::SPEC), Ok(()));
+    assert!(resolve_wallet_flow::SPEC.open.is_empty());
+    assert_eq!(
+        resolve_wallet_flow::SPEC.terminal,
+        &["Selected", "Unbound", "SettingUnreadable"]
+    );
 }

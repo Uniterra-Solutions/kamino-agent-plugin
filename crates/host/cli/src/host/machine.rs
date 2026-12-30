@@ -9,13 +9,15 @@
 //!   event, passing values between declared task inputs, and choosing the
 //!   action for a Host state;
 //! * business rules: none in the Host; the closed owner Bind, View and Unbind
-//!   machines, proposal/consent checks, conditional-write reread handling,
-//!   report/issue mapping, query correlation/sealing and source validation live
-//!   in the component task machines (`binding_task`, `query_task`). The Host
-//!   holds no second binding stage machine, binding outcome adapter, unbind
+//!   machines, ResolveWallet explicit/read/binding resolution, proposal/consent
+//!   checks, conditional-write reread handling, report/issue mapping, query
+//!   correlation/sealing and source validation live in the component task
+//!   machines (`binding_task`, `query_task`). The Host holds no second binding
+//!   stage machine, binding outcome adapter, explicit-wallet branch, unbind
 //!   decision/Reread branch or unbound/unreadable branch; it only sends
 //!   declared inputs (View sends only the Read permit; Unbind sends its
-//!   declared Read/Store/Reread inputs) and commits the requested effects;
+//!   declared Read/Store/Reread inputs; ResolveWallet sends its Start and the
+//!   single Read permit) and commits the requested effects;
 //! * lifecycle: resource acquisition and reverse-order release are driven by
 //!   `host_lifecycle_flow` and the HostLifecycle stack.
 
@@ -39,21 +41,21 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Query-task advancement: read binding -> freeze target -> dispatch
+    /// Query-task advancement: resolve wallet -> freeze target -> dispatch
     /// collect -> accept replies -> seal -> report, with interruption/cancel
     /// terminating without a report.
     pub host_query_flow {
-        initial: ReadBinding;
-        states { ReadBinding, AcquireTarget, QueryLoop, QueryDispatch }
+        initial: ResolveWallet;
+        states { ResolveWallet, AcquireTarget, QueryLoop, QueryDispatch }
         terminal { QueryReportReady, QueryCancelled }
         events {
-            BindingReadSettled, TargetFrozen, DispatchRequired, ReplyAccepted,
+            WalletResolved, TargetFrozen, DispatchRequired, ReplyAccepted,
             ReportReady, Cancelled, IntruderIgnored
         }
         open {}
         transitions {
-            ReadBinding {
-                BindingReadSettled => AcquireTarget,
+            ResolveWallet {
+                WalletResolved => AcquireTarget,
                 TargetFrozen => QueryLoop,
                 DispatchRequired => QueryDispatch,
                 ReplyAccepted => QueryLoop,
@@ -62,7 +64,7 @@ uniclaviger_kernel::machine! {
                 IntruderIgnored => QueryLoop,
             }
             AcquireTarget {
-                BindingReadSettled => AcquireTarget,
+                WalletResolved => AcquireTarget,
                 TargetFrozen => QueryLoop,
                 DispatchRequired => QueryDispatch,
                 ReplyAccepted => QueryLoop,
@@ -71,7 +73,7 @@ uniclaviger_kernel::machine! {
                 IntruderIgnored => QueryLoop,
             }
             QueryLoop {
-                BindingReadSettled => QueryCancelled,
+                WalletResolved => QueryCancelled,
                 TargetFrozen => QueryLoop,
                 DispatchRequired => QueryDispatch,
                 ReplyAccepted => QueryLoop,
@@ -80,7 +82,7 @@ uniclaviger_kernel::machine! {
                 IntruderIgnored => QueryLoop,
             }
             QueryDispatch {
-                BindingReadSettled => QueryCancelled,
+                WalletResolved => QueryCancelled,
                 TargetFrozen => QueryLoop,
                 DispatchRequired => QueryDispatch,
                 ReplyAccepted => QueryLoop,

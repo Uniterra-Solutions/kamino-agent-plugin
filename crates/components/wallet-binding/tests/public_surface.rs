@@ -15,10 +15,12 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     // only as the declared task machines.
     "pub use crate::binding::bind_flow;",
     "pub use crate::binding::binding_flow;",
+    "pub use crate::binding::resolve_wallet_flow;",
     "pub use crate::binding::unbind_flow;",
     "pub use crate::binding::view_flow;",
     "pub bind_flow {",
     "pub binding_flow {",
+    "pub resolve_wallet_flow {",
     "pub unbind_flow {",
     "pub view_flow {",
     "pub validate_address_flow {",
@@ -40,6 +42,13 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub enum UnbindBindingOutcome {",
     "pub struct UnbindBindingSession {",
     "pub fn advance(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {",
+    // ResolveWallet task machine inputs, outcomes and session.
+    "pub struct ResolveWalletStart {",
+    "pub explicit_wallet: Option<WalletAddress>,",
+    "pub enum ResolveWalletInput {",
+    "pub enum ResolveWalletOutcome {",
+    "pub struct ResolveWalletSession {",
+    "pub fn advance(&mut self, input: ResolveWalletInput) -> ResolveWalletOutcome {",
     // Declared Bind task inputs, answers, reports and host-facing session.
     "pub struct BindingTaskStart {",
     "pub scope: Scope,",
@@ -106,10 +115,9 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
     for item in &allowed {
         let expected = match *item {
-            "pub fn new() -> Self {" => 4,
-            "pub scope: Scope,"
-            | "pub observed_at: Timestamp,"
-            | "pub page_version: PageVersion," => 3,
+            "pub fn new() -> Self {" => 5,
+            "pub scope: Scope," => 4,
+            "pub observed_at: Timestamp," | "pub page_version: PageVersion," => 3,
             _ => 1,
         };
         assert_eq!(
@@ -173,6 +181,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             "BindingTaskReport",
             "BindingTaskSession",
             "BindingTaskStart",
+            "ResolveWalletInput",
+            "ResolveWalletOutcome",
+            "ResolveWalletSession",
+            "ResolveWalletStart",
             "UnbindBindingInput",
             "UnbindBindingOutcome",
             "UnbindBindingSession",
@@ -183,6 +195,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             "ViewBindingStart",
             "bind_flow",
             "binding_flow",
+            "resolve_wallet_flow",
             "unbind_flow",
             "view_flow",
         ]

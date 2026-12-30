@@ -20,13 +20,16 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
+    BindingTaskInput, BindingTaskOutcome, ResolveWalletInput, ResolveWalletOutcome,
+    ResolveWalletSession, ResolveWalletStart, UnbindBindingInput, UnbindBindingOutcome,
     ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession, validate_address_flow,
 };
-use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, unbind_flow, view_flow};
+use uniclaviger_component_wallet_binding::{
+    bind_flow, binding_flow, resolve_wallet_flow, unbind_flow, view_flow,
+};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
@@ -4132,6 +4135,176 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
     }
     assert!(host_mod_source.contains("fn unbind_binding("));
     assert!(host_tasks_source.contains("self.unbind_session.advance(input)"));
+
+    // ResolveWallet is its own closed machine: an explicit wallet is a pure
+    // Select with no read permit (priority, no write-back), otherwise one Read
+    // permit answers Selected / Unbound / SettingUnreadable. The Host drives
+    // only this machine for position and query resolution with no scattered
+    // explicit-wallet branch or second judgement.
+    let resolve_spec = &resolve_wallet_flow::SPEC;
+    assert_eq!(resolve_spec.initial, "Requested");
+    assert!(resolve_spec.open.is_empty());
+    assert_eq!(
+        resolve_spec.terminal,
+        &["Selected", "Unbound", "SettingUnreadable"]
+    );
+    for (from, event, to) in [
+        (
+            resolve_wallet_flow::State::Requested,
+            resolve_wallet_flow::Event::Start,
+            resolve_wallet_flow::State::Classifying,
+        ),
+        (
+            resolve_wallet_flow::State::Classifying,
+            resolve_wallet_flow::Event::ExplicitProvided,
+            resolve_wallet_flow::State::Select,
+        ),
+        (
+            resolve_wallet_flow::State::Select,
+            resolve_wallet_flow::Event::SelectExplicit,
+            resolve_wallet_flow::State::Selected,
+        ),
+        (
+            resolve_wallet_flow::State::Classifying,
+            resolve_wallet_flow::Event::ExplicitAbsent,
+            resolve_wallet_flow::State::Read,
+        ),
+        (
+            resolve_wallet_flow::State::Read,
+            resolve_wallet_flow::Event::ReadSelected,
+            resolve_wallet_flow::State::Selected,
+        ),
+        (
+            resolve_wallet_flow::State::Read,
+            resolve_wallet_flow::Event::ReadUnbound,
+            resolve_wallet_flow::State::Unbound,
+        ),
+        (
+            resolve_wallet_flow::State::Read,
+            resolve_wallet_flow::Event::ReadFailed,
+            resolve_wallet_flow::State::SettingUnreadable,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "resolve_wallet_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (
+            resolve_wallet_flow::State::Requested,
+            resolve_wallet_flow::Event::ExplicitProvided,
+        ),
+        (
+            resolve_wallet_flow::State::Classifying,
+            resolve_wallet_flow::Event::SelectExplicit,
+        ),
+        (
+            resolve_wallet_flow::State::Select,
+            resolve_wallet_flow::Event::ExplicitProvided,
+        ),
+        (
+            resolve_wallet_flow::State::Select,
+            resolve_wallet_flow::Event::ReadUnbound,
+        ),
+        (
+            resolve_wallet_flow::State::Read,
+            resolve_wallet_flow::Event::Start,
+        ),
+        (
+            resolve_wallet_flow::State::Selected,
+            resolve_wallet_flow::Event::Start,
+        ),
+        (
+            resolve_wallet_flow::State::Unbound,
+            resolve_wallet_flow::Event::ReadFailed,
+        ),
+        (
+            resolve_wallet_flow::State::SettingUnreadable,
+            resolve_wallet_flow::Event::ReadSelected,
+        ),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed resolve_wallet_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    for forbidden in [
+        "Commit",
+        "Store",
+        "StoreApplied",
+        "Clear",
+        "Confirmed",
+        "Write",
+    ] {
+        assert!(
+            !resolve_spec.states.contains(&forbidden) && !resolve_spec.events.contains(&forbidden),
+            "ResolveWallet must have no write permit: {forbidden}"
+        );
+    }
+    let wallet_a = wallet(WALLET_A);
+    let mut explicit = ResolveWalletSession::new();
+    assert_eq!(
+        explicit.advance(ResolveWalletInput::Start(ResolveWalletStart {
+            scope: default_scope(),
+            explicit_wallet: Some(wallet_a.clone()),
+        })),
+        ResolveWalletOutcome::Selected {
+            wallet: wallet_a.clone(),
+            binding: None,
+        }
+    );
+    let mut read = ResolveWalletSession::new();
+    assert_eq!(
+        read.advance(ResolveWalletInput::Start(ResolveWalletStart {
+            scope: default_scope(),
+            explicit_wallet: None,
+        })),
+        ResolveWalletOutcome::ReadRequired
+    );
+    let bound = Binding::bound(Revision(2), wallet_a.clone());
+    assert_eq!(
+        read.advance(ResolveWalletInput::Read(ProcessResult::Completed(
+            bound.clone(),
+        ))),
+        ResolveWalletOutcome::Selected {
+            wallet: wallet_a,
+            binding: Some(bound),
+        }
+    );
+    let host_position_source = fs::read_to_string(host_root.join("src/host/position.rs"))
+        .expect("read host position source");
+    let host_position_io_source = fs::read_to_string(host_root.join("src/host/position_io.rs"))
+        .expect("read host position io source");
+    assert!(host_position_io_source.contains("ResolveWalletSession::new()"));
+    assert!(host_position_io_source.contains("fn run_resolve_wallet("));
+    assert!(host_mod_source.contains("position_io::run_resolve_wallet("));
+    assert!(host_position_source.contains("position_io::run_resolve_wallet("));
+    assert!(host_machine_source.contains("ResolveWallet"));
+    assert!(host_machine_source.contains("WalletResolved"));
+    for source in [
+        &host_mod_source,
+        &host_tasks_source,
+        &host_position_source,
+        &host_position_io_source,
+    ] {
+        for forbidden in [
+            "PositionRequest::wallet(&input.request).is_some()",
+            "PositionRequest::wallet(request)",
+            "Binding::wallet",
+            "fn resolve_wallet(",
+            "if let Some(wallet) = PositionRequest::wallet",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep a scattered explicit-wallet branch or second resolution judgement: {forbidden}"
+            );
+        }
+    }
 
     fn query_state_by_name(name: &str) -> query_flow::State {
         query_flow::State::ALL
