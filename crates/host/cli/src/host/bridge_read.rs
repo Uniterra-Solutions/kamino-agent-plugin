@@ -30,7 +30,8 @@ use uniclaviger_tx_submit::{
 use super::bridge_write::verify_solana_attested_template;
 use super::{
     BridgeDependencies, BridgeRunConfig, ReportParts, bridge_error, cctp_error, evm_error,
-    from_safe_result, parts_from_record, record_with_attested_message_fact, seal_report, tx_error,
+    from_safe_result, parts_from_record, record_with_attested_message_fact, retry_evm_outcome,
+    seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -99,15 +100,9 @@ pub(crate) fn retry_evm<T>(
     let mut attempt = 0usize;
     loop {
         let outcome = call();
-        let retryable = matches!(
-            outcome.result_class,
-            uniclaviger_evm::EvmResultClass::RateLimited
-                | uniclaviger_evm::EvmResultClass::ServerError
-                | uniclaviger_evm::EvmResultClass::TimedOut
-                | uniclaviger_evm::EvmResultClass::ConnectionFailed
-                | uniclaviger_evm::EvmResultClass::ConnectionReset
-        );
-        if !retryable || attempt + 1 >= deps.config.retry_policy.max_attempts() {
+        if !retry_evm_outcome(outcome.result_class).retries()
+            || attempt + 1 >= deps.config.retry_policy.max_attempts()
+        {
             return outcome;
         }
         attempt += 1;

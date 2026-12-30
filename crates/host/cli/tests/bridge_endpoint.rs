@@ -333,6 +333,101 @@ fn wrong_chain_id_and_rate_limit_fail_closed_and_preserve_network_progress() {
 }
 
 #[test]
+fn host_evm_retry_table_retries_only_transient_result_classes() {
+    let quote_argv = [
+        "quote",
+        "--source",
+        "ethereum-mainnet",
+        "--destination",
+        "solana-mainnet-beta",
+        "--amount",
+        "100",
+        "--json",
+    ];
+    for (label, reply) in [
+        ("rate-limited", rpc::ScriptReply::http(429, "{}")),
+        ("server-error", rpc::ScriptReply::http(503, "{}")),
+        ("timeout", rpc::ScriptReply::Timeout),
+        ("connection-failed", rpc::ScriptReply::ConnectionFailed),
+        ("connection-reset", rpc::ScriptReply::ConnectionReset),
+    ] {
+        let mut h = BridgeHarness::new(&format!("endpoint-evm-retry-{label}"));
+        h.config.retry_policy =
+            HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+        h.evm
+            .push_on(ETH_URL, "eth_getBlockByNumber", reply.clone());
+        let (code, output) = run_env(
+            &mut h,
+            &quote_argv,
+            Some(ETH_URL),
+            Some(ARB_URL),
+            Some(IRIS_URL),
+        );
+        assert_eq!(code, 0, "{label}: {output}");
+        // Two fee reads: the first retries once after the scripted transient
+        // failure, so three same-endpoint attempts and one bounded backoff.
+        assert_eq!(
+            h.evm.count_method("eth_getBlockByNumber"),
+            3,
+            "{label}: {output}"
+        );
+        assert_eq!(h.sleeper.count(), 1, "{label}");
+        assert_eq!(h.sleeper.sleeps()[0], Duration::from_millis(100));
+        h.signer.assert_zero_contact();
+    }
+    for (label, reply) in [
+        ("http-rejected", rpc::ScriptReply::http(403, "{}")),
+        (
+            "json-rpc-error",
+            rpc::ScriptReply::error(-32_005, "rate limited"),
+        ),
+        ("malformed", rpc::ScriptReply::http(200, "not json")),
+    ] {
+        let mut h = BridgeHarness::new(&format!("endpoint-evm-stop-{label}"));
+        h.config.retry_policy =
+            HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+        h.evm
+            .push_on(ETH_URL, "eth_getBlockByNumber", reply.clone());
+        let (code, output) = run_env(
+            &mut h,
+            &quote_argv,
+            Some(ETH_URL),
+            Some(ARB_URL),
+            Some(IRIS_URL),
+        );
+        assert_eq!(code, 0, "{label}: {output}");
+        // Two fee reads, no retry: the scripted reply is consumed once and the
+        // second read uses the default success response.
+        assert_eq!(
+            h.evm.count_method("eth_getBlockByNumber"),
+            2,
+            "{label}: {output}"
+        );
+        assert_eq!(h.sleeper.count(), 0, "{label}");
+        h.signer.assert_zero_contact();
+    }
+    let mut h = BridgeHarness::new("endpoint-evm-stop-wrong-network");
+    h.config.retry_policy =
+        HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+    h.evm.push_on(
+        ETH_URL,
+        "eth_chainId",
+        rpc::ScriptReply::Result(Value::String("0x2".to_string())),
+    );
+    let (code, output) = run_env(
+        &mut h,
+        &quote_argv,
+        Some(ETH_URL),
+        Some(ARB_URL),
+        Some(IRIS_URL),
+    );
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(h.evm.count_method("eth_chainId"), 2);
+    assert_eq!(h.sleeper.count(), 0);
+    h.signer.assert_zero_contact();
+}
+
+#[test]
 fn bounded_host_retry_recovers_transient_read_rate_limit() {
     let mut h = BridgeHarness::new("endpoint-retry");
     h.config.retry_policy =

@@ -3,11 +3,13 @@
 use serde_json::Value;
 use std::cell::RefCell;
 use uniclaviger_data::bridge::BridgeChain;
+use uniclaviger_evm::evm_rpc_flow::{Event, State};
 use uniclaviger_evm::{
     EndpointPolicyMetadata, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
-    EvmResultClass, EvmRpcTransport, EvmTask, EvmTransportError, resolve_endpoint,
+    EvmResultClass, EvmRpcTransport, EvmTask, EvmTransportError, evm_rpc_flow, resolve_endpoint,
     verify_endpoint_policy,
 };
+use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET};
 
 struct FakeTransport {
     requests: RefCell<Vec<EvmHttpRequest>>,
@@ -257,7 +259,6 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
-    assert!(outcome.error.unwrap().retryable());
     assert_eq!(transport.requests().len(), 1);
 
     let transport = FakeTransport::status(503);
@@ -365,4 +366,58 @@ fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
         detail.data.as_deref(),
         Some("{\"reason\":\"fee_cap_below_base_fee\"}")
     );
+}
+
+fn declared_target<'a>(spec: &'a MachineSpec, state: &str, event: &str) -> Option<&'a str> {
+    spec.transitions
+        .iter()
+        .find(|transition| transition.from == state && transition.event == event)
+        .map(|transition| transition.target)
+}
+
+fn declared_step(target: &str) -> Option<&str> {
+    if target == REJECT_TARGET || target == IGNORE_TARGET {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+#[test]
+fn evm_rpc_flow_closes_open_states_with_explicit_reject_cells() {
+    let spec = &evm_rpc_flow::SPEC;
+    uniclaviger_kernel::validate_machine(spec).unwrap();
+    assert!(
+        spec.open.is_empty(),
+        "evm_rpc_flow must close open states with explicit reject cells"
+    );
+    for state in State::ALL {
+        for event in Event::ALL {
+            let declared = declared_target(spec, state.name(), event.name());
+            if !spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(State::name),
+                declared.and_then(declared_step),
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            if spec.terminal.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
 }
