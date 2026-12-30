@@ -359,13 +359,9 @@ impl HostTasks for ScriptedTasks {
         StoreReadOutcome::new(outcome)
     }
 
-    fn confirm_rebind(
-        &mut self,
-        task: TaskDescriptor,
-        input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
-        assert_eq!(task, ConfirmRebindTask::descriptor());
-        self.record(task);
+    fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
+        self.calls
+            .push((TaskKind::ConfirmRebind, WriteAuthority::ReadOnly));
         self.confirmations.push(input);
         self.confirm_results
             .pop_front()

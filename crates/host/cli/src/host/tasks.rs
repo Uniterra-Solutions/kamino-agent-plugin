@@ -38,9 +38,7 @@ use uniclaviger_portfolio::{HttpTransport, PortfolioConfig, PortfolioTask};
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::AssembleRequest;
 use uniclaviger_store::{LocalStore, StoreReadOutcome, StoreReadTask, StoreWriteTask};
-use uniclaviger_terminal::{
-    ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
-};
+use uniclaviger_terminal::{ConfirmRebindTask, OutputProjectionTask, StdioTerminal, TerminalIo};
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
 
 use super::endpoint::{self, EndpointSetting};
@@ -308,12 +306,8 @@ impl HostTasks for RealTaskRunner {
         StoreReadTask::new(&self.store).run(&input)
     }
 
-    fn confirm_rebind(
-        &mut self,
-        _task: TaskDescriptor,
-        input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
-        ConfirmationInputTask::new(self.terminal.as_mut())
+    fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
+        ConfirmRebindTask::new(self.terminal.as_mut())
             .run(&input)
             .result
     }

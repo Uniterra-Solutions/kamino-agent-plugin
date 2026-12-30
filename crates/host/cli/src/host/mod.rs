@@ -675,11 +675,7 @@ pub trait HostTasks {
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
-    fn confirm_rebind(
-        &mut self,
-        task: TaskDescriptor,
-        input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome>;
+    fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
     fn store_binding(
         &mut self,
         task: TaskDescriptor,
@@ -1356,9 +1352,8 @@ impl<'a> Host<'a> {
         confirmation: &RebindConfirmation,
         run: &mut HostRun,
     ) -> ProcessResult<ConfirmationOutcome> {
-        let task = ConfirmRebindTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.confirm_rebind(task, confirmation.clone())
+        run.task_order.push(TaskKind::ConfirmRebind);
+        self.tasks.confirm_rebind(confirmation.clone())
     }
 
     fn call_store_binding(

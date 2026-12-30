@@ -17,9 +17,9 @@ use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
 use uniclaviger_data::write::Preview;
 
 use super::task::{
-    AddressInputOutcome, ConfirmationInputOutcome, WriteConfirmationAnswer,
-    WriteConfirmationInputOutcome, address_input_flow, advance_address, advance_confirmation,
-    advance_write_confirmation, confirmation_input_flow, write_confirmation_input_flow,
+    AddressInputOutcome, ConfirmRebindOutcome, WriteConfirmationAnswer,
+    WriteConfirmationInputOutcome, address_input_flow, advance_address, advance_confirm_rebind,
+    advance_write_confirmation, confirm_rebind_flow, write_confirmation_input_flow,
 };
 
 const ADDRESS_PROMPT: &str =
@@ -541,82 +541,68 @@ fn parse_confirmation_answer(raw: &str) -> ConfirmationOutcome {
     }
 }
 
-/// Rebind confirmation input task wrapper over terminal streams.
-pub struct ConfirmationInputTask<'a> {
+/// ConfirmRebind operation task over terminal streams. One prompt shows the
+/// verified old and new full addresses and the scope, then one answer read
+/// returns the typed ConfirmationOutcome (Yes, No or Cancelled) or a fixed
+/// stream failure. The raw answer is never echoed and only validated addresses
+/// appear in the prompt.
+pub struct ConfirmRebindTask<'a> {
     io: &'a mut dyn TerminalIo,
 }
 
-impl<'a> ConfirmationInputTask<'a> {
+impl<'a> ConfirmRebindTask<'a> {
     pub fn new(io: &'a mut dyn TerminalIo) -> Self {
         Self { io }
     }
 
-    pub fn run(&mut self, confirmation: &RebindConfirmation) -> ConfirmationInputOutcome {
-        prompt_for_rebind_confirmation_outcome(self.io, confirmation)
-    }
-}
-
-fn prompt_for_rebind_confirmation_outcome(
-    io: &mut (impl TerminalIo + ?Sized),
-    confirmation: &RebindConfirmation,
-) -> ConfirmationInputOutcome {
-    let mut flow = advance_confirmation(
-        confirmation_input_flow::State::Accepted,
-        confirmation_input_flow::Event::Begin,
-    );
-    let prompt = format!(
-        "Change the bound public address for configuration {} on {}?\n\
-         Current: {}\n\
-         Proposed: {}\n\
-         This changes only the local read-only query target; it does not prove ownership or grant signing authority.\n\
-         Type yes to confirm or no to cancel: ",
-        confirmation.scope.config_id.0,
-        confirmation.scope.network,
-        confirmation.current,
-        confirmation.proposed
-    );
-    if let Err(error) = io.write_prompt(&prompt) {
-        flow = advance_confirmation(flow, confirmation_input_flow::Event::PromptFailed);
-        return ConfirmationInputOutcome::new(flow, ProcessResult::Failed(error));
-    }
-    flow = advance_confirmation(flow, confirmation_input_flow::Event::PromptWritten);
-    match io.read_line() {
-        Ok(Some(line)) => {
-            flow = advance_confirmation(flow, confirmation_input_flow::Event::LineRead);
-            let answer = parse_confirmation_answer(&line);
-            let event = match answer {
-                ConfirmationOutcome::Confirmed => confirmation_input_flow::Event::AnsweredConfirmed,
-                ConfirmationOutcome::Cancelled => confirmation_input_flow::Event::AnsweredCancelled,
-                ConfirmationOutcome::Unconfirmed => {
-                    confirmation_input_flow::Event::AnsweredUnconfirmed
-                }
-            };
-            flow = advance_confirmation(flow, event);
-            ConfirmationInputOutcome::new(flow, ProcessResult::Completed(answer))
+    pub fn run(&mut self, confirmation: &RebindConfirmation) -> ConfirmRebindOutcome {
+        let mut flow = advance_confirm_rebind(
+            confirm_rebind_flow::State::Requested,
+            confirm_rebind_flow::Event::Start,
+        );
+        let prompt = format!(
+            "Change the bound public address for configuration {} on {}?\n\
+             Current: {}\n\
+             Proposed: {}\n\
+             This changes only the local read-only query target; it does not prove ownership or grant signing authority.\n\
+             Type yes to confirm or no to cancel: ",
+            confirmation.scope.config_id.0,
+            confirmation.scope.network,
+            confirmation.current,
+            confirmation.proposed
+        );
+        if let Err(error) = self.io.write_prompt(&prompt) {
+            flow = advance_confirm_rebind(flow, confirm_rebind_flow::Event::PromptFailed);
+            return ConfirmRebindOutcome::new(flow, ProcessResult::Failed(error));
         }
-        Ok(None) => {
-            flow = advance_confirmation(flow, confirmation_input_flow::Event::EndOfInput);
-            ConfirmationInputOutcome::new(
-                flow,
-                ProcessResult::Completed(ConfirmationOutcome::Unconfirmed),
-            )
-        }
-        Err(error) => {
-            flow = advance_confirmation(flow, confirmation_input_flow::Event::ReadFailed);
-            ConfirmationInputOutcome::new(flow, ProcessResult::Failed(error))
+        flow = advance_confirm_rebind(flow, confirm_rebind_flow::Event::PromptWritten);
+        match self.io.read_line() {
+            Ok(Some(line)) => {
+                flow = advance_confirm_rebind(flow, confirm_rebind_flow::Event::AnswerRead);
+                let answer = parse_confirmation_answer(&line);
+                let event = match answer {
+                    ConfirmationOutcome::Confirmed => confirm_rebind_flow::Event::AnsweredYes,
+                    ConfirmationOutcome::Cancelled => confirm_rebind_flow::Event::AnsweredNo,
+                    ConfirmationOutcome::Unconfirmed => {
+                        confirm_rebind_flow::Event::AnsweredCancelled
+                    }
+                };
+                flow = advance_confirm_rebind(flow, event);
+                ConfirmRebindOutcome::new(flow, ProcessResult::Completed(answer))
+            }
+            Ok(None) => {
+                flow = advance_confirm_rebind(flow, confirm_rebind_flow::Event::EndOfInput);
+                ConfirmRebindOutcome::new(
+                    flow,
+                    ProcessResult::Completed(ConfirmationOutcome::Unconfirmed),
+                )
+            }
+            Err(error) => {
+                flow = advance_confirm_rebind(flow, confirm_rebind_flow::Event::ReadFailed);
+                ConfirmRebindOutcome::new(flow, ProcessResult::Failed(error))
+            }
         }
     }
-}
-
-/// Prompt with the verified old and new full addresses and the scope, then
-/// read an explicit confirmation answer. Only validated addresses are placed
-/// in the prompt.
-#[cfg(test)]
-fn prompt_for_rebind_confirmation(
-    io: &mut impl TerminalIo,
-    confirmation: &RebindConfirmation,
-) -> ProcessResult<ConfirmationOutcome> {
-    prompt_for_rebind_confirmation_outcome(io, confirmation).result
 }
 
 /// Parse a typed write confirmation answer. Only the full confirmation digest

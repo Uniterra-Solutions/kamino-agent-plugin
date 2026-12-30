@@ -106,50 +106,55 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Rebind confirmation input: prompt -> read -> decide -> terminal answer.
-    pub confirmation_input_flow {
-        initial: Accepted;
-        states { Accepted, Prompting, Reading, Deciding }
-        terminal { Confirmed, Cancelled, Unconfirmed, Failed }
+    /// ConfirmRebind operation machine: one prompt and one answer read (the
+    /// single ReadAnswer permit), returning the typed answer Yes, No or
+    /// Cancelled, or an explicit InvalidInput/Failed stream result. Every
+    /// non-terminal cell is declared or explicitly rejected; there are no open
+    /// states.
+    pub confirm_rebind_flow {
+        initial: Requested;
+        states { Requested, Prompting, Reading, Deciding }
+        terminal { Yes, No, Cancelled, InvalidInput, Failed }
         events {
-            Begin, PromptWritten, PromptFailed, LineRead, EndOfInput,
-            ReadFailed, AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+            Start, PromptWritten, PromptFailed, AnswerRead, EndOfInput,
+            ReadFailed, AnsweredYes, AnsweredNo, AnsweredCancelled
         }
         open {}
         transitions {
-            Accepted {
-                Begin => Prompting,
+            Requested {
+                Start => Prompting,
             }
             Prompting {
                 PromptWritten => Reading,
                 PromptFailed => Failed,
             }
             Reading {
-                LineRead => Deciding,
-                EndOfInput => Unconfirmed,
-                ReadFailed => Failed,
+                AnswerRead => Deciding,
+                EndOfInput => Cancelled,
+                ReadFailed => InvalidInput,
             }
             Deciding {
-                AnsweredConfirmed => Confirmed,
+                AnsweredYes => Yes,
+                AnsweredNo => No,
                 AnsweredCancelled => Cancelled,
-                AnsweredUnconfirmed => Unconfirmed,
             }
         }
         reject {
-            Accepted {
-                PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed,
-                AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+            Requested {
+                PromptWritten, PromptFailed, AnswerRead, EndOfInput, ReadFailed,
+                AnsweredYes, AnsweredNo, AnsweredCancelled
             }
             Prompting {
-                Begin, LineRead, EndOfInput, ReadFailed,
-                AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+                Start, AnswerRead, EndOfInput, ReadFailed,
+                AnsweredYes, AnsweredNo, AnsweredCancelled
             }
             Reading {
-                Begin, PromptWritten, PromptFailed,
-                AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+                Start, PromptWritten, PromptFailed,
+                AnsweredYes, AnsweredNo, AnsweredCancelled
             }
             Deciding {
-                Begin, PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed
+                Start, PromptWritten, PromptFailed, AnswerRead, EndOfInput,
+                ReadFailed
             }
         }
     }
@@ -246,16 +251,16 @@ impl WriteConfirmationInputOutcome {
     }
 }
 
-/// Terminal outcome of a rebind confirmation input task.
+/// Terminal outcome of the ConfirmRebind operation machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfirmationInputOutcome {
-    pub terminal: confirmation_input_flow::State,
+pub struct ConfirmRebindOutcome {
+    pub terminal: confirm_rebind_flow::State,
     pub result: ProcessResult<uniclaviger_data::contracts::ConfirmationOutcome>,
 }
 
-impl ConfirmationInputOutcome {
+impl ConfirmRebindOutcome {
     pub(crate) fn new(
-        terminal: confirmation_input_flow::State,
+        terminal: confirm_rebind_flow::State,
         result: ProcessResult<uniclaviger_data::contracts::ConfirmationOutcome>,
     ) -> Self {
         Self { terminal, result }
@@ -304,13 +309,13 @@ impl OutputWriteOutcome {
     }
 }
 
-pub(crate) fn advance_confirmation(
-    state: confirmation_input_flow::State,
-    event: confirmation_input_flow::Event,
-) -> confirmation_input_flow::State {
+pub(crate) fn advance_confirm_rebind(
+    state: confirm_rebind_flow::State,
+    event: confirm_rebind_flow::Event,
+) -> confirm_rebind_flow::State {
     state.step(event).unwrap_or_else(|| {
         panic!(
-            "confirmation_input_flow has no cell from {:?} on {:?}",
+            "confirm_rebind_flow has no cell from {:?} on {:?}",
             state, event
         )
     })

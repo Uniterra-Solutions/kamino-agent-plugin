@@ -8,8 +8,8 @@ use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_terminal::{
-    AddressInputTask, ConfirmationInputTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
-    address_input_flow, confirmation_input_flow, output_projection_flow, output_write_flow,
+    AddressInputTask, ConfirmRebindTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
+    address_input_flow, confirm_rebind_flow, output_projection_flow, output_write_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -76,22 +76,46 @@ fn terminal_task_machines_have_declared_transition_paths() {
             .is_none()
     );
     assert_machine(
-        "confirmation_input_flow",
-        &confirmation_input_flow::SPEC,
-        &["Begin", "PromptWritten", "LineRead", "AnsweredConfirmed"],
-        &["Accepted", "Prompting", "Reading", "Deciding", "Confirmed"],
+        "confirm_rebind_flow",
+        &confirm_rebind_flow::SPEC,
+        &["Start", "PromptWritten", "AnswerRead", "AnsweredYes"],
+        &["Requested", "Prompting", "Reading", "Deciding", "Yes"],
     );
     assert_machine(
-        "confirmation_input_flow",
-        &confirmation_input_flow::SPEC,
-        &["Begin", "PromptWritten", "LineRead", "AnsweredCancelled"],
-        &["Accepted", "Prompting", "Reading", "Deciding", "Cancelled"],
+        "confirm_rebind_flow",
+        &confirm_rebind_flow::SPEC,
+        &["Start", "PromptWritten", "AnswerRead", "AnsweredNo"],
+        &["Requested", "Prompting", "Reading", "Deciding", "No"],
     );
     assert_machine(
-        "confirmation_input_flow",
-        &confirmation_input_flow::SPEC,
-        &["Begin", "PromptWritten", "EndOfInput"],
-        &["Accepted", "Prompting", "Reading", "Unconfirmed"],
+        "confirm_rebind_flow",
+        &confirm_rebind_flow::SPEC,
+        &["Start", "PromptWritten", "AnswerRead", "AnsweredCancelled"],
+        &["Requested", "Prompting", "Reading", "Deciding", "Cancelled"],
+    );
+    assert_machine(
+        "confirm_rebind_flow",
+        &confirm_rebind_flow::SPEC,
+        &["Start", "PromptWritten", "EndOfInput"],
+        &["Requested", "Prompting", "Reading", "Cancelled"],
+    );
+    assert_machine(
+        "confirm_rebind_flow",
+        &confirm_rebind_flow::SPEC,
+        &["Start", "PromptWritten", "ReadFailed"],
+        &["Requested", "Prompting", "Reading", "InvalidInput"],
+    );
+    assert_machine(
+        "confirm_rebind_flow",
+        &confirm_rebind_flow::SPEC,
+        &["Start", "PromptFailed"],
+        &["Requested", "Prompting", "Failed"],
+    );
+    assert!(confirm_rebind_flow::SPEC.open.is_empty());
+    assert!(
+        confirm_rebind_flow::State::Requested
+            .step(confirm_rebind_flow::Event::AnsweredYes)
+            .is_none()
     );
     assert_machine(
         "output_projection_flow",
@@ -233,21 +257,15 @@ fn terminal_tasks_expose_declared_terminal_classes_without_echo() {
         proposed: wallet(WALLET_B),
     };
     let mut yes = MemoryIo::new(vec![Ok(Some("yes\n".to_string()))]);
-    let confirmed = ConfirmationInputTask::new(&mut yes).run(&confirmation);
-    assert_eq!(
-        confirmed.terminal,
-        confirmation_input_flow::State::Confirmed
-    );
+    let confirmed = ConfirmRebindTask::new(&mut yes).run(&confirmation);
+    assert_eq!(confirmed.terminal, confirm_rebind_flow::State::Yes);
     assert_eq!(
         confirmed.result,
         ProcessResult::Completed(ConfirmationOutcome::Confirmed)
     );
     let mut cancelled = MemoryIo::new(vec![Ok(Some("no\n".to_string()))]);
-    let cancelled = ConfirmationInputTask::new(&mut cancelled).run(&confirmation);
-    assert_eq!(
-        cancelled.terminal,
-        confirmation_input_flow::State::Cancelled
-    );
+    let cancelled = ConfirmRebindTask::new(&mut cancelled).run(&confirmation);
+    assert_eq!(cancelled.terminal, confirm_rebind_flow::State::No);
     assert_eq!(
         cancelled.result,
         ProcessResult::Completed(ConfirmationOutcome::Cancelled)

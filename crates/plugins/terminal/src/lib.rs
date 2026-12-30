@@ -113,7 +113,7 @@ pub use bridge_input::{
 };
 pub use bridge_output::{BridgeReportProjectionTask, bridge_report_exit_code};
 pub use input::{
-    AddressInputTask, ConfirmationInputTask, ParsedRootCommand, RootCommand, RootHelpTopic,
+    AddressInputTask, ConfirmRebindTask, ParsedRootCommand, RootCommand, RootHelpTopic,
     RootParseOutcome, RootSyntaxError, StdioTerminal, TerminalIo, WriteConfirmationInputTask,
     parse_root_argv, show_help, show_version,
 };
@@ -124,10 +124,9 @@ pub use position_input::{
 pub use position_output::{PositionReportProjectionTask, position_report_exit_code};
 pub use render::{OutputProjectionTask, WritePreviewProjectionTask, WriteReportProjectionTask};
 pub use task::{
-    AddressInputOutcome, ConfirmationInputOutcome, OutputProjectionOutcome, OutputWriteOutcome,
+    AddressInputOutcome, ConfirmRebindOutcome, OutputProjectionOutcome, OutputWriteOutcome,
     WriteConfirmationAnswer, WriteConfirmationInputOutcome, address_input_flow,
-    confirmation_input_flow, output_projection_flow, output_write_flow,
-    write_confirmation_input_flow,
+    confirm_rebind_flow, output_projection_flow, output_write_flow, write_confirmation_input_flow,
 };
 
 use uniclaviger_data::bridge::BridgeCommand;

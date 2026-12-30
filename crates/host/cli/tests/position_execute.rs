@@ -391,12 +391,8 @@ impl HostTasks for AuthorizedTasks {
     fn read_binding(&mut self, input: Scope) -> uniclaviger_store::StoreReadOutcome {
         self.inner.read_binding(input)
     }
-    fn confirm_rebind(
-        &mut self,
-        task: TaskDescriptor,
-        input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
-        self.inner.confirm_rebind(task, input)
+    fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
+        self.inner.confirm_rebind(input)
     }
     fn store_binding(
         &mut self,

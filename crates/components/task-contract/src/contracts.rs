@@ -179,15 +179,6 @@ pub trait TaskContract {
     }
 }
 
-/// Asks for explicit confirmation of old/new addresses before a rebind.
-pub struct ConfirmRebindTask;
-impl TaskContract for ConfirmRebindTask {
-    type Input = RebindConfirmation;
-    type Output = ProcessResult<ConfirmationOutcome>;
-    const KIND: TaskKind = TaskKind::ConfirmRebind;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// The only task allowed to write/delete local binding settings; Host injects
 /// the exclusive shared write authority and store plugin performs the locked
 /// conditional replacement under the revision guard.
