@@ -186,14 +186,19 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "pub fn run(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {",
         ),
         ("task.rs", "pub store_write_flow {"),
-        ("task.rs", "pub store_read_flow {"),
+        ("task.rs", "pub read_binding_flow {"),
+        ("task.rs", "pub enum ReadBindingOutcome {"),
         ("task.rs", "pub struct StoreReadOutcome {"),
-        ("task.rs", "pub terminal: store_read_flow::State,"),
+        ("task.rs", "pub terminal: read_binding_flow::State,"),
+        ("task.rs", "pub outcome: ReadBindingOutcome,"),
         (
             "task.rs",
-            "pub result: uniclaviger_data::contracts::ProcessResult<Binding>,",
+            "pub result: ProcessResult<Binding>,",
         ),
-        ("task.rs", "pub fn new("),
+        (
+            "task.rs",
+            "pub fn new(outcome: ReadBindingOutcome) -> Self {",
+        ),
         ("task.rs", "pub enum StoreResultClass {"),
         (
             "task.rs",

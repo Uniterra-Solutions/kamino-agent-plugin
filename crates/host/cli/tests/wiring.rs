@@ -36,6 +36,7 @@ use uniclaviger_host::{
     HostRequest, HostStatus, HostTasks, KLEND_PROGRAM_ID, RuntimeNow,
 };
 use uniclaviger_kernel::{MachineSpec, validate_machine};
+use uniclaviger_store::{ReadBindingOutcome, StoreReadOutcome};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -332,15 +333,30 @@ impl HostTasks for ScriptedTasks {
             .unwrap_or(ValidateAddressOutcome::Succeeded(wallet(WALLET_A)))
     }
 
-    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
-        assert_eq!(task, ReadBindingTask::descriptor());
-        self.record(task);
+    fn read_binding(&mut self, input: Scope) -> StoreReadOutcome {
+        self.calls
+            .push((TaskKind::ReadBinding, WriteAuthority::ReadOnly));
         self.read_scopes.push(input);
-        self.read_results
+        let result = self
+            .read_results
             .pop_front()
             .unwrap_or(ProcessResult::Completed(Binding::unbound(
                 Revision::INITIAL,
-            )))
+            )));
+        let outcome = match result {
+            ProcessResult::Completed(binding) => ReadBindingOutcome::Binding(binding),
+            ProcessResult::Failed(error) if error.code == SafeErrorCode::SettingInvalidVersion => {
+                ReadBindingOutcome::InvalidVersion(error)
+            }
+            ProcessResult::Failed(error) if error.code == SafeErrorCode::SettingUnreadable => {
+                ReadBindingOutcome::Unavailable(error)
+            }
+            ProcessResult::Failed(error) | ProcessResult::Refused(error) => {
+                ReadBindingOutcome::Corrupt(error)
+            }
+            ProcessResult::Unavailable(error) => ReadBindingOutcome::Unavailable(error),
+        };
+        StoreReadOutcome::new(outcome)
     }
 
     fn confirm_rebind(

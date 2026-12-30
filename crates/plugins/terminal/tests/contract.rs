@@ -54,14 +54,26 @@ fn terminal_task_machines_have_declared_transition_paths() {
     assert_machine(
         "address_input_flow",
         &address_input_flow::SPEC,
-        &["Begin", "PromptWritten", "LineRead", "InputRejected"],
-        &["Accepted", "Prompting", "Reading", "Validating", "Refused"],
+        &["Begin", "PromptWritten", "EndOfInput"],
+        &["Accepted", "Prompting", "Reading", "Refused"],
+    );
+    assert_machine(
+        "address_input_flow",
+        &address_input_flow::SPEC,
+        &["Begin", "PromptWritten", "ReadFailed"],
+        &["Accepted", "Prompting", "Reading", "Failed"],
     );
     assert_machine(
         "address_input_flow",
         &address_input_flow::SPEC,
         &["Begin", "PromptFailed"],
         &["Accepted", "Prompting", "Failed"],
+    );
+    assert!(address_input_flow::SPEC.open.is_empty());
+    assert!(
+        address_input_flow::State::Accepted
+            .step(address_input_flow::Event::CandidateRead)
+            .is_none()
     );
     assert_machine(
         "confirmation_input_flow",

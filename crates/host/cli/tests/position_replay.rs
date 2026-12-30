@@ -53,7 +53,7 @@ use uniclaviger_data::position::{
     PositionTaskResult, PreviewRecord, PreviewState,
 };
 use uniclaviger_data::shapes::{
-    AccountId, Binding, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
+    AccountId, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
 };
 use uniclaviger_data::shapes::{Network, Slot};
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
@@ -360,7 +360,7 @@ impl HostTasks for AuthorizedTasks {
     fn validate_address(&mut self, _: ValidateAddressInput) -> ValidateAddressOutcome {
         unimplemented!("position harness never validates addresses")
     }
-    fn read_binding(&mut self, _: TaskDescriptor, _: Scope) -> ProcessResult<Binding> {
+    fn read_binding(&mut self, _: Scope) -> uniclaviger_store::StoreReadOutcome {
         unimplemented!("position harness uses explicit wallet")
     }
     fn confirm_rebind(

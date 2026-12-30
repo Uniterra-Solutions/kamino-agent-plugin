@@ -6,10 +6,11 @@
 //! revision marker), directory sync and verification. It never overwrites on
 //! failure and reports only the four terminal store answers.
 
+use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::contracts::{
     BindingChange, ConditionalWriteProposal, StoreWriteResult, WriteConflict,
 };
-use uniclaviger_data::shapes::{Binding, BindingState, Revision};
+use uniclaviger_data::shapes::{Binding, BindingState, Revision, SafeError};
 
 uniclaviger_kernel::machine! {
     /// Conditional store write: lock -> check revision -> write/clear ->
@@ -73,22 +74,99 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Read-binding task: accepted -> reading -> completed/error class.
-    pub store_read_flow {
-        initial: Accepted;
-        states { Accepted, Reading }
-        terminal { Completed, Unavailable, Failed }
-        events { Begin, ReadOk, ReadUnavailable, ReadFailed }
-        open { Accepted, Reading }
+    /// ReadBinding operation machine: Requested -> Locking -> Reading ->
+    /// Validating, answering the single typed binding result.
+    ///
+    /// A missing setting is Absent, a valid version-decoded binding is
+    /// Completed, and corrupt bytes, unknown versions, insecure files and
+    /// unreadable settings each have their own terminal answer. Every
+    /// non-terminal cell is declared or explicitly rejected; there are no open
+    /// states.
+    pub read_binding_flow {
+        initial: Requested;
+        states { Requested, Locking, Reading, Validating }
+        terminal { Completed, Corrupt, InvalidVersion, Insecure, Unavailable }
+        events {
+            Start, LockAcquired, LockSkipped, LockFailed,
+            ReadPresent, ReadAbsent, ReadFailed,
+            ContentValid, ContentCorrupt, VersionInvalid, IntegrityFailed
+        }
+        open {}
         transitions {
-            Accepted {
-                Begin => Reading,
+            Requested {
+                Start => Locking,
+            }
+            Locking {
+                LockAcquired => Reading,
+                LockSkipped => Reading,
+                LockFailed => Unavailable,
             }
             Reading {
-                ReadOk => Completed,
-                ReadUnavailable => Unavailable,
-                ReadFailed => Failed,
+                ReadPresent => Validating,
+                ReadAbsent => Completed,
+                ReadFailed => Unavailable,
             }
+            Validating {
+                ContentValid => Completed,
+                ContentCorrupt => Corrupt,
+                VersionInvalid => InvalidVersion,
+                IntegrityFailed => Insecure,
+            }
+        }
+        reject {
+            Requested {
+                LockAcquired, LockSkipped, LockFailed, ReadPresent, ReadAbsent,
+                ReadFailed, ContentValid, ContentCorrupt, VersionInvalid,
+                IntegrityFailed
+            }
+            Locking {
+                Start, ReadPresent, ReadAbsent, ReadFailed, ContentValid,
+                ContentCorrupt, VersionInvalid, IntegrityFailed
+            }
+            Reading {
+                Start, LockAcquired, LockSkipped, LockFailed, ContentValid,
+                ContentCorrupt, VersionInvalid, IntegrityFailed
+            }
+            Validating {
+                Start, LockAcquired, LockSkipped, LockFailed, ReadPresent,
+                ReadAbsent, ReadFailed
+            }
+        }
+    }
+}
+
+/// Typed answer of the store ReadBinding operation. The store alone decides
+/// whether a scope has a binding, is absent, or failed because the setting is
+/// corrupt, of an unsupported version, insecure or unreadable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadBindingOutcome {
+    Binding(Binding),
+    Absent,
+    Corrupt(SafeError),
+    InvalidVersion(SafeError),
+    Insecure(SafeError),
+    Unavailable(SafeError),
+}
+
+impl ReadBindingOutcome {
+    pub(crate) fn terminal_state(&self) -> read_binding_flow::State {
+        match self {
+            Self::Binding(_) | Self::Absent => read_binding_flow::State::Completed,
+            Self::Corrupt(_) => read_binding_flow::State::Corrupt,
+            Self::InvalidVersion(_) => read_binding_flow::State::InvalidVersion,
+            Self::Insecure(_) => read_binding_flow::State::Insecure,
+            Self::Unavailable(_) => read_binding_flow::State::Unavailable,
+        }
+    }
+
+    pub(crate) fn process_result(&self) -> ProcessResult<Binding> {
+        match self {
+            Self::Binding(binding) => ProcessResult::Completed(binding.clone()),
+            Self::Absent => ProcessResult::Completed(Binding::unbound(Revision::INITIAL)),
+            Self::Corrupt(error)
+            | Self::InvalidVersion(error)
+            | Self::Insecure(error)
+            | Self::Unavailable(error) => ProcessResult::Failed(error.clone()),
         }
     }
 }
@@ -96,16 +174,20 @@ uniclaviger_kernel::machine! {
 /// Terminal outcome of one read-binding task invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreReadOutcome {
-    pub terminal: store_read_flow::State,
-    pub result: uniclaviger_data::contracts::ProcessResult<Binding>,
+    pub terminal: read_binding_flow::State,
+    pub outcome: ReadBindingOutcome,
+    pub result: ProcessResult<Binding>,
 }
 
 impl StoreReadOutcome {
-    pub fn new(
-        terminal: store_read_flow::State,
-        result: uniclaviger_data::contracts::ProcessResult<Binding>,
-    ) -> Self {
-        Self { terminal, result }
+    pub fn new(outcome: ReadBindingOutcome) -> Self {
+        let terminal = outcome.terminal_state();
+        let result = outcome.process_result();
+        Self {
+            terminal,
+            outcome,
+            result,
+        }
     }
 }
 

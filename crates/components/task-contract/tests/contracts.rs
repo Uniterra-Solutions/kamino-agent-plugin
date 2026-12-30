@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use uniclaviger_component_task_contract::contracts::{
     CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, ConfirmRebindTask,
-    CreateQueryTargetTask, ProjectOutputTask, ReadBindingTask, ReconcilePositionsTask,
-    SealReportTask, StoreBindingTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
+    CreateQueryTargetTask, ProjectOutputTask, ReconcilePositionsTask, SealReportTask,
+    StoreBindingTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
@@ -594,14 +594,12 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         ConfirmationOutcome::Cancelled
     );
 
-    assert_eq!(ReadBindingTask::KIND, TaskKind::ReadBinding);
     assert_eq!(ConfirmRebindTask::KIND, TaskKind::ConfirmRebind);
     assert_eq!(StoreBindingTask::KIND, TaskKind::StoreBinding);
     assert_eq!(
         StoreBindingTask::AUTHORITY,
         WriteAuthority::HostExclusiveSharedWrite
     );
-    assert_eq!(ReadBindingTask::AUTHORITY, WriteAuthority::ReadOnly);
     assert_eq!(ConfirmRebindTask::AUTHORITY, WriteAuthority::ReadOnly);
     assert_eq!(CreateQueryTargetTask::KIND, TaskKind::CreateQueryTarget);
     assert_eq!(CollectPortfolioTask::KIND, TaskKind::CollectPortfolio);
@@ -613,7 +611,6 @@ fn abstract_task_declarations_and_conditional_write_contract() {
 
     // Only the store task owns shared write authority.
     let authorities = [
-        ReadBindingTask::AUTHORITY,
         ConfirmRebindTask::AUTHORITY,
         StoreBindingTask::AUTHORITY,
         CreateQueryTargetTask::AUTHORITY,

@@ -37,7 +37,7 @@ use uniclaviger_metrics::{
 use uniclaviger_portfolio::{HttpTransport, PortfolioConfig, PortfolioTask};
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::AssembleRequest;
-use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
+use uniclaviger_store::{LocalStore, StoreReadOutcome, StoreReadTask, StoreWriteTask};
 use uniclaviger_terminal::{
     ConfirmationInputTask, OutputProjectionTask, StdioTerminal, TerminalIo,
 };
@@ -304,8 +304,8 @@ impl HostTasks for RealTaskRunner {
         ValidateAddressSession::new().advance(input)
     }
 
-    fn read_binding(&mut self, _task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
-        StoreReadTask::new(&self.store).run(&input).result
+    fn read_binding(&mut self, input: Scope) -> StoreReadOutcome {
+        StoreReadTask::new(&self.store).run(&input)
     }
 
     fn confirm_rebind(

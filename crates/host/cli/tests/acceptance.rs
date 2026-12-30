@@ -1312,8 +1312,8 @@ impl HostTasks for RacingTasks {
         self.inner.validate_address(input)
     }
 
-    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
-        self.inner.read_binding(task, input)
+    fn read_binding(&mut self, input: Scope) -> uniclaviger_store::StoreReadOutcome {
+        self.inner.read_binding(input)
     }
 
     fn confirm_rebind(
@@ -2422,8 +2422,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.validate_address(input)
     }
 
-    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
-        self.inner.read_binding(task, input)
+    fn read_binding(&mut self, input: Scope) -> uniclaviger_store::StoreReadOutcome {
+        self.inner.read_binding(input)
     }
 
     fn confirm_rebind(
