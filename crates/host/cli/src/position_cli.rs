@@ -107,9 +107,9 @@ fn parse_invocation(
         PositionParseOutcome::Syntax(error) => return ParsedCli::Syntax(error.message()),
         PositionParseOutcome::Parsed(parsed) => parsed,
     };
-    let endpoint = match PositionReadEndpoint::parse(parsed.rpc_url()) {
+    let endpoint = match uniclaviger_host::resolve_position_rpc_endpoint(parsed.rpc_url()) {
         Ok(endpoint) => endpoint,
-        Err(_) => return ParsedCli::Syntax("invalid mainnet RPC endpoint"),
+        Err(message) => return ParsedCli::Syntax(message),
     };
     ParsedCli::Ready { parsed, endpoint }
 }

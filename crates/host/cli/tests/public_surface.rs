@@ -245,6 +245,14 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "host/mod.rs",
             "pub fn with_write_confirmation_ttl(mut self, ttl: Duration) -> Self {",
         ),
+        (
+            "host/mod.rs",
+            "pub fn with_cli_endpoint_candidates(",
+        ),
+        (
+            "host/mod.rs",
+            "pub fn resolve_position_rpc_endpoint(",
+        ),
         // Host-owned bounded retry/backoff policy and injected sleeper.
         ("host/mod.rs", "pub struct HostRetryPolicy {"),
         ("host/mod.rs", "pub fn standard() -> Self {"),
