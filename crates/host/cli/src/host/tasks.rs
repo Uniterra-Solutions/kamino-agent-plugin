@@ -6,8 +6,8 @@
 //! the hidden clock.
 
 use uniclaviger_component_positions_query::query_task::{
-    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, QueryReply, QueryTaskInput,
-    QueryTaskOutcome, QueryTaskSession,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, QueryTaskInput, QueryTaskOutcome,
+    QueryTaskSession,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -314,16 +314,6 @@ impl HostTasks for RealTaskRunner {
 
     fn query_task(&mut self, _task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
         self.query_session.advance(input)
-    }
-
-    fn query_task_intruder(&mut self, _task: TaskDescriptor, reply: QueryReply) -> SafeError {
-        match self
-            .query_session
-            .advance(QueryTaskInput::ObserveIntruder(reply))
-        {
-            QueryTaskOutcome::IntruderIgnored(error) => error,
-            _ => unreachable!("observe-intruder input only yields an ignored contract error"),
-        }
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {

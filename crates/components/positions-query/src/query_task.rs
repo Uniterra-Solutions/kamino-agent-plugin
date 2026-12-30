@@ -218,46 +218,49 @@ impl QueryTaskSession {
                 contract_errors: vec![error],
             });
         };
-        if let Some(error) = origin_violation(&reply) {
-            let target = session.target().clone();
-            let binding = Binding::bound(target.binding_revision, target.wallet.clone());
-            let session_errors = session.contract_errors().to_vec();
-            let report = self.error_report(
-                binding,
-                Some(target),
-                &error,
-                "discard the mismatched task result and retry",
-            );
-            let mut contract_errors = vec![error];
-            contract_errors.extend(session_errors);
-            return QueryTaskOutcome::ReportReady(QueryTaskReport {
-                report,
-                contract_errors,
-            });
+        match session.accept_reply(reply) {
+            ReplyDisposition::Accepted => {
+                let new_dispatches = session.take_dispatches();
+                self.pending.extend(new_dispatches);
+                QueryTaskOutcome::ReplyAccepted
+            }
+            ReplyDisposition::RejectedSource(error) => {
+                let target = session.target().clone();
+                let binding = Binding::bound(target.binding_revision, target.wallet.clone());
+                let session_errors = session.contract_errors().to_vec();
+                let report = self.error_report(
+                    binding,
+                    Some(target),
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                let mut contract_errors = vec![error];
+                contract_errors.extend(session_errors);
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors,
+                })
+            }
+            _ => {
+                let error =
+                    contract_violation("query task result did not match the dispatched contract");
+                let target = session.target().clone();
+                let binding = Binding::bound(target.binding_revision, target.wallet.clone());
+                let session_errors = session.contract_errors().to_vec();
+                let report = self.error_report(
+                    binding,
+                    Some(target),
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                let mut contract_errors = vec![error];
+                contract_errors.extend(session_errors);
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors,
+                })
+            }
         }
-        let disposition = session.accept_reply(reply);
-        if disposition != ReplyDisposition::Accepted {
-            let error =
-                contract_violation("query task result did not match the dispatched contract");
-            let target = session.target().clone();
-            let binding = Binding::bound(target.binding_revision, target.wallet.clone());
-            let session_errors = session.contract_errors().to_vec();
-            let report = self.error_report(
-                binding,
-                Some(target),
-                &error,
-                "discard the mismatched task result and retry",
-            );
-            let mut contract_errors = vec![error];
-            contract_errors.extend(session_errors);
-            return QueryTaskOutcome::ReportReady(QueryTaskReport {
-                report,
-                contract_errors,
-            });
-        }
-        let new_dispatches = session.take_dispatches();
-        self.pending.extend(new_dispatches);
-        QueryTaskOutcome::ReplyAccepted
     }
 
     fn cancel(&mut self) -> QueryTaskOutcome {
@@ -333,29 +336,6 @@ impl QueryTaskSession {
             positions: Vec::new(),
             issues: vec![issue],
         }
-    }
-}
-
-fn origin_violation(reply: &QueryReply) -> Option<SafeError> {
-    let expected = match reply.kind {
-        ReplyKind::Sections => (
-            SourceOrigin::PortfolioApi,
-            "portfolio task returned evidence from an unexpected source type",
-        ),
-        ReplyKind::Accounts => (
-            SourceOrigin::KlendProgram,
-            "KLend task returned evidence from an unexpected source type",
-        ),
-        ReplyKind::Fields => (
-            SourceOrigin::MetricsApi,
-            "metrics task returned evidence from an unexpected source type",
-        ),
-        ReplyKind::Other => return None,
-    };
-    if reply.evidence.source.origin != expected.0 {
-        Some(contract_violation(expected.1))
-    } else {
-        None
     }
 }
 

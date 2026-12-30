@@ -6,9 +6,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
-use uniclaviger_component_positions_query::query_task::{
-    QueryReply, QueryTaskInput, QueryTaskOutcome,
-};
+use uniclaviger_component_positions_query::query_task::{QueryTaskInput, QueryTaskOutcome};
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport, UnbindBindingInput,
@@ -84,10 +82,6 @@ impl HostTasks for ScriptedWriteTasks {
 
     fn query_task(&mut self, _task: TaskDescriptor, _input: QueryTaskInput) -> QueryTaskOutcome {
         unreachable!("read-only view route must not enter query task")
-    }
-
-    fn query_task_intruder(&mut self, _task: TaskDescriptor, _reply: QueryReply) -> SafeError {
-        SafeError::new(SafeErrorCode::ContractViolation, "unused")
     }
 
     fn validate_address(&mut self, _input: ValidateAddressInput) -> ValidateAddressOutcome {

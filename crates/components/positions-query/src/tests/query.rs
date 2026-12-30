@@ -197,6 +197,21 @@ fn evidence(
     }
 }
 
+fn with_origin(mut evidence: ExternalEvidence, origin: SourceOrigin) -> ExternalEvidence {
+    evidence.source.origin = origin;
+    evidence
+}
+
+fn accounts_reply(mut evidence: ExternalEvidence) -> QueryReply {
+    evidence.source.origin = SourceOrigin::KlendProgram;
+    QueryReply::accounts(evidence)
+}
+
+fn fields_reply(key: PositionKey, mut evidence: ExternalEvidence) -> QueryReply {
+    evidence.source.origin = SourceOrigin::MetricsApi;
+    QueryReply::fields(key, evidence)
+}
+
 fn issue(code: IssueCode, affected: Vec<AffectedItem>, retryable: bool) -> Issue {
     Issue {
         code,
@@ -1008,7 +1023,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     );
 
     // Wrong requirement kind while collecting.
-    let wrong_typed = QueryReply::fields(
+    let wrong_typed = fields_reply(
         obligation_key(
             Network::MainnetBeta,
             WALLET_A,
@@ -1021,6 +1036,18 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     assert_eq!(
         session.accept_reply(wrong_typed),
         ReplyDisposition::IgnoredWrongType
+    );
+    assert_eq!(session.stage(), query_flow::State::Collect);
+
+    // A reply whose evidence origin contradicts its requirement kind is
+    // rejected by the owner session before any correlation or stage advance.
+    let wrong_origin = with_origin(portfolio.clone(), SourceOrigin::MetricsApi);
+    assert_eq!(
+        session.accept_reply(QueryReply::sections(wrong_origin)),
+        ReplyDisposition::RejectedSource(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "portfolio task returned evidence from an unexpected source type"
+        ))
     );
     assert_eq!(session.stage(), query_flow::State::Collect);
 
@@ -1059,7 +1086,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     // Out-of-order delivery is accepted: account evidence arrives before
     // base sections. Account evidence alone never seals an empty report.
     assert_eq!(
-        session.accept_reply(QueryReply::accounts(klend.clone())),
+        session.accept_reply(accounts_reply(klend.clone())),
         ReplyDisposition::Accepted
     );
     assert_eq!(session.stage(), query_flow::State::Collect);
@@ -1078,7 +1105,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
 
     // Duplicate and late terminal results do not advance or emit another report.
     assert_eq!(
-        session.accept_reply(QueryReply::accounts(klend)),
+        session.accept_reply(accounts_reply(klend)),
         ReplyDisposition::IgnoredTerminal
     );
     assert_eq!(
@@ -1152,7 +1179,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
         ReplyDisposition::Accepted
     );
     assert_eq!(
-        session.accept_reply(QueryReply::accounts(klend)),
+        session.accept_reply(accounts_reply(klend)),
         ReplyDisposition::Accepted
     );
     assert_eq!(session.stage(), query_flow::State::FillFields);
@@ -1169,7 +1196,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
     assert_eq!(keys, vec![key1.clone(), key2.clone()]);
 
     // Key2 returns known, key1 returns partially available and unavailable.
-    let reply_key2 = QueryReply::fields(
+    let reply_key2 = fields_reply(
         key2.clone(),
         evidence(
             session.target(),
@@ -1187,7 +1214,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
             None,
         ),
     );
-    let reply_key1 = QueryReply::fields(
+    let reply_key1 = fields_reply(
         key1.clone(),
         evidence(
             session.target(),
@@ -1221,7 +1248,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
         MARKET_2,
         OBLIGATION_A3,
     );
-    let wrong_reply = QueryReply::fields(
+    let wrong_reply = fields_reply(
         wrong_key,
         evidence(
             session.target(),
@@ -1366,7 +1393,7 @@ fn concurrent_binding_change_never_attributed_to_new_wallet() {
         None,
     );
     session.accept_reply(QueryReply::sections(portfolio));
-    session.accept_reply(QueryReply::accounts(klend));
+    session.accept_reply(accounts_reply(klend));
     let report = session.terminal().unwrap().report().unwrap().clone();
     assert_eq!(report.target.as_ref().unwrap().wallet.as_str(), WALLET_A);
     assert_eq!(report.binding.wallet().unwrap().as_str(), WALLET_A);
@@ -1690,13 +1717,13 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
 
     let replies = if case.reverse_order {
         vec![
-            QueryReply::accounts(klend.clone()),
+            accounts_reply(klend.clone()),
             QueryReply::sections(portfolio.clone()),
         ]
     } else {
         vec![
             QueryReply::sections(portfolio.clone()),
-            QueryReply::accounts(klend.clone()),
+            accounts_reply(klend.clone()),
         ]
     };
 
@@ -1783,7 +1810,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
                     None,
                 ),
             };
-            let reply = QueryReply::fields(key.clone(), metrics_evidence);
+            let reply = fields_reply(key.clone(), metrics_evidence);
             assert_eq!(
                 session.accept_reply(reply.clone()),
                 ReplyDisposition::Accepted
@@ -2189,7 +2216,7 @@ fn mutation_checks_fail_fixed_expectations() {
         None,
     );
     session.accept_reply(QueryReply::sections(portfolio));
-    session.accept_reply(QueryReply::accounts(klend));
+    session.accept_reply(accounts_reply(klend));
     let dispatches = session.take_dispatches();
     assert_eq!(dispatches.len(), 1);
     let QueryDispatch::Fields(requirement) = &dispatches[0] else {
@@ -2207,7 +2234,7 @@ fn mutation_checks_fail_fixed_expectations() {
         vec![],
         None,
     );
-    session.accept_reply(QueryReply::fields(key.clone(), missing_field_metrics));
+    session.accept_reply(fields_reply(key.clone(), missing_field_metrics));
     let report = session.terminal().unwrap().report().unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(
@@ -2253,13 +2280,13 @@ fn mutation_checks_fail_fixed_expectations() {
         None,
     );
     control.accept_reply(QueryReply::sections(portfolio));
-    control.accept_reply(QueryReply::accounts(klend));
+    control.accept_reply(accounts_reply(klend));
     let dispatches = control.take_dispatches();
     let QueryDispatch::Fields(requirement) = &dispatches[0] else {
         panic!("expected field supplement dispatch");
     };
     let key = &requirement.key;
-    control.accept_reply(QueryReply::fields(
+    control.accept_reply(fields_reply(
         key.clone(),
         evidence(
             control.target(),
