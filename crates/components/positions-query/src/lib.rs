@@ -1,9 +1,9 @@
-//! Positions query component: query task state machine, coverage reduction,
-//! report sealing and the host-facing query task session.
+//! Positions query component: FreezeTarget target machine, query task state
+//! machine, coverage reduction, report sealing and the host-facing sessions.
 //!
-//! The outward contract is only the query task machine/session and their
-//! declared input/answer/outcome types. Sealing and coverage internals stay
-//! inside the crate:
+//! The outward contract is only the FreezeTarget and query task
+//! machines/sessions and their declared input/answer/outcome types. Sealing,
+//! coverage and private target judgement internals stay inside the crate:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_positions_query::query::seal_dataset;
@@ -62,6 +62,14 @@
 //! ```
 //!
 //! ```compile_fail
+//! use uniclaviger_component_positions_query::query::freeze_target_flow::State;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_positions_query::query::classify_freeze_target;
+//! ```
+//!
+//! ```compile_fail
 //! use uniclaviger_component_positions_query::results::issue_from_safe_error;
 //! ```
 //!
@@ -79,6 +87,8 @@ mod tests;
 pub mod query_task;
 
 pub use query_task::{
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
     MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask,
-    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, QueryTaskSession, query_flow,
+    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, QueryTaskSession, freeze_target_flow,
+    query_flow,
 };

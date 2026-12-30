@@ -1,32 +1,166 @@
-//! Scripted query session: target acquisition, collection, field supplement
-//! and sealing with strict reply correlation.
+//! FreezeTarget task machine and scripted query session: target freezing,
+//! collection, field supplement and sealing with strict reply correlation.
 //!
-//! Every accepted reply must belong to a task dispatched by this session, for
-//! the frozen target and the current stage. Wrong-typed, stale-target,
-//! duplicate and post-terminal replies leave the stage unchanged and record a
-//! safe contract error without echoing any raw data.
+//! FreezeTarget owns the single target judgement: it freezes a verified
+//! binding into an immutable target (wallet, scope, revision, request,
+//! read-start time and page version) or answers Unbound/SettingError. The
+//! query session consumes that already-decided answer and never re-judges the
+//! target or binding. Every accepted reply must belong to a task dispatched by
+//! this session, for the frozen target and the current stage. Wrong-typed,
+//! stale-target, duplicate and post-terminal replies leave the stage unchanged
+//! and record a safe contract error without echoing any raw data.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::query::query_flow;
 use crate::query::{
     assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal::push_issue,
     seal_dataset,
 };
+use crate::query::{freeze_target_flow, query_flow};
 use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::FieldCatalog;
 use uniclaviger_data::shapes::*;
 
-/// Input to the query task. The binding read result is injected by the Host;
-/// an unreadable setting is never treated as unbound.
+/// Values the Host injects once when starting a FreezeTarget task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreezeTargetStart {
+    pub scope: Scope,
+    pub request_id: RequestId,
+    pub page_version: PageVersion,
+    pub read_started_at: Timestamp,
+    pub binding_result: ProcessResult<Binding>,
+}
+
+/// One declared input event handed to the FreezeTarget task machine.
+#[derive(Debug)]
+pub enum FreezeTargetInput {
+    Start(FreezeTargetStart),
+}
+
+/// Declared terminal answer returned to the Host after a FreezeTarget input.
+/// `Target` carries the immutable wallet/scope/revision/request target;
+/// `Unbound` preserves the completed unbound/cleared binding; `SettingError`
+/// preserves the original safe read error; `Failed` reports a contract
+/// violation for an illegal out-of-order input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FreezeTargetOutcome {
+    Target(QueryTarget),
+    Unbound(Binding),
+    SettingError(SafeError),
+    Failed(SafeError),
+}
+
+/// Private pure judgement of the FreezeTarget operation. A completed bound
+/// binding freezes exactly one immutable target; a completed unbound/cleared
+/// binding is Unbound with its facts preserved; any non-completed read is a
+/// setting error and never becomes Unbound.
+enum FreezeTargetClass {
+    Target(QueryTarget),
+    Unbound(Binding),
+    SettingError(SafeError),
+}
+
+/// Stateful FreezeTarget task machine owned by the component layer. It has no
+/// permit and reads/writes nothing: the Host injects the binding read answer
+/// once and receives one typed terminal answer.
+#[derive(Debug, Clone)]
+pub struct FreezeTargetSession {
+    state: freeze_target_flow::State,
+}
+
+impl FreezeTargetSession {
+    pub fn new() -> Self {
+        Self {
+            state: freeze_target_flow::State::Requested,
+        }
+    }
+
+    /// Advance the FreezeTarget task with one declared input and return its
+    /// typed terminal answer.
+    pub fn advance(&mut self, input: FreezeTargetInput) -> FreezeTargetOutcome {
+        let FreezeTargetInput::Start(start) = input;
+        let Some(classifying) = self.state.step(freeze_target_flow::Event::Start) else {
+            return FreezeTargetOutcome::Failed(contract_violation(
+                "freeze target task can only start once from Requested",
+            ));
+        };
+        self.state = classifying;
+        match classify_freeze_target(start) {
+            FreezeTargetClass::Target(target) => {
+                self.state = self
+                    .state
+                    .step(freeze_target_flow::Event::TargetFrozen)
+                    .expect("freeze_target_flow declares target freezing");
+                FreezeTargetOutcome::Target(target)
+            }
+            FreezeTargetClass::Unbound(binding) => {
+                self.state = self
+                    .state
+                    .step(freeze_target_flow::Event::UnboundFound)
+                    .expect("freeze_target_flow declares unbound classification");
+                FreezeTargetOutcome::Unbound(binding)
+            }
+            FreezeTargetClass::SettingError(error) => {
+                self.state = self
+                    .state
+                    .step(freeze_target_flow::Event::ReadFailed)
+                    .expect("freeze_target_flow declares setting read failure");
+                FreezeTargetOutcome::SettingError(error)
+            }
+        }
+    }
+}
+
+impl Default for FreezeTargetSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Private pure target judgement: freeze the verified binding into an
+/// immutable target, preserve an unbound/cleared binding, or answer the
+/// setting read error. This is the single target decision in the crate.
+fn classify_freeze_target(start: FreezeTargetStart) -> FreezeTargetClass {
+    let binding = match start.binding_result {
+        ProcessResult::Completed(binding) => binding,
+        ProcessResult::Refused(error)
+        | ProcessResult::Unavailable(error)
+        | ProcessResult::Failed(error) => return FreezeTargetClass::SettingError(error),
+    };
+    let request = QueryTargetRequest {
+        request_id: start.request_id,
+        scope: start.scope,
+        binding: binding.clone(),
+        page_version: start.page_version,
+        read_started_at: start.read_started_at,
+    };
+    let Some(wallet) = request.binding.wallet() else {
+        return FreezeTargetClass::Unbound(request.binding);
+    };
+    FreezeTargetClass::Target(QueryTarget {
+        request_id: request.request_id,
+        scope: request.scope,
+        wallet: wallet.clone(),
+        binding_revision: request.binding.revision,
+        read_started_at: request.read_started_at,
+        page_version: request.page_version,
+    })
+}
+
+fn contract_violation(message: &str) -> SafeError {
+    SafeError::new(SafeErrorCode::ContractViolation, message.to_string())
+}
+
+/// Input to the query task. The already-frozen target answer is injected by
+/// the FreezeTarget task; the query layer never re-judges target freezing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryStart {
     pub scope: Scope,
     pub request_id: RequestId,
     pub page_version: PageVersion,
     pub read_started_at: Timestamp,
-    pub binding_result: ProcessResult<Binding>,
+    pub target_result: FreezeTargetOutcome,
     pub field_catalog: FieldCatalog,
 }
 
@@ -248,6 +382,9 @@ pub(crate) enum StartOutcome {
     /// Reading local settings failed: report a setting error, dispatch zero
     /// queries.
     SettingError(SafeError),
+    /// FreezeTarget reported a contract violation: report a contract error
+    /// and dispatch zero queries.
+    Failed(SafeError),
     /// Target frozen and collection tasks ready to be drained.
     Started(Box<QuerySession>),
 }
@@ -266,59 +403,25 @@ fn acquire_answer(state: query_flow::State, error: SafeError) -> StartOutcome {
     }
 }
 
-/// Freeze a verified binding into an immutable query target. An unbound or
-/// cleared binding yields no target and no query request. This pure decision
-/// lives in the query component that consumes the target.
-fn create_query_target(request: QueryTargetRequest) -> ProcessResult<QueryTarget> {
-    let Some(wallet) = request.binding.wallet() else {
-        return ProcessResult::Refused(SafeError::new(
-            SafeErrorCode::Unbound,
-            "bind a public address first",
-        ));
-    };
-    ProcessResult::Completed(QueryTarget {
-        request_id: request.request_id,
-        scope: request.scope,
-        wallet: wallet.clone(),
-        binding_revision: request.binding.revision,
-        read_started_at: request.read_started_at,
-        page_version: request.page_version,
-    })
-}
-
-/// Start the query task from an injected binding read result.
+/// Start the query task from the already-decided FreezeTarget answer. No
+/// target or binding judgement is repeated here; this only maps the typed
+/// owner answer onto the declared query flow events.
 pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
-    let binding = match start.binding_result {
-        ProcessResult::Completed(binding) => binding,
-        ProcessResult::Refused(error)
-        | ProcessResult::Unavailable(error)
-        | ProcessResult::Failed(error) => {
+    let target = match start.target_result {
+        FreezeTargetOutcome::Target(target) => target,
+        FreezeTargetOutcome::Unbound(_) => {
+            let state = advance_acquire(query_flow::Event::UnboundFound);
+            return acquire_answer(
+                state,
+                SafeError::new(SafeErrorCode::Unbound, "bind a public address first"),
+            );
+        }
+        FreezeTargetOutcome::SettingError(error) => {
             let state = advance_acquire(query_flow::Event::ReadFailed);
             return acquire_answer(state, error);
         }
-    };
-
-    let request = QueryTargetRequest {
-        request_id: start.request_id,
-        scope: start.scope,
-        binding: binding.clone(),
-        page_version: start.page_version,
-        read_started_at: start.read_started_at,
-    };
-    let target = match create_query_target(request) {
-        ProcessResult::Completed(target) => target,
-        ProcessResult::Refused(error)
-        | ProcessResult::Unavailable(error)
-        | ProcessResult::Failed(error) => {
-            if error.code == SafeErrorCode::Unbound {
-                let state = advance_acquire(query_flow::Event::UnboundFound);
-                return acquire_answer(
-                    state,
-                    SafeError::new(SafeErrorCode::Unbound, "bind a public address first"),
-                );
-            }
-            let state = advance_acquire(query_flow::Event::ReadFailed);
-            return acquire_answer(state, error);
+        FreezeTargetOutcome::Failed(error) => {
+            return StartOutcome::Failed(error);
         }
     };
 

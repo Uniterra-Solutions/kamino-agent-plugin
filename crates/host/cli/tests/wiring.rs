@@ -14,8 +14,8 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 
 use uniclaviger_component_positions_query::query_task::{
-    QueryDispatch, QueryPlan, QueryReply, QueryTask, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskReport,
+    FreezeTargetInput, FreezeTargetOutcome, QueryDispatch, QueryPlan, QueryReply, QueryTask,
+    QueryTaskInput, QueryTaskOutcome, QueryTaskReport,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -168,6 +168,8 @@ struct ScriptedTasks {
     metrics_requests: Vec<MetricsReadRequest>,
     output_reports: Vec<Report>,
     output_modes: Vec<OutputMode>,
+    freeze_inputs: Vec<String>,
+    freeze_outcomes: VecDeque<FreezeTargetOutcome>,
     query_starts: Vec<String>,
     query_plans: Vec<QueryPlan>,
     query_replies: Vec<QueryReply>,
@@ -203,6 +205,8 @@ impl ScriptedTasks {
             metrics_requests: Vec::new(),
             output_reports: Vec::new(),
             output_modes: Vec::new(),
+            freeze_inputs: Vec::new(),
+            freeze_outcomes: VecDeque::new(),
             query_starts: Vec::new(),
             query_plans: Vec::new(),
             query_replies: Vec::new(),
@@ -291,6 +295,25 @@ impl HostTasks for ScriptedTasks {
         self.unbind_outcomes
             .pop_front()
             .expect("unexpected unbind binding task call: script an outcome")
+    }
+
+    fn freeze_target(&mut self, input: FreezeTargetInput) -> FreezeTargetOutcome {
+        self.calls
+            .push((TaskKind::CreateQueryTarget, WriteAuthority::ReadOnly));
+        let label = match &input {
+            FreezeTargetInput::Start(start) => format!(
+                "{:?}:{}:{}:{}:{}",
+                start.scope,
+                start.request_id.0,
+                start.read_started_at.as_millis(),
+                start.page_version.0,
+                process_class(&start.binding_result)
+            ),
+        };
+        self.freeze_inputs.push(label);
+        self.freeze_outcomes
+            .pop_front()
+            .expect("unexpected freeze target call: script an outcome")
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -1066,6 +1089,9 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
     let binding_result = ProcessResult::Completed(Binding::bound(Revision(3), wallet(WALLET_B)));
     h.tasks.read_results.push_back(binding_result.clone());
     let frozen = target();
+    h.tasks
+        .freeze_outcomes
+        .push_back(FreezeTargetOutcome::Target(frozen.clone()));
     let portfolio_request = PortfolioReadRequest {
         target: frozen.clone(),
         sections: vec![PortfolioSection::Lending, PortfolioSection::Earn],
@@ -1104,6 +1130,7 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         h.tasks.kinds(),
         vec![
             TaskKind::ReadBinding,
+            TaskKind::CreateQueryTarget,
             TaskKind::QueryTask,
             TaskKind::QueryTask,
             TaskKind::CollectPortfolio,
@@ -1128,6 +1155,14 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         ]
     );
     assert_eq!(h.tasks.read_scopes, vec![scope()]);
+    assert_eq!(
+        h.tasks.freeze_inputs,
+        vec![format!(
+            "{:?}:req-wiring:{NOW}:{}:Completed",
+            scope(),
+            PAGE_VERSION
+        )]
+    );
     assert_eq!(h.tasks.query_starts.len(), 1);
     assert_eq!(
         h.tasks.query_starts,
@@ -1183,13 +1218,15 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
     // Error report ready immediately from the component: no collect task runs,
     // but the report is still projected/written and resources released.
     let mut report_only = Harness::new();
+    let setting_error = SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable");
     report_only
         .tasks
         .read_results
-        .push_back(ProcessResult::Failed(SafeError::new(
-            SafeErrorCode::SettingUnreadable,
-            "unreadable",
-        )));
+        .push_back(ProcessResult::Failed(setting_error.clone()));
+    report_only
+        .tasks
+        .freeze_outcomes
+        .push_back(FreezeTargetOutcome::SettingError(setting_error));
     report_only
         .tasks
         .query_outcomes
@@ -1203,6 +1240,7 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
         report_only.tasks.kinds(),
         vec![
             TaskKind::ReadBinding,
+            TaskKind::CreateQueryTarget,
             TaskKind::QueryTask,
             TaskKind::ProjectOutput,
         ]
@@ -1223,6 +1261,10 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
             Revision(1),
             wallet(WALLET_A),
         )));
+    cancelled
+        .tasks
+        .freeze_outcomes
+        .push_back(FreezeTargetOutcome::Target(target()));
     let cancel_error = SafeError::new(SafeErrorCode::ContractViolation, "session-error");
     cancelled.tasks.query_outcomes.extend([
         QueryTaskOutcome::Started,
@@ -1241,6 +1283,7 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
         cancelled.tasks.kinds(),
         vec![
             TaskKind::ReadBinding,
+            TaskKind::CreateQueryTarget,
             TaskKind::QueryTask,
             TaskKind::QueryTask,
         ]
@@ -1262,6 +1305,10 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
             wallet(WALLET_A),
         )));
     let frozen = target();
+    intruder
+        .tasks
+        .freeze_outcomes
+        .push_back(FreezeTargetOutcome::Target(frozen.clone()));
     let portfolio_request = PortfolioReadRequest {
         target: frozen.clone(),
         sections: vec![PortfolioSection::Lending],
@@ -1652,6 +1699,8 @@ fn host_query_resolves_wallet_through_the_closed_resolve_machine() {
     let spec = &host_query_flow::SPEC;
     assert_eq!(spec.initial, "ResolveWallet");
     assert!(spec.states.contains(&"ResolveWallet"));
+    assert!(spec.states.contains(&"FreezeTarget"));
+    assert!(!spec.states.contains(&"AcquireTarget"));
     assert!(spec.events.contains(&"WalletResolved"));
     assert!(!spec.states.contains(&"ReadBinding"));
     assert!(!spec.events.contains(&"BindingReadSettled"));
@@ -1659,7 +1708,7 @@ fn host_query_resolves_wallet_through_the_closed_resolve_machine() {
         (
             host_query_flow::State::ResolveWallet,
             host_query_flow::Event::WalletResolved,
-            host_query_flow::State::AcquireTarget,
+            host_query_flow::State::FreezeTarget,
         ),
         (
             host_query_flow::State::ResolveWallet,
@@ -1678,6 +1727,11 @@ fn host_query_resolves_wallet_through_the_closed_resolve_machine() {
             INITIAL_REVISION,
         ))));
     h.tasks
+        .freeze_outcomes
+        .push_back(FreezeTargetOutcome::Unbound(Binding::unbound(Revision(
+            INITIAL_REVISION,
+        ))));
+    h.tasks
         .query_outcomes
         .extend([QueryTaskOutcome::ReportReady(QueryTaskReport {
             report: sample_report(CommandKind::Query),
@@ -1689,11 +1743,20 @@ fn host_query_resolves_wallet_through_the_closed_resolve_machine() {
         h.tasks.kinds(),
         vec![
             TaskKind::ReadBinding,
+            TaskKind::CreateQueryTarget,
             TaskKind::QueryTask,
             TaskKind::ProjectOutput,
         ]
     );
     assert_eq!(h.tasks.read_scopes, vec![scope()]);
+    assert_eq!(
+        h.tasks.freeze_inputs,
+        vec![format!(
+            "{:?}:req-wiring:{NOW}:{}:Completed",
+            scope(),
+            PAGE_VERSION
+        )]
+    );
     assert_eq!(h.tasks.query_inputs, vec!["Start"]);
     assert_eq!(h.tasks.store_call_count(), 0);
     assert_single_write_authority(&h.tasks);

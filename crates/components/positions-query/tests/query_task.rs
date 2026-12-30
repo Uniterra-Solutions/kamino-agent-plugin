@@ -1,12 +1,14 @@
 //! Component-position tests for the host-facing query task session.
 //!
-//! These tests own query business rules moved out of the Host: target freeze
-//! reports, dispatch ordering, reply correlation/source checks, sealing,
-//! cancellation, intruder classification and error report construction.
+//! These tests own query business rules moved out of the Host: FreezeTarget
+//! target judgement/reports, dispatch ordering, reply correlation/source
+//! checks, sealing, cancellation, intruder classification and error report
+//! construction.
 
 use uniclaviger_component_positions_query::query_task::{
-    QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskSession,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
+    QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
+    freeze_target_flow,
 };
 use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
@@ -59,6 +61,16 @@ fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
     }
 }
 
+fn frozen_target(binding_result: ProcessResult<Binding>) -> FreezeTargetOutcome {
+    FreezeTargetSession::new().advance(FreezeTargetInput::Start(FreezeTargetStart {
+        scope: scope(),
+        request_id: RequestId("req-query-task".to_string()),
+        page_version: PageVersion::new(PAGE_VERSION),
+        read_started_at: Timestamp::from_millis(NOW),
+        binding_result,
+    }))
+}
+
 fn start_input(binding_result: ProcessResult<Binding>, plan: QueryPlan) -> QueryTaskInput {
     QueryTaskInput::Start {
         start: QueryStart {
@@ -66,7 +78,7 @@ fn start_input(binding_result: ProcessResult<Binding>, plan: QueryPlan) -> Query
             request_id: RequestId("req-query-task".to_string()),
             page_version: PageVersion::new(PAGE_VERSION),
             read_started_at: Timestamp::from_millis(NOW),
-            binding_result,
+            target_result: frozen_target(binding_result),
             field_catalog: field_catalog(),
         },
         plan,
@@ -728,6 +740,151 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
     );
     assert!(seen_terminals.contains("sealed"));
     assert!(cases >= 72);
+}
+
+#[test]
+fn freeze_target_machine_is_closed_and_preserves_frozen_fields() {
+    use uniclaviger_kernel::validate_machine;
+
+    assert_eq!(validate_machine(&freeze_target_flow::SPEC), Ok(()));
+    assert!(freeze_target_flow::SPEC.open.is_empty());
+    assert_eq!(freeze_target_flow::SPEC.initial, "Requested");
+    assert_eq!(
+        freeze_target_flow::SPEC.terminal,
+        &["Target", "Unbound", "SettingError"]
+    );
+    for (from, event, to) in [
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::Start,
+            freeze_target_flow::State::Classifying,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::TargetFrozen,
+            freeze_target_flow::State::Target,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::UnboundFound,
+            freeze_target_flow::State::Unbound,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::ReadFailed,
+            freeze_target_flow::State::SettingError,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "freeze_target_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::TargetFrozen,
+        ),
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::UnboundFound,
+        ),
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::ReadFailed,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::Start,
+        ),
+        (
+            freeze_target_flow::State::Target,
+            freeze_target_flow::Event::Start,
+        ),
+        (
+            freeze_target_flow::State::Unbound,
+            freeze_target_flow::Event::ReadFailed,
+        ),
+        (
+            freeze_target_flow::State::SettingError,
+            freeze_target_flow::Event::TargetFrozen,
+        ),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed freeze_target_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    for forbidden in ["Commit", "Store", "StoreApplied", "Write"] {
+        assert!(
+            !freeze_target_flow::SPEC.states.contains(&forbidden)
+                && !freeze_target_flow::SPEC.events.contains(&forbidden),
+            "FreezeTarget must have no write permit: {forbidden}"
+        );
+    }
+
+    // Target freezes wallet, scope, revision, request and page version
+    // together; a later binding change cannot alter the frozen target.
+    let bound = Binding::bound(Revision(7), wallet(WALLET_A));
+    let outcome = frozen_target(ProcessResult::Completed(bound));
+    let FreezeTargetOutcome::Target(target) = outcome else {
+        panic!("bound binding must freeze a target");
+    };
+    assert_eq!(target.wallet, wallet(WALLET_A));
+    assert_eq!(target.binding_revision, Revision(7));
+    assert_eq!(target.scope, scope());
+    assert_eq!(target.request_id, RequestId("req-query-task".to_string()));
+    assert_eq!(target.read_started_at, Timestamp::from_millis(NOW));
+    assert_eq!(target.page_version, PageVersion::new(PAGE_VERSION));
+
+    let changed = Binding::bound(Revision(8), wallet(WALLET_B));
+    assert_eq!(changed.revision, Revision(8));
+    assert_eq!(target.wallet, wallet(WALLET_A));
+    assert_eq!(target.binding_revision, Revision(7));
+
+    // Unbound/cleared preserves the completed binding facts; read failures
+    // are SettingError; an illegal repeated Start is a contract violation.
+    let cleared = Binding::cleared(Revision(2));
+    assert_eq!(
+        frozen_target(ProcessResult::Completed(cleared.clone())),
+        FreezeTargetOutcome::Unbound(cleared)
+    );
+    let error = SafeError::new(SafeErrorCode::SettingCorrupt, "corrupt");
+    assert_eq!(
+        frozen_target(ProcessResult::Failed(error.clone())),
+        FreezeTargetOutcome::SettingError(error)
+    );
+    let mut spent = FreezeTargetSession::new();
+    assert!(matches!(
+        spent.advance(FreezeTargetInput::Start(FreezeTargetStart {
+            scope: scope(),
+            request_id: RequestId("req-freeze-once".to_string()),
+            page_version: PageVersion::new(PAGE_VERSION),
+            read_started_at: Timestamp::from_millis(NOW),
+            binding_result: ProcessResult::Completed(
+                Binding::bound(Revision(1), wallet(WALLET_A),)
+            ),
+        })),
+        FreezeTargetOutcome::Target(_)
+    ));
+    assert!(matches!(
+        spent.advance(FreezeTargetInput::Start(FreezeTargetStart {
+            scope: scope(),
+            request_id: RequestId("req-freeze-twice".to_string()),
+            page_version: PageVersion::new(PAGE_VERSION),
+            read_started_at: Timestamp::from_millis(NOW),
+            binding_result: ProcessResult::Completed(Binding::bound(
+                Revision(1),
+                wallet(WALLET_A),
+            )),
+        })),
+        FreezeTargetOutcome::Failed(ref error)
+            if error.code == SafeErrorCode::ContractViolation
+    ));
 }
 
 #[test]

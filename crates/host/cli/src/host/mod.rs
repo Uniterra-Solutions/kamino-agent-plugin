@@ -37,7 +37,8 @@ use uniclaviger_data::bridge::{
 };
 
 use uniclaviger_component_positions_query::query_task::{
-    QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
+    QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
     QueryTaskReport,
 };
 use uniclaviger_component_task_contract::contracts::*;
@@ -695,6 +696,11 @@ pub trait HostTasks {
     /// Advance the component Unbind task machine by one declared input.
     fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome;
 
+    /// Advance the component FreezeTarget task machine by one declared input.
+    fn freeze_target(&mut self, input: FreezeTargetInput) -> FreezeTargetOutcome {
+        FreezeTargetSession::new().advance(input)
+    }
+
     /// Advance the component query task machine by one declared input.
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
 
@@ -1198,17 +1204,27 @@ impl<'a> Host<'a> {
                     pending.binding_result = Some(query_binding_result(resolution));
                     host_query_flow::Event::WalletResolved
                 }
-                host_query_flow::State::AcquireTarget => {
+                host_query_flow::State::FreezeTarget => {
                     let binding_result = pending
                         .binding_result
                         .take()
                         .expect("query flow read binding before freezing a target");
+                    let target_result = self.call_freeze_target(
+                        run,
+                        FreezeTargetInput::Start(FreezeTargetStart {
+                            scope: request.scope.clone(),
+                            request_id: request.request_id.clone(),
+                            page_version: self.config.page_version.clone(),
+                            read_started_at: run.now,
+                            binding_result,
+                        }),
+                    );
                     let start = QueryStart {
                         scope: request.scope.clone(),
                         request_id: request.request_id.clone(),
                         page_version: self.config.page_version.clone(),
                         read_started_at: run.now,
-                        binding_result,
+                        target_result,
                         field_catalog: self.config.field_catalog.clone(),
                     };
                     let outcome = self.call_query_task(
@@ -1343,6 +1359,15 @@ impl<'a> Host<'a> {
     ) -> UnbindBindingOutcome {
         run.task_order.push(TaskKind::BindingTask);
         self.tasks.unbind_binding(input)
+    }
+
+    fn call_freeze_target(
+        &mut self,
+        run: &mut HostRun,
+        input: FreezeTargetInput,
+    ) -> FreezeTargetOutcome {
+        run.task_order.push(TaskKind::CreateQueryTarget);
+        self.tasks.freeze_target(input)
     }
 
     fn call_query_task(&mut self, run: &mut HostRun, input: QueryTaskInput) -> QueryTaskOutcome {
