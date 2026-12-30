@@ -19,7 +19,7 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal,
@@ -159,6 +159,7 @@ struct ScriptedTasks {
     query_replies: Vec<QueryReply>,
     intruder_replies: Vec<QueryReply>,
     binding_outcomes: VecDeque<BindingTaskOutcome>,
+    view_outcomes: VecDeque<ViewBindingOutcome>,
     query_outcomes: VecDeque<QueryTaskOutcome>,
     intruder_errors: VecDeque<SafeError>,
     validate_results: VecDeque<ValidateAddressOutcome>,
@@ -192,6 +193,7 @@ impl ScriptedTasks {
             query_replies: Vec::new(),
             intruder_replies: Vec::new(),
             binding_outcomes: VecDeque::new(),
+            view_outcomes: VecDeque::new(),
             query_outcomes: VecDeque::new(),
             intruder_errors: VecDeque::new(),
             validate_results: VecDeque::new(),
@@ -245,6 +247,19 @@ impl HostTasks for ScriptedTasks {
         self.binding_outcomes
             .pop_front()
             .expect("unexpected binding task call: script an outcome")
+    }
+
+    fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
+        self.calls
+            .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
+        let label = match &input {
+            ViewBindingInput::Start(_) => "Start:View".to_string(),
+            ViewBindingInput::Read(result) => format!("Read:{}", process_class(result)),
+        };
+        self.binding_inputs.push(label);
+        self.view_outcomes
+            .pop_front()
+            .expect("unexpected view binding task call: script an outcome")
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -502,6 +517,14 @@ fn report_outcome(
     })
 }
 
+fn view_outcome(command: CommandKind, contract_errors: Vec<SafeError>) -> ViewBindingOutcome {
+    ViewBindingOutcome::Found(BindingTaskReport {
+        report: sample_report(command),
+        contract_errors,
+        store_write: None,
+    })
+}
+
 #[test]
 fn host_binding_routes_tasks_in_order_passes_values_and_releases_reverse() {
     let mut h = Harness::new();
@@ -604,9 +627,9 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
     let mut view = Harness::new();
     let read_result = ProcessResult::Completed(Binding::bound(Revision(1), wallet(WALLET_A)));
     view.tasks.read_results.push_back(read_result);
-    view.tasks.binding_outcomes.extend([
-        BindingTaskOutcome::BindingReadRequired,
-        report_outcome(CommandKind::ViewBinding, Vec::new(), None),
+    view.tasks.view_outcomes.extend([
+        ViewBindingOutcome::ReadRequired,
+        view_outcome(CommandKind::ViewBinding, Vec::new()),
     ]);
     let outcome = view.run(request(HostCommand::View, OutputMode::Text));
     assert_eq!(outcome.status, HostStatus::Reported);
@@ -1399,9 +1422,9 @@ impl HostClock for CountingClock {
 fn host_run_reads_runtime_now_once_per_logical_event() {
     let clock = CountingClock::new(Timestamp::from_millis(NOW));
     let mut tasks = ScriptedTasks::new();
-    tasks.binding_outcomes.extend([
-        BindingTaskOutcome::BindingReadRequired,
-        report_outcome(CommandKind::ViewBinding, Vec::new(), None),
+    tasks.view_outcomes.extend([
+        ViewBindingOutcome::ReadRequired,
+        view_outcome(CommandKind::ViewBinding, Vec::new()),
     ]);
     let mut io = ScriptedIo::new();
     let outcome = {

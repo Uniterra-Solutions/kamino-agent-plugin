@@ -31,7 +31,9 @@ use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
     PreviewStoreTask, SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
-use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_wallet_binding::binding_task::{
+    BindingTaskInput, BindingTaskOutcome, ViewBindingInput, ViewBindingOutcome,
+};
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::{
@@ -361,6 +363,9 @@ impl AuthorizedTasks {
 impl HostTasks for AuthorizedTasks {
     fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
         self.inner.binding_task(input)
+    }
+    fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
+        self.inner.view_binding(input)
     }
     fn query_task(
         &mut self,

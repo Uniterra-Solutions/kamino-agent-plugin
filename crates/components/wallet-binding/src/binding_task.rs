@@ -8,26 +8,28 @@
 //!
 //! Bind advances through the closed [`bind_flow`] machine (Input -> Validate
 //! -> Read -> Confirm -> Commit -> Reread) and ends in one of its typed
-//! result states. View and Unbind still use the shared [`binding_flow`] read
-//! decision until their own operation machines are split out.
+//! result states. View has its own closed read-only [`view_flow`] machine
+//! (`Requested` -> `Read` -> `Found` / `Unbound` / `SettingUnreadable`) and
+//! no write or commit permit; Unbind still uses the shared [`binding_flow`]
+//! read decision until its own operation machine is split out.
 
 use crate::address::{ValidateAddressOutcome, ValidateAddressRefusal};
 use crate::binding::{
-    BindReadClass, BindingDecision, BindingIntent, classify_bind_read, decide_binding,
+    BindReadClass, BindingDecision, BindingIntent, ViewReadClass, classify_bind_read,
+    classify_view_read, decide_binding,
 };
-use crate::results::{issue_from_safe_error, process_result_error};
+use crate::results::{binding_report, issue_from_safe_error, process_result_error};
 use uniclaviger_data::contracts::*;
-use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
 
 pub use crate::binding::bind_flow;
 pub use crate::binding::binding_flow;
+pub use crate::binding::view_flow;
 
 /// Which read-only binding command the Host routed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingTaskRequest {
     Bind,
-    View,
     Unbind,
 }
 
@@ -126,7 +128,7 @@ impl BindingTaskSession {
         Self {
             started: false,
             scope: Scope::new(String::new(), Network::MainnetBeta),
-            request: BindingTaskRequest::View,
+            request: BindingTaskRequest::Bind,
             observed_at: Timestamp::from_millis(0),
             page_version: PageVersion::new(""),
             command: CommandKind::Bind,
@@ -186,7 +188,6 @@ impl BindingTaskSession {
         self.contract_errors.clear();
         self.command = match start.request {
             BindingTaskRequest::Bind => CommandKind::Bind,
-            BindingTaskRequest::View => CommandKind::ViewBinding,
             BindingTaskRequest::Unbind => CommandKind::Unbind,
         };
         match start.request {
@@ -194,9 +195,7 @@ impl BindingTaskSession {
                 let _ = self.bind_step(bind_flow::Event::Start);
                 BindingTaskOutcome::AddressInputRequired
             }
-            BindingTaskRequest::View | BindingTaskRequest::Unbind => {
-                BindingTaskOutcome::BindingReadRequired
-            }
+            BindingTaskRequest::Unbind => BindingTaskOutcome::BindingReadRequired,
         }
     }
 
@@ -362,7 +361,6 @@ impl BindingTaskSession {
             self.known_binding = Some(binding.clone());
         }
         let intent = match &self.request {
-            BindingTaskRequest::View => BindingIntent::View,
             BindingTaskRequest::Unbind => BindingIntent::Unbind,
             BindingTaskRequest::Bind => unreachable!("Bind is handled by bind_flow above"),
         };
@@ -556,29 +554,182 @@ impl BindingTaskSession {
         issues: Vec<Issue>,
     ) -> BindingTaskOutcome {
         BindingTaskOutcome::ReportReady(BindingTaskReport {
-            report: Report {
-                schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
+            report: binding_report(
                 command,
                 binding,
-                scope: Some(self.scope.clone()),
-                target: None,
-                observed_at: self.observed_at,
-                slot_range: None,
-                scope_version: self.page_version.clone(),
+                self.scope.clone(),
+                self.observed_at,
+                self.page_version.clone(),
                 status,
-                coverage: Coverage {
-                    sections: Vec::new(),
-                    accounts: Vec::new(),
-                    conflicts: Vec::new(),
-                    slot_range: None,
-                },
-                groups: Vec::new(),
-                positions: Vec::new(),
                 issues,
-            },
+            ),
             contract_errors: self.contract_errors.clone(),
             store_write: self.store_write.clone(),
         })
+    }
+}
+
+/// Values the Host injects once when starting a View task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewBindingStart {
+    pub scope: Scope,
+    pub observed_at: Timestamp,
+    pub page_version: PageVersion,
+}
+
+/// One declared input event handed to the View task machine. The only external
+/// effect a View invocation can request is the binding read.
+#[derive(Debug)]
+pub enum ViewBindingInput {
+    Start(ViewBindingStart),
+    Read(ProcessResult<Binding>),
+}
+
+/// Declared outcome class returned to the Host after each View input.
+///
+/// `Found`, `Unbound` and `SettingUnreadable` are the typed terminals of the
+/// closed [`view_flow`] machine and carry the owner-built displayable report;
+/// `Failed` reports an illegal/out-of-order input as a contract violation.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum ViewBindingOutcome {
+    ReadRequired,
+    Found(BindingTaskReport),
+    Unbound(BindingTaskReport),
+    SettingUnreadable(BindingTaskReport),
+    Failed(BindingTaskReport),
+}
+
+/// Stateful View task machine owned by the component layer. It has no write or
+/// commit permit: it can only request one binding read and project the
+/// resulting found/unbound/setting-unreadable facts.
+#[derive(Debug, Clone)]
+pub struct ViewBindingSession {
+    state: view_flow::State,
+    scope: Scope,
+    observed_at: Timestamp,
+    page_version: PageVersion,
+    contract_errors: Vec<SafeError>,
+}
+
+impl ViewBindingSession {
+    pub fn new() -> Self {
+        Self {
+            state: view_flow::State::Requested,
+            scope: Scope::new(String::new(), Network::MainnetBeta),
+            observed_at: Timestamp::from_millis(0),
+            page_version: PageVersion::new(""),
+            contract_errors: Vec::new(),
+        }
+    }
+
+    /// Advance the View task with one declared input and return its outcome
+    /// class for the Host projection.
+    pub fn advance(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
+        match input {
+            ViewBindingInput::Start(start) => self.start(start),
+            ViewBindingInput::Read(result) => self.on_read(result),
+        }
+    }
+
+    fn view_step(&mut self, event: view_flow::Event) -> bool {
+        match self.state.step(event) {
+            Some(next) => {
+                self.state = next;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn start(&mut self, start: ViewBindingStart) -> ViewBindingOutcome {
+        if !self.view_step(view_flow::Event::Start) {
+            return self.contract_violation("view task can only start once from Requested");
+        }
+        self.scope = start.scope;
+        self.observed_at = start.observed_at;
+        self.page_version = start.page_version;
+        self.contract_errors.clear();
+        ViewBindingOutcome::ReadRequired
+    }
+
+    fn on_read(&mut self, result: ProcessResult<Binding>) -> ViewBindingOutcome {
+        match classify_view_read(result) {
+            ViewReadClass::Found(binding) => {
+                if !self.view_step(view_flow::Event::ReadFound) {
+                    return self.contract_violation("view read arrived outside the Read stage");
+                }
+                let report = binding_report(
+                    CommandKind::ViewBinding,
+                    binding,
+                    self.scope.clone(),
+                    self.observed_at,
+                    self.page_version.clone(),
+                    Completeness::Complete,
+                    Vec::new(),
+                );
+                ViewBindingOutcome::Found(self.view_report(report))
+            }
+            ViewReadClass::Unbound(binding) => {
+                if !self.view_step(view_flow::Event::ReadUnbound) {
+                    return self.contract_violation("view read arrived outside the Read stage");
+                }
+                let report = binding_report(
+                    CommandKind::ViewBinding,
+                    binding,
+                    self.scope.clone(),
+                    self.observed_at,
+                    self.page_version.clone(),
+                    Completeness::Complete,
+                    Vec::new(),
+                );
+                ViewBindingOutcome::Unbound(self.view_report(report))
+            }
+            ViewReadClass::SettingUnreadable(error) => {
+                if !self.view_step(view_flow::Event::ReadFailed) {
+                    return self.contract_violation("view read arrived outside the Read stage");
+                }
+                let report = binding_report(
+                    CommandKind::ViewBinding,
+                    Binding::unbound(Revision::INITIAL),
+                    self.scope.clone(),
+                    self.observed_at,
+                    self.page_version.clone(),
+                    Completeness::Error,
+                    vec![issue_from_safe_error(&error)],
+                );
+                ViewBindingOutcome::SettingUnreadable(self.view_report(report))
+            }
+        }
+    }
+
+    fn view_report(&self, report: Report) -> BindingTaskReport {
+        BindingTaskReport {
+            report,
+            contract_errors: self.contract_errors.clone(),
+            store_write: None,
+        }
+    }
+
+    fn contract_violation(&mut self, message: &str) -> ViewBindingOutcome {
+        let error = contract_violation(message);
+        self.contract_errors.push(error.clone());
+        let report = binding_report(
+            CommandKind::ViewBinding,
+            Binding::unbound(Revision::INITIAL),
+            self.scope.clone(),
+            self.observed_at,
+            self.page_version.clone(),
+            Completeness::Error,
+            vec![issue_from_safe_error(&error)],
+        );
+        ViewBindingOutcome::Failed(self.view_report(report))
+    }
+}
+
+impl Default for ViewBindingSession {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

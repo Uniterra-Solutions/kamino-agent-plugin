@@ -11,7 +11,7 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport, ViewBindingInput, ViewBindingOutcome,
 };
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_data::contracts::*;
@@ -36,6 +36,7 @@ fn wallet() -> WalletAddress {
 struct ScriptedWriteTasks {
     calls: Vec<&'static str>,
     binding_outcomes: VecDeque<BindingTaskOutcome>,
+    view_outcomes: VecDeque<ViewBindingOutcome>,
     output_results: VecDeque<ProcessResult<RenderedOutput>>,
     read_only_output_requested: Vec<OutputRequest>,
 }
@@ -45,6 +46,7 @@ impl ScriptedWriteTasks {
         Self {
             calls: Vec::new(),
             binding_outcomes: VecDeque::new(),
+            view_outcomes: VecDeque::new(),
             output_results: VecDeque::new(),
             read_only_output_requested: Vec::new(),
         }
@@ -64,6 +66,12 @@ impl HostTasks for ScriptedWriteTasks {
         self.binding_outcomes
             .pop_front()
             .unwrap_or(BindingTaskOutcome::BindingReadRequired)
+    }
+
+    fn view_binding(&mut self, _input: ViewBindingInput) -> ViewBindingOutcome {
+        self.view_outcomes
+            .pop_front()
+            .expect("usage view route scripts ViewBindingOutcome values")
     }
 
     fn query_task(&mut self, _task: TaskDescriptor, _input: QueryTaskInput) -> QueryTaskOutcome {
@@ -277,9 +285,9 @@ fn read_only_host_route_never_initializes_write_tasks() {
         positions: Vec::new(),
         issues: Vec::new(),
     };
-    tasks.binding_outcomes.extend([
-        BindingTaskOutcome::BindingReadRequired,
-        BindingTaskOutcome::ReportReady(BindingTaskReport {
+    tasks.view_outcomes.extend([
+        ViewBindingOutcome::ReadRequired,
+        ViewBindingOutcome::Found(BindingTaskReport {
             report,
             contract_errors: Vec::new(),
             store_write: None,

@@ -1,4 +1,4 @@
-//! Crate-internal tests for the pure binding decisions and the Bind machine.
+//! Crate-internal tests for the pure binding decisions and the Bind/View machines.
 //!
 //! These scripted test doubles hand out read and confirmation answers in
 //! arbitrary order, including success, failure/refusal, undecidable
@@ -10,10 +10,12 @@ use std::collections::VecDeque;
 
 use crate::address::{ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession};
 use crate::binding::{
-    BindReadClass, BindingDecision, BindingIntent, binding_flow, classify_bind_read, decide_binding,
+    BindReadClass, BindingDecision, BindingIntent, ViewReadClass, binding_flow, classify_bind_read,
+    classify_view_read, decide_binding,
 };
 use crate::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
+    ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConfirmationOutcome, ProcessResult,
@@ -145,18 +147,59 @@ fn scripted_read_answers_advance_in_arbitrary_order_without_losing_outcomes() {
                 _ => None,
             };
 
-            // View always lands on Current for a completed read and SettingError
-            // for any non-completed answer class.
-            let view = decide_binding(scope.clone(), BindingIntent::View, answer.clone());
+            // View always lands on Found for a bound completed read, Unbound
+            // for an unbound/cleared completed read and SettingUnreadable for
+            // any non-completed answer class.
+            let class = classify_view_read(answer.clone());
+            let mut view = ViewBindingSession::new();
+            assert!(matches!(
+                view.advance(ViewBindingInput::Start(ViewBindingStart {
+                    scope: scope.clone(),
+                    observed_at: Timestamp::from_millis(0),
+                    page_version: PageVersion::new(PAGE_VERSION),
+                })),
+                ViewBindingOutcome::ReadRequired
+            ));
+            let view = view.advance(ViewBindingInput::Read(answer.clone()));
             match (&completed_binding, expected_code) {
-                (Some(binding), _) => {
-                    assert_eq!(view, BindingDecision::Current(binding.clone()));
-                    assert_eq!(view.machine_state(), binding_flow::State::Current);
+                (Some(binding), _) if binding.wallet().is_some() => {
+                    assert_eq!(class, ViewReadClass::Found(binding.clone()));
+                    match view {
+                        ViewBindingOutcome::Found(report) => {
+                            assert_eq!(report.report.status, Completeness::Complete);
+                            assert_eq!(report.report.binding, binding.clone());
+                            assert_eq!(report.store_write, None);
+                        }
+                        other => panic!("bound view must be Found, got {other:?}"),
+                    }
                 }
-                (None, Some(code)) => match view {
-                    BindingDecision::SettingError(err) => assert_eq!(err.code, code),
-                    other => panic!("non-completed read must be SettingError, got {other:?}"),
-                },
+                (Some(binding), _) => {
+                    assert_eq!(class, ViewReadClass::Unbound(binding.clone()));
+                    match view {
+                        ViewBindingOutcome::Unbound(report) => {
+                            assert_eq!(report.report.status, Completeness::Complete);
+                            assert_eq!(report.report.binding, binding.clone());
+                            assert_eq!(report.store_write, None);
+                        }
+                        other => panic!("unbound/cleared view must be Unbound, got {other:?}"),
+                    }
+                }
+                (None, Some(code)) => {
+                    assert!(matches!(
+                        class,
+                        ViewReadClass::SettingUnreadable(error) if error.code == code
+                    ));
+                    match view {
+                        ViewBindingOutcome::SettingUnreadable(report) => {
+                            assert_eq!(report.report.status, Completeness::Error);
+                            assert_eq!(report.report.binding, Binding::unbound(Revision::INITIAL));
+                            assert_eq!(report.report.issues[0].code, issue_code(code));
+                        }
+                        other => {
+                            panic!("non-completed view must be SettingUnreadable, got {other:?}")
+                        }
+                    }
+                }
                 _ => unreachable!(),
             }
 

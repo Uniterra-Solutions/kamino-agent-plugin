@@ -15,8 +15,10 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     // only as the declared task machines.
     "pub use crate::binding::bind_flow;",
     "pub use crate::binding::binding_flow;",
+    "pub use crate::binding::view_flow;",
     "pub bind_flow {",
     "pub binding_flow {",
+    "pub view_flow {",
     "pub validate_address_flow {",
     // ValidateAddress task machine inputs, refusals and typed outcomes.
     "pub enum ValidateAddressInput {",
@@ -24,6 +26,12 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub enum ValidateAddressOutcome {",
     "pub struct ValidateAddressSession {",
     "pub fn advance(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {",
+    // View task machine inputs, outcomes, displayable report facts and session.
+    "pub struct ViewBindingStart {",
+    "pub enum ViewBindingInput {",
+    "pub enum ViewBindingOutcome {",
+    "pub struct ViewBindingSession {",
+    "pub fn advance(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {",
     // Declared task inputs, answers, reports and host-facing session.
     "pub enum BindingTaskRequest {",
     "pub struct BindingTaskStart {",
@@ -91,10 +99,12 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         *counts.entry(text).or_insert(0) += 1;
     }
     for item in &allowed {
-        let expected = if *item == "pub fn new() -> Self {" {
-            2
-        } else {
-            1
+        let expected = match *item {
+            "pub fn new() -> Self {" => 3,
+            "pub scope: Scope,"
+            | "pub observed_at: Timestamp,"
+            | "pub page_version: PageVersion," => 2,
+            _ => 1,
         };
         assert_eq!(
             counts.get(*item).copied().unwrap_or(0),
@@ -158,8 +168,13 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             "BindingTaskRequest",
             "BindingTaskSession",
             "BindingTaskStart",
+            "ViewBindingInput",
+            "ViewBindingOutcome",
+            "ViewBindingSession",
+            "ViewBindingStart",
             "bind_flow",
             "binding_flow",
+            "view_flow",
         ]
     );
 

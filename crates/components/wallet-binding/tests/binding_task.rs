@@ -7,6 +7,7 @@
 
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
+    ViewBindingInput, ViewBindingOutcome, ViewBindingSession, ViewBindingStart,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal, ValidateAddressSession,
@@ -123,32 +124,60 @@ fn bind_view_unbind_proposals_and_reports_preserve_rules() {
         Some(StoreWriteResult::Applied(Revision(1)))
     );
 
-    // View returns current binding or setting error; never writes.
-    let mut view = BindingTaskSession::new();
+    // View returns Found for a bound read, Unbound for an unbound/cleared read
+    // and SettingUnreadable for a setting error; it never writes.
+    let view_start = || ViewBindingStart {
+        scope: scope(),
+        observed_at: Timestamp::from_millis(NOW),
+        page_version: PageVersion::new(PAGE_VERSION),
+    };
+    let mut view = ViewBindingSession::new();
     assert!(matches!(
-        view.advance(start(BindingTaskRequest::View)),
-        BindingTaskOutcome::BindingReadRequired
+        view.advance(ViewBindingInput::Start(view_start())),
+        ViewBindingOutcome::ReadRequired
     ));
-    let view_report = report(
-        view.advance(BindingTaskInput::Read(ProcessResult::Completed(
-            Binding::bound(Revision(1), wallet(WALLET_A)),
-        ))),
-    );
+    let view_report = match view.advance(ViewBindingInput::Read(ProcessResult::Completed(
+        Binding::bound(Revision(1), wallet(WALLET_A)),
+    ))) {
+        ViewBindingOutcome::Found(report) => report,
+        other => panic!("bound view must be Found, got {other:?}"),
+    };
     assert_eq!(view_report.report.command, CommandKind::ViewBinding);
     assert_eq!(view_report.report.status, Completeness::Complete);
     assert_eq!(
         view_report.report.binding,
         Binding::bound(Revision(1), wallet(WALLET_A))
     );
+    assert_eq!(view_report.report.scope, Some(scope()));
+    assert_eq!(view_report.report.observed_at, Timestamp::from_millis(NOW));
     assert_eq!(view_report.store_write, None);
 
-    let mut view_failed = BindingTaskSession::new();
-    view_failed.advance(start(BindingTaskRequest::View));
-    let failed = report(
-        view_failed.advance(BindingTaskInput::Read(ProcessResult::Failed(
-            SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable"),
-        ))),
-    );
+    for binding in [
+        Binding::unbound(Revision::INITIAL),
+        Binding::cleared(Revision(2)),
+    ] {
+        let mut view_unbound = ViewBindingSession::new();
+        view_unbound.advance(ViewBindingInput::Start(view_start()));
+        let unbound_report = match view_unbound.advance(ViewBindingInput::Read(
+            ProcessResult::Completed(binding.clone()),
+        )) {
+            ViewBindingOutcome::Unbound(report) => report,
+            other => panic!("unbound/cleared view must be Unbound, got {other:?}"),
+        };
+        assert_eq!(unbound_report.report.command, CommandKind::ViewBinding);
+        assert_eq!(unbound_report.report.status, Completeness::Complete);
+        assert_eq!(unbound_report.report.binding, binding);
+        assert_eq!(unbound_report.store_write, None);
+    }
+
+    let mut view_failed = ViewBindingSession::new();
+    view_failed.advance(ViewBindingInput::Start(view_start()));
+    let failed = match view_failed.advance(ViewBindingInput::Read(ProcessResult::Failed(
+        SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable"),
+    ))) {
+        ViewBindingOutcome::SettingUnreadable(report) => report,
+        other => panic!("setting error view must be SettingUnreadable, got {other:?}"),
+    };
     assert_eq!(failed.report.command, CommandKind::ViewBinding);
     assert_eq!(failed.report.status, Completeness::Error);
     assert_eq!(failed.report.binding, Binding::unbound(Revision::INITIAL));
@@ -157,6 +186,25 @@ fn bind_view_unbind_proposals_and_reports_preserve_rules() {
         failed.report.issues[0].next_step,
         "verify the local binding setting file and permissions"
     );
+    assert_eq!(failed.store_write, None);
+    // View rejects out-of-order/duplicate inputs as a contract violation and
+    // never supplies a write proposal.
+    let mut repeated = ViewBindingSession::new();
+    repeated.advance(ViewBindingInput::Start(view_start()));
+    repeated.advance(ViewBindingInput::Read(ProcessResult::Completed(
+        Binding::unbound(Revision::INITIAL),
+    )));
+    match repeated.advance(ViewBindingInput::Read(ProcessResult::Completed(
+        Binding::unbound(Revision::INITIAL),
+    ))) {
+        ViewBindingOutcome::Failed(report) => {
+            assert_eq!(report.report.status, Completeness::Error);
+            assert_eq!(report.report.issues[0].code, IssueCode::ContractViolation);
+            assert_eq!(report.store_write, None);
+            assert_eq!(report.contract_errors.len(), 1);
+        }
+        other => panic!("duplicate view read must fail the closed machine, got {other:?}"),
+    }
 
     // Unbind bound proposes Clear; unbound/cleared is a current no-op.
     let mut unbind = BindingTaskSession::new();

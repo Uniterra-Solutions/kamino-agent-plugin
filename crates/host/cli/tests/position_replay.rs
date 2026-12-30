@@ -31,7 +31,9 @@ use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
-use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_wallet_binding::binding_task::{
+    BindingTaskInput, BindingTaskOutcome, ViewBindingInput, ViewBindingOutcome,
+};
 use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_data::contracts::{
     ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence, KlendReadRequest,
@@ -333,6 +335,9 @@ impl AuthorizedTasks {
 impl HostTasks for AuthorizedTasks {
     fn binding_task(&mut self, _: BindingTaskInput) -> BindingTaskOutcome {
         unimplemented!("position harness never dispatches binding tasks")
+    }
+    fn view_binding(&mut self, _: ViewBindingInput) -> ViewBindingOutcome {
+        unimplemented!("position harness never dispatches view binding tasks")
     }
     fn query_task(
         &mut self,

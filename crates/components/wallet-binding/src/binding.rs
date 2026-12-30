@@ -9,9 +9,12 @@
 //!
 //! The Bind operation advances only through the closed [`bind_flow`] table and
 //! collects its typed results in the terminations `Bound`, `Unchanged`,
-//! `Declined`, `InvalidInput`, `StaleRevision` and `WriteFailed`. The shared
-//! [`binding_flow`] table keeps the View/Unbind read decisions until those
-//! operations move to their own machines; it has no open states either.
+//! `Declined`, `InvalidInput`, `StaleRevision` and `WriteFailed`. The View
+//! operation advances only through the closed read-only [`view_flow`] table
+//! with terminals `Found`, `Unbound` and `SettingUnreadable`; it has no write
+//! or commit permit. The shared [`binding_flow`] table keeps the Unbind read
+//! decision (and the frozen generic read stages) until Unbind moves to its own
+//! machine; it has no open states either.
 
 use uniclaviger_data::contracts::{BindingChange, ConditionalWriteProposal, ProcessResult};
 use uniclaviger_data::shapes::*;
@@ -28,24 +31,20 @@ fn binding_is_unbound(binding: &Binding) -> bool {
 }
 
 uniclaviger_kernel::machine! {
-    /// Binding task stages shared with the Host table.
-    ///
-    /// Intent reaches the read stage explicitly: viewing binds to
-    /// `ViewReadBinding` and unbinding binds to `UnbindReadBinding`. Every
-    /// answer class, including failed or refused confirmation answers, has a
-    /// declared cell instead of a branch outside the table. The remaining
-    /// cells are explicit rejects returning `None`, never open states.
+    /// Shared read-decision stages retained for Unbind and the frozen generic
+    /// sequence fixture. View has its own closed [`view_flow`] machine and
+    /// never enters this table. Every cell is declared or explicitly rejected;
+    /// there are no open states.
     pub binding_flow {
         initial: CheckInput;
         states {
-            CheckInput, ReadBinding, ViewReadBinding, UnbindReadBinding,
-            AwaitConfirmation
+            CheckInput, ReadBinding, UnbindReadBinding, AwaitConfirmation
         }
         terminal { Rejected, SettingError, Current, SubmitProposal }
         events {
-            InputRejected, InputValid, ViewRequested, UnbindRequested,
+            InputRejected, InputValid, UnbindRequested,
             BindingUnreadable, BindingCurrent, BindingClearedOrAbsent,
-            BindingDifferent, BindingViewed, UnbindBound, UnbindAlreadyUnbound,
+            BindingDifferent, UnbindBound, UnbindAlreadyUnbound,
             Confirmed, Cancelled, Unconfirmed, ConfirmationRefused,
             ConfirmationUnavailable, ConfirmationFailed
         }
@@ -54,7 +53,6 @@ uniclaviger_kernel::machine! {
             CheckInput {
                 InputRejected => Rejected,
                 InputValid => ReadBinding,
-                ViewRequested => ViewReadBinding,
                 UnbindRequested => UnbindReadBinding,
             }
             ReadBinding {
@@ -62,10 +60,6 @@ uniclaviger_kernel::machine! {
                 BindingCurrent => Current,
                 BindingClearedOrAbsent => SubmitProposal,
                 BindingDifferent => AwaitConfirmation,
-            }
-            ViewReadBinding {
-                BindingUnreadable => SettingError,
-                BindingViewed => Current,
             }
             UnbindReadBinding {
                 BindingUnreadable => SettingError,
@@ -82,11 +76,10 @@ uniclaviger_kernel::machine! {
             }
         }
         reject {
-            CheckInput { BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, BindingViewed, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            ReadBinding { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingViewed, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            ViewReadBinding { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            UnbindReadBinding { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, BindingViewed, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
-            AwaitConfirmation { InputRejected, InputValid, ViewRequested, UnbindRequested, BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, BindingViewed, UnbindBound, UnbindAlreadyUnbound }
+            CheckInput { BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            ReadBinding { InputRejected, InputValid, UnbindRequested, UnbindBound, UnbindAlreadyUnbound, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            UnbindReadBinding { InputRejected, InputValid, UnbindRequested, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, Confirmed, Cancelled, Unconfirmed, ConfirmationRefused, ConfirmationUnavailable, ConfirmationFailed }
+            AwaitConfirmation { InputRejected, InputValid, UnbindRequested, BindingUnreadable, BindingCurrent, BindingClearedOrAbsent, BindingDifferent, UnbindBound, UnbindAlreadyUnbound }
         }
     }
 }
@@ -155,6 +148,36 @@ uniclaviger_kernel::machine! {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// View operation machine: Requested -> Read -> Found / Unbound /
+    /// SettingUnreadable.
+    ///
+    /// View has one Read permit and no write or commit permit. Every cell of
+    /// the only non-terminal state is either a declared transition or an
+    /// explicit reject; the terminals have no outgoing cell.
+    pub view_flow {
+        initial: Requested;
+        states { Requested, Read }
+        terminal { Found, Unbound, SettingUnreadable }
+        events { Start, ReadFound, ReadUnbound, ReadFailed }
+        open {}
+        transitions {
+            Requested {
+                Start => Read,
+            }
+            Read {
+                ReadFound => Found,
+                ReadUnbound => Unbound,
+                ReadFailed => SettingUnreadable,
+            }
+        }
+        reject {
+            Requested { ReadFound, ReadUnbound, ReadFailed }
+            Read { Start }
+        }
+    }
+}
+
 fn advance(state: binding_flow::State, event: binding_flow::Event) -> binding_flow::State {
     state
         .step(event)
@@ -187,11 +210,10 @@ fn finish_binding(state: binding_flow::State, payload: DecisionPayload) -> Bindi
     }
 }
 
-/// What the caller asked the binding task to do on the shared View/Unbind
-/// read decision path. Bind is owned by the closed [`bind_flow`] machine.
+/// What the caller asked the shared binding read decision to do. Bind and
+/// View are owned by their closed [`bind_flow`] and [`view_flow`] machines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BindingIntent {
-    View,
     Unbind,
 }
 
@@ -238,18 +260,39 @@ pub(crate) fn classify_bind_read(binding: &Binding, proposed: &WalletAddress) ->
     }
 }
 
-/// Decide the next step from the injected read result for View/Unbind. A
-/// failed read is a setting error, never an unbound setting.
+/// Pure read judgement of the View operation. A completed read is Found when
+/// it carries a bound public address and Unbound when the scope has no bound
+/// address (including an explicitly cleared scope); any non-completed read is
+/// SettingUnreadable and never becomes an unbound setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ViewReadClass {
+    Found(Binding),
+    Unbound(Binding),
+    SettingUnreadable(SafeError),
+}
+
+/// Private pure View read judgement. The session only maps the returned class
+/// to the declared [`view_flow`] event and displayable report facts.
+pub(crate) fn classify_view_read(result: ProcessResult<Binding>) -> ViewReadClass {
+    match result {
+        ProcessResult::Completed(binding) if binding_is_bound(&binding) => {
+            ViewReadClass::Found(binding)
+        }
+        ProcessResult::Completed(binding) => ViewReadClass::Unbound(binding),
+        ProcessResult::Refused(error)
+        | ProcessResult::Unavailable(error)
+        | ProcessResult::Failed(error) => ViewReadClass::SettingUnreadable(error),
+    }
+}
+
+/// Decide the next step from the injected read result for Unbind. A failed
+/// read is a setting error, never an unbound setting.
 pub(crate) fn decide_binding(
     scope: Scope,
     intent: BindingIntent,
     read_result: ProcessResult<Binding>,
 ) -> BindingDecision {
-    let read_state = match &intent {
-        BindingIntent::View => advance(
-            binding_flow::State::CheckInput,
-            binding_flow::Event::ViewRequested,
-        ),
+    let read_state = match intent {
         BindingIntent::Unbind => advance(
             binding_flow::State::CheckInput,
             binding_flow::Event::UnbindRequested,
@@ -266,10 +309,6 @@ pub(crate) fn decide_binding(
     };
 
     match intent {
-        BindingIntent::View => {
-            let state = advance(read_state, binding_flow::Event::BindingViewed);
-            finish_binding(state, DecisionPayload::Binding(binding))
-        }
         BindingIntent::Unbind => {
             if binding_is_bound(&binding) {
                 let proposal = ConditionalWriteProposal {

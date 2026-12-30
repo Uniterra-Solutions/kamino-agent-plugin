@@ -19,11 +19,13 @@ use uniclaviger_component_positions_query::query_task::{
     MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome,
 };
 use uniclaviger_component_task_contract::contracts::*;
-use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_wallet_binding::binding_task::{
+    BindingTaskInput, BindingTaskOutcome, ViewBindingInput, ViewBindingOutcome,
+};
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession, validate_address_flow,
 };
-use uniclaviger_component_wallet_binding::{bind_flow, binding_flow};
+use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, view_flow};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
@@ -1282,6 +1284,10 @@ impl HostTasks for RacingTasks {
         self.inner.binding_task(input)
     }
 
+    fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
+        self.inner.view_binding(input)
+    }
+
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
         self.inner.query_task(task, input)
     }
@@ -2382,6 +2388,10 @@ impl SwitchingTasks {
 impl HostTasks for SwitchingTasks {
     fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
         self.inner.binding_task(input)
+    }
+
+    fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
+        self.inner.view_binding(input)
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -3917,6 +3927,90 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
             );
         }
     }
+
+    // View is its own closed read-only view_flow machine: Requested --Start-->
+    // Read -> Found / Unbound / SettingUnreadable, with no write or commit
+    // permit and no Host second judgement of unbound/unreadable branches.
+    let view_spec = &view_flow::SPEC;
+    assert_eq!(view_spec.initial, "Requested");
+    assert!(view_spec.open.is_empty());
+    assert_eq!(
+        view_spec.terminal,
+        &["Found", "Unbound", "SettingUnreadable"]
+    );
+    for (from, event, to) in [
+        (
+            view_flow::State::Requested,
+            view_flow::Event::Start,
+            view_flow::State::Read,
+        ),
+        (
+            view_flow::State::Read,
+            view_flow::Event::ReadFound,
+            view_flow::State::Found,
+        ),
+        (
+            view_flow::State::Read,
+            view_flow::Event::ReadUnbound,
+            view_flow::State::Unbound,
+        ),
+        (
+            view_flow::State::Read,
+            view_flow::Event::ReadFailed,
+            view_flow::State::SettingUnreadable,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "view_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (view_flow::State::Requested, view_flow::Event::ReadFound),
+        (view_flow::State::Requested, view_flow::Event::ReadUnbound),
+        (view_flow::State::Requested, view_flow::Event::ReadFailed),
+        (view_flow::State::Read, view_flow::Event::Start),
+        (view_flow::State::Found, view_flow::Event::Start),
+        (view_flow::State::Unbound, view_flow::Event::ReadFailed),
+        (
+            view_flow::State::SettingUnreadable,
+            view_flow::Event::ReadFound,
+        ),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed view_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    for forbidden in ["StoreApplied", "Commit", "Confirmed", "StoreRequired"] {
+        assert!(
+            !view_spec.states.contains(&forbidden) && !view_spec.events.contains(&forbidden),
+            "View must have no write/commit permit: {forbidden}"
+        );
+    }
+    let host_tasks_source =
+        fs::read_to_string(host_root.join("src/host/tasks.rs")).expect("read host tasks source");
+    for source in [&host_mod_source, &host_tasks_source] {
+        for forbidden in [
+            "BindingTaskRequest::View",
+            "ViewReadBinding",
+            "ViewRequested",
+            "BindingViewed",
+            "BindingState::Unbound",
+            "SafeErrorCode::SettingUnreadable",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep an old View path or unbound/unreadable re-judgement: {forbidden}"
+            );
+        }
+    }
+    assert!(host_mod_source.contains("fn view_binding("));
+    assert!(host_tasks_source.contains("self.view_session.advance(input)"));
 
     fn query_state_by_name(name: &str) -> query_flow::State {
         query_flow::State::ALL
