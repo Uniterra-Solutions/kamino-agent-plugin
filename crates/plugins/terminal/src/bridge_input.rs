@@ -584,21 +584,6 @@ fn valid_endpoint_url(raw: &str) -> bool {
     true
 }
 
-fn command_from_text(text: &str) -> Option<BridgeCommand> {
-    match text {
-        "routes" => Some(BridgeCommand::Routes),
-        "quote" => Some(BridgeCommand::Quote),
-        "prepare" => Some(BridgeCommand::Prepare),
-        "approve" => Some(BridgeCommand::Approve),
-        "burn" => Some(BridgeCommand::Burn),
-        "status" => Some(BridgeCommand::Status),
-        "resume" => Some(BridgeCommand::Resume),
-        "reattest" => Some(BridgeCommand::Reattest),
-        "receive" => Some(BridgeCommand::Receive),
-        _ => None,
-    }
-}
-
 fn option_allowed(command: BridgeCommand, flag: &str) -> bool {
     if matches!(
         flag,
@@ -695,9 +680,7 @@ fn parse_inner(
     arbitrum_env: Option<&str>,
     iris_env: Option<&str>,
 ) -> Result<Outcome, &'static str> {
-    if argv.first().is_some_and(|arg| arg == "help")
-        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
-    {
+    if super::argv_requests_help(argv) {
         return Ok(Outcome::Help);
     }
     if argv.is_empty() {
@@ -833,7 +816,7 @@ fn parse_inner(
                 if command_text.is_some() {
                     return Err("unexpected extra argument");
                 }
-                if command_from_text(arg).is_none() {
+                if super::bridge_command_from_token(arg).is_none() {
                     return Err("unsupported command");
                 }
                 command_text = Some(arg);
@@ -843,7 +826,7 @@ fn parse_inner(
     }
 
     let command_text = command_text.ok_or("missing command")?;
-    let command = command_from_text(command_text).ok_or("unsupported command")?;
+    let command = super::bridge_command_from_token(command_text).ok_or("unsupported command")?;
 
     for flag in &seen {
         if !option_allowed(command, flag) {

@@ -10,8 +10,8 @@ use uniclaviger_data::shapes::{SafeErrorCode, Timestamp, WalletAddress};
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_terminal::{
     BridgeCommandInput, BridgeExecutionMode, BridgeParseOutcome, BridgeReportProjectionTask,
-    BridgeSyntaxError, BridgeTransferLookup, ParsedBridgeCommand, bridge_help_text,
-    bridge_report_exit_code, parse_bridge_argv,
+    BridgeSyntaxError, BridgeTransferLookup, ParsedBridgeCommand, RootHelpTopic, RootParseOutcome,
+    bridge_help_text, bridge_report_exit_code, parse_bridge_argv, parse_root_argv,
 };
 
 const ETH_ADDR: &str = "0x1111111111111111111111111111111111111111";
@@ -2401,4 +2401,48 @@ fn optional_diagnostics_projection_is_bounded_schema_valid_and_sensitive_scanned
             other => panic!("expected sensitive refusal for {mode:?}, got {other:?}"),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// I02a: bridge recognition wins over position and keeps all nine commands.
+// ---------------------------------------------------------------------------
+
+fn root(argv: &[&str]) -> RootParseOutcome {
+    let owned: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
+    parse_root_argv(&owned)
+}
+
+#[test]
+fn bridge_command_recognition_wins_over_position_and_covers_all_nine_commands() {
+    for command in [
+        "routes", "quote", "prepare", "approve", "burn", "status", "resume", "reattest", "receive",
+    ] {
+        assert_eq!(root(&[command]), RootParseOutcome::Bridge, "{command}");
+        assert_eq!(
+            root(&[command, "--help"]),
+            RootParseOutcome::Help(RootHelpTopic::Bridge),
+            "{command}"
+        );
+        assert_eq!(
+            root(&[command, "-h"]),
+            RootParseOutcome::Help(RootHelpTopic::Bridge),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        root(&["help", "routes"]),
+        RootParseOutcome::Help(RootHelpTopic::Bridge)
+    );
+    for argv in [
+        &["routes", "repay"][..],
+        &["repay", "routes"][..],
+        &["deposit-collateral", "quote"][..],
+        &["quote", "burn", "borrow"][..],
+    ] {
+        assert_eq!(root(argv), RootParseOutcome::Bridge, "{argv:?}");
+    }
+    assert_eq!(
+        root(&["repay", "routes", "--help"]),
+        RootParseOutcome::Help(RootHelpTopic::Bridge)
+    );
 }

@@ -1,14 +1,16 @@
 use std::process::ExitCode;
-use std::str::FromStr;
 
 use uniclaviger_data::contracts::OutputMode;
-use uniclaviger_data::shapes::{Completeness, Network, RequestId, Scope};
+use uniclaviger_data::shapes::{Completeness, RequestId, Scope};
 use uniclaviger_host::{
-    DEFAULT_CONFIG_ID, Host, HostClock, HostCommand, HostConfig, HostRequest, RealTaskRunner,
-    SystemClock, TerminalHostIo,
+    Host, HostClock, HostCommand, HostConfig, HostRequest, RealTaskRunner, SystemClock,
+    TerminalHostIo,
 };
 use uniclaviger_store::LocalStore;
-use uniclaviger_terminal::StdioTerminal;
+use uniclaviger_terminal::{
+    RootCommand, RootHelpTopic, RootParseOutcome, StdioTerminal, parse_root_argv, show_help,
+    show_version,
+};
 
 mod bridge_cli;
 mod position_cli;
@@ -58,165 +60,55 @@ fn build_config(
     config
 }
 
-fn usage() -> &'static str {
-    "usage: uniclaviger <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow> [--market <account> --reserve <account>] [--obligation <account>] [--wallet <address>] [--json] [--network <mainnet-beta>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--signer-socket <path>] [--simulate-only] [--execute --confirm-digest <64 hex>]\n       uniclaviger deposit-collateral --liquidity-base-units <u64>\n       uniclaviger withdraw-collateral (--collateral-base-units <u64> | --all)\n       uniclaviger repay --liquidity-base-units <u64>\n       uniclaviger borrow --liquidity-base-units <u64>\n       uniclaviger --version"
+fn run() -> Result<ExitCode, &'static str> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match parse_root_argv(&argv) {
+        RootParseOutcome::Help(topic) => {
+            print!("{}", show_help(topic));
+            Ok(ExitCode::SUCCESS)
+        }
+        RootParseOutcome::Version => {
+            print!("{}", show_version());
+            Ok(ExitCode::SUCCESS)
+        }
+        RootParseOutcome::MissingCommand => {
+            eprint!("{}", show_help(RootHelpTopic::Root));
+            Ok(ExitCode::from(2))
+        }
+        RootParseOutcome::Syntax(error) => Err(error.message()),
+        RootParseOutcome::LateSyntax(error) => {
+            LocalStore::at_default_location()
+                .map_err(|_| "local setting location is unavailable")?;
+            Err(error.message())
+        }
+        RootParseOutcome::Bridge => Ok(bridge_cli::run_from_env(&argv)),
+        RootParseOutcome::Position => Ok(position_cli::run_from_env(&argv)),
+        RootParseOutcome::Command(parsed) => run_command(parsed),
+    }
 }
 
-fn run() -> Result<ExitCode, &'static str> {
-    let position_args: Vec<String> = std::env::args().skip(1).collect();
-    if bridge_cli::is_bridge_invocation(&position_args) {
-        return Ok(bridge_cli::run_from_env());
-    }
-    if position_cli::is_position_invocation(&position_args) {
-        return Ok(position_cli::run_from_env());
-    }
-    let mut json = false;
-    let mut network = Network::MainnetBeta;
-    let mut config_id = DEFAULT_CONFIG_ID.to_string();
-    let mut rpc_url: Option<String> = None;
-    let mut portfolio_url: Option<String> = None;
-    let mut metrics_url: Option<String> = None;
-    let mut command: Option<String> = None;
-    let mut show_version = false;
-    let mut write_flags_used = false;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--json" => json = true,
-            "--version" | "-V" | "version" => show_version = true,
-            "--network" => {
-                let Some(value) = args.next() else {
-                    return Err("missing network name");
-                };
-                network = Network::from_str(&value).map_err(|_| "unsupported network name")?;
-            }
-            "--config" => {
-                let Some(value) = args.next() else {
-                    return Err("missing configuration id");
-                };
-                if value.is_empty() {
-                    return Err("configuration id must not be empty");
-                }
-                config_id = value;
-            }
-            "--rpc-url" => {
-                let Some(value) = args.next() else {
-                    return Err("missing mainnet RPC endpoint");
-                };
-                rpc_url = Some(value);
-            }
-            "--portfolio-url" => {
-                let Some(value) = args.next() else {
-                    return Err("missing mainnet portfolio API endpoint");
-                };
-                portfolio_url = Some(value);
-            }
-            "--metrics-url" => {
-                let Some(value) = args.next() else {
-                    return Err("missing mainnet metrics API endpoint");
-                };
-                metrics_url = Some(value);
-            }
-            "--signer-socket" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing signer socket path");
-                };
-                write_flags_used = true;
-            }
-            "--market" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing market account");
-                };
-                write_flags_used = true;
-            }
-            "--obligation" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing obligation account");
-                };
-                write_flags_used = true;
-            }
-            "--reserve" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing reserve account");
-                };
-                write_flags_used = true;
-            }
-            "--liquidity-base-units" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing liquidity base units");
-                };
-                write_flags_used = true;
-            }
-            "--collateral-base-units" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing collateral base units");
-                };
-                write_flags_used = true;
-            }
-            "--all" => {
-                write_flags_used = true;
-            }
-            "--wallet" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing wallet address");
-                };
-                write_flags_used = true;
-            }
-            "--confirm-digest" => {
-                let Some(_value) = args.next() else {
-                    return Err("missing confirmation digest");
-                };
-                write_flags_used = true;
-            }
-            "--help" | "-h" | "help" => {
-                println!("{}", usage());
-                return Ok(ExitCode::SUCCESS);
-            }
-            _ if arg.starts_with('-') => {
-                return Err("unsupported option");
-            }
-            _ => {
-                if command.is_some() {
-                    // Never echo positional input to avoid leaking pasted secrets.
-                    return Err("unexpected extra argument");
-                }
-                command = Some(arg);
-            }
-        }
-    }
-
-    if show_version {
-        println!("uniclaviger {}", env!("CARGO_PKG_VERSION"));
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let Some(command) = command else {
-        eprintln!("{}", usage());
-        return Ok(ExitCode::from(2));
-    };
+fn run_command(parsed: uniclaviger_terminal::ParsedRootCommand) -> Result<ExitCode, &'static str> {
     let clock = SystemClock;
     let store =
         LocalStore::at_default_location().map_err(|_| "local setting location is unavailable")?;
+    let rpc_url = parsed.rpc_url().map(str::to_string);
+    let portfolio_url = parsed.portfolio_url().map(str::to_string);
+    let metrics_url = parsed.metrics_url().map(str::to_string);
     let config = build_config(rpc_url, portfolio_url, metrics_url, |key| {
         std::env::var(key).ok()
     });
-    let mode = if json {
+    let mode = if parsed.json() {
         OutputMode::Json
     } else {
         OutputMode::Text
     };
     let request_id = RequestId(format!("req-{}", clock.now().as_millis()));
-    let scope = Scope::new(config_id, network);
-
-    if write_flags_used {
-        return Err("unsupported option");
-    }
-    let command = match command.as_str() {
-        "bind" => HostCommand::Bind,
-        "view" | "show" => HostCommand::View,
-        "unbind" | "clear" => HostCommand::Unbind,
-        "query" | "positions" => HostCommand::Query,
-        _ => return Err("unsupported command"),
+    let scope = Scope::new(parsed.config_id().to_string(), parsed.network());
+    let command = match parsed.command() {
+        RootCommand::Bind => HostCommand::Bind,
+        RootCommand::View => HostCommand::View,
+        RootCommand::Unbind => HostCommand::Unbind,
+        RootCommand::Query => HostCommand::Query,
     };
 
     let mut tasks = RealTaskRunner::live(store, &config);

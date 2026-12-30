@@ -113,7 +113,9 @@ pub use bridge_input::{
 };
 pub use bridge_output::{BridgeReportProjectionTask, bridge_report_exit_code};
 pub use input::{
-    AddressInputTask, ConfirmationInputTask, StdioTerminal, TerminalIo, WriteConfirmationInputTask,
+    AddressInputTask, ConfirmationInputTask, ParsedRootCommand, RootCommand, RootHelpTopic,
+    RootParseOutcome, RootSyntaxError, StdioTerminal, TerminalIo, WriteConfirmationInputTask,
+    parse_root_argv, show_help, show_version,
 };
 pub use position_input::{
     ParsedPositionCommand, PositionParseOutcome, PositionSyntaxError, parse_position_argv,
@@ -127,6 +129,66 @@ pub use task::{
     confirmation_input_flow, output_projection_flow, output_write_flow,
     write_confirmation_input_flow,
 };
+
+use uniclaviger_data::bridge::BridgeCommand;
+
+/// Single terminal command-token recognition table shared by root and bridge
+/// argv parsing. Host code must not rediscover command tokens.
+fn bridge_command_from_token(token: &str) -> Option<BridgeCommand> {
+    match token {
+        "routes" => Some(BridgeCommand::Routes),
+        "quote" => Some(BridgeCommand::Quote),
+        "prepare" => Some(BridgeCommand::Prepare),
+        "approve" => Some(BridgeCommand::Approve),
+        "burn" => Some(BridgeCommand::Burn),
+        "status" => Some(BridgeCommand::Status),
+        "resume" => Some(BridgeCommand::Resume),
+        "reattest" => Some(BridgeCommand::Reattest),
+        "receive" => Some(BridgeCommand::Receive),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositionCommandToken {
+    DepositCollateral,
+    WithdrawCollateral,
+    Repay,
+    Borrow,
+}
+
+/// Single terminal command-token recognition table shared by root and
+/// position argv parsing. Host code must not rediscover command tokens.
+fn position_command_from_token(token: &str) -> Option<PositionCommandToken> {
+    match token {
+        "deposit-collateral" => Some(PositionCommandToken::DepositCollateral),
+        "withdraw-collateral" => Some(PositionCommandToken::WithdrawCollateral),
+        "repay" => Some(PositionCommandToken::Repay),
+        "borrow" => Some(PositionCommandToken::Borrow),
+        _ => None,
+    }
+}
+
+fn is_bridge_command_token(token: &str) -> bool {
+    bridge_command_from_token(token).is_some()
+}
+
+fn is_position_command_token(token: &str) -> bool {
+    position_command_from_token(token).is_some()
+}
+
+fn argv_requests_help(argv: &[String]) -> bool {
+    argv.first().is_some_and(|arg| arg == "help")
+        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
+}
+
+fn is_bridge_invocation(argv: &[String]) -> bool {
+    argv.iter().any(|arg| is_bridge_command_token(arg))
+}
+
+fn is_position_invocation(argv: &[String]) -> bool {
+    argv.iter().any(|arg| is_position_command_token(arg))
+}
 
 use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
 

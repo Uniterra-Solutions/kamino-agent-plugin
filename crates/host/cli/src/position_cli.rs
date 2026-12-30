@@ -40,29 +40,24 @@ use uniclaviger_rpc::{
 use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
 use uniclaviger_store::LocalStore;
 use uniclaviger_terminal::{
-    ParsedPositionCommand, PositionParseOutcome, StdioTerminal, parse_position_argv,
-    position_help_text, position_report_exit_code,
+    ParsedPositionCommand, PositionParseOutcome, RootHelpTopic, StdioTerminal, parse_position_argv,
+    position_report_exit_code, show_help,
 };
+#[cfg(test)]
+use uniclaviger_terminal::{RootParseOutcome, parse_root_argv};
 use uniclaviger_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
     RpcTransportError as TxTransportError, SolanaRpcTransport,
 };
 
-const POSITION_COMMANDS: [&str; 4] = [
-    "deposit-collateral",
-    "withdraw-collateral",
-    "repay",
-    "borrow",
-];
-
-/// True when the root binary must dispatch to the v2 position entry.
-///
-/// Only an explicit position command selects this entry. Bare `--help`/`-h`/
-/// `help` and read/bind commands (including their `--help`) stay on the root
-/// parser so their documented commands and behavior remain unchanged.
+/// Test-facing recognition query backed by the single terminal root parser.
+/// Bare `--help`/`-h`/`help` and read/bind commands stay on the root parser.
+#[cfg(test)]
 pub(super) fn is_position_invocation(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| POSITION_COMMANDS.contains(&arg.as_str()))
+    matches!(
+        parse_root_argv(args),
+        RootParseOutcome::Position | RootParseOutcome::Help(RootHelpTopic::Position)
+    )
 }
 
 /// Terminal result of one CLI entry invocation. Syntax/help exits are explicit
@@ -119,14 +114,6 @@ enum ParsedCli {
     },
 }
 
-fn position_help_output() -> String {
-    let mut text = position_help_text().trim_end().to_string();
-    text.push('\n');
-    text.push_str(signer_socket::SIGNER_SOCKET_HELP);
-    text.push('\n');
-    text
-}
-
 fn option_takes_value(arg: &str) -> bool {
     matches!(
         arg,
@@ -148,12 +135,6 @@ fn parse_invocation(
     env_rpc_url: Option<&str>,
     env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    if argv.first().is_some_and(|arg| arg == "help")
-        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
-    {
-        return ParsedCli::Help;
-    }
-
     let (residual, flag_socket) =
         match signer_socket::extract_signer_socket(argv, option_takes_value) {
             Ok(value) => value,
@@ -233,7 +214,7 @@ pub(super) fn run_with_env(
     match parse_invocation(argv, env_rpc_url, env_signer_socket) {
         ParsedCli::Help => CliTerminal::Exit {
             code: 0,
-            stdout: position_help_output(),
+            stdout: show_help(RootHelpTopic::Position),
             stderr: String::new(),
         },
         ParsedCli::Syntax(message) => CliTerminal::Exit {
@@ -260,7 +241,7 @@ pub(super) fn run_production_with(
     match parse_invocation(argv, env_rpc_url, env_signer_socket) {
         ParsedCli::Help => CliTerminal::Exit {
             code: 0,
-            stdout: position_help_output(),
+            stdout: show_help(RootHelpTopic::Position),
             stderr: String::new(),
         },
         ParsedCli::Syntax(message) => CliTerminal::Exit {
@@ -567,13 +548,12 @@ impl SolanaRpcTransport for UreqTxTransport {
 
 /// Binary entry: collect argv/env, construct the production adapters and run
 /// the shared argv -> Host entry exactly once.
-pub(super) fn run_from_env() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
     let env_rpc = std::env::var("UNICLAVIGER_RPC_URL").ok();
     let env_signer_socket = std::env::var("UNICLAVIGER_SIGNER_SOCKET").ok();
-    let parsed = match parse_invocation(&argv, env_rpc.as_deref(), env_signer_socket.as_deref()) {
+    let parsed = match parse_invocation(argv, env_rpc.as_deref(), env_signer_socket.as_deref()) {
         ParsedCli::Help => {
-            print!("{}", position_help_output());
+            print!("{}", show_help(RootHelpTopic::Position));
             return ExitCode::SUCCESS;
         }
         ParsedCli::Syntax(message) => {

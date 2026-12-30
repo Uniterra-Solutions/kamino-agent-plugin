@@ -4,13 +4,14 @@
 //! plugin returns only the raw text wrapped in the redacting candidate shape.
 //! Raw input is never echoed in a prompt, an error or an output stream.
 
+use std::fmt;
 use std::io::{self, IsTerminal, Write};
+use std::str::FromStr;
 
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::contracts::{
     AddressCandidate, ConfirmationOutcome, ProcessResult, RebindConfirmation,
 };
-#[cfg(test)]
 use uniclaviger_data::shapes::Network;
 use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
 use uniclaviger_data::write::Preview;
@@ -30,6 +31,355 @@ const INPUT_READ_FAILED: &str = "terminal input could not be read";
 const PROMPT_WRITE_FAILED: &str = "terminal prompt could not be written";
 const OUTPUT_WRITE_FAILED: &str = "terminal output could not be written";
 const NO_ADDRESS_PROVIDED: &str = "no public address was provided";
+
+const ROOT_USAGE: &str = "usage: uniclaviger <bind|view|show|unbind|clear|query> [--json] [--network <mainnet-beta|devnet|testnet>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--portfolio-url <mainnet-portfolio-api-url>] [--metrics-url <mainnet-metrics-api-url>]\n       uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow> [--market <account> --reserve <account>] [--obligation <account>] [--wallet <address>] [--json] [--network <mainnet-beta>] [--config <id>] [--rpc-url <mainnet-rpc-url>] [--signer-socket <path>] [--simulate-only] [--execute --confirm-digest <64 hex>]\n       uniclaviger deposit-collateral --liquidity-base-units <u64>\n       uniclaviger withdraw-collateral (--collateral-base-units <u64> | --all)\n       uniclaviger repay --liquidity-base-units <u64>\n       uniclaviger borrow --liquidity-base-units <u64>\n       uniclaviger --version";
+const SIGNER_SOCKET_HELP: &str = "  --signer-socket <path>          execute-only Unix signer socket (overrides UNICLAVIGER_SIGNER_SOCKET)";
+
+/// Which help document the terminal root recognition selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootHelpTopic {
+    Root,
+    Bridge,
+    Position,
+}
+
+/// Recognized root/read/bind command after resolving all documented aliases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootCommand {
+    Bind,
+    View,
+    Unbind,
+    Query,
+}
+
+/// Recognized root command with all raw options that the Host runtime needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedRootCommand {
+    command: RootCommand,
+    json: bool,
+    network: Network,
+    config_id: String,
+    rpc_url: Option<String>,
+    portfolio_url: Option<String>,
+    metrics_url: Option<String>,
+}
+
+impl ParsedRootCommand {
+    pub fn command(&self) -> RootCommand {
+        self.command
+    }
+
+    pub fn json(&self) -> bool {
+        self.json
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    pub fn config_id(&self) -> &str {
+        &self.config_id
+    }
+
+    pub fn rpc_url(&self) -> Option<&str> {
+        self.rpc_url.as_deref()
+    }
+
+    pub fn portfolio_url(&self) -> Option<&str> {
+        self.portfolio_url.as_deref()
+    }
+
+    pub fn metrics_url(&self) -> Option<&str> {
+        self.metrics_url.as_deref()
+    }
+}
+
+/// Fixed, input-free root syntax error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootSyntaxError {
+    message: &'static str,
+}
+
+impl RootSyntaxError {
+    fn new(message: &'static str) -> Self {
+        Self { message }
+    }
+
+    pub fn message(&self) -> &'static str {
+        self.message
+    }
+
+    pub fn exit_code(&self) -> u8 {
+        2
+    }
+}
+
+impl fmt::Display for RootSyntaxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for RootSyntaxError {}
+
+/// Terminal root recognition outcome.
+///
+/// Bridge tokens win over position tokens; each specialized entry keeps its
+/// own help predicate and `help` only counts in leading position. Late syntax
+/// errors are the ones the original root scanner reported after the store
+/// location step (write-only options on read commands and unknown commands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootParseOutcome {
+    Help(RootHelpTopic),
+    Version,
+    MissingCommand,
+    Bridge,
+    Position,
+    Command(ParsedRootCommand),
+    Syntax(RootSyntaxError),
+    LateSyntax(RootSyntaxError),
+}
+
+/// Parse the complete process argv (without the program name) exactly once.
+///
+/// This is the single command-recognition entry for the CLI: bridge and
+/// position dispatch, root aliases, help/version branches and error ordering
+/// are all decided here and never rediscovered by the Host.
+pub fn parse_root_argv(argv: &[String]) -> RootParseOutcome {
+    if super::is_bridge_invocation(argv) {
+        return if super::argv_requests_help(argv) {
+            RootParseOutcome::Help(RootHelpTopic::Bridge)
+        } else {
+            RootParseOutcome::Bridge
+        };
+    }
+    if super::is_position_invocation(argv) {
+        return if super::argv_requests_help(argv) {
+            RootParseOutcome::Help(RootHelpTopic::Position)
+        } else {
+            RootParseOutcome::Position
+        };
+    }
+
+    let mut json = false;
+    let mut network = Network::MainnetBeta;
+    let mut config_id = "default".to_string();
+    let mut rpc_url: Option<String> = None;
+    let mut portfolio_url: Option<String> = None;
+    let mut metrics_url: Option<String> = None;
+    let mut command: Option<&str> = None;
+    let mut show_version = false;
+    let mut write_flags_used = false;
+    let mut index = 0usize;
+    while index < argv.len() {
+        let arg = argv[index].as_str();
+        match arg {
+            "--json" => json = true,
+            "--version" | "-V" | "version" => show_version = true,
+            "--network" => {
+                index += 1;
+                let Some(value) = argv.get(index) else {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new("missing network name"));
+                };
+                network = match Network::from_str(value) {
+                    Ok(network) => network,
+                    Err(_) => {
+                        return RootParseOutcome::Syntax(RootSyntaxError::new(
+                            "unsupported network name",
+                        ));
+                    }
+                };
+            }
+            "--config" => {
+                index += 1;
+                let Some(value) = argv.get(index) else {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing configuration id",
+                    ));
+                };
+                if value.is_empty() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "configuration id must not be empty",
+                    ));
+                }
+                config_id = value.clone();
+            }
+            "--rpc-url" => {
+                index += 1;
+                let Some(value) = argv.get(index) else {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing mainnet RPC endpoint",
+                    ));
+                };
+                rpc_url = Some(value.clone());
+            }
+            "--portfolio-url" => {
+                index += 1;
+                let Some(value) = argv.get(index) else {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing mainnet portfolio API endpoint",
+                    ));
+                };
+                portfolio_url = Some(value.clone());
+            }
+            "--metrics-url" => {
+                index += 1;
+                let Some(value) = argv.get(index) else {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing mainnet metrics API endpoint",
+                    ));
+                };
+                metrics_url = Some(value.clone());
+            }
+            "--signer-socket" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing signer socket path",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--market" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing market account",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--obligation" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing obligation account",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--reserve" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing reserve account",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--liquidity-base-units" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing liquidity base units",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--collateral-base-units" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing collateral base units",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--all" => write_flags_used = true,
+            "--wallet" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing wallet address",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--confirm-digest" => {
+                index += 1;
+                if argv.get(index).is_none() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "missing confirmation digest",
+                    ));
+                }
+                write_flags_used = true;
+            }
+            "--help" | "-h" | "help" => {
+                return RootParseOutcome::Help(RootHelpTopic::Root);
+            }
+            _ if arg.starts_with('-') => {
+                return RootParseOutcome::Syntax(RootSyntaxError::new("unsupported option"));
+            }
+            _ => {
+                if command.is_some() {
+                    return RootParseOutcome::Syntax(RootSyntaxError::new(
+                        "unexpected extra argument",
+                    ));
+                }
+                command = Some(arg);
+            }
+        }
+        index += 1;
+    }
+
+    if show_version {
+        return RootParseOutcome::Version;
+    }
+    let Some(command) = command else {
+        return RootParseOutcome::MissingCommand;
+    };
+    if write_flags_used {
+        return RootParseOutcome::LateSyntax(RootSyntaxError::new("unsupported option"));
+    }
+    let command = match command {
+        "bind" => RootCommand::Bind,
+        "view" | "show" => RootCommand::View,
+        "unbind" | "clear" => RootCommand::Unbind,
+        "query" | "positions" => RootCommand::Query,
+        _ => return RootParseOutcome::LateSyntax(RootSyntaxError::new("unsupported command")),
+    };
+    RootParseOutcome::Command(ParsedRootCommand {
+        command,
+        json,
+        network,
+        config_id,
+        rpc_url,
+        portfolio_url,
+        metrics_url,
+    })
+}
+
+/// ShowHelp: the single source of every help document. Root help ends with the
+/// historical newline; position and bridge help append the shared execute-only
+/// signer-socket option line.
+pub fn show_help(topic: RootHelpTopic) -> String {
+    match topic {
+        RootHelpTopic::Root => format!("{ROOT_USAGE}\n"),
+        RootHelpTopic::Bridge => {
+            let mut text = crate::bridge_input::bridge_help_text()
+                .trim_end()
+                .to_string();
+            text.push('\n');
+            text.push_str(SIGNER_SOCKET_HELP);
+            text.push('\n');
+            text
+        }
+        RootHelpTopic::Position => {
+            let mut text = crate::position_input::position_help_text()
+                .trim_end()
+                .to_string();
+            text.push('\n');
+            text.push_str(SIGNER_SOCKET_HELP);
+            text.push('\n');
+            text
+        }
+    }
+}
+
+/// ShowVersion: the single source of the CLI version line.
+pub fn show_version() -> String {
+    format!("uniclaviger {}\n", env!("CARGO_PKG_VERSION"))
+}
 
 /// Terminal streams split so interactive prompts never mix with command output.
 ///

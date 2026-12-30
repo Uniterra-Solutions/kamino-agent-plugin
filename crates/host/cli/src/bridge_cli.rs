@@ -26,25 +26,13 @@ use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTranspor
 use uniclaviger_signer_client::SignerClient;
 use uniclaviger_store::LocalStore;
 use uniclaviger_terminal::{
-    BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand, bridge_help_text,
-    parse_bridge_argv,
+    BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand, RootHelpTopic, parse_bridge_argv,
+    show_help,
 };
 use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
     SolanaRpcTransport, TxSubmitConfig,
 };
-
-const BRIDGE_COMMANDS: [&str; 9] = [
-    "routes", "quote", "prepare", "approve", "burn", "status", "resume", "reattest", "receive",
-];
-
-/// True when the root binary must dispatch to the bridge CLI entry. Only a
-/// bridge command token selects this entry; bind/view/query and position
-/// commands stay on their existing entry points.
-pub(super) fn is_bridge_invocation(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| BRIDGE_COMMANDS.contains(&arg.as_str()))
-}
 
 pub(super) enum BridgeCliTerminal {
     Exit {
@@ -80,14 +68,6 @@ enum ParsedCli {
     },
 }
 
-fn help_output() -> String {
-    let mut text = bridge_help_text().trim_end().to_string();
-    text.push('\n');
-    text.push_str(signer_socket::SIGNER_SOCKET_HELP);
-    text.push('\n');
-    text
-}
-
 fn option_takes_value(arg: &str) -> bool {
     matches!(
         arg,
@@ -119,11 +99,6 @@ fn parse_invocation(
     env_solana: Option<&str>,
     env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    if argv.first().is_some_and(|arg| arg == "help")
-        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
-    {
-        return ParsedCli::Help;
-    }
     let (residual, flag_socket) =
         match signer_socket::extract_signer_socket(argv, option_takes_value) {
             Ok(value) => value,
@@ -251,7 +226,7 @@ pub(super) fn run_with_env_signer(
     ) {
         ParsedCli::Help => BridgeCliTerminal::Exit {
             code: 0,
-            stdout: help_output(),
+            stdout: show_help(RootHelpTopic::Bridge),
             stderr: String::new(),
         },
         ParsedCli::Syntax(message) => BridgeCliTerminal::Exit {
@@ -397,15 +372,14 @@ fn signer_port_from_socket(
     }
 }
 
-pub(super) fn run_from_env() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
     let env_eth = std::env::var("UNICLAVIGER_ETHEREUM_RPC_URL").ok();
     let env_arb = std::env::var("UNICLAVIGER_ARBITRUM_RPC_URL").ok();
     let env_iris = std::env::var("UNICLAVIGER_IRIS_URL").ok();
     let env_solana = std::env::var("UNICLAVIGER_RPC_URL").ok();
     let env_socket = std::env::var("UNICLAVIGER_SIGNER_SOCKET").ok();
     let parsed = match parse_invocation(
-        &argv,
+        argv,
         env_eth.as_deref(),
         env_arb.as_deref(),
         env_iris.as_deref(),
@@ -413,7 +387,7 @@ pub(super) fn run_from_env() -> ExitCode {
         env_socket.as_deref(),
     ) {
         ParsedCli::Help => {
-            print!("{}", help_output());
+            print!("{}", show_help(RootHelpTopic::Bridge));
             return ExitCode::SUCCESS;
         }
         ParsedCli::Syntax(message) => {
@@ -463,7 +437,7 @@ pub(super) fn run_from_env() -> ExitCode {
         config: BridgeRunConfig::default(),
     };
     match run_with_env_signer(
-        &argv,
+        argv,
         env_eth.as_deref(),
         env_arb.as_deref(),
         env_iris.as_deref(),

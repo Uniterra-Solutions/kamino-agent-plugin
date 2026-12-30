@@ -12,7 +12,8 @@ use uniclaviger_data::shapes::Network;
 use uniclaviger_data::write::{ConfirmationDigest, PolicyVersion};
 use uniclaviger_terminal::{
     ParsedPositionCommand, PositionParseOutcome, PositionReportProjectionTask, PositionSyntaxError,
-    parse_position_argv, position_help_text, position_report_exit_code,
+    RootCommand, RootHelpTopic, RootParseOutcome, parse_position_argv, parse_root_argv,
+    position_help_text, position_report_exit_code, show_help, show_version,
 };
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
@@ -1227,4 +1228,226 @@ fn parsed_request_projects_early_refusal_without_wallet_or_mint_and_exit_one() {
     assert!(text.contains("Next action: "));
     assert!(!text.contains("PRIVATE KEY"));
     assert!(!text.to_ascii_lowercase().contains("passphrase"));
+}
+
+// ---------------------------------------------------------------------------
+// I02a: root command recognition, help/version branches and error ordering.
+// ---------------------------------------------------------------------------
+
+fn root(argv: &[&str]) -> RootParseOutcome {
+    let owned: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
+    parse_root_argv(&owned)
+}
+
+fn root_syntax(outcome: RootParseOutcome) -> &'static str {
+    match outcome {
+        RootParseOutcome::Syntax(error) | RootParseOutcome::LateSyntax(error) => {
+            assert_eq!(error.exit_code(), 2);
+            assert_eq!(error.message(), error.to_string());
+            error.message()
+        }
+        other => panic!("expected root syntax error, got {other:?}"),
+    }
+}
+
+fn root_command(outcome: RootParseOutcome) -> uniclaviger_terminal::ParsedRootCommand {
+    match outcome {
+        RootParseOutcome::Command(parsed) => parsed,
+        other => panic!("expected parsed root command, got {other:?}"),
+    }
+}
+
+#[test]
+fn root_aliases_help_version_and_error_ordering_follow_terminal_parse_root() {
+    // All documented root commands and aliases are recognized exactly once.
+    for (argv, expected) in [
+        (&["bind"][..], RootCommand::Bind),
+        (&["view"][..], RootCommand::View),
+        (&["show"][..], RootCommand::View),
+        (&["unbind"][..], RootCommand::Unbind),
+        (&["clear"][..], RootCommand::Unbind),
+        (&["query"][..], RootCommand::Query),
+        (&["positions"][..], RootCommand::Query),
+    ] {
+        assert_eq!(root_command(root(argv)).command(), expected, "{argv:?}");
+    }
+
+    let parsed = root_command(root(&[
+        "positions",
+        "--json",
+        "--network",
+        "devnet",
+        "--config",
+        "cfg",
+        "--rpc-url",
+        " http://rpc.example ",
+        "--portfolio-url",
+        "http://portfolio.example",
+        "--metrics-url",
+        "http://metrics.example",
+    ]));
+    assert_eq!(parsed.command(), RootCommand::Query);
+    assert!(parsed.json());
+    assert_eq!(parsed.network(), Network::Devnet);
+    assert_eq!(parsed.config_id(), "cfg");
+    assert_eq!(parsed.rpc_url(), Some(" http://rpc.example "));
+    assert_eq!(parsed.portfolio_url(), Some("http://portfolio.example"));
+    assert_eq!(parsed.metrics_url(), Some("http://metrics.example"));
+
+    // Help is immediate during the root scan, at the documented trigger point.
+    for argv in [
+        &["--help"][..],
+        &["-h"][..],
+        &["help"][..],
+        &["bind", "--help"][..],
+        &["view", "-h"][..],
+        &["positions", "--help"][..],
+        &["--help", "--bad"][..],
+        &["bind", "help"][..],
+    ] {
+        assert_eq!(
+            root(argv),
+            RootParseOutcome::Help(RootHelpTopic::Root),
+            "{argv:?}"
+        );
+    }
+    assert_eq!(
+        root_syntax(root(&["--bad", "--help"])),
+        "unsupported option"
+    );
+    assert_eq!(
+        root_syntax(root(&["--network", "bad", "--help"])),
+        "unsupported network name"
+    );
+
+    // Version is checked after the scan and after root help but before the
+    // missing-command, write-flag and unknown-command checks.
+    for argv in [
+        &["--version"][..],
+        &["-V"][..],
+        &["version"][..],
+        &["version", "bind"][..],
+        &["--version", "--market", "ignored"][..],
+    ] {
+        assert_eq!(root(argv), RootParseOutcome::Version, "{argv:?}");
+    }
+    assert_eq!(
+        root_syntax(root(&["--version", "--bad"])),
+        "unsupported option"
+    );
+    assert_eq!(
+        root(&["version", "--help"]),
+        RootParseOutcome::Help(RootHelpTopic::Root)
+    );
+
+    // Position command tokens route to the position entry before root parsing;
+    // the specialized help predicates stay exact.
+    for command in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+    ] {
+        assert_eq!(root(&[command]), RootParseOutcome::Position);
+        assert_eq!(
+            root(&[command, "--help"]),
+            RootParseOutcome::Help(RootHelpTopic::Position)
+        );
+        assert_eq!(
+            root(&[command, "-h"]),
+            RootParseOutcome::Help(RootHelpTopic::Position)
+        );
+    }
+    assert_eq!(
+        root(&["help", "repay"]),
+        RootParseOutcome::Help(RootHelpTopic::Position)
+    );
+    assert_eq!(root(&["repay", "help"]), RootParseOutcome::Position);
+
+    // Syntax errors keep their fixed messages and original precedence.
+    for (argv, message) in [
+        (&[][..], ""),
+        (&["--network"][..], "missing network name"),
+        (&["--network", "bad"][..], "unsupported network name"),
+        (&["--config"][..], "missing configuration id"),
+        (&["--config", ""][..], "configuration id must not be empty"),
+        (&["--rpc-url"][..], "missing mainnet RPC endpoint"),
+        (
+            &["--portfolio-url"][..],
+            "missing mainnet portfolio API endpoint",
+        ),
+        (
+            &["--metrics-url"][..],
+            "missing mainnet metrics API endpoint",
+        ),
+        (&["--signer-socket"][..], "missing signer socket path"),
+        (&["--market"][..], "missing market account"),
+        (&["--obligation"][..], "missing obligation account"),
+        (&["--reserve"][..], "missing reserve account"),
+        (
+            &["--liquidity-base-units"][..],
+            "missing liquidity base units",
+        ),
+        (
+            &["--collateral-base-units"][..],
+            "missing collateral base units",
+        ),
+        (&["--wallet"][..], "missing wallet address"),
+        (&["--confirm-digest"][..], "missing confirmation digest"),
+        (&["--bogus"][..], "unsupported option"),
+        (&["bind", "extra"][..], "unexpected extra argument"),
+    ] {
+        if argv.is_empty() {
+            assert_eq!(root(argv), RootParseOutcome::MissingCommand);
+        } else {
+            assert_eq!(root_syntax(root(argv)), message, "{argv:?}");
+            assert!(matches!(root(argv), RootParseOutcome::Syntax(_)));
+        }
+    }
+    // Missing command wins over late write-only options; with a command the
+    // write-only check wins over alias/unknown-command resolution.
+    assert_eq!(root(&["--all"]), RootParseOutcome::MissingCommand);
+    assert_eq!(root_syntax(root(&["--all", "bind"])), "unsupported option");
+    assert_eq!(
+        root_syntax(root(&["bind", "--market", "x"])),
+        "unsupported option"
+    );
+    assert_eq!(root_syntax(root(&["nosuch"])), "unsupported command");
+    assert!(matches!(
+        root(&["bind", "--market", "x"]),
+        RootParseOutcome::LateSyntax(_)
+    ));
+
+    // ShowHelp and ShowVersion are the single text sources.
+    let root_help = show_help(RootHelpTopic::Root);
+    assert!(root_help.starts_with("usage: uniclaviger <bind|view|show|unbind|clear|query>"));
+    for required in [
+        "deposit-collateral",
+        "withdraw-collateral",
+        "repay",
+        "borrow",
+        "--signer-socket <path>",
+        "uniclaviger --version",
+    ] {
+        assert!(root_help.contains(required), "root help missing {required}");
+    }
+    assert!(root_help.ends_with('\n'));
+    let position_help = show_help(RootHelpTopic::Position);
+    assert!(
+        position_help.starts_with(
+            "usage: uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow>"
+        )
+    );
+    assert!(position_help.contains("--signer-socket <path>"));
+    assert!(position_help.ends_with('\n'));
+    let bridge_help = show_help(RootHelpTopic::Bridge);
+    assert!(bridge_help.starts_with(
+        "usage: uniclaviger <routes|quote|prepare|approve|burn|status|resume|reattest|receive>"
+    ));
+    assert!(bridge_help.contains("--signer-socket <path>"));
+    assert!(bridge_help.ends_with('\n'));
+    assert_eq!(
+        show_version(),
+        format!("uniclaviger {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }
