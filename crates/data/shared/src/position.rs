@@ -6,6 +6,16 @@
 //! snapshots and illegal report states cannot re-enter from JSON. Judgement,
 //! hashing, rounding, I/O and state transitions live in the component layer;
 //! this module contains only frozen shape and invariants.
+//!
+//! ```compile_fail
+//! use uniclaviger_data::position::LiquidityN;
+//! let _ = LiquidityN(1);
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_data::position::PositionPlanUsage;
+//! let _ = PositionPlanUsage::SimulationOnly.is_execution_eligible();
+//! ```
 
 use std::fmt;
 use std::str::FromStr;

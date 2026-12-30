@@ -19,6 +19,16 @@
 //! ```
 //!
 //! ```compile_fail
+//! use uniclaviger_data::write::FeeBound;
+//! let _ = FeeBound { max_lamports: 0 };
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_data::write::WriteStatus;
+//! let _ = WriteStatus::Confirmed.is_success();
+//! ```
+//!
+//! ```compile_fail
 //! use uniclaviger_data::write::WriteReport;
 //! let _ = WriteReport {
 //!     schema_version: unreachable!(),
@@ -141,11 +151,31 @@ data! {
     /// Amount input semantics: deposit takes liquidity base units; withdraw
     /// takes collateral cToken base units or `--all`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    #[serde(rename_all = "snake_case", try_from = "RawAmountSpec")]
     pub enum AmountSpec {
         LiquidityBaseUnits(u64),
         CollateralBaseUnits(u64),
         AllCollateral,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawAmountSpec {
+    LiquidityBaseUnits(u64),
+    CollateralBaseUnits(u64),
+    AllCollateral,
+}
+
+impl TryFrom<RawAmountSpec> for AmountSpec {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAmountSpec) -> Result<Self, Self::Error> {
+        match raw {
+            RawAmountSpec::LiquidityBaseUnits(value) => Self::liquidity_base_units(value),
+            RawAmountSpec::CollateralBaseUnits(value) => Self::collateral_base_units(value),
+            RawAmountSpec::AllCollateral => Ok(Self::all_collateral()),
+        }
     }
 }
 
@@ -182,7 +212,7 @@ data! {
     /// Frozen target account binding. The target never includes a key or
     /// key-file path.
     #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    #[serde(rename_all = "snake_case", try_from = "RawWriteTarget")]
     pub enum WriteTarget {
         KlendObligation {
             market: AccountId,
@@ -192,6 +222,35 @@ data! {
             reserve: AccountId,
             liquidity_mint: MintId,
         },
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawWriteTarget {
+    KlendObligation {
+        market: AccountId,
+        obligation: AccountId,
+    },
+    KlendReserve {
+        reserve: AccountId,
+        liquidity_mint: MintId,
+    },
+}
+
+impl TryFrom<RawWriteTarget> for WriteTarget {
+    type Error = SafeError;
+
+    fn try_from(raw: RawWriteTarget) -> Result<Self, Self::Error> {
+        match raw {
+            RawWriteTarget::KlendObligation { market, obligation } => {
+                Self::klend_obligation(market, obligation)
+            }
+            RawWriteTarget::KlendReserve {
+                reserve,
+                liquidity_mint,
+            } => Self::klend_reserve(reserve, liquidity_mint),
+        }
     }
 }
 
@@ -218,7 +277,7 @@ data! {
     /// How the KLend obligation for a deposit is resolved. P0 only creates a
     /// Vanilla `tag = 0, id = 0` obligation; withdraw never creates one.
     #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    #[serde(rename_all = "snake_case", try_from = "RawObligationResolution")]
     pub enum ObligationResolution {
         UseExisting {
             address: AccountId,
@@ -229,6 +288,36 @@ data! {
             id: u8,
             create_user_metadata: bool,
         },
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawObligationResolution {
+    UseExisting {
+        address: AccountId,
+    },
+    CreateNew {
+        pda: AccountId,
+        tag: u8,
+        id: u8,
+        create_user_metadata: bool,
+    },
+}
+
+impl TryFrom<RawObligationResolution> for ObligationResolution {
+    type Error = SafeError;
+
+    fn try_from(raw: RawObligationResolution) -> Result<Self, Self::Error> {
+        match raw {
+            RawObligationResolution::UseExisting { address } => Self::use_existing(address),
+            RawObligationResolution::CreateNew {
+                pda,
+                tag,
+                id,
+                create_user_metadata,
+            } => Self::create_new(pda, tag, id, create_user_metadata),
+        }
     }
 }
 
@@ -543,9 +632,24 @@ impl ReserveSnapshot {
 data! {
     /// Inclusive bounds for an expected withdrawal liquidity quote.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(try_from = "RawQuoteBounds")]
     pub struct QuoteBounds {
         min_liquidity: u64,
         max_liquidity: u64,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawQuoteBounds {
+    min_liquidity: u64,
+    max_liquidity: u64,
+}
+
+impl TryFrom<RawQuoteBounds> for QuoteBounds {
+    type Error = SafeError;
+
+    fn try_from(raw: RawQuoteBounds) -> Result<Self, Self::Error> {
+        Self::new(raw.min_liquidity, raw.max_liquidity)
     }
 }
 
@@ -573,7 +677,7 @@ data! {
     /// Exact quote for one deposit or withdraw operation, using integer
     /// base units only (never floats).
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    #[serde(rename_all = "snake_case", try_from = "RawCollateralQuote")]
     pub enum CollateralQuote {
         Deposit {
             requested_liquidity: u64,
@@ -593,6 +697,74 @@ data! {
             projected_health: Option<ExactDecimal>,
             closes_obligation: bool,
         },
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawCollateralQuote {
+    Deposit {
+        requested_liquidity: u64,
+        actual_liquidity: u64,
+        minted_collateral: u64,
+        liquidity_decimals: u8,
+        collateral_decimals: u8,
+        bounds: QuoteBounds,
+    },
+    Withdraw {
+        collateral: u64,
+        expected_liquidity: u64,
+        liquidity_decimals: u8,
+        collateral_decimals: u8,
+        bounds: QuoteBounds,
+        projected_ltv: Option<ExactDecimal>,
+        projected_health: Option<ExactDecimal>,
+        closes_obligation: bool,
+    },
+}
+
+impl TryFrom<RawCollateralQuote> for CollateralQuote {
+    type Error = SafeError;
+
+    fn try_from(raw: RawCollateralQuote) -> Result<Self, Self::Error> {
+        match raw {
+            RawCollateralQuote::Deposit {
+                requested_liquidity,
+                actual_liquidity,
+                minted_collateral,
+                liquidity_decimals,
+                collateral_decimals,
+                bounds,
+            } => Self::deposit(
+                requested_liquidity,
+                actual_liquidity,
+                minted_collateral,
+                liquidity_decimals,
+                collateral_decimals,
+                bounds.min_liquidity(),
+                bounds.max_liquidity(),
+            ),
+            RawCollateralQuote::Withdraw {
+                collateral,
+                expected_liquidity,
+                liquidity_decimals,
+                collateral_decimals,
+                bounds,
+                projected_ltv,
+                projected_health,
+                closes_obligation,
+            } => Self::withdraw(
+                collateral,
+                expected_liquidity,
+                liquidity_decimals,
+                collateral_decimals,
+                bounds.min_liquidity(),
+                bounds.max_liquidity(),
+                projected_ltv,
+                projected_health,
+                closes_obligation,
+            ),
+        }
     }
 }
 
@@ -659,10 +831,26 @@ impl CollateralQuote {
 data! {
     /// Rent estimate for one account size at a recorded source slot.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(try_from = "RawRentEstimate")]
     pub struct RentEstimate {
         lamports: u64,
         bytes: u32,
         slot: Slot,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRentEstimate {
+    lamports: u64,
+    bytes: u32,
+    slot: Slot,
+}
+
+impl TryFrom<RawRentEstimate> for RentEstimate {
+    type Error = SafeError;
+
+    fn try_from(raw: RawRentEstimate) -> Result<Self, Self::Error> {
+        Self::new(raw.lamports, raw.bytes, raw.slot)
     }
 }
 
@@ -694,8 +882,22 @@ impl RentEstimate {
 data! {
     /// Maximum transaction fee accepted by a confirmation.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(try_from = "RawFeeBound")]
     pub struct FeeBound {
         max_lamports: u64,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawFeeBound {
+    max_lamports: u64,
+}
+
+impl TryFrom<RawFeeBound> for FeeBound {
+    type Error = SafeError;
+
+    fn try_from(raw: RawFeeBound) -> Result<Self, Self::Error> {
+        Self::new(raw.max_lamports)
     }
 }
 
@@ -715,8 +917,22 @@ impl FeeBound {
 data! {
     /// Maximum total rent accepted by a confirmation.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(try_from = "RawRentBound")]
     pub struct RentBound {
         max_lamports: u64,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRentBound {
+    max_lamports: u64,
+}
+
+impl TryFrom<RawRentBound> for RentBound {
+    type Error = SafeError;
+
+    fn try_from(raw: RawRentBound) -> Result<Self, Self::Error> {
+        Self::new(raw.max_lamports)
     }
 }
 
@@ -883,6 +1099,7 @@ data! {
     /// Frozen write intent. Every field here is bound into the confirmation
     /// digest; no private key, passphrase or key path can be represented.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawWriteIntent")]
     pub struct WriteIntent {
         operation: WriteOperation,
         network: Network,
@@ -898,6 +1115,47 @@ data! {
         quote_bounds: QuoteBounds,
         policy_version: PolicyVersion,
         confirmation_nonce: String,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawWriteIntent {
+    operation: WriteOperation,
+    network: Network,
+    wallet: WalletAddress,
+    market: AccountId,
+    obligation: AccountId,
+    obligation_resolution: ObligationResolution,
+    reserve: AccountId,
+    liquidity_mint: MintId,
+    amount: AmountSpec,
+    fee_bound: FeeBound,
+    rent_bound: RentBound,
+    quote_bounds: QuoteBounds,
+    policy_version: PolicyVersion,
+    confirmation_nonce: String,
+}
+
+impl TryFrom<RawWriteIntent> for WriteIntent {
+    type Error = SafeError;
+
+    fn try_from(raw: RawWriteIntent) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.operation,
+            raw.network,
+            raw.wallet,
+            raw.market,
+            raw.obligation,
+            raw.obligation_resolution,
+            raw.reserve,
+            raw.liquidity_mint,
+            raw.amount,
+            raw.fee_bound,
+            raw.rent_bound,
+            raw.quote_bounds,
+            raw.policy_version,
+            raw.confirmation_nonce,
+        )
     }
 }
 
@@ -1148,8 +1406,22 @@ data! {
     /// Complete serialized unsigned message bytes. Never a signed blob or a
     /// key container; bounded by the Solana transaction limit.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawUnsignedMessage")]
     pub struct UnsignedMessage {
         bytes: Vec<u8>,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawUnsignedMessage {
+    bytes: Vec<u8>,
+}
+
+impl TryFrom<RawUnsignedMessage> for UnsignedMessage {
+    type Error = SafeError;
+
+    fn try_from(raw: RawUnsignedMessage) -> Result<Self, Self::Error> {
+        Self::new(raw.bytes)
     }
 }
 
@@ -1257,10 +1529,26 @@ data! {
     /// Frozen signed transaction bytes together with their signature and
     /// message digest. It is never rebuilt or re-signed after construction.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawSignedTransaction")]
     pub struct SignedTransaction {
         bytes: Vec<u8>,
         signature: SignatureBytes,
         message_digest: MessageDigest,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawSignedTransaction {
+    bytes: Vec<u8>,
+    signature: SignatureBytes,
+    message_digest: MessageDigest,
+}
+
+impl TryFrom<RawSignedTransaction> for SignedTransaction {
+    type Error = SafeError;
+
+    fn try_from(raw: RawSignedTransaction) -> Result<Self, Self::Error> {
+        Self::new(raw.bytes, raw.signature, raw.message_digest)
     }
 }
 
@@ -1354,10 +1642,26 @@ impl InstructionKind {
 data! {
     /// One account meta in a planned instruction.
     #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(try_from = "RawAccountMetaPlan")]
     pub struct AccountMetaPlan {
         address: AccountId,
         is_signer: bool,
         is_writable: bool,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawAccountMetaPlan {
+    address: AccountId,
+    is_signer: bool,
+    is_writable: bool,
+}
+
+impl TryFrom<RawAccountMetaPlan> for AccountMetaPlan {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAccountMetaPlan) -> Result<Self, Self::Error> {
+        Self::new(raw.address, raw.is_signer, raw.is_writable)
     }
 }
 
@@ -1389,11 +1693,28 @@ impl AccountMetaPlan {
 data! {
     /// Canonical planned instruction: program, accounts and exact data bytes.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawInstructionPlan")]
     pub struct InstructionPlan {
         kind: InstructionKind,
         program_id: AccountId,
         accounts: Vec<AccountMetaPlan>,
         data: Vec<u8>,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawInstructionPlan {
+    kind: InstructionKind,
+    program_id: AccountId,
+    accounts: Vec<AccountMetaPlan>,
+    data: Vec<u8>,
+}
+
+impl TryFrom<RawInstructionPlan> for InstructionPlan {
+    type Error = SafeError;
+
+    fn try_from(raw: RawInstructionPlan) -> Result<Self, Self::Error> {
+        Self::new(raw.kind, raw.program_id, raw.accounts, raw.data)
     }
 }
 
@@ -1435,6 +1756,7 @@ impl InstructionPlan {
 data! {
     /// Complete canonical transaction plan; never an opaque base64 blob.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawTransactionPlan")]
     pub struct TransactionPlan {
         instructions: Vec<InstructionPlan>,
         compute_unit_limit: u32,
@@ -1444,6 +1766,35 @@ data! {
         fee_bound: FeeBound,
         rent_estimates: Vec<RentEstimate>,
         requires_ata_creation: bool,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawTransactionPlan {
+    instructions: Vec<InstructionPlan>,
+    compute_unit_limit: u32,
+    lookup_table_addresses: Vec<AccountId>,
+    quote: CollateralQuote,
+    obligation_resolution: ObligationResolution,
+    fee_bound: FeeBound,
+    rent_estimates: Vec<RentEstimate>,
+    requires_ata_creation: bool,
+}
+
+impl TryFrom<RawTransactionPlan> for TransactionPlan {
+    type Error = SafeError;
+
+    fn try_from(raw: RawTransactionPlan) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.instructions,
+            raw.compute_unit_limit,
+            raw.lookup_table_addresses,
+            raw.quote,
+            raw.obligation_resolution,
+            raw.fee_bound,
+            raw.rent_estimates,
+            raw.requires_ata_creation,
+        )
     }
 }
 
@@ -1790,7 +2141,7 @@ impl WriteIssue {
 data! {
     /// Report-level obligation action: existing or created by this attempt.
     #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
+    #[serde(rename_all = "snake_case", try_from = "RawWriteObligationAction")]
     pub enum WriteObligationAction {
         Existing {
             address: AccountId,
@@ -1802,6 +2153,38 @@ data! {
             created_user_metadata: bool,
             rent_lamports: u64,
         },
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawWriteObligationAction {
+    Existing {
+        address: AccountId,
+    },
+    Created {
+        pda: AccountId,
+        tag: u8,
+        id: u8,
+        created_user_metadata: bool,
+        rent_lamports: u64,
+    },
+}
+
+impl TryFrom<RawWriteObligationAction> for WriteObligationAction {
+    type Error = SafeError;
+
+    fn try_from(raw: RawWriteObligationAction) -> Result<Self, Self::Error> {
+        match raw {
+            RawWriteObligationAction::Existing { address } => Self::existing(address),
+            RawWriteObligationAction::Created {
+                pda,
+                tag,
+                id,
+                created_user_metadata,
+                rent_lamports,
+            } => Self::created(pda, tag, id, created_user_metadata, rent_lamports),
+        }
     }
 }
 
@@ -1862,6 +2245,7 @@ data! {
 data! {
     /// Complete write report; the single source for text and JSON projections.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawWriteReport")]
     pub struct WriteReport {
         schema_version: FormatVersion,
         command: WriteCommand,
@@ -1894,6 +2278,83 @@ data! {
         issues: Vec<WriteIssue>,
         next_action: Option<String>,
         error_code: Option<WriteErrorCode>,
+    }
+}
+
+#[derive(Deserialize)]
+struct RawWriteReport {
+    schema_version: FormatVersion,
+    command: WriteCommand,
+    operation: WriteOperation,
+    network: Network,
+    wallet: WalletAddress,
+    signer_public_key: Option<SignerPublicKey>,
+    market: AccountId,
+    obligation: Option<AccountId>,
+    reserve: AccountId,
+    liquidity_mint: MintId,
+    liquidity_decimals: u8,
+    collateral_decimals: u8,
+    amount: AmountSpec,
+    quote: Option<CollateralQuote>,
+    obligation_action: WriteObligationAction,
+    created_obligation: Option<AccountId>,
+    created_user_metadata: bool,
+    rent: Vec<RentEstimate>,
+    total_rent_lamports: u64,
+    fee_lamports: Option<u64>,
+    preview_digest: Option<ConfirmationDigest>,
+    attempt: u32,
+    status: WriteStatus,
+    signature: Option<SignatureBytes>,
+    slot: Option<Slot>,
+    confirmed_at: Option<Timestamp>,
+    expires_at: Option<Timestamp>,
+    warnings: Vec<String>,
+    issues: Vec<WriteIssue>,
+    next_action: Option<String>,
+    error_code: Option<WriteErrorCode>,
+}
+
+impl TryFrom<RawWriteReport> for WriteReport {
+    type Error = SafeError;
+
+    fn try_from(raw: RawWriteReport) -> Result<Self, Self::Error> {
+        if raw.schema_version != FormatVersion::new(WRITE_OUTPUT_SCHEMA_VERSION) {
+            return Err(invalid("unsupported write report version"));
+        }
+        Ok(Self::new(
+            raw.command,
+            raw.operation,
+            raw.network,
+            raw.wallet,
+            raw.signer_public_key,
+            raw.market,
+            raw.obligation,
+            raw.reserve,
+            raw.liquidity_mint,
+            raw.liquidity_decimals,
+            raw.collateral_decimals,
+            raw.amount,
+            raw.quote,
+            raw.obligation_action,
+            raw.created_obligation,
+            raw.created_user_metadata,
+            raw.rent,
+            raw.total_rent_lamports,
+            raw.fee_lamports,
+            raw.preview_digest,
+            raw.attempt,
+            raw.status,
+            raw.signature,
+            raw.slot,
+            raw.confirmed_at,
+            raw.expires_at,
+            raw.warnings,
+            raw.issues,
+            raw.next_action,
+            raw.error_code,
+        ))
     }
 }
 
@@ -2095,6 +2556,7 @@ data! {
     /// Preview shown before explicit confirmation. All fields come from the
     /// frozen intent, quote, rent estimates and signer identity.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawPreview")]
     pub struct Preview {
         intent: WriteIntent,
         quote: CollateralQuote,
@@ -2108,6 +2570,57 @@ data! {
         signer_public_key: SignerPublicKey,
         snapshot_slot: Option<Slot>,
     }
+}
+
+#[derive(Deserialize)]
+struct RawPreview {
+    intent: WriteIntent,
+    quote: CollateralQuote,
+    obligation_resolution: ObligationResolution,
+    rent: Vec<RentEstimate>,
+    total_rent_lamports: u64,
+    wallet_sol_balance: Option<u64>,
+    instruction_summary: Vec<InstructionKind>,
+    warnings: Vec<String>,
+    confirmation_digest: ConfirmationDigest,
+    signer_public_key: SignerPublicKey,
+    snapshot_slot: Option<Slot>,
+}
+
+impl TryFrom<RawPreview> for Preview {
+    type Error = SafeError;
+
+    fn try_from(raw: RawPreview) -> Result<Self, Self::Error> {
+        let obligation_resolution = raw.intent.obligation_resolution().clone();
+        if raw.obligation_resolution != obligation_resolution {
+            return Err(invalid(
+                "preview obligation resolution disagrees with the intent",
+            ));
+        }
+        let total_rent_lamports = rent_total(&raw.rent)?;
+        if raw.total_rent_lamports != total_rent_lamports {
+            return Err(invalid("preview rent total disagrees with the rent list"));
+        }
+        Self::new(
+            raw.intent,
+            raw.quote,
+            raw.rent,
+            raw.wallet_sol_balance,
+            raw.instruction_summary,
+            raw.warnings,
+            raw.confirmation_digest,
+            raw.signer_public_key,
+            raw.snapshot_slot,
+        )
+    }
+}
+
+fn rent_total(rent: &[RentEstimate]) -> Result<u64, SafeError> {
+    rent.iter().try_fold(0u64, |total, estimate| {
+        total
+            .checked_add(estimate.lamports())
+            .ok_or_else(|| invalid("preview rent total overflows"))
+    })
 }
 
 impl Preview {
@@ -2127,7 +2640,7 @@ impl Preview {
             return Err(invalid("preview is incomplete"));
         }
         let obligation_resolution = intent.obligation_resolution().clone();
-        let total_rent_lamports = rent.iter().map(RentEstimate::lamports).sum();
+        let total_rent_lamports = rent_total(&rent)?;
         Ok(Self {
             intent,
             quote,

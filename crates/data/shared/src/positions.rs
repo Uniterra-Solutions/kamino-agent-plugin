@@ -4,6 +4,11 @@
 //! source mapping, config/JSON versions, missing-value semantics and unit
 //! definitions. They are embedded at compile time so offline tests and later
 //! tasks read exactly the declared contract.
+//!
+//! ```compile_fail
+//! use uniclaviger_data::positions::FieldCatalog;
+//! let _ = FieldCatalog::select_for_query;
+//! ```
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

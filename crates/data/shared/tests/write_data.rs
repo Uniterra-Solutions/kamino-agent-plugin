@@ -472,3 +472,178 @@ fn signer_protocol_identity_and_requests_roundtrip_without_secrets() {
         .is_err()
     );
 }
+
+#[test]
+fn checked_write_shapes_reject_forged_deserialization() {
+    let mut value = serde_json::to_value(AmountSpec::liquidity_base_units(1).unwrap()).unwrap();
+    value["liquidity_base_units"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<AmountSpec>(value).is_err());
+    assert_eq!(
+        serde_json::from_str::<AmountSpec>("\"all_collateral\"").unwrap(),
+        AmountSpec::AllCollateral
+    );
+
+    let target =
+        WriteTarget::klend_obligation(AccountId::new(MARKET), AccountId::new(OBLIGATION)).unwrap();
+    let mut value = serde_json::to_value(&target).unwrap();
+    value["klend_obligation"]["market"] = serde_json::json!("");
+    assert!(serde_json::from_value::<WriteTarget>(value).is_err());
+
+    let resolution = ObligationResolution::use_existing(AccountId::new(OBLIGATION)).unwrap();
+    let mut value = serde_json::to_value(&resolution).unwrap();
+    value["use_existing"]["address"] = serde_json::json!("");
+    assert!(serde_json::from_value::<ObligationResolution>(value).is_err());
+    let created = ObligationResolution::create_new_vanilla(AccountId::new("pda"), true).unwrap();
+    let mut value = serde_json::to_value(&created).unwrap();
+    value["create_new"]["tag"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<ObligationResolution>(value).is_err());
+
+    let bounds = QuoteBounds::new(900, 1_000).unwrap();
+    let mut value = serde_json::to_value(&bounds).unwrap();
+    value["min_liquidity"] = serde_json::json!(1_001);
+    assert!(serde_json::from_value::<QuoteBounds>(value).is_err());
+
+    let quote = CollateralQuote::deposit(100, 99, 198, 6, 6, 900, 1_000).unwrap();
+    let mut value = serde_json::to_value(&quote).unwrap();
+    value["deposit"]["requested_liquidity"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<CollateralQuote>(value).is_err());
+    let withdraw_quote =
+        CollateralQuote::withdraw(50, 90, 6, 6, 80, 100, None, None, true).unwrap();
+    let mut value = serde_json::to_value(&withdraw_quote).unwrap();
+    value["withdraw"]["collateral"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<CollateralQuote>(value).is_err());
+
+    let rent = RentEstimate::new(2_000, 3_344, Slot(42)).unwrap();
+    let mut value = serde_json::to_value(&rent).unwrap();
+    value["bytes"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<RentEstimate>(value).is_err());
+
+    let mut value = serde_json::to_value(FeeBound::new(5_000).unwrap()).unwrap();
+    value["max_lamports"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<FeeBound>(value).is_err());
+    let mut value = serde_json::to_value(RentBound::new(10_000_000).unwrap()).unwrap();
+    value["max_lamports"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<RentBound>(value).is_err());
+
+    let mut value = serde_json::to_value(intent()).unwrap();
+    value["network"] = serde_json::json!("devnet");
+    assert!(serde_json::from_value::<WriteIntent>(value).is_err());
+    let mut value = serde_json::to_value(intent()).unwrap();
+    value["confirmation_nonce"] = serde_json::json!("");
+    assert!(serde_json::from_value::<WriteIntent>(value).is_err());
+    let mut value = serde_json::to_value(intent()).unwrap();
+    value["market"] = serde_json::json!("");
+    assert!(serde_json::from_value::<WriteIntent>(value).is_err());
+
+    let message = UnsignedMessage::new(vec![1, 2, 3]).unwrap();
+    let mut value = serde_json::to_value(&message).unwrap();
+    value["bytes"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<UnsignedMessage>(value).is_err());
+    let mut value = serde_json::to_value(&message).unwrap();
+    value["bytes"] = serde_json::json!(vec![0u8; MAX_UNSIGNED_MESSAGE_BYTES + 1]);
+    assert!(serde_json::from_value::<UnsignedMessage>(value).is_err());
+
+    let digest = MessageDigest::from_bytes([8u8; 32]);
+    let signature = SignatureBytes::from_bytes([7u8; 64]);
+    let signed = SignedTransaction::new(vec![1u8; 32], signature, digest).unwrap();
+    let mut value = serde_json::to_value(&signed).unwrap();
+    value["bytes"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<SignedTransaction>(value).is_err());
+
+    let meta = AccountMetaPlan::new(AccountId::new(OBLIGATION), true, true).unwrap();
+    let mut value = serde_json::to_value(&meta).unwrap();
+    value["address"] = serde_json::json!("");
+    assert!(serde_json::from_value::<AccountMetaPlan>(value).is_err());
+    let instruction = InstructionPlan::new(
+        InstructionKind::ComputeBudget,
+        AccountId::new(MARKET),
+        vec![meta],
+        vec![0u8; 8],
+    )
+    .unwrap();
+    let mut value = serde_json::to_value(&instruction).unwrap();
+    value["program_id"] = serde_json::json!("");
+    assert!(serde_json::from_value::<InstructionPlan>(value).is_err());
+
+    let plan = TransactionPlan::new(
+        vec![instruction],
+        1_000_000,
+        Vec::new(),
+        quote,
+        resolution,
+        FeeBound::new(5_000).unwrap(),
+        vec![rent],
+        false,
+    )
+    .unwrap();
+    let mut value = serde_json::to_value(&plan).unwrap();
+    value["instructions"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<TransactionPlan>(value).is_err());
+    let mut value = serde_json::to_value(&plan).unwrap();
+    value["compute_unit_limit"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<TransactionPlan>(value).is_err());
+
+    let action =
+        WriteObligationAction::created(AccountId::new("new-pda"), 0, 0, true, 3_000_000).unwrap();
+    let mut value = serde_json::to_value(&action).unwrap();
+    value["created"]["tag"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<WriteObligationAction>(value).is_err());
+
+    let report = WriteReport::new(
+        WriteCommand::DepositCollateral,
+        WriteOperation::DepositCollateral,
+        Network::MainnetBeta,
+        wallet(),
+        None,
+        AccountId::new(MARKET),
+        Some(AccountId::new(OBLIGATION)),
+        AccountId::new(RESERVE),
+        MintId(LIQUIDITY_MINT.to_string()),
+        6,
+        6,
+        AmountSpec::LiquidityBaseUnits(100),
+        None,
+        WriteObligationAction::existing(AccountId::new(OBLIGATION)).unwrap(),
+        None,
+        false,
+        Vec::new(),
+        0,
+        None,
+        None,
+        0,
+        WriteStatus::Preview,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+    );
+    let mut value = serde_json::to_value(&report).unwrap();
+    value["schema_version"] = serde_json::json!("tx-output/v2");
+    assert!(serde_json::from_value::<WriteReport>(value).is_err());
+
+    let quote = CollateralQuote::deposit(100, 99, 198, 6, 6, 900, 1_000).unwrap();
+    let preview = Preview::new(
+        intent(),
+        quote,
+        vec![RentEstimate::new(2_000, 3_344, Slot(42)).unwrap()],
+        Some(10_000_000),
+        vec![InstructionKind::ComputeBudget],
+        vec!["IrreversibleTransaction".to_string()],
+        ConfirmationDigest::from_bytes([1u8; 32]),
+        SignerPublicKey::from_bytes([2u8; 32]),
+        Some(Slot(42)),
+    )
+    .unwrap();
+    let mut value = serde_json::to_value(&preview).unwrap();
+    value["total_rent_lamports"] = serde_json::json!(2_000_001);
+    assert!(serde_json::from_value::<Preview>(value).is_err());
+    let mut value = serde_json::to_value(&preview).unwrap();
+    value["obligation_resolution"] =
+        serde_json::to_value(ObligationResolution::use_existing(AccountId::new(MARKET)).unwrap())
+            .unwrap();
+    assert!(serde_json::from_value::<Preview>(value).is_err());
+}
