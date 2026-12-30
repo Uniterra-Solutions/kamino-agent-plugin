@@ -1,9 +1,9 @@
 //! Form, rejection and upgrade tests for the form-only kernel.
 
 use uniclaviger_kernel::{
-    BoundaryData, DataFieldSpec, DataSpec, FieldTypeKind, FieldVisibility, KernelError,
-    MachineSpec, Transition, data, machine, validate_data, validate_machine,
-    validate_machine_const,
+    BoundaryData, DataFieldSpec, DataSpec, FieldTypeKind, FieldVisibility, IGNORE_TARGET,
+    KernelError, MachineSpec, REJECT_TARGET, Transition, data, machine, validate_data,
+    validate_machine, validate_machine_const,
 };
 
 machine! {
@@ -37,6 +37,44 @@ machine! {
             Open {
                 Stop => Closed,
             }
+        }
+    }
+}
+
+machine! {
+    pub convergent_flow {
+        initial: Start;
+        states { Start }
+        terminal { Done }
+        events { First, Second }
+        open {}
+        transitions {
+            Start {
+                First => Done,
+                Second => Done,
+            }
+        }
+    }
+}
+
+machine! {
+    pub explicit_flow {
+        initial: Start;
+        states { Start, Working }
+        terminal { Done }
+        events { Go, Stop, Pause }
+        open {}
+        transitions {
+            Start { Go => Working }
+            Working { Go => Done }
+        }
+        reject {
+            Start { Stop }
+            Working { Stop }
+        }
+        ignore {
+            Start { Pause }
+            Working { Pause }
         }
     }
 }
@@ -159,6 +197,59 @@ fn form_test_machine_can_be_listed_stepped_and_checked() {
     assert_eq!(toy_flow::State::Done.step(toy_flow::Event::Forward), None);
     assert_eq!(toy_flow::State::Start.name(), "Start");
     assert_eq!(toy_flow::Event::Finish.name(), "Finish");
+
+    // Several events of one state may target the same state.
+    assert_eq!(validate_machine(&convergent_flow::SPEC), Ok(()));
+    assert!(validate_machine_const(&convergent_flow::SPEC));
+    assert_eq!(convergent_flow::SPEC.transitions.len(), 2);
+    assert_eq!(
+        convergent_flow::State::Start.step(convergent_flow::Event::First),
+        Some(convergent_flow::State::Done)
+    );
+    assert_eq!(
+        convergent_flow::State::Start.step(convergent_flow::Event::Second),
+        Some(convergent_flow::State::Done)
+    );
+
+    // Explicit reject and ignore cells fill the table without self-loops.
+    assert_eq!(validate_machine(&explicit_flow::SPEC), Ok(()));
+    assert!(validate_machine_const(&explicit_flow::SPEC));
+    assert_eq!(
+        explicit_flow::SPEC
+            .transitions
+            .iter()
+            .filter(|transition| transition.target == REJECT_TARGET)
+            .count(),
+        2
+    );
+    assert_eq!(
+        explicit_flow::SPEC
+            .transitions
+            .iter()
+            .filter(|transition| transition.target == IGNORE_TARGET)
+            .count(),
+        2
+    );
+    assert_eq!(
+        explicit_flow::State::Start.step(explicit_flow::Event::Go),
+        Some(explicit_flow::State::Working)
+    );
+    assert_eq!(
+        explicit_flow::State::Start.step(explicit_flow::Event::Stop),
+        None
+    );
+    assert_eq!(
+        explicit_flow::State::Start.step(explicit_flow::Event::Pause),
+        None
+    );
+    assert_eq!(
+        explicit_flow::State::Working.step(explicit_flow::Event::Go),
+        Some(explicit_flow::State::Done)
+    );
+    assert_eq!(
+        explicit_flow::State::Done.step(explicit_flow::Event::Go),
+        None
+    );
 }
 
 #[test]
@@ -337,6 +428,94 @@ fn rejection_test_malformed_machine_specs_are_reported() {
         Err(KernelError::TypeMismatch { .. })
     ));
     assert!(!validate_machine_const(&unknown_initial));
+
+    const RETARGET_STATES: &[&str] = &["A", "B", "C"];
+    const RETARGETED: &[Transition] = &[
+        Transition {
+            from: "A",
+            event: "E1",
+            target: "B",
+        },
+        Transition {
+            from: "A",
+            event: "E1",
+            target: "C",
+        },
+    ];
+    let retargeted = MachineSpec {
+        name: "retargeted",
+        initial: "A",
+        states: RETARGET_STATES,
+        terminal: &[],
+        events: &["E1"],
+        transitions: RETARGETED,
+        open: &["A", "B", "C"],
+    };
+    assert_eq!(
+        validate_machine(&retargeted),
+        Err(KernelError::RetargetedCell {
+            state: "A".to_string(),
+            event: "E1".to_string(),
+        })
+    );
+    assert!(!validate_machine_const(&retargeted));
+
+    const CONFLICTING_OUTCOME: &[Transition] = &[
+        Transition {
+            from: "A",
+            event: "E1",
+            target: "B",
+        },
+        Transition {
+            from: "A",
+            event: "E1",
+            target: REJECT_TARGET,
+        },
+    ];
+    let conflicting_outcome = MachineSpec {
+        name: "conflicting_outcome",
+        initial: "A",
+        states: STATES,
+        terminal: &[],
+        events: &["E1"],
+        transitions: CONFLICTING_OUTCOME,
+        open: &["A", "B"],
+    };
+    assert_eq!(
+        validate_machine(&conflicting_outcome),
+        Err(KernelError::RetargetedCell {
+            state: "A".to_string(),
+            event: "E1".to_string(),
+        })
+    );
+    assert!(!validate_machine_const(&conflicting_outcome));
+
+    const UNTYPED_REJECTION: &[Transition] = &[
+        Transition {
+            from: "A",
+            event: "E1",
+            target: IGNORE_TARGET,
+        },
+        Transition {
+            from: "A",
+            event: "Missing",
+            target: REJECT_TARGET,
+        },
+    ];
+    let untyped_rejection = MachineSpec {
+        name: "untyped_rejection",
+        initial: "A",
+        states: STATES,
+        terminal: &[],
+        events: &["E1"],
+        transitions: UNTYPED_REJECTION,
+        open: &["A", "B"],
+    };
+    assert!(matches!(
+        validate_machine(&untyped_rejection),
+        Err(KernelError::TypeMismatch { .. })
+    ));
+    assert!(!validate_machine_const(&untyped_rejection));
 }
 
 #[test]
