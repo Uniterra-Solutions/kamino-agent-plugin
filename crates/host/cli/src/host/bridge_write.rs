@@ -53,10 +53,8 @@ use super::bridge_read::{
 use super::{
     BridgeDependencies, ReportParts, RuntimeNow, bridge_error, bridge_evm_diagnostics,
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
-    bridge_submit_solana_diagnostics, cctp_error, event_account_for_transfer, evm_error,
-    from_safe_result, parts_from_record, seal_report, simulated_burn_message_id,
-    solana_event_message_matches_template, transfer_id_for_approve, transfer_id_for_transfer,
-    tx_error, verify_evm_signature,
+    bridge_submit_solana_diagnostics, cctp_error, evm_error, from_safe_result, parts_from_record,
+    seal_report, solana_event_message_matches_template, tx_error, verify_evm_signature,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -656,7 +654,7 @@ fn compile_burn_plan(
             }
             WalletAddress::from_bytes(allocation.event_public_key().bytes())
         }
-        None => event_account_for_transfer(record.transfer_id()),
+        None => RuntimeNow::event_account_for_transfer(record.transfer_id()),
     };
     let burn_token_account = read_solana_account(deps, &derive_usdc_ata(&owner)?)?;
     let usdc_mint_account = read_mint_account(deps)?;
@@ -891,7 +889,7 @@ fn receive_proof_payload(
         (BridgeChain::SolanaMainnetBeta, BridgeTransactionKind::SolanaSignature(_)) => {
             let event_key = fact_value(record, "eventAccount")
                 .and_then(|text| WalletAddress::parse(text).ok())
-                .unwrap_or_else(|| event_account_for_transfer(record.transfer_id()));
+                .unwrap_or_else(|| RuntimeNow::event_account_for_transfer(record.transfer_id()));
             let account = read_solana_account(deps, &event_key)?;
             if !account.exists {
                 return Err(SimulationFailure::from(bridge_error(
@@ -2183,7 +2181,7 @@ fn solana_confirmed_burn_facts(
 ) -> Option<(MessageId, VerifiedTransferFacts)> {
     let event_key = fact_value(record, "eventAccount")
         .and_then(|text| WalletAddress::parse(text).ok())
-        .unwrap_or_else(|| event_account_for_transfer(record.transfer_id()));
+        .unwrap_or_else(|| RuntimeNow::event_account_for_transfer(record.transfer_id()));
     let account = read_solana_account(deps, &event_key).ok()?;
     if !account.exists {
         return None;
@@ -2538,7 +2536,7 @@ fn fail_preview_load(
     let step = task.step_kind();
     let message_id = match step {
         BridgeWriteStep::Approve => None,
-        BridgeWriteStep::Burn => Some(simulated_burn_message_id(
+        BridgeWriteStep::Burn => Some(RuntimeNow::simulated_burn_message_id(
             record.transfer_id(),
             record.amount(),
             record.mode(),
@@ -2590,7 +2588,7 @@ fn execute_step(
         // is not user consent: this invocation never signs or broadcasts.
         let message_id = match step {
             BridgeWriteStep::Approve => None,
-            BridgeWriteStep::Burn => Some(simulated_burn_message_id(
+            BridgeWriteStep::Burn => Some(RuntimeNow::simulated_burn_message_id(
                 existing.transfer_id(),
                 existing.amount(),
                 existing.mode(),
@@ -2773,7 +2771,7 @@ fn execute_task(
                     } => {
                         let expected_message_id = preview_message_id.or_else(|| match rstep {
                             BridgeWriteStep::Approve => None,
-                            BridgeWriteStep::Burn => Some(simulated_burn_message_id(
+                            BridgeWriteStep::Burn => Some(RuntimeNow::simulated_burn_message_id(
                                 task.record().transfer_id(),
                                 task.record().amount(),
                                 task.record().mode(),
@@ -3278,7 +3276,7 @@ fn run_approve(
         .verify_spender(&spender)
         .map_err(|error| evm_error(error, BridgeStage::Approve))?;
     let recipient = placeholder_approve_recipient(deps, route)?;
-    let transfer_id = transfer_id_for_approve(route, &payer, &token, &spender, allowance);
+    let transfer_id = RuntimeNow::approve_transfer_id(route, &payer, &token, &spender, allowance);
     let request_id = RuntimeNow::bridge_source_request_id("approve", transfer_id.as_str());
     let initial = new_record(
         transfer_id.clone(),
@@ -3443,7 +3441,7 @@ fn run_burn(
         BridgeChain::SolanaMainnetBeta => BridgeStepState::Skipped,
     };
     let transfer_id =
-        transfer_id_for_transfer(route, &payer, &bridge_recipient, amount, mode, fee_bound);
+        RuntimeNow::bridge_transfer_id(route, &payer, &bridge_recipient, amount, mode, fee_bound);
     let request_id = RuntimeNow::bridge_source_request_id("burn", transfer_id.as_str());
     let initial = new_record(
         transfer_id.clone(),
@@ -3457,7 +3455,7 @@ fn run_burn(
         approve_state,
         now,
     )?;
-    let message_id = simulated_burn_message_id(&transfer_id, amount, mode, fee_bound);
+    let message_id = RuntimeNow::simulated_burn_message_id(&transfer_id, amount, mode, fee_bound);
     match parsed.execution() {
         BridgeExecutionMode::Simulate => {
             let (mut revision, existing) = ensure_record(deps, initial, now)?;

@@ -1,5 +1,6 @@
-//! Private Signer Host OS helpers: private socket directories, permissions,
-//! peer UID checks, poll/signal handling and TTY/fd passphrase entry.
+//! Private Signer Host runtime helpers: private socket directories, permissions,
+//! peer UID checks, poll/signal handling, TTY/fd passphrase entry and the
+//! single runtime event-account handle issuer.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -9,7 +10,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use uniclaviger_data::signer::SignerEventAccountHandle;
 use uniclaviger_data::write::WriteErrorCode;
+use uniclaviger_openssl_signer::random_event_account_handle;
 use zeroize::Zeroizing;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -53,6 +56,25 @@ struct PollFd {
 const POLLIN: i16 = 1;
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
+
+/// Signer Host runtime issuer for opaque public one-time event-account
+/// handles. Generation, parsing and collision rejection live only here; the
+/// engine keeps the key-generation and failure-wipe order unchanged.
+pub(crate) struct RuntimeHandles;
+
+impl RuntimeHandles {
+    pub(crate) fn allocate_event_account_handle(
+        is_reserved: impl Fn(&SignerEventAccountHandle) -> bool,
+    ) -> Result<SignerEventAccountHandle, WriteErrorCode> {
+        let handle = random_event_account_handle()?;
+        let handle = SignerEventAccountHandle::parse(&handle)
+            .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+        if is_reserved(&handle) {
+            return Err(WriteErrorCode::SignerUnavailable);
+        }
+        Ok(handle)
+    }
+}
 
 static SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
 

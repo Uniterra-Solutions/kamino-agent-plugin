@@ -292,3 +292,133 @@ fn bridge_preview_nonce_is_runtime_constructed_from_the_round_timestamp() {
         serde_json::json!([h.signer.evm_address().as_str(), "pending"])
     );
 }
+
+fn collect_host_sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_host_sources(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let relative = path
+                .strip_prefix(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((relative, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn cli_runtime_owns_bridge_resource_ids_and_single_resend_sequence() {
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_host_sources(&source_root, &mut files);
+    let runtime = files
+        .iter()
+        .find(|(name, _)| name == "host/mod.rs")
+        .map(|(_, text)| text)
+        .expect("CLI runtime source present");
+    for expected in [
+        "fn bridge_transfer_id(",
+        "fn approve_transfer_id(",
+        "fn simulated_burn_message_id(",
+        "fn event_account_for_transfer(",
+        "format!(\"bridge-{}\"",
+        "format!(\"approve-{}\"",
+        "\"simulated-burn-message\"",
+        "\"event-account\"",
+    ] {
+        assert!(runtime.contains(expected), "runtime missing {expected}");
+    }
+    let bridge = files
+        .iter()
+        .find(|(name, _)| name == "host/bridge.rs")
+        .map(|(_, text)| text)
+        .expect("bridge source present");
+    for removed in [
+        "fn transfer_id_for_transfer(",
+        "fn transfer_id_for_approve(",
+        "fn simulated_burn_message_id(",
+        "fn event_account_for_transfer(",
+        "fn sha256_hex(",
+        "fn hex_bytes(",
+    ] {
+        assert!(!bridge.contains(removed), "bridge still owns {removed}");
+    }
+    let write = files
+        .iter()
+        .find(|(name, _)| name == "host/bridge_write.rs")
+        .map(|(_, text)| text)
+        .expect("bridge write source present");
+    assert!(write.contains("RuntimeNow::bridge_transfer_id("));
+    assert!(write.contains("RuntimeNow::approve_transfer_id("));
+    assert!(write.contains("RuntimeNow::simulated_burn_message_id("));
+    assert!(write.contains("RuntimeNow::event_account_for_transfer("));
+    let read = files
+        .iter()
+        .find(|(name, _)| name == "host/bridge_read.rs")
+        .map(|(_, text)| text)
+        .expect("bridge read source present");
+    assert!(read.contains("RuntimeNow::bridge_transfer_id("));
+    assert!(read.contains("RuntimeNow::approve_transfer_id("));
+    let execution = files
+        .iter()
+        .find(|(name, _)| name == "host/tasks/execution.rs")
+        .map(|(_, text)| text)
+        .expect("position execution source present");
+    assert!(execution.contains("fn has_resend_budget(&self) -> bool {"));
+    assert!(execution.contains("fn take_resend_sequence(&mut self) {"));
+    assert_eq!(execution.matches("self.resends += 1").count(), 1);
+    assert_eq!(
+        execution.matches("state.take_resend_sequence();").count(),
+        2
+    );
+}
+
+#[test]
+fn bridge_resource_ids_are_runtime_issued_and_stable() {
+    fn burn_output(prefix: &str) -> Value {
+        let mut h = BridgeHarness::new(prefix);
+        let recipient = h.signer.solana_wallet();
+        seed_solana_accounts(&h, &recipient);
+        let argv = vec![
+            "burn".to_string(),
+            "--source".to_string(),
+            "ethereum-mainnet".to_string(),
+            "--destination".to_string(),
+            "solana-mainnet-beta".to_string(),
+            "--payer".to_string(),
+            h.signer.evm_address().as_str().to_string(),
+            "--recipient".to_string(),
+            recipient.as_str().to_string(),
+            "--amount".to_string(),
+            "100".to_string(),
+            "--fee-bound".to_string(),
+            "0.5".to_string(),
+            "--json".to_string(),
+        ];
+        let (code, output) = run_argv(&mut h, &argv);
+        assert_eq!(code, 0, "{output}");
+        serde_json::from_str(&output).unwrap()
+    }
+    let first = burn_output("flow-resource-ids-a");
+    let second = burn_output("flow-resource-ids-b");
+    let transfer_id = first["transferId"].as_str().unwrap();
+    assert!(transfer_id.starts_with("bridge-"));
+    assert_eq!(transfer_id.len(), 7 + 40);
+    assert!(
+        transfer_id[7..]
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    let message_id = first["messageId"].as_str().unwrap();
+    assert_eq!(message_id.len(), 64);
+    assert!(message_id.bytes().any(|byte| byte != b'0'));
+    assert_eq!(first["transferId"], second["transferId"]);
+    assert_eq!(first["messageId"], second["messageId"]);
+}

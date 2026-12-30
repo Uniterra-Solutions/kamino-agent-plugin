@@ -177,3 +177,51 @@ fn bridge_simulation_and_read_only_ignore_env_and_never_contact_signer() {
     assert_eq!(h.solana.count_method("sendTransaction"), 0);
     assert_eq!(h.solana.count_method("simulateTransaction"), 0);
 }
+
+#[test]
+fn bridge_cli_consumes_runtime_resource_ids_and_signer_handles_without_minting() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let relative = path
+                    .strip_prefix(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((relative, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    for (name, text) in &files {
+        assert!(
+            !text.contains("SignerEventAccountHandle::parse(")
+                && !text.contains("format!(\"event-"),
+            "CLI Host must consume runtime/signer-issued handles only: {name}"
+        );
+        assert!(
+            !text.contains("RuntimeNow::RuntimeNow")
+                && !text.contains("transfer_id_for_transfer(")
+                && !text.contains("transfer_id_for_approve("),
+            "scattered bridge resource-id concatenation remains: {name}"
+        );
+    }
+    let write = files
+        .iter()
+        .find(|(name, _)| name == "host/bridge_write.rs")
+        .map(|(_, text)| text)
+        .expect("bridge write source present");
+    assert!(write.contains("deps.signer.allocate_event_account(&allocation_request)?"));
+    assert!(write.contains("allocation.handle().clone()"));
+    assert!(!write.contains("Handle::parse"));
+    assert!(!write.contains("event-fake-"));
+}

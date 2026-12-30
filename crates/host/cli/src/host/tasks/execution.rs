@@ -95,6 +95,15 @@ impl PositionExecutionState {
     fn current_record(&self) -> Option<&PreviewRecord> {
         self.record.as_ref()
     }
+    /// Single runtime budget check for an explicit same-bytes resend sequence.
+    fn has_resend_budget(&self) -> bool {
+        self.resends < self.resend_limit
+    }
+
+    /// Issue the next explicit same-bytes resend sequence number.
+    fn take_resend_sequence(&mut self) {
+        self.resends += 1;
+    }
 }
 
 fn map_safe_error(error: SafeError, default: PositionError) -> PositionError {
@@ -499,11 +508,11 @@ pub(super) fn resend(
     {
         return Err(contract());
     }
-    if state.resends >= state.resend_limit {
+    if !state.has_resend_budget() {
         return Err(raw(WriteErrorCode::SubmitUnknown));
     }
     let config = map_tx_config(write_rpc_url)?;
-    state.resends += 1;
+    state.take_resend_sequence();
     TxSubmitTask::new(transport, &config)
         .send_transaction(signed)
         .into_result()
@@ -588,10 +597,10 @@ pub(super) fn signature_status(
                 continue;
             }
             SignatureStatus::NotFound => {
-                if state.contradictory_send_response || state.resends >= state.resend_limit {
+                if state.contradictory_send_response || !state.has_resend_budget() {
                     break PositionStatus::Unknown;
                 }
-                state.resends += 1;
+                state.take_resend_sequence();
                 // Explicit same-bytes resend sequence (1 or 2) on the frozen
                 // handle; the next loop iteration queries the same signature.
                 let _ = TxSubmitTask::new(transport, &config)
