@@ -6,7 +6,8 @@
 //! responses terminate with fixed result classes while preserving both the
 //! affected network (`chain`) and the progress stage last reached. No wait,
 //! retry, polling, signing, endpoint fallback or arbitrary contract call state
-//! exists here.
+//! exists here. Plugins return only these typed result classes, never a
+//! control retryable decision; the Host retry table selects retry versus stop.
 
 use serde_json::{Value, json};
 use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
@@ -56,7 +57,7 @@ machine! {
             ReachConnectionReset, ReachHttpRejected, ReachJsonRpcError,
             ReachMalformed, ReachRefused, ReachFailed
         }
-        open { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Validating,
@@ -105,6 +106,72 @@ machine! {
                 ReachMalformed => MalformedResponse,
                 ReachRefused => Refused,
                 ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachComplete, ReachInvalidRequest,
+                ReachUnsupported, ReachProfileMismatch, ReachEndpointRejected,
+                ReachEndpointProfileMismatch, ReachWrongNetwork, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachHttpRejected, ReachJsonRpcError,
+                ReachMalformed, ReachRefused, ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachComplete,
+                ReachInvalidRequest, ReachUnsupported, ReachProfileMismatch,
+                ReachEndpointRejected, ReachEndpointProfileMismatch,
+                ReachWrongNetwork, ReachRateLimited, ReachServerError,
+                ReachTimedOut, ReachConnectionFailed, ReachConnectionReset,
+                ReachHttpRejected, ReachJsonRpcError, ReachMalformed,
+                ReachRefused, ReachFailed
+            }
+            Dispatching {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch, ReachComplete, ReachInvalidRequest, ReachUnsupported,
+                ReachProfileMismatch, ReachEndpointRejected,
+                ReachEndpointProfileMismatch, ReachWrongNetwork, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachHttpRejected, ReachJsonRpcError,
+                ReachMalformed, ReachRefused, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachComplete, ReachInvalidRequest,
+                ReachUnsupported, ReachProfileMismatch, ReachEndpointRejected,
+                ReachEndpointProfileMismatch, ReachWrongNetwork, ReachRateLimited,
+                ReachServerError, ReachTimedOut, ReachConnectionFailed,
+                ReachConnectionReset, ReachHttpRejected, ReachJsonRpcError,
+                ReachMalformed, ReachRefused, ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachComplete,
+                ReachInvalidRequest, ReachUnsupported, ReachProfileMismatch,
+                ReachEndpointRejected, ReachEndpointProfileMismatch,
+                ReachWrongNetwork, ReachRateLimited, ReachServerError,
+                ReachTimedOut, ReachConnectionFailed, ReachConnectionReset,
+                ReachHttpRejected, ReachJsonRpcError, ReachMalformed,
+                ReachRefused, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk,
+                DecodeFailed, ChainMismatch
             }
         }
     }

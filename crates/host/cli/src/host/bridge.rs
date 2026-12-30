@@ -286,6 +286,46 @@ impl BridgeRunConfig {
     }
 }
 
+/// Host retry decision for one single-endpoint EVM RPC outcome. The EVM plugin
+/// returns typed result classes only; this Host table decides retry versus stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostEvmRetry {
+    RetrySameEndpoint,
+    Stop,
+}
+
+impl HostEvmRetry {
+    pub(crate) fn retries(self) -> bool {
+        matches!(self, Self::RetrySameEndpoint)
+    }
+}
+
+/// Host retry table for profile-bound EVM RPC outcomes. Only transient
+/// rate-limit, server and transport failures are re-dispatched on the same
+/// endpoint; wrong network, HTTP refusal, JSON-RPC errors, malformed responses,
+/// refusals and complete answers stop immediately.
+pub(crate) fn retry_evm_outcome(result_class: EvmResultClass) -> HostEvmRetry {
+    match result_class {
+        EvmResultClass::RateLimited
+        | EvmResultClass::ServerError
+        | EvmResultClass::TimedOut
+        | EvmResultClass::ConnectionFailed
+        | EvmResultClass::ConnectionReset => HostEvmRetry::RetrySameEndpoint,
+        EvmResultClass::Complete
+        | EvmResultClass::InvalidRequest
+        | EvmResultClass::UnsupportedNetwork
+        | EvmResultClass::ProfileMismatch
+        | EvmResultClass::EndpointRejected
+        | EvmResultClass::EndpointProfileMismatch
+        | EvmResultClass::WrongNetwork
+        | EvmResultClass::HttpRejected
+        | EvmResultClass::JsonRpcError
+        | EvmResultClass::MalformedResponse
+        | EvmResultClass::Refused
+        | EvmResultClass::Failed => HostEvmRetry::Stop,
+    }
+}
+
 /// All injected dependencies for one bridge command Host invocation.
 pub struct BridgeDependencies<'a> {
     pub clock: &'a dyn HostClock,

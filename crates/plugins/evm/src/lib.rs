@@ -14,7 +14,9 @@
 //! It never opens a socket, reads environment variables or files, sleeps,
 //! retries, polls, holds private keys, signs, reads Solana settings, supports
 //! arbitrary contract calls, EVM-to-EVM routes, other assets or infinite
-//! approvals, and never revokes an allowance.
+//! approvals, and never revokes an allowance. It returns only typed result
+//! classes, never a control retryable decision; the Host retry table selects
+//! retry versus stop.
 //!
 //! ABI/wire helpers stay crate-private; only the profiles, fixed call
 //! builders, checks, codec/receipt/event types and the RPC task are exported:
@@ -38,6 +40,11 @@
 //!     chain: unreachable!(),
 //!     chain_id: 1,
 //! };
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_evm::EvmError;
+//! let _ = EvmError::RateLimited.retryable();
 //! ```
 
 mod allowance;
@@ -162,10 +169,6 @@ impl EvmError {
             Self::MultipleEvents => "MultipleEvents",
             Self::Failed => "Failed",
         }
-    }
-
-    pub const fn retryable(self) -> bool {
-        matches!(self, Self::RateLimited | Self::ServerError | Self::TimedOut)
     }
 }
 
