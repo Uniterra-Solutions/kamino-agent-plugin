@@ -3,6 +3,8 @@
 //! The machine advances from acceptance through sending, receiving, decoding
 //! and finalizing to a terminal class. It contains no waiting, retry or backoff
 //! state; timeout, retry and backoff are Host scheduling outside the machine.
+//! Plugins return only these typed result classes, never a control retryable
+//! decision; the Host retry table selects retry versus stop.
 
 use crate::RpcCallOutcome;
 
@@ -21,7 +23,7 @@ uniclaviger_kernel::machine! {
             UnsupportedQuery, ReachComplete, ReachTimeout, ReachRefused,
             ReachBudget, ReachDuplicateCursor, ReachFailed, ReachUnsupported
         }
-        open { Accepted, Sending, Receiving, Decoding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Sending,
@@ -50,6 +52,37 @@ uniclaviger_kernel::machine! {
                 ReachDuplicateCursor => StoppedDuplicateCursor,
                 ReachFailed => Failed,
                 ReachUnsupported => Unsupported,
+            }
+        }
+        reject {
+            Accepted {
+                Send, Receive, Decode, TransportTimedOut, TransportFailed,
+                HttpRefused, BudgetExhausted, DuplicateCursorStop, DecodeFailed,
+                UnsupportedQuery, ReachComplete, ReachTimeout, ReachRefused,
+                ReachBudget, ReachDuplicateCursor, ReachFailed, ReachUnsupported
+            }
+            Sending {
+                Accept, Receive, Decode, HttpRefused, BudgetExhausted,
+                DuplicateCursorStop, DecodeFailed, UnsupportedQuery,
+                ReachComplete, ReachTimeout, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachFailed, ReachUnsupported
+            }
+            Receiving {
+                Accept, Send, Decode, TransportTimedOut, TransportFailed,
+                BudgetExhausted, DuplicateCursorStop, DecodeFailed,
+                ReachComplete, ReachTimeout, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachFailed, ReachUnsupported
+            }
+            Decoding {
+                Accept, Send, Receive, TransportTimedOut, TransportFailed,
+                HttpRefused, UnsupportedQuery, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachDuplicateCursor, ReachFailed,
+                ReachUnsupported
+            }
+            Finalizing {
+                Accept, Send, Receive, Decode, TransportTimedOut, TransportFailed,
+                HttpRefused, BudgetExhausted, DuplicateCursorStop, DecodeFailed,
+                UnsupportedQuery
             }
         }
     }
@@ -138,7 +171,7 @@ uniclaviger_kernel::machine! {
             ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
             ReachDuplicateCursor, ReachUnavailable, ReachFailed
         }
-        open { Accepted, EndpointCheck, NetworkCheck, Scanning, Batching, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => EndpointCheck,
@@ -170,6 +203,43 @@ uniclaviger_kernel::machine! {
                 ReachFailed => Failed,
             }
         }
+        reject {
+            Accepted {
+                EndpointRejected, EndpointAccepted, NetworkRejected, NetworkStopped,
+                NetworkVerified, ScanComplete, ScanStopped, BatchComplete,
+                BatchStopped, ReachComplete, ReachUnsupported, ReachRefused,
+                ReachBudget, ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            EndpointCheck {
+                Accept, NetworkRejected, NetworkStopped, NetworkVerified,
+                ScanComplete, ScanStopped, BatchComplete, BatchStopped,
+                ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            NetworkCheck {
+                Accept, EndpointRejected, EndpointAccepted, ScanComplete,
+                ScanStopped, BatchComplete, BatchStopped, ReachComplete,
+                ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Scanning {
+                Accept, EndpointRejected, EndpointAccepted, NetworkRejected,
+                NetworkStopped, NetworkVerified, BatchComplete, BatchStopped,
+                ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Batching {
+                Accept, EndpointRejected, EndpointAccepted, NetworkRejected,
+                NetworkStopped, NetworkVerified, ScanComplete, ScanStopped,
+                ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Finalizing {
+                Accept, EndpointRejected, EndpointAccepted, NetworkRejected,
+                NetworkStopped, NetworkVerified, ScanComplete, ScanStopped,
+                BatchComplete, BatchStopped
+            }
+        }
     }
 }
 
@@ -192,7 +262,7 @@ uniclaviger_kernel::machine! {
             ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
             ReachDuplicateCursor, ReachUnavailable, ReachFailed
         }
-        open { Accepted, Validating, Sending, Receiving, Decoding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Validating,
@@ -224,6 +294,44 @@ uniclaviger_kernel::machine! {
                 ReachDuplicateCursor => StoppedDuplicateCursor,
                 ReachUnavailable => Unavailable,
                 ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Send, TransportTimedOut,
+                TransportFailed, Receive, HttpRefused, UnsupportedQuery,
+                Decode, DecodeFailed, BudgetExhausted, ReachComplete,
+                ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Validating {
+                Accept, Send, TransportTimedOut, TransportFailed, Receive,
+                HttpRefused, UnsupportedQuery, Decode, DecodeFailed,
+                BudgetExhausted, ReachComplete, ReachUnsupported, ReachRefused,
+                ReachBudget, ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Sending {
+                Accept, RequestValid, RequestInvalid, Receive, HttpRefused,
+                UnsupportedQuery, Decode, DecodeFailed, BudgetExhausted,
+                ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Send, TransportTimedOut,
+                TransportFailed, Decode, DecodeFailed, BudgetExhausted,
+                ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Send, TransportTimedOut,
+                TransportFailed, Receive, HttpRefused, UnsupportedQuery,
+                ReachComplete, ReachUnsupported, ReachRefused, ReachBudget,
+                ReachDuplicateCursor, ReachUnavailable, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Send, TransportTimedOut,
+                TransportFailed, Receive, HttpRefused, UnsupportedQuery,
+                Decode, DecodeFailed, BudgetExhausted
             }
         }
     }

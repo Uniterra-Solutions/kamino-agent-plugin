@@ -1,6 +1,7 @@
 //! Bounded exhaustive contract check for the RPC exchange state machine.
 
 use uniclaviger_data::contracts::StopReason;
+use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET};
 use uniclaviger_rpc::rpc_exchange_flow::{Event, State};
 use uniclaviger_rpc::{
     RpcCallOutcome, RpcResultClass, RpcTaskOutcome, position_batch_flow, position_read_flow,
@@ -21,24 +22,45 @@ fn event_by_name(name: &str) -> Event {
         .unwrap_or_else(|| panic!("unknown event {name}"))
 }
 
+fn declared_target<'a>(spec: &'a MachineSpec, state: &str, event: &str) -> Option<&'a str> {
+    spec.transitions
+        .iter()
+        .find(|transition| transition.from == state && transition.event == event)
+        .map(|transition| transition.target)
+}
+
+fn declared_step(target: &str) -> Option<&str> {
+    if target == REJECT_TARGET || target == IGNORE_TARGET {
+        None
+    } else {
+        Some(target)
+    }
+}
+
 #[test]
 fn every_state_event_cell_matches_the_declared_transition_table() {
     let spec = &rpc_exchange_flow::SPEC;
     uniclaviger_kernel::validate_machine(spec).unwrap();
+    assert!(
+        spec.open.is_empty(),
+        "rpc_exchange_flow must close open states"
+    );
     // Exhaust the full finite state x event product.
     for state in State::ALL {
         for event in Event::ALL {
-            let declared = spec
-                .transitions
-                .iter()
-                .find(|transition| {
-                    transition.from == state.name() && transition.event == event.name()
-                })
-                .map(|transition| transition.target);
+            let declared = declared_target(spec, state.name(), event.name());
+            if !spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
             let actual = state.step(*event).map(State::name);
             assert_eq!(
                 actual,
-                declared,
+                declared.and_then(declared_step),
                 "cell ({}, {}) disagrees with declaration",
                 state.name(),
                 event.name()
@@ -229,20 +251,26 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
 
     let spec = &position_batch_flow::SPEC;
     uniclaviger_kernel::validate_machine(spec).unwrap();
+    assert!(
+        spec.open.is_empty(),
+        "position_batch_flow must close open states"
+    );
     // Exhaust the full finite state x event product against the declaration.
     for state in BatchState::ALL {
         for event in BatchEvent::ALL {
-            let declared = spec
-                .transitions
-                .iter()
-                .find(|transition| {
-                    transition.from == state.name() && transition.event == event.name()
-                })
-                .map(|transition| transition.target);
+            let declared = declared_target(spec, state.name(), event.name());
+            if !spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
             let actual = state.step(*event).map(BatchState::name);
             assert_eq!(
                 actual,
-                declared,
+                declared.and_then(declared_step),
                 "cell ({}, {}) disagrees with declaration",
                 state.name(),
                 event.name()
@@ -329,12 +357,38 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
     }
     assert!(terminal_paths > 0);
     assert!(max_depth <= BatchState::ALL.len());
-    assert!(spec.open.iter().all(|open| {
-        // All open states are visited and none appears in the terminal list.
-        visited.iter().any(|state| state.name() == *open) && !spec.terminal.contains(open)
-    }));
+    assert!(
+        spec.open.is_empty(),
+        "position_batch_flow must not use open states"
+    );
 
     // The read flow remains valid alongside the batch flow; result classes map
     // to their declared read terminals without overlap confusion.
-    uniclaviger_kernel::validate_machine(&position_read_flow::SPEC).unwrap();
+    let read_spec = &position_read_flow::SPEC;
+    uniclaviger_kernel::validate_machine(read_spec).unwrap();
+    assert!(
+        read_spec.open.is_empty(),
+        "position_read_flow must close open states"
+    );
+    for state in position_read_flow::State::ALL {
+        if read_spec.terminal.contains(&state.name()) {
+            continue;
+        }
+        for event in position_read_flow::Event::ALL {
+            let declared = declared_target(read_spec, state.name(), event.name());
+            assert!(
+                declared.is_some(),
+                "missing explicit read cell ({}, {})",
+                state.name(),
+                event.name()
+            );
+            assert_eq!(
+                state.step(*event).map(position_read_flow::State::name),
+                declared.and_then(declared_step),
+                "read cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+        }
+    }
 }

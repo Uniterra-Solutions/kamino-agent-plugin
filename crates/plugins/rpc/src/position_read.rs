@@ -7,8 +7,8 @@
 //! filters, then reads the K account requirement set with one
 //! `getMultipleAccounts` batch pinned to the scan slot. Every request in the
 //! run uses the same selected endpoint. The module never waits, sleeps, retries
-//! or switches endpoints; bounded retry scheduling belongs to the Host outside
-//! this task.
+//! or switches endpoints; it returns typed result classes only and bounded
+//! retry scheduling belongs to the Host retry table outside this task.
 
 use std::collections::BTreeSet;
 use std::fmt;

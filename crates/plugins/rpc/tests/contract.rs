@@ -29,6 +29,10 @@ fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&st
 
 #[test]
 fn rpc_exchange_machine_has_declared_paths_and_no_waiting_states() {
+    assert!(
+        rpc_exchange_flow::SPEC.open.is_empty(),
+        "rpc_exchange_flow must close open states with explicit reject cells"
+    );
     assert_machine(
         "rpc_exchange_flow",
         &rpc_exchange_flow::SPEC,
@@ -91,14 +95,14 @@ fn every_result_class_maps_to_its_terminal_state() {
         let terminal = class.terminal_state();
         assert_eq!(RpcResultClass::from_terminal(terminal), Some(class));
     }
-    for open_state in [
+    for nonterminal_state in [
         rpc_exchange_flow::State::Accepted,
         rpc_exchange_flow::State::Sending,
         rpc_exchange_flow::State::Receiving,
         rpc_exchange_flow::State::Decoding,
         rpc_exchange_flow::State::Finalizing,
     ] {
-        assert_eq!(RpcResultClass::from_terminal(open_state), None);
+        assert_eq!(RpcResultClass::from_terminal(nonterminal_state), None);
     }
 }
 
