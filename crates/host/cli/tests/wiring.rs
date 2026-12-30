@@ -179,7 +179,6 @@ struct ScriptedTasks {
     unbind_outcomes: VecDeque<UnbindBindingOutcome>,
     view_outcomes: VecDeque<ViewBindingOutcome>,
     query_outcomes: VecDeque<QueryTaskOutcome>,
-    intruder_errors: VecDeque<SafeError>,
     validate_results: VecDeque<ValidateAddressOutcome>,
     read_results: VecDeque<ProcessResult<Binding>>,
     confirm_results: VecDeque<ProcessResult<ConfirmationOutcome>>,
@@ -216,7 +215,6 @@ impl ScriptedTasks {
             unbind_outcomes: VecDeque::new(),
             view_outcomes: VecDeque::new(),
             query_outcomes: VecDeque::new(),
-            intruder_errors: VecDeque::new(),
             validate_results: VecDeque::new(),
             read_results: VecDeque::new(),
             confirm_results: VecDeque::new(),
@@ -339,24 +337,15 @@ impl HostTasks for ScriptedTasks {
             }
             QueryTaskInput::Cancel => "Cancel",
             QueryTaskInput::RejectDispatch(_) => "RejectDispatch",
-            QueryTaskInput::ObserveIntruder(_) => "ObserveIntruder",
+            QueryTaskInput::ObserveIntruder(reply) => {
+                self.intruder_replies.push(reply.clone());
+                "ObserveIntruder"
+            }
         };
         self.query_inputs.push(label.to_string());
         self.query_outcomes
             .pop_front()
             .expect("unexpected query task call: script an outcome")
-    }
-
-    fn query_task_intruder(&mut self, task: TaskDescriptor, reply: QueryReply) -> SafeError {
-        assert_eq!(task, QueryTask::descriptor());
-        self.record(task);
-        self.intruder_replies.push(reply);
-        self.intruder_errors.pop_front().unwrap_or_else(|| {
-            SafeError::new(
-                SafeErrorCode::ContractViolation,
-                "scripted intruder contract error",
-            )
-        })
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
@@ -1375,33 +1364,58 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
         target: frozen.clone(),
         sections: vec![SectionKind::Lending],
     };
-    intruder.tasks.query_outcomes.extend([
-        QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
-        QueryTaskOutcome::ReplyAccepted,
-        QueryTaskOutcome::ReportReady(QueryTaskReport {
-            report: sample_report(CommandKind::Query),
-            contract_errors: Vec::new(),
-        }),
-    ]);
     let intruder_reply = QueryReply::other(evidence(&frozen, SourceOrigin::PortfolioApi));
     intruder.tasks.intruders.push_back(intruder_reply.clone());
     let intruder_error = SafeError::new(
         SafeErrorCode::ContractViolation,
         "external result type is not a dispatched query task and was ignored",
     );
-    intruder
-        .tasks
-        .intruder_errors
-        .push_back(intruder_error.clone());
+    intruder.tasks.query_outcomes.extend([
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
+        QueryTaskOutcome::ReplyAccepted,
+        QueryTaskOutcome::IntruderIgnored(intruder_error.clone()),
+        QueryTaskOutcome::ReportReady(QueryTaskReport {
+            report: sample_report(CommandKind::Query),
+            contract_errors: Vec::new(),
+        }),
+    ]);
     let outcome = intruder.run(request(HostCommand::Query, OutputMode::Json));
     assert_eq!(outcome.status, HostStatus::Reported);
     assert_eq!(
         intruder.tasks.query_inputs,
-        vec!["Start", "AcceptReply", "Next"]
+        vec!["Start", "AcceptReply", "ObserveIntruder", "Next"]
     );
     assert_eq!(intruder.tasks.portfolio_requests, vec![portfolio_request]);
     assert_eq!(intruder.tasks.intruder_replies, vec![intruder_reply]);
     assert_eq!(outcome.contract_errors, vec![intruder_error]);
+
+    // The Host feeds only typed query inputs and consumes only typed outcome
+    // classes; reply correlation, stale/duplicate handling, supplement
+    // closeout, sealing and cancellation stay in the query component owner.
+    let host_mod = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host/mod.rs"),
+    )
+    .unwrap();
+    assert!(!host_mod.contains("query_task_intruder"));
+    assert!(!host_mod.contains("call_query_intruder"));
+    assert!(host_mod.contains("QueryTaskInput::ObserveIntruder("));
+    assert!(host_mod.contains("QueryTaskInput::AcceptReply("));
+    assert!(host_mod.contains("QueryTaskInput::Cancel"));
+    for forbidden in [
+        "seal_dataset",
+        "assess_dataset",
+        "required_fields",
+        "FieldSupplementGroup",
+        "MissingReason",
+        "QuerySession",
+        "QueryTerminal",
+        "ReplyDisposition",
+    ] {
+        assert!(
+            !host_mod.contains(forbidden),
+            "Host holds query owner decision token {forbidden}"
+        );
+    }
 }
 
 fn assert_closed_flow(

@@ -396,9 +396,10 @@ impl QueryReply {
 }
 
 /// Effect of one injected reply on the session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplyDisposition {
     Accepted,
+    RejectedSource(SafeError),
     IgnoredWrongType,
     IgnoredStaleTarget,
     IgnoredDuplicate,
@@ -611,9 +612,14 @@ impl QuerySession {
         true
     }
 
-    /// Consume one external reply. Only expected, correlated, non-duplicate
-    /// replies for the current stage advance the session.
+    /// Consume one external reply. Source origin, expected kind, frozen
+    /// target, duplicate and per-key correlation are decided only here; only
+    /// expected, correlated, non-duplicate replies for the current stage
+    /// advance the session.
     pub(crate) fn accept_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
+        if let Some(error) = source_origin_violation(&reply) {
+            return ReplyDisposition::RejectedSource(error);
+        }
         if self.terminal.is_some() {
             self.record_contract_error("reply arrived after the query reached a terminal state");
             return ReplyDisposition::IgnoredTerminal;
@@ -854,6 +860,32 @@ impl QuerySession {
         }
         add_missing_required_fields(&mut dataset, &self.plan);
         dataset
+    }
+}
+
+fn source_origin_violation(reply: &QueryReply) -> Option<SafeError> {
+    let (expected, message) = match reply.kind {
+        ReplyKind::Sections => (
+            SourceOrigin::PortfolioApi,
+            "portfolio task returned evidence from an unexpected source type",
+        ),
+        ReplyKind::Accounts => (
+            SourceOrigin::KlendProgram,
+            "KLend task returned evidence from an unexpected source type",
+        ),
+        ReplyKind::Fields => (
+            SourceOrigin::MetricsApi,
+            "metrics task returned evidence from an unexpected source type",
+        ),
+        ReplyKind::Other => return None,
+    };
+    if reply.evidence.source.origin != expected {
+        Some(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            message.to_string(),
+        ))
+    } else {
+        None
     }
 }
 

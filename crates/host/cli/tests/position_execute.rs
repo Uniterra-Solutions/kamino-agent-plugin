@@ -378,13 +378,6 @@ impl HostTasks for AuthorizedTasks {
     ) -> uniclaviger_component_positions_query::query_task::QueryTaskOutcome {
         self.inner.query_task(task, input)
     }
-    fn query_task_intruder(
-        &mut self,
-        task: TaskDescriptor,
-        reply: uniclaviger_component_positions_query::query_task::QueryReply,
-    ) -> SafeError {
-        self.inner.query_task_intruder(task, reply)
-    }
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
         self.inner.validate_address(input)
     }

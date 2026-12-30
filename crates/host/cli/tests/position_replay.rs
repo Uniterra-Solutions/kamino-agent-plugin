@@ -52,9 +52,7 @@ use uniclaviger_data::position::{
     PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
     PositionTaskResult, PreviewRecord, PreviewState,
 };
-use uniclaviger_data::shapes::{
-    AccountId, RequestId, Revision, SafeError, Scope, Timestamp, WalletAddress,
-};
+use uniclaviger_data::shapes::{AccountId, RequestId, Revision, Scope, Timestamp, WalletAddress};
 use uniclaviger_data::shapes::{Network, Slot};
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
 use uniclaviger_data::write::{
@@ -348,13 +346,6 @@ impl HostTasks for AuthorizedTasks {
         _: TaskDescriptor,
         _: uniclaviger_component_positions_query::query_task::QueryTaskInput,
     ) -> uniclaviger_component_positions_query::query_task::QueryTaskOutcome {
-        unimplemented!("position harness never dispatches query tasks")
-    }
-    fn query_task_intruder(
-        &mut self,
-        _: TaskDescriptor,
-        _: uniclaviger_component_positions_query::query_task::QueryReply,
-    ) -> SafeError {
         unimplemented!("position harness never dispatches query tasks")
     }
     fn validate_address(&mut self, _: ValidateAddressInput) -> ValidateAddressOutcome {

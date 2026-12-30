@@ -704,9 +704,6 @@ pub trait HostTasks {
     /// Advance the component query task machine by one declared input.
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
 
-    /// Record one external result that arrived outside a Host dispatch.
-    fn query_task_intruder(&mut self, task: TaskDescriptor, reply: QueryReply) -> SafeError;
-
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
@@ -1243,12 +1240,27 @@ impl<'a> Host<'a> {
                         let outcome = self.call_query_task(run, QueryTaskInput::Cancel);
                         query_outcome_event(outcome, &mut pending, run)
                     } else {
+                        let mut intruder_event = None;
                         for intruder in self.tasks.take_intruding_replies() {
-                            let error = self.call_query_intruder(run, intruder);
-                            run.contract_errors.push(error);
+                            let outcome = self
+                                .call_query_task(run, QueryTaskInput::ObserveIntruder(intruder));
+                            let event = query_outcome_event(outcome, &mut pending, run);
+                            if event == host_query_flow::Event::IntruderIgnored {
+                                state = state
+                                    .step(event)
+                                    .expect("host_query_flow declares every outcome cell");
+                            } else {
+                                intruder_event = Some(event);
+                                break;
+                            }
                         }
-                        let outcome = self.call_query_task(run, QueryTaskInput::Next);
-                        query_outcome_event(outcome, &mut pending, run)
+                        match intruder_event {
+                            Some(event) => event,
+                            None => {
+                                let outcome = self.call_query_task(run, QueryTaskInput::Next);
+                                query_outcome_event(outcome, &mut pending, run)
+                            }
+                        }
                     }
                 }
                 host_query_flow::State::QueryDispatch => {
@@ -1374,12 +1386,6 @@ impl<'a> Host<'a> {
         let task = QueryTask::descriptor();
         run.task_order.push(task.kind);
         self.tasks.query_task(task, input)
-    }
-
-    fn call_query_intruder(&mut self, run: &mut HostRun, reply: QueryReply) -> SafeError {
-        let task = QueryTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.query_task_intruder(task, reply)
     }
 
     fn call_validate(
