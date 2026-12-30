@@ -18,7 +18,7 @@ uniclaviger_kernel::machine! {
             ReadFailed, CandidateRead, InputAccepted, InputRejected,
             InputUnavailable
         }
-        open { Accepted, Prompting, Reading, Validating }
+        open {}
         transitions {
             Accepted {
                 Begin => Prompting,
@@ -39,6 +39,24 @@ uniclaviger_kernel::machine! {
                 InputUnavailable => Unavailable,
             }
         }
+        reject {
+            Accepted {
+                PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed,
+                CandidateRead, InputAccepted, InputRejected, InputUnavailable
+            }
+            Prompting {
+                Begin, LineRead, EndOfInput, ReadFailed, CandidateRead,
+                InputAccepted, InputRejected, InputUnavailable
+            }
+            Reading {
+                Begin, PromptWritten, PromptFailed,
+                InputAccepted, InputRejected, InputUnavailable
+            }
+            Validating {
+                Begin, PromptWritten, PromptFailed,
+                LineRead, EndOfInput, ReadFailed, CandidateRead
+            }
+        }
     }
 }
 
@@ -49,7 +67,7 @@ uniclaviger_kernel::machine! {
         states { Accepted, Rendering }
         terminal { TextRendered, JsonRendered, Failed }
         events { Begin, RenderText, RenderJson, RenderFailed }
-        open { Accepted, Rendering }
+        open {}
         transitions {
             Accepted {
                 Begin => Rendering,
@@ -58,6 +76,14 @@ uniclaviger_kernel::machine! {
                 RenderText => TextRendered,
                 RenderJson => JsonRendered,
                 RenderFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RenderText, RenderJson, RenderFailed
+            }
+            Rendering {
+                Begin
             }
         }
     }
@@ -70,7 +96,7 @@ uniclaviger_kernel::machine! {
         states { Accepted, Writing }
         terminal { Written, Failed }
         events { Begin, Wrote, WriteFailed }
-        open { Accepted, Writing }
+        open {}
         transitions {
             Accepted {
                 Begin => Writing,
@@ -78,6 +104,14 @@ uniclaviger_kernel::machine! {
             Writing {
                 Wrote => Written,
                 WriteFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                Wrote, WriteFailed
+            }
+            Writing {
+                Begin
             }
         }
     }
@@ -93,7 +127,7 @@ uniclaviger_kernel::machine! {
             Begin, PromptWritten, PromptFailed, LineRead, EndOfInput,
             ReadFailed, AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
         }
-        open { Accepted, Prompting, Reading, Deciding }
+        open {}
         transitions {
             Accepted {
                 Begin => Prompting,
@@ -113,6 +147,23 @@ uniclaviger_kernel::machine! {
                 AnsweredUnconfirmed => Unconfirmed,
             }
         }
+        reject {
+            Accepted {
+                PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed,
+                AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+            }
+            Prompting {
+                Begin, LineRead, EndOfInput, ReadFailed,
+                AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+            }
+            Reading {
+                Begin, PromptWritten, PromptFailed,
+                AnsweredConfirmed, AnsweredCancelled, AnsweredUnconfirmed
+            }
+            Deciding {
+                Begin, PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed
+            }
+        }
     }
 }
 
@@ -128,7 +179,7 @@ uniclaviger_kernel::machine! {
             Begin, PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed,
             NonInteractive, AnsweredConfirmed, AnsweredDeclined, AnsweredMismatch
         }
-        open { Accepted, Prompting, Reading, Deciding }
+        open {}
         transitions {
             Accepted {
                 Begin => Prompting,

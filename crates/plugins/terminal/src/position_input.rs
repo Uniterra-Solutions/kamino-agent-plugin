@@ -156,12 +156,7 @@ pub fn position_help_text() -> &'static str {
     HELP_TEXT
 }
 
-enum Command {
-    DepositCollateral,
-    WithdrawCollateral,
-    Repay,
-    Borrow,
-}
+use super::PositionCommandToken as Command;
 
 fn mark(seen: &mut BTreeSet<&'static str>, flag: &'static str) -> Result<(), &'static str> {
     if !seen.insert(flag) {
@@ -320,9 +315,7 @@ enum Outcome {
 }
 
 fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'static str> {
-    if argv.first().is_some_and(|arg| arg == "help")
-        || argv.iter().any(|arg| arg == "--help" || arg == "-h")
-    {
+    if super::argv_requests_help(argv) {
         return Ok(Outcome::Help);
     }
     if argv.is_empty() {
@@ -420,10 +413,7 @@ fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'
                 if command_text.is_some() {
                     return Err("unexpected extra argument");
                 }
-                if !matches!(
-                    arg,
-                    "deposit-collateral" | "withdraw-collateral" | "repay" | "borrow"
-                ) {
+                if super::position_command_from_token(arg).is_none() {
                     // Read-only commands are routed elsewhere and never take
                     // the write-only option rules.
                     return Err("unsupported command");
@@ -434,13 +424,8 @@ fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'
         index += 1;
     }
 
-    let command = match command_text.ok_or("missing command")? {
-        "deposit-collateral" => Command::DepositCollateral,
-        "withdraw-collateral" => Command::WithdrawCollateral,
-        "repay" => Command::Repay,
-        "borrow" => Command::Borrow,
-        _ => return Err("unsupported command"),
-    };
+    let command = super::position_command_from_token(command_text.ok_or("missing command")?)
+        .ok_or("unsupported command")?;
 
     let action = match command {
         Command::DepositCollateral => {

@@ -1431,6 +1431,89 @@ fn four_complete_feasible_vectors_prove_simulate_transaction_and_zero_signer_sen
     }
 }
 
+#[test]
+fn binary_root_recognition_help_version_aliases_and_errors_are_offline() {
+    let harness = CliHarness::new("i02a-root");
+    let before = harness.root().snapshot_files();
+    let root_help_marker = "usage: uniclaviger <bind|view|show|unbind|clear|query>";
+    for argv in [
+        &["--help"][..],
+        &["-h"][..],
+        &["help"][..],
+        &["bind", "--help"][..],
+        &["view", "-h"][..],
+        &["show", "--help"][..],
+        &["positions", "--help"][..],
+        &["help", "repay"][..],
+        &["repay", "--help"][..],
+        &["deposit-collateral", "-h"][..],
+    ] {
+        let run = harness.run_with_env(
+            argv,
+            &[("UNICLAVIGER_SIGNER_SOCKET", "relative-signer.sock")],
+        );
+        assert_eq!(run.code, 0, "argv {argv:?}: {}", run.stderr);
+        assert!(run.stderr.is_empty(), "argv {argv:?}");
+        if argv.contains(&"repay") || argv.contains(&"deposit-collateral") {
+            assert!(
+                run.stdout.starts_with(
+                    "usage: uniclaviger <deposit-collateral|withdraw-collateral|repay|borrow>"
+                ),
+                "argv {argv:?}: {}",
+                run.stdout
+            );
+        } else {
+            assert!(
+                run.stdout.starts_with(root_help_marker),
+                "argv {argv:?}: {}",
+                run.stdout
+            );
+        }
+    }
+    for argv in [
+        &["--version"][..],
+        &["-V"][..],
+        &["version"][..],
+        &["version", "bind"][..],
+    ] {
+        let run = harness.run(argv);
+        assert_eq!(run.code, 0, "argv {argv:?}: {}", run.stderr);
+        assert_eq!(
+            run.stdout,
+            format!("uniclaviger {}\n", env!("CARGO_PKG_VERSION")),
+            "argv {argv:?}"
+        );
+        assert!(run.stderr.is_empty());
+    }
+    // Error precedence and exit codes are unchanged; errors are stderr-only.
+    for (argv, expected) in [
+        (&["--bad", "--help"][..], "unsupported option"),
+        (
+            &["--network", "bad", "--help"][..],
+            "unsupported network name",
+        ),
+        (&["--network"][..], "missing network name"),
+        (&["--config", ""][..], "configuration id must not be empty"),
+        (&["bind", "extra"][..], "unexpected extra argument"),
+        (&["bind", "--market", "x"][..], "unsupported option"),
+        (&["nosuch"][..], "unsupported command"),
+    ] {
+        let run = harness.run(argv);
+        assert_eq!(run.code, 2, "argv {argv:?}");
+        assert!(run.stdout.is_empty(), "argv {argv:?}");
+        assert_eq!(run.stderr.trim(), expected, "argv {argv:?}");
+    }
+    let missing = harness.run(&[]);
+    assert_eq!(missing.code, 2);
+    assert!(missing.stdout.is_empty());
+    assert!(missing.stderr.starts_with(root_help_marker));
+    assert_eq!(
+        harness.root().snapshot_files().len(),
+        before.len(),
+        "help/version/syntax must create no store files"
+    );
+}
+
 #[allow(dead_code)]
 fn _type_anchors(
     _: Option<PositionTaskResult<()>>,

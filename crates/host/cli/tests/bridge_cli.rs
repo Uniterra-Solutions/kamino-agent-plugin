@@ -210,3 +210,88 @@ fn evm_burn_execute_then_solana_receive_simulate_and_execute() {
     assert_eq!(h.solana.count_method("sendTransaction"), 1);
     assert_eq!(h.signer.stats().sign_calls, signs_before + 1);
 }
+
+#[test]
+fn binary_bridge_recognition_precedence_help_version_and_errors_touch_no_signer_or_rpc() {
+    use std::net::TcpListener;
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+
+    let root = bridge_support::store::TempRoot::new("i02a-bridge-root");
+    let signer_socket = root.path().join("sign.sock");
+    let unix_listener = UnixListener::bind(&signer_socket).unwrap();
+    unix_listener.set_nonblocking(true).unwrap();
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    tcp_listener.set_nonblocking(true).unwrap();
+    let rpc_url = format!("http://{}/rpc", tcp_listener.local_addr().unwrap());
+    let run = |args: &[&str]| -> (i32, String, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_uniclaviger"))
+            .args(args)
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path())
+            .env("UNICLAVIGER_SIGNER_SOCKET", &signer_socket)
+            .env("UNICLAVIGER_RPC_URL", &rpc_url)
+            .env("UNICLAVIGER_ETHEREUM_RPC_URL", &rpc_url)
+            .env("UNICLAVIGER_ARBITRUM_RPC_URL", &rpc_url)
+            .env("UNICLAVIGER_IRIS_URL", &rpc_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run uniclaviger binary");
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )
+    };
+
+    for argv in [
+        &["routes", "--help"][..],
+        &["repay", "routes", "--help"][..],
+        &["burn", "-h"][..],
+    ] {
+        let (code, stdout, stderr) = run(argv);
+        assert_eq!(code, 0, "argv {argv:?}: {stderr}");
+        assert!(
+            stdout.starts_with(
+                "usage: uniclaviger <routes|quote|prepare|approve|burn|status|resume|reattest|receive>"
+            ),
+            "argv {argv:?}: {stdout}"
+        );
+        assert!(stderr.is_empty());
+    }
+    let (code, stdout, stderr) = run(&["--version"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        stdout,
+        format!("uniclaviger {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(stderr.is_empty());
+
+    // Bridge wins over position; errors keep fixed precedence and stderr-only.
+    for (argv, expected) in [
+        (&["routes", "repay"][..], "unexpected extra argument"),
+        (
+            &["quote", "deposit-collateral"][..],
+            "unexpected extra argument",
+        ),
+        (&["repay", "routes"][..], "unsupported command"),
+        (&["routes", "--bogus"][..], "unsupported option"),
+        (&["quote", "--source"][..], "missing value for option"),
+    ] {
+        let (code, stdout, stderr) = run(argv);
+        assert_eq!(code, 2, "argv {argv:?}");
+        assert!(stdout.is_empty(), "argv {argv:?}: {stdout}");
+        assert_eq!(stderr.trim(), expected, "argv {argv:?}");
+    }
+
+    assert!(matches!(
+        unix_listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    assert!(matches!(
+        tcp_listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+}
