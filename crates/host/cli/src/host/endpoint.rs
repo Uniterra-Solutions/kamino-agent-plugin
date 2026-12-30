@@ -6,19 +6,22 @@
 //! format validation. Plugins only receive one already-validated endpoint;
 //! no plugin default, fallback or alternate network setting participates.
 //!
-//! The terminal CLI grammar resolves each bridge EVM endpoint from its own
-//! network-specific flag, environment value and public default and rejects the
-//! first non-blank invalid candidate without fallback. This Host runtime hands
-//! those selected endpoints to the EVM adapter only for validation and
-//! immutable profile binding, resolves the bridge Solana mainnet candidate once
-//! here, and never lets Solana settings participate in EVM or Iris resolution.
+//! The terminal CLI grammar is the single owner of each bridge endpoint's
+//! network-specific flag > environment > public-default candidate selection
+//! and CLI URL-format gate, rejecting the first non-blank invalid candidate
+//! without fallback. This Host runtime hands those selected endpoints to their
+//! adapters: EVM endpoints only for received-endpoint validation and immutable
+//! profile binding, the Iris endpoint to the CCTP Iris adapter (which owns Iris
+//! HTTP request construction, HTTP/HTML/shape/transport classification and
+//! bounded diagnostics), and resolves the bridge Solana mainnet candidate once
+//! here. Solana settings never participate in EVM or Iris resolution.
 
 use std::fmt;
 
 use uniclaviger_cctp::IrisConfig;
 use uniclaviger_data::bridge::{BridgeChain, BridgeError, BridgeErrorCode, BridgeStage};
 use uniclaviger_data::contracts::StopReason;
-use uniclaviger_data::shapes::{Network, SafeError};
+use uniclaviger_data::shapes::Network;
 use uniclaviger_evm::{EvmError, EvmProfile, ResolvedEndpoint, resolve_endpoint};
 use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_tx_submit::{Commitment, TxSubmitConfig};
@@ -179,14 +182,7 @@ impl BridgeEndpoints {
             .map_err(BridgeEndpointsError::Evm)?;
         let arbitrum = resolve_endpoint(EvmProfile::arbitrum_one(), arbitrum_rpc_url)
             .map_err(BridgeEndpointsError::Evm)?;
-        let iris = IrisConfig::new(iris_url).map_err(|_: SafeError| {
-            BridgeEndpointsError::Bridge(bridge_error(
-                BridgeErrorCode::InvalidInput,
-                BridgeStage::Resolve,
-                false,
-                "invalid Iris endpoint",
-            ))
-        })?;
+        let iris = IrisConfig::new(iris_url).map_err(BridgeEndpointsError::Iris)?;
         let solana =
             choose_candidate(solana_rpc_url, None).unwrap_or(crate::host::DEFAULT_MAINNET_RPC_URL);
         TxSubmitConfig::new(Network::MainnetBeta, solana, Commitment::Confirmed).map_err(|_| {

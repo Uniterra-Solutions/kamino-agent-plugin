@@ -50,7 +50,7 @@ use super::bridge_read::{
     recipient_from_input, retry_evm, retry_solana, solana_rent_fact, solana_tx_config,
 };
 use super::{
-    BridgeDependencies, ReportParts, bridge_error, bridge_evm_diagnostics, bridge_iris_diagnostics,
+    BridgeDependencies, ReportParts, bridge_error, bridge_evm_diagnostics,
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
     bridge_submit_solana_diagnostics, cctp_error, event_account_for_transfer, evm_error,
     from_safe_result, parts_from_record, preview_nonce, seal_report, simulated_burn_message_id,
@@ -1018,7 +1018,7 @@ fn receive_proof_payload(
     let iris_diagnostics = outcome
         .diagnostic
         .as_ref()
-        .and_then(bridge_iris_diagnostics);
+        .and_then(|diagnostic| diagnostic.bridge_diagnostics());
     let fail = |error| SimulationFailure {
         error,
         diagnostics: iris_diagnostics.clone(),

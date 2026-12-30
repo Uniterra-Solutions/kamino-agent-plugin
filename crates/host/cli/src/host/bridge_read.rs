@@ -29,9 +29,8 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, ReportParts, bridge_error, bridge_iris_diagnostics,
-    cctp_error, evm_error, from_safe_result, parts_from_record, record_with_attested_message_fact,
-    seal_report, tx_error,
+    BridgeDependencies, BridgeRunConfig, ReportParts, bridge_error, cctp_error, evm_error,
+    from_safe_result, parts_from_record, record_with_attested_message_fact, seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -416,14 +415,12 @@ fn iris_fee_facts(
         } else {
             entry.standard_fee_bps
         }),
-        None => {
-            let code = match schedule.reason.as_ref().map(UnknownReason::code) {
-                Some(UnknownReasonCode::RateLimited) => UnknownReasonCode::RateLimited,
-                Some(UnknownReasonCode::TimedOut) => UnknownReasonCode::TimedOut,
-                _ => UnknownReasonCode::SourceUnavailable,
-            };
-            Fact::Unknown(unknown_reason(code, "Iris fee schedule is unavailable"))
-        }
+        None => Fact::Unknown(schedule.reason.unwrap_or_else(|| {
+            unknown_reason(
+                UnknownReasonCode::SourceUnavailable,
+                "Iris fee schedule is unavailable",
+            )
+        })),
     };
     let allowance = if mode == BridgeMode::Fast {
         let mut attempts = 0usize;
@@ -438,14 +435,12 @@ fn iris_fee_facts(
             {
                 break match outcome.allowance {
                     Some(value) => Fact::Known(value),
-                    None => {
-                        let code = match outcome.reason.as_ref().map(UnknownReason::code) {
-                            Some(UnknownReasonCode::RateLimited) => UnknownReasonCode::RateLimited,
-                            Some(UnknownReasonCode::TimedOut) => UnknownReasonCode::TimedOut,
-                            _ => UnknownReasonCode::SourceUnavailable,
-                        };
-                        Fact::Unknown(unknown_reason(code, "Iris Fast allowance is unavailable"))
-                    }
+                    None => Fact::Unknown(outcome.reason.unwrap_or_else(|| {
+                        unknown_reason(
+                            UnknownReasonCode::SourceUnavailable,
+                            "Iris Fast allowance is unavailable",
+                        )
+                    })),
                 };
             }
             attempts += 1;
@@ -2360,7 +2355,7 @@ fn build_status_report(
                     .outcome
                     .diagnostic
                     .as_ref()
-                    .and_then(bridge_iris_diagnostics);
+                    .and_then(|diagnostic| diagnostic.bridge_diagnostics());
                 let (status, step_next, query_error) =
                     attestation_status_from_outcome(&query.outcome);
                 report_status = status;
