@@ -2,7 +2,8 @@
 //! state-machine execution for the tx-submit plugin.
 //!
 //! No function here sleeps, retries, polls or backs off. Timeout, retry and
-//! polling scheduling stay in the Host outside this plugin.
+//! polling scheduling stay in the Host outside this plugin; this plugin returns
+//! typed result classes only, never a control retryable decision.
 
 use std::collections::BTreeSet;
 

@@ -4,7 +4,8 @@
 //! HTTP and JSON-RPC failures as pure functions, decodes Solana account data
 //! and drives the declared `rpc_exchange_flow` state machine. It never reads a
 //! clock, waits, sleeps, retries or backs off; timeout, retry and backoff
-//! scheduling belong to the Host outside this task.
+//! scheduling belong to the Host outside this task. It returns typed result
+//! classes only, never a control retryable decision.
 //!
 //! Standard Solana `getProgramAccounts` has no cursor option. When a query
 //! carries a cursor, the cursor is encoded as a provider pagination extension

@@ -440,4 +440,21 @@ fn every_invocation_issues_exactly_one_transport_call() {
         let _ = run(&base_request(program_query(None)), &transport);
         assert_eq!(transport.calls(), 1, "{body}");
     }
+    // Retryable-looking failure classes remain a single plugin observation:
+    // the plugin never retries; the Host retry table owns that decision.
+    for status in [408u16, 429, 500, 503, 504] {
+        let transport = ScriptedTransport::status(status, "{}");
+        let outcome = run(&base_request(program_query(None)), &transport);
+        assert_eq!(transport.calls(), 1, "status {status}");
+        assert_ne!(outcome.result_class, RpcResultClass::Complete);
+    }
+    for error in [
+        RpcTransportError::Timeout,
+        RpcTransportError::ConnectionFailed,
+    ] {
+        let transport = ScriptedTransport::new(Err(error));
+        let outcome = run(&base_request(program_query(None)), &transport);
+        assert_eq!(transport.calls(), 1, "{error:?}");
+        assert_ne!(outcome.result_class, RpcResultClass::Complete);
+    }
 }

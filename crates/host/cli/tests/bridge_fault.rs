@@ -649,3 +649,138 @@ fn same_preview_concurrency_produces_at_most_one_claim_and_one_signature() {
         "one caller should fail closed: {outcomes:?}"
     );
 }
+
+#[test]
+fn host_solana_retry_table_retries_only_transient_result_classes_on_same_endpoint() {
+    let prepare_argv = |h: &BridgeHarness| -> Vec<String> {
+        let payer = h.signer.evm_address();
+        let recipient = h.signer.solana_wallet();
+        vec![
+            "prepare".into(),
+            "--source".into(),
+            "ethereum-mainnet".into(),
+            "--destination".into(),
+            "solana-mainnet-beta".into(),
+            "--payer".into(),
+            payer.as_str().into(),
+            "--recipient".into(),
+            recipient.as_str().into(),
+            "--amount".into(),
+            "100".into(),
+            "--fee-bound".into(),
+            "0.5".into(),
+            "--json".into(),
+        ]
+    };
+    for (label, reply) in [
+        ("rate-limited", rpc::ScriptReply::http(429, "{}")),
+        ("server-error", rpc::ScriptReply::http(503, "{}")),
+        ("timeout", rpc::ScriptReply::Timeout),
+        ("connection-failed", rpc::ScriptReply::ConnectionFailed),
+        ("connection-reset", rpc::ScriptReply::ConnectionReset),
+    ] {
+        let mut h = BridgeHarness::new(&format!("fault-solana-retry-{label}"));
+        let recipient = h.signer.solana_wallet();
+        seed_solana_accounts(&h, &recipient);
+        h.config.retry_policy =
+            HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+        h.solana.push("getMinimumBalanceForRentExemption", reply);
+        let argv = prepare_argv(&h);
+        let (code, output) = run_argv(&mut h, &argv);
+        assert_eq!(code, 0, "{label}: {output}");
+        // One transient failed read retries once on the same Solana endpoint,
+        // consumes one bounded backoff and then reads the default success.
+        assert_eq!(
+            h.solana.count_method("getMinimumBalanceForRentExemption"),
+            2,
+            "{label}: {output}"
+        );
+        assert_eq!(h.sleeper.count(), 1, "{label}");
+        assert_eq!(h.sleeper.sleeps()[0], Duration::from_millis(100));
+        for entry in h.solana.trace() {
+            assert_eq!(entry.url, SOL_URL, "{label}: endpoint switched");
+        }
+        h.signer.assert_zero_contact();
+    }
+    for (label, reply) in [
+        ("http-rejected", rpc::ScriptReply::http(403, "{}")),
+        (
+            "json-rpc-error",
+            rpc::ScriptReply::error(-32_005, "rate limited"),
+        ),
+        (
+            "malformed",
+            rpc::ScriptReply::Http {
+                status: 200,
+                body: "not json".to_string(),
+            },
+        ),
+    ] {
+        let mut h = BridgeHarness::new(&format!("fault-solana-stop-{label}"));
+        let recipient = h.signer.solana_wallet();
+        seed_solana_accounts(&h, &recipient);
+        h.config.retry_policy =
+            HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+        h.solana.push("getMinimumBalanceForRentExemption", reply);
+        let argv = prepare_argv(&h);
+        let (code, output) = run_argv(&mut h, &argv);
+        assert_eq!(code, 0, "{label}: {output}");
+        // Non-retryable result classes stop after one same-endpoint observation
+        // and the rent fact remains unknown.
+        assert_eq!(
+            h.solana.count_method("getMinimumBalanceForRentExemption"),
+            1,
+            "{label}: {output}"
+        );
+        assert_eq!(h.sleeper.count(), 0, "{label}");
+        let value: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["quote"]["solanaRent"]["kind"], "unknown", "{label}");
+        h.signer.assert_zero_contact();
+    }
+    // Bounded retry stops at max_attempts and preserves backoff order.
+    let mut h = BridgeHarness::new("fault-solana-retry-exhausted");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    h.config.retry_policy =
+        HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+    for _ in 0..3 {
+        h.solana.push(
+            "getMinimumBalanceForRentExemption",
+            rpc::ScriptReply::Timeout,
+        );
+    }
+    let argv = prepare_argv(&h);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(
+        h.solana.count_method("getMinimumBalanceForRentExemption"),
+        3
+    );
+    assert_eq!(h.sleeper.count(), 2);
+    assert_eq!(
+        h.sleeper.sleeps(),
+        vec![Duration::from_millis(100), Duration::from_millis(200)]
+    );
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["quote"]["solanaRent"]["kind"], "unknown");
+    h.signer.assert_zero_contact();
+
+    // The Solana account-read branch was never retried and gains no retry.
+    let mut h = BridgeHarness::new("fault-solana-account-no-retry");
+    let recipient = h.signer.solana_wallet();
+    seed_solana_accounts(&h, &recipient);
+    h.config.retry_policy =
+        HostRetryPolicy::new(3, Duration::from_millis(100), Duration::from_secs(1));
+    h.solana
+        .push("getAccountInfo", rpc::ScriptReply::http(429, "{}"));
+    let argv = prepare_argv(&h);
+    let (code, output) = run_argv(&mut h, &argv);
+    assert_eq!(code, 1, "{output}");
+    assert_eq!(h.solana.count_method("getAccountInfo"), 1);
+    assert_eq!(
+        h.solana.count_method("getMinimumBalanceForRentExemption"),
+        0
+    );
+    assert_eq!(h.sleeper.count(), 0);
+    h.signer.assert_zero_contact();
+}
