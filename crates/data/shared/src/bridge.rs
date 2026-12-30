@@ -265,6 +265,17 @@ fn parse_usdc_units(text: &str, allow_zero: bool) -> Result<u64, SafeError> {
     Ok(units)
 }
 
+fn parse_canonical_u64(text: &str) -> Result<u64, SafeError> {
+    if text.is_empty()
+        || !text.bytes().all(|byte| byte.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return Err(invalid("invalid unsigned integer text"));
+    }
+    text.parse::<u64>()
+        .map_err(|_| invalid("unsigned integer text is out of range"))
+}
+
 fn format_usdc_units(units: u64) -> String {
     let whole = units / USDC_BASE_UNITS_PER_USD;
     let fraction = units % USDC_BASE_UNITS_PER_USD;
@@ -1393,12 +1404,25 @@ impl NativeCurrency {
 
 data! {
     /// Known positive native-chain fee estimate with its chain and currency.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    /// Serialized with canonical unsigned base-unit decimal text like the
+    /// frozen `bridge-output/v1` schema requires.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawNativeFee")]
     pub struct NativeFee {
         chain: BridgeChain,
         currency: NativeCurrency,
         base_units: u64,
+    }
+}
+
+impl Serialize for NativeFee {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("NativeFee", 3)?;
+        state.serialize_field("chain", &self.chain)?;
+        state.serialize_field("currency", &self.currency)?;
+        state.serialize_field("baseUnits", &self.base_units.to_string())?;
+        state.end()
     }
 }
 
@@ -1444,24 +1468,39 @@ impl NativeFee {
 struct RawNativeFee {
     chain: BridgeChain,
     currency: NativeCurrency,
-    base_units: u64,
+    base_units: String,
 }
 
 impl TryFrom<RawNativeFee> for NativeFee {
     type Error = SafeError;
 
     fn try_from(raw: RawNativeFee) -> Result<Self, Self::Error> {
-        Self::new(raw.chain, raw.currency, raw.base_units)
+        Self::new(
+            raw.chain,
+            raw.currency,
+            parse_canonical_u64(&raw.base_units)?,
+        )
     }
 }
 
 data! {
-    /// Known Solana rent estimate with account size and lamports.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    /// Known Solana rent estimate with account size and canonical lamports
+    /// decimal text matching the frozen `bridge-output/v1` schema.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawSolanaRentEstimate")]
     pub struct SolanaRentEstimate {
         account_bytes: u64,
         lamports: u64,
+    }
+}
+
+impl Serialize for SolanaRentEstimate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("SolanaRentEstimate", 2)?;
+        state.serialize_field("accountBytes", &self.account_bytes)?;
+        state.serialize_field("lamports", &self.lamports.to_string())?;
+        state.end()
     }
 }
 
@@ -1492,14 +1531,14 @@ impl SolanaRentEstimate {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawSolanaRentEstimate {
     account_bytes: u64,
-    lamports: u64,
+    lamports: String,
 }
 
 impl TryFrom<RawSolanaRentEstimate> for SolanaRentEstimate {
     type Error = SafeError;
 
     fn try_from(raw: RawSolanaRentEstimate) -> Result<Self, Self::Error> {
-        Self::new(raw.account_bytes, raw.lamports)
+        Self::new(raw.account_bytes, parse_canonical_u64(&raw.lamports)?)
     }
 }
 
@@ -4235,7 +4274,12 @@ impl TryFrom<RawBridgeSimulationDiagnostics> for BridgeSimulationDiagnostics {
             None => diagnostics,
         };
         Ok(match raw.http_status {
-            Some(status) => diagnostics.with_http_status(status),
+            Some(status) => {
+                if !(100..=599).contains(&status) {
+                    return Err(invalid("bridge diagnostic HTTP status is out of range"));
+                }
+                diagnostics.with_http_status(status)
+            }
             None => diagnostics,
         })
     }
@@ -4336,6 +4380,13 @@ impl BridgeReport {
         if transfer_status == BridgeTransferStatus::Completed && destination_tx.is_none() {
             return Err(invalid(
                 "completed report requires a destination transaction",
+            ));
+        }
+        if transfer_status == BridgeTransferStatus::Completed
+            && next_step != Some(BridgeNextStep::Complete)
+        {
+            return Err(invalid(
+                "completed report must report the complete next step",
             ));
         }
         let expected: BTreeSet<&str> = [
