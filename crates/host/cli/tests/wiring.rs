@@ -21,6 +21,9 @@ use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
 };
+use uniclaviger_component_wallet_binding::{
+    ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal,
+};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
@@ -116,6 +119,19 @@ fn process_class<T>(result: &ProcessResult<T>) -> &'static str {
     }
 }
 
+fn validation_class(result: &ValidateAddressOutcome) -> &'static str {
+    match result {
+        ValidateAddressOutcome::Succeeded(_) => "Completed",
+        ValidateAddressOutcome::Refused(
+            ValidateAddressRefusal::InvalidAddress(_) | ValidateAddressRefusal::SensitiveInput(_),
+        ) => "Refused",
+        ValidateAddressOutcome::Failed(error) => match error.code {
+            SafeErrorCode::SourceFailed => "Unavailable",
+            _ => "Failed",
+        },
+    }
+}
+
 fn store_class(result: &StoreWriteResult) -> &'static str {
     match result {
         StoreWriteResult::Applied(_) => "Applied",
@@ -145,7 +161,7 @@ struct ScriptedTasks {
     binding_outcomes: VecDeque<BindingTaskOutcome>,
     query_outcomes: VecDeque<QueryTaskOutcome>,
     intruder_errors: VecDeque<SafeError>,
-    validate_results: VecDeque<ProcessResult<WalletAddress>>,
+    validate_results: VecDeque<ValidateAddressOutcome>,
     read_results: VecDeque<ProcessResult<Binding>>,
     confirm_results: VecDeque<ProcessResult<ConfirmationOutcome>>,
     store_results: VecDeque<StoreWriteResult>,
@@ -220,7 +236,7 @@ impl HostTasks for ScriptedTasks {
                 format!("AddressInput:{}", process_class(result))
             }
             BindingTaskInput::Validation(result) => {
-                format!("Validation:{}", process_class(result))
+                format!("Validation:{}", validation_class(result))
             }
             BindingTaskInput::Read(result) => format!("Read:{}", process_class(result)),
             BindingTaskInput::Confirmation(result) => {
@@ -277,17 +293,14 @@ impl HostTasks for ScriptedTasks {
         })
     }
 
-    fn validate_address(
-        &mut self,
-        task: TaskDescriptor,
-        input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
-        assert_eq!(task, ValidateAddressTask::descriptor());
-        self.record(task);
+    fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
+        self.calls
+            .push((TaskKind::ValidateAddress, WriteAuthority::ReadOnly));
+        let ValidateAddressInput::Start(input) = input;
         self.candidate_debug.push(format!("{input:?}"));
         self.validate_results
             .pop_front()
-            .unwrap_or(ProcessResult::Completed(wallet(WALLET_A)))
+            .unwrap_or(ValidateAddressOutcome::Succeeded(wallet(WALLET_A)))
     }
 
     fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
@@ -502,7 +515,7 @@ fn host_binding_routes_tasks_in_order_passes_values_and_releases_reverse() {
         )));
     h.tasks
         .validate_results
-        .push_back(ProcessResult::Completed(wallet(WALLET_A)));
+        .push_back(ValidateAddressOutcome::Succeeded(wallet(WALLET_A)));
     let read_result = ProcessResult::Completed(Binding::bound(Revision(2), wallet(WALLET_B)));
     h.tasks.read_results.push_back(read_result);
     let proposal = ConditionalWriteProposal {
@@ -719,7 +732,7 @@ fn host_binding_handles_failure_undecidable_delayed_and_out_of_order_outcomes() 
     direct_validate
         .tasks
         .validate_results
-        .push_back(ProcessResult::Unavailable(SafeError::new(
+        .push_back(ValidateAddressOutcome::Failed(SafeError::new(
             SafeErrorCode::SourceFailed,
             "undecidable",
         )));

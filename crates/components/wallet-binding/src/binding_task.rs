@@ -6,6 +6,7 @@
 //! every branch deciding the next step or report is in this component, never
 //! in the Host.
 
+use crate::address::{ValidateAddressOutcome, ValidateAddressRefusal};
 use crate::binding::{
     BindingDecision, BindingIntent, PendingRebind, answer_confirmation, decide_binding,
 };
@@ -39,7 +40,7 @@ pub struct BindingTaskStart {
 pub enum BindingTaskInput {
     Start(BindingTaskStart),
     AddressInput(ProcessResult<AddressCandidate>),
-    Validation(ProcessResult<WalletAddress>),
+    Validation(ValidateAddressOutcome),
     Read(ProcessResult<Binding>),
     Confirmation(ProcessResult<ConfirmationOutcome>),
     Store(StoreWriteResult),
@@ -174,23 +175,22 @@ impl BindingTaskSession {
         }
     }
 
-    fn on_validation(&mut self, result: ProcessResult<WalletAddress>) -> BindingTaskOutcome {
+    fn on_validation(&mut self, result: ValidateAddressOutcome) -> BindingTaskOutcome {
         match result {
-            ProcessResult::Completed(wallet) => {
+            ValidateAddressOutcome::Succeeded(wallet) => {
                 self.intent = Some(BindingIntent::Bind(wallet));
                 BindingTaskOutcome::BindingReadRequired
             }
-            other => {
-                let error = process_result_error(&other).cloned().unwrap_or_else(|| {
-                    contract_violation("address validation task returned no terminal answer")
-                });
-                self.report_ready(
-                    CommandKind::Bind,
-                    Binding::unbound(Revision::INITIAL),
-                    Completeness::Error,
-                    vec![issue_from_safe_error(&error)],
-                )
-            }
+            ValidateAddressOutcome::Refused(
+                ValidateAddressRefusal::InvalidAddress(error)
+                | ValidateAddressRefusal::SensitiveInput(error),
+            )
+            | ValidateAddressOutcome::Failed(error) => self.report_ready(
+                CommandKind::Bind,
+                Binding::unbound(Revision::INITIAL),
+                Completeness::Error,
+                vec![issue_from_safe_error(&error)],
+            ),
         }
     }
 
@@ -443,17 +443,6 @@ impl Default for BindingTaskSession {
 
 fn contract_violation(message: &str) -> SafeError {
     SafeError::new(SafeErrorCode::ContractViolation, message.to_string())
-}
-
-/// Component task wrapper for one raw public-address validation. The Host
-/// dispatches this as the declared ValidateAddressTask and receives only the
-/// process result class; the judgement lives in the component.
-pub struct AddressValidationTask;
-
-impl AddressValidationTask {
-    pub fn run(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {
-        crate::binding::validate_public_address(candidate)
-    }
 }
 
 /// Component binding task machine invoked by the Host by value. The Host

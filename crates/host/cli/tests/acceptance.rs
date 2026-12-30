@@ -21,6 +21,9 @@ use uniclaviger_component_positions_query::query_task::{
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_flow;
 use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_wallet_binding::{
+    ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession, validate_address_flow,
+};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
@@ -1295,12 +1298,8 @@ impl HostTasks for RacingTasks {
         self.inner.query_task_intruder(task, reply)
     }
 
-    fn validate_address(
-        &mut self,
-        task: TaskDescriptor,
-        input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
-        self.inner.validate_address(task, input)
+    fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
+        self.inner.validate_address(input)
     }
 
     fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
@@ -2405,12 +2404,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.query_task_intruder(task, reply)
     }
 
-    fn validate_address(
-        &mut self,
-        task: TaskDescriptor,
-        input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
-        self.inner.validate_address(task, input)
+    fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
+        self.inner.validate_address(input)
     }
 
     fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
@@ -3713,6 +3708,91 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
                 Some(expected),
                 "binding sequence {} failed",
                 sequence.get("id").as_str()
+            );
+        }
+    }
+
+    // ValidateAddress is its own closed machine: Requested --Start--> private
+    // admission judgement -> Succeeded or Refused; every illegal cell rejects
+    // and the Host core carries no second address judgement.
+    let validate_spec = &validate_address_flow::SPEC;
+    assert_eq!(validate_spec.initial, "Requested");
+    assert!(validate_spec.open.is_empty());
+    assert!(validate_spec.terminal.contains(&"Succeeded"));
+    assert!(validate_spec.terminal.contains(&"Refused"));
+    assert_eq!(
+        validate_address_flow::State::Requested.step(validate_address_flow::Event::Start),
+        Some(validate_address_flow::State::Classifying)
+    );
+    assert_eq!(
+        validate_address_flow::State::Classifying
+            .step(validate_address_flow::Event::AddressAccepted),
+        Some(validate_address_flow::State::Succeeded)
+    );
+    assert_eq!(
+        validate_address_flow::State::Classifying
+            .step(validate_address_flow::Event::InvalidAddress),
+        Some(validate_address_flow::State::Refused)
+    );
+    assert_eq!(
+        validate_address_flow::State::Classifying
+            .step(validate_address_flow::Event::SensitiveInput),
+        Some(validate_address_flow::State::Refused)
+    );
+    for (state, event) in [
+        (
+            validate_address_flow::State::Requested,
+            validate_address_flow::Event::AddressAccepted,
+        ),
+        (
+            validate_address_flow::State::Requested,
+            validate_address_flow::Event::InvalidAddress,
+        ),
+        (
+            validate_address_flow::State::Requested,
+            validate_address_flow::Event::SensitiveInput,
+        ),
+        (
+            validate_address_flow::State::Classifying,
+            validate_address_flow::Event::Start,
+        ),
+        (
+            validate_address_flow::State::Succeeded,
+            validate_address_flow::Event::Start,
+        ),
+        (
+            validate_address_flow::State::Refused,
+            validate_address_flow::Event::Start,
+        ),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed ValidateAddress machine must reject {state:?}/{event:?}"
+        );
+    }
+    let outcome = ValidateAddressSession::new().advance(ValidateAddressInput::Start(
+        AddressCandidate::from_input(WALLET_A.to_string()),
+    ));
+    assert!(matches!(outcome, ValidateAddressOutcome::Succeeded(_)));
+    let host_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tasks_source =
+        fs::read_to_string(host_root.join("src/host/tasks.rs")).expect("read host tasks source");
+    assert!(tasks_source.contains("ValidateAddressSession::new().advance(input)"));
+    for source in [
+        fs::read_to_string(host_root.join("src/host/mod.rs")).expect("read host mod source"),
+        tasks_source,
+    ] {
+        for forbidden in [
+            "AddressError",
+            "InvalidPublicAddress",
+            "validate_public_address",
+            "classify_candidate",
+            "looks_like_sensitive_input",
+            "WalletAddress::parse",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep a second address judgement: {forbidden}"
             );
         }
     }

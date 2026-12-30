@@ -8,9 +8,14 @@
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
 };
+use uniclaviger_component_wallet_binding::{
+    ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal, ValidateAddressSession,
+    validate_address_flow,
+};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
+use uniclaviger_kernel::validate_machine;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -76,9 +81,9 @@ fn bind_view_unbind_proposals_and_reports_preserve_rules() {
     };
     assert_eq!(format!("{validated:?}"), "AddressCandidate(<redacted>)");
     assert!(matches!(
-        session.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-            wallet(WALLET_A)
-        ))),
+        session.advance(BindingTaskInput::Validation(
+            ValidateAddressOutcome::Succeeded(wallet(WALLET_A))
+        )),
         BindingTaskOutcome::BindingReadRequired
     ));
     let set_proposal = proposal(
@@ -201,9 +206,9 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
     let mut same = BindingTaskSession::new();
     same.advance(start(BindingTaskRequest::Bind));
     same.advance(BindingTaskInput::AddressInput(candidate(WALLET_A)));
-    same.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_A),
-    )));
+    same.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_A)),
+    ));
     let outcome = report(
         same.advance(BindingTaskInput::Read(ProcessResult::Completed(
             Binding::bound(Revision(1), wallet(WALLET_A)),
@@ -237,9 +242,9 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
         let mut session = BindingTaskSession::new();
         session.advance(start(BindingTaskRequest::Bind));
         session.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
-        session.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-            wallet(WALLET_B),
-        )));
+        session.advance(BindingTaskInput::Validation(
+            ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
+        ));
         let pending = confirmation(session.advance(BindingTaskInput::Read(
             ProcessResult::Completed(Binding::bound(Revision(1), wallet(WALLET_A))),
         )));
@@ -266,9 +271,9 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
     let mut session = BindingTaskSession::new();
     session.advance(start(BindingTaskRequest::Bind));
     session.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
-    session.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_B),
-    )));
+    session.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
+    ));
     confirmation(
         session.advance(BindingTaskInput::Read(ProcessResult::Completed(
             Binding::bound(Revision(1), wallet(WALLET_A)),
@@ -300,9 +305,9 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
     let mut stale = BindingTaskSession::new();
     stale.advance(start(BindingTaskRequest::Bind));
     stale.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
-    stale.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_B),
-    )));
+    stale.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
+    ));
     confirmation(
         stale.advance(BindingTaskInput::Read(ProcessResult::Completed(
             Binding::bound(Revision(1), wallet(WALLET_A)),
@@ -342,9 +347,9 @@ fn rebind_confirmation_and_stale_confirmation_rules_are_exhaustive() {
     let mut stale_failed = BindingTaskSession::new();
     stale_failed.advance(start(BindingTaskRequest::Bind));
     stale_failed.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
-    stale_failed.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_B),
-    )));
+    stale_failed.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
+    ));
     confirmation(
         stale_failed.advance(BindingTaskInput::Read(ProcessResult::Completed(
             Binding::bound(Revision(1), wallet(WALLET_A)),
@@ -378,9 +383,9 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
     let mut not_submitted = BindingTaskSession::new();
     not_submitted.advance(start(BindingTaskRequest::Bind));
     not_submitted.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
-    not_submitted.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_B),
-    )));
+    not_submitted.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
+    ));
     confirmation(
         not_submitted.advance(BindingTaskInput::Read(ProcessResult::Completed(
             Binding::bound(Revision(1), wallet(WALLET_A)),
@@ -412,9 +417,9 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
     let mut uncertain = BindingTaskSession::new();
     uncertain.advance(start(BindingTaskRequest::Bind));
     uncertain.advance(BindingTaskInput::AddressInput(candidate(WALLET_B)));
-    uncertain.advance(BindingTaskInput::Validation(ProcessResult::Completed(
-        wallet(WALLET_B),
-    )));
+    uncertain.advance(BindingTaskInput::Validation(
+        ValidateAddressOutcome::Succeeded(wallet(WALLET_B)),
+    ));
     confirmation(
         uncertain.advance(BindingTaskInput::Read(ProcessResult::Completed(
             Binding::bound(Revision(1), wallet(WALLET_A)),
@@ -466,10 +471,10 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
     };
     assert!(!format!("{raw:?}").contains(secret));
     let rejected = report(validation_fail.advance(BindingTaskInput::Validation(
-        ProcessResult::Refused(SafeError::new(
+        ValidateAddressOutcome::Refused(ValidateAddressRefusal::InvalidAddress(SafeError::new(
             SafeErrorCode::InvalidInput,
             "invalid public address",
-        )),
+        ))),
     )));
     assert_eq!(rejected.report.status, Completeness::Error);
     assert_eq!(rejected.report.issues[0].code, IssueCode::InvalidInput);
@@ -478,13 +483,38 @@ fn store_not_submitted_uncertain_and_input_failure_report_mapping() {
 
 #[test]
 fn address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_without_echo() {
-    use uniclaviger_component_wallet_binding::AddressValidationTask;
+    assert_eq!(validate_machine(&validate_address_flow::SPEC), Ok(()));
+    assert!(validate_address_flow::SPEC.open.is_empty());
+    for (from, event) in [
+        (
+            validate_address_flow::State::Requested,
+            validate_address_flow::Event::AddressAccepted,
+        ),
+        (
+            validate_address_flow::State::Requested,
+            validate_address_flow::Event::InvalidAddress,
+        ),
+        (
+            validate_address_flow::State::Requested,
+            validate_address_flow::Event::SensitiveInput,
+        ),
+        (
+            validate_address_flow::State::Classifying,
+            validate_address_flow::Event::Start,
+        ),
+    ] {
+        assert!(from.step(event).is_none(), "illegal cell must reject");
+    }
 
+    let validate = |raw: &str| {
+        ValidateAddressSession::new().advance(ValidateAddressInput::Start(
+            AddressCandidate::from_input(raw.to_string()),
+        ))
+    };
     for valid in [WALLET_A, WALLET_B, WALLET_C] {
-        let result = AddressValidationTask::run(AddressCandidate::from_input(valid.to_string()));
-        match result {
-            ProcessResult::Completed(wallet) => assert_eq!(wallet.as_str(), valid),
-            other => panic!("expected completed validation, got {other:?}"),
+        match validate(valid) {
+            ValidateAddressOutcome::Succeeded(wallet) => assert_eq!(wallet.as_str(), valid),
+            other => panic!("expected succeeded validation, got {other:?}"),
         }
     }
     let invalid_samples = [
@@ -500,9 +530,11 @@ fn address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_wi
         &format!("{WALLET_A} "),
     ];
     for raw in invalid_samples {
-        let result = AddressValidationTask::run(AddressCandidate::from_input(raw.to_string()));
-        match result {
-            ProcessResult::Refused(error) => {
+        match validate(raw) {
+            ValidateAddressOutcome::Refused(
+                ValidateAddressRefusal::InvalidAddress(error)
+                | ValidateAddressRefusal::SensitiveInput(error),
+            ) => {
                 assert_eq!(error.code, SafeErrorCode::InvalidInput);
                 assert_eq!(
                     error.message,
@@ -514,5 +546,13 @@ fn address_validation_task_accepts_valid_wallet_and_rejects_secret_or_invalid_wi
             }
             other => panic!("expected refused validation for {raw:?}, got {other:?}"),
         }
+    }
+    match validate("[11,22,33,44,55,66,77,88]") {
+        ValidateAddressOutcome::Refused(ValidateAddressRefusal::SensitiveInput(_)) => {}
+        other => panic!("secret-like input must be refused as SensitiveInput, got {other:?}"),
+    }
+    match validate("0OIl") {
+        ValidateAddressOutcome::Refused(ValidateAddressRefusal::InvalidAddress(_)) => {}
+        other => panic!("malformed address must be refused as InvalidAddress, got {other:?}"),
     }
 }

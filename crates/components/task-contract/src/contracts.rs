@@ -179,16 +179,6 @@ pub trait TaskContract {
     }
 }
 
-/// Raw address input must be validated before display; invalid or sensitive
-/// input is refused with a fixed reason that never repeats the input.
-pub struct ValidateAddressTask;
-impl TaskContract for ValidateAddressTask {
-    type Input = AddressCandidate;
-    type Output = ProcessResult<WalletAddress>;
-    const KIND: TaskKind = TaskKind::ValidateAddress;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Reads the single binding or reports a setting error; never writes.
 pub struct ReadBindingTask;
 impl TaskContract for ReadBindingTask {

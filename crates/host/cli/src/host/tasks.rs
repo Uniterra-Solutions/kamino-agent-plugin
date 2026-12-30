@@ -10,7 +10,10 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    AddressValidationTask, BindingTaskInput, BindingTaskOutcome, BindingTaskSession,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskSession,
+};
+use uniclaviger_component_wallet_binding::{
+    ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
 };
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::*;
@@ -281,12 +284,8 @@ impl HostTasks for RealTaskRunner {
         }
     }
 
-    fn validate_address(
-        &mut self,
-        _task: TaskDescriptor,
-        input: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
-        AddressValidationTask::run(input)
+    fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
+        ValidateAddressSession::new().advance(input)
     }
 
     fn read_binding(&mut self, _task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {

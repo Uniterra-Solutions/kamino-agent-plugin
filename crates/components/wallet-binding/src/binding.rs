@@ -10,10 +10,8 @@
 //! Every binding decision advances through the declared [`binding_flow`] table
 //! and no destination state is computed outside that table.
 
-use crate::address::validate_address_candidate;
 use uniclaviger_data::contracts::{
-    AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult,
-    RebindConfirmation,
+    BindingChange, ConditionalWriteProposal, ConfirmationOutcome, ProcessResult, RebindConfirmation,
 };
 use uniclaviger_data::shapes::*;
 
@@ -122,36 +120,6 @@ fn finish_binding(state: binding_flow::State, payload: DecisionPayload) -> Bindi
             unreachable!("binding_flow state {state:?} does not match its answer payload")
         }
     }
-}
-
-/// Validate external address text through the single public-address
-/// constructor. Rejection text is fixed and never repeats the candidate.
-pub(crate) fn validate_public_address(candidate: AddressCandidate) -> ProcessResult<WalletAddress> {
-    match validate_address_candidate(&candidate) {
-        Ok(wallet) => match advance(
-            binding_flow::State::CheckInput,
-            binding_flow::Event::InputValid,
-        ) {
-            binding_flow::State::ReadBinding => ProcessResult::Completed(wallet),
-            other => unreachable!("input validation transition landed in {other:?}"),
-        },
-        Err(error) => match advance(
-            binding_flow::State::CheckInput,
-            binding_flow::Event::InputRejected,
-        ) {
-            binding_flow::State::Rejected => ProcessResult::Refused(SafeError::new(
-                SafeErrorCode::InvalidInput,
-                error.to_string(),
-            )),
-            other => unreachable!("input rejection transition landed in {other:?}"),
-        },
-    }
-}
-
-/// Single entry point for raw external address input.
-#[cfg(test)]
-pub(crate) fn parse_public_address(raw: String) -> ProcessResult<WalletAddress> {
-    validate_public_address(AddressCandidate::from_input(raw))
 }
 
 /// What the caller asked the binding task to do after input validation.
@@ -335,6 +303,11 @@ pub(crate) fn answer_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address::{
+        ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal,
+        ValidateAddressSession,
+    };
+    use uniclaviger_data::contracts::AddressCandidate;
     use uniclaviger_data::shapes::{Revision, WalletAddress};
 
     const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -355,31 +328,28 @@ mod tests {
 
     #[test]
     fn public_address_validation_maps_success_and_rejection_classes() {
-        let valid = AddressCandidate::from_input(WALLET_A.to_string());
-        match validate_public_address(valid) {
-            ProcessResult::Completed(wallet) => assert_eq!(wallet.as_str(), WALLET_A),
-            other => panic!("valid candidate must complete, got {other:?}"),
+        fn validate(raw: &str) -> ValidateAddressOutcome {
+            ValidateAddressSession::new().advance(ValidateAddressInput::Start(
+                AddressCandidate::from_input(raw.to_string()),
+            ))
+        }
+        match validate(WALLET_A) {
+            ValidateAddressOutcome::Succeeded(wallet) => assert_eq!(wallet.as_str(), WALLET_A),
+            other => panic!("valid candidate must succeed, got {other:?}"),
         }
 
         for raw in ["", " ", "0OIl", "[1,2,3,4]"] {
-            let candidate = AddressCandidate::from_input(raw.to_string());
-            match validate_public_address(candidate) {
-                ProcessResult::Refused(error) => {
+            match validate(raw) {
+                ValidateAddressOutcome::Refused(
+                    ValidateAddressRefusal::InvalidAddress(error)
+                    | ValidateAddressRefusal::SensitiveInput(error),
+                ) => {
                     assert_eq!(
                         error.code,
                         uniclaviger_data::shapes::SafeErrorCode::InvalidInput
                     );
                 }
                 other => panic!("invalid candidate must be refused, got {other:?}"),
-            }
-            match parse_public_address(raw.to_string()) {
-                ProcessResult::Refused(error) => {
-                    assert_eq!(
-                        error.code,
-                        uniclaviger_data::shapes::SafeErrorCode::InvalidInput
-                    );
-                }
-                other => panic!("invalid raw input must be refused, got {other:?}"),
             }
         }
     }

@@ -32,10 +32,11 @@ use uniclaviger_component_task_contract::contracts::{
     SubmitTransactionTask, TaskContract, TaskDescriptor,
 };
 use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
+use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
 use uniclaviger_data::contracts::{
-    AddressCandidate, ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence,
-    KlendReadRequest, MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest,
-    ProcessResult, RebindConfirmation, RenderedOutput, StoreWriteResult,
+    ConditionalWriteProposal, ConfirmationOutcome, ExternalEvidence, KlendReadRequest,
+    MetricsReadRequest, OutputMode, OutputRequest, PortfolioReadRequest, ProcessResult,
+    RebindConfirmation, RenderedOutput, StoreWriteResult,
 };
 use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeInput, OracleFeedView, OraclePlanEvidence, OraclePriceIndex,
@@ -347,11 +348,7 @@ impl HostTasks for AuthorizedTasks {
     ) -> SafeError {
         unimplemented!("position harness never dispatches query tasks")
     }
-    fn validate_address(
-        &mut self,
-        _: TaskDescriptor,
-        _: AddressCandidate,
-    ) -> ProcessResult<WalletAddress> {
+    fn validate_address(&mut self, _: ValidateAddressInput) -> ValidateAddressOutcome {
         unimplemented!("position harness never validates addresses")
     }
     fn read_binding(&mut self, _: TaskDescriptor, _: Scope) -> ProcessResult<Binding> {
