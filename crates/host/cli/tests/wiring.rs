@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, QueryDispatch, QueryPlan, QueryReply, QueryTask,
-    QueryTaskInput, QueryTaskOutcome, QueryTaskReport,
+    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, ReplyKind, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -1096,6 +1096,10 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         target: frozen.clone(),
         sections: vec![PortfolioSection::Lending, PortfolioSection::Earn],
     };
+    let section_requirement = SectionRequirement {
+        target: frozen.clone(),
+        sections: vec![SectionKind::Lending, SectionKind::Earn],
+    };
     let klend_request = KlendReadRequest {
         target: frozen.clone(),
         program_id: AccountId::new(KLEND_PROGRAM_ID),
@@ -1108,7 +1112,7 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
     h.tasks.klend_evidence.push_back(klend_evidence.clone());
     h.tasks.query_outcomes.extend([
         QueryTaskOutcome::Started,
-        QueryTaskOutcome::DispatchRequired(QueryDispatch::Portfolio(portfolio_request.clone())),
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
         QueryTaskOutcome::ReplyAccepted,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Klend(klend_request.clone())),
         QueryTaskOutcome::ReplyAccepted,
@@ -1178,12 +1182,12 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         h.tasks.query_replies,
         vec![
             QueryReply {
-                kind: TaskKind::CollectPortfolio,
+                kind: ReplyKind::Sections,
                 evidence: portfolio_evidence,
                 subject_key: None,
             },
             QueryReply {
-                kind: TaskKind::CollectKlend,
+                kind: ReplyKind::Accounts,
                 evidence: klend_evidence,
                 subject_key: None,
             },
@@ -1313,19 +1317,19 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
         target: frozen.clone(),
         sections: vec![PortfolioSection::Lending],
     };
+    let section_requirement = SectionRequirement {
+        target: frozen.clone(),
+        sections: vec![SectionKind::Lending],
+    };
     intruder.tasks.query_outcomes.extend([
-        QueryTaskOutcome::DispatchRequired(QueryDispatch::Portfolio(portfolio_request.clone())),
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
         QueryTaskOutcome::ReplyAccepted,
         QueryTaskOutcome::ReportReady(QueryTaskReport {
             report: sample_report(CommandKind::Query),
             contract_errors: Vec::new(),
         }),
     ]);
-    let intruder_reply = QueryReply {
-        kind: TaskKind::ProjectOutput,
-        evidence: evidence(&frozen, SourceOrigin::PortfolioApi),
-        subject_key: None,
-    };
+    let intruder_reply = QueryReply::other(evidence(&frozen, SourceOrigin::PortfolioApi));
     intruder.tasks.intruders.push_back(intruder_reply.clone());
     let intruder_error = SafeError::new(
         SafeErrorCode::ContractViolation,

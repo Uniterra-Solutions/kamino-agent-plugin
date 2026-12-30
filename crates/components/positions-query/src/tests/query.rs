@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::query::query_flow;
 use crate::query::*;
 use crate::tests::support;
-use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
@@ -272,7 +271,7 @@ fn start_plan(required_fields: Vec<FieldId>) -> QueryPlan {
         );
     }
     QueryPlan {
-        portfolio_sections: PortfolioSection::ALL.to_vec(),
+        sections: SectionKind::ALL.to_vec(),
         klend_program_id: AccountId::new(PROGRAM_ID),
         metrics_requirements,
     }
@@ -968,8 +967,8 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     assert_eq!(session.stage(), query_flow::State::Collect);
     let dispatches = session.take_dispatches();
     assert_eq!(dispatches.len(), 2);
-    assert_eq!(dispatches[0].kind(), TaskKind::CollectPortfolio);
-    assert_eq!(dispatches[1].kind(), TaskKind::CollectKlend);
+    assert!(matches!(dispatches[0], QueryDispatch::Sections(_)));
+    assert!(matches!(dispatches[1], QueryDispatch::Klend(_)));
     assert!(
         dispatches
             .iter()
@@ -988,8 +987,17 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
         None,
     );
 
-    // Wrong task type while collecting.
-    let wrong_typed = QueryReply::evidence(TaskKind::CollectMetrics, portfolio.clone());
+    // Wrong requirement kind while collecting.
+    let wrong_typed = QueryReply::fields(
+        obligation_key(
+            Network::MainnetBeta,
+            WALLET_A,
+            EquityKind::Lending,
+            MARKET_1,
+            OBLIGATION_A1,
+        ),
+        portfolio.clone(),
+    );
     assert_eq!(
         session.accept_reply(wrong_typed),
         ReplyDisposition::IgnoredWrongType
@@ -997,14 +1005,13 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     assert_eq!(session.stage(), query_flow::State::Collect);
 
     // Collection reply carrying an unexpected per-key subject is wrong-typed.
-    let wrong_shape = QueryReply::evidence(TaskKind::CollectPortfolio, portfolio.clone())
-        .with_subject_key(obligation_key(
-            Network::MainnetBeta,
-            WALLET_A,
-            EquityKind::Lending,
-            MARKET_1,
-            OBLIGATION_A1,
-        ));
+    let wrong_shape = QueryReply::sections(portfolio.clone()).with_subject_key(obligation_key(
+        Network::MainnetBeta,
+        WALLET_A,
+        EquityKind::Lending,
+        MARKET_1,
+        OBLIGATION_A1,
+    ));
     assert_eq!(
         session.accept_reply(wrong_shape),
         ReplyDisposition::IgnoredWrongType
@@ -1023,7 +1030,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
         None,
     );
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(TaskKind::CollectPortfolio, stale)),
+        session.accept_reply(QueryReply::sections(stale)),
         ReplyDisposition::IgnoredStaleTarget
     );
     assert_eq!(session.stage(), query_flow::State::Collect);
@@ -1031,15 +1038,12 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
 
     // Out-of-order delivery is accepted: Klend arrives before Portfolio.
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(TaskKind::CollectKlend, klend.clone())),
+        session.accept_reply(QueryReply::accounts(klend.clone())),
         ReplyDisposition::Accepted
     );
     assert_eq!(session.stage(), query_flow::State::Collect);
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(
-            TaskKind::CollectPortfolio,
-            portfolio.clone()
-        )),
+        session.accept_reply(QueryReply::sections(portfolio.clone())),
         ReplyDisposition::Accepted
     );
     assert!(matches!(
@@ -1051,11 +1055,11 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
 
     // Duplicate and late terminal results do not advance or emit another report.
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(TaskKind::CollectKlend, klend)),
+        session.accept_reply(QueryReply::accounts(klend)),
         ReplyDisposition::IgnoredTerminal
     );
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(TaskKind::CollectPortfolio, portfolio)),
+        session.accept_reply(QueryReply::sections(portfolio)),
         ReplyDisposition::IgnoredTerminal
     );
     assert_eq!(session.reports_emitted(), 1);
@@ -1121,11 +1125,11 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
         None,
     );
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(TaskKind::CollectPortfolio, portfolio)),
+        session.accept_reply(QueryReply::sections(portfolio)),
         ReplyDisposition::Accepted
     );
     assert_eq!(
-        session.accept_reply(QueryReply::evidence(TaskKind::CollectKlend, klend)),
+        session.accept_reply(QueryReply::accounts(klend)),
         ReplyDisposition::Accepted
     );
     assert_eq!(session.stage(), query_flow::State::FillFields);
@@ -1142,7 +1146,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
     assert_eq!(keys, vec![key1.clone(), key2.clone()]);
 
     // Key2 returns known, key1 returns partially available and unavailable.
-    let reply_key2 = QueryReply::metrics(
+    let reply_key2 = QueryReply::fields(
         key2.clone(),
         evidence(
             session.target(),
@@ -1160,7 +1164,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
             None,
         ),
     );
-    let reply_key1 = QueryReply::metrics(
+    let reply_key1 = QueryReply::fields(
         key1.clone(),
         evidence(
             session.target(),
@@ -1194,7 +1198,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
         MARKET_2,
         OBLIGATION_A3,
     );
-    let wrong_reply = QueryReply::metrics(
+    let wrong_reply = QueryReply::fields(
         wrong_key,
         evidence(
             session.target(),
@@ -1271,10 +1275,7 @@ fn cancellation_seals_no_report_and_ignores_late_results() {
     assert!(session.report().is_none());
     assert_eq!(session.reports_emitted(), 0);
 
-    let late = QueryReply::evidence(
-        TaskKind::CollectPortfolio,
-        empty_complete_evidence(session.target()),
-    );
+    let late = QueryReply::sections(empty_complete_evidence(session.target()));
     assert_eq!(
         session.accept_reply(late),
         ReplyDisposition::IgnoredTerminal
@@ -1341,8 +1342,8 @@ fn concurrent_binding_change_never_attributed_to_new_wallet() {
         vec![],
         None,
     );
-    session.accept_reply(QueryReply::evidence(TaskKind::CollectPortfolio, portfolio));
-    session.accept_reply(QueryReply::evidence(TaskKind::CollectKlend, klend));
+    session.accept_reply(QueryReply::sections(portfolio));
+    session.accept_reply(QueryReply::accounts(klend));
     let report = session.terminal().unwrap().report().unwrap().clone();
     assert_eq!(report.target.as_ref().unwrap().wallet.as_str(), WALLET_A);
     assert_eq!(report.binding.wallet().unwrap().as_str(), WALLET_A);
@@ -1540,10 +1541,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
     if case.failure == BoundaryFailure::Cancelled {
         assert!(session.cancel());
         assert_eq!(session.reports_emitted(), 0);
-        let late = QueryReply::evidence(
-            TaskKind::CollectPortfolio,
-            empty_complete_evidence(session.target()),
-        );
+        let late = QueryReply::sections(empty_complete_evidence(session.target()));
         assert_eq!(
             session.accept_reply(late),
             ReplyDisposition::IgnoredTerminal
@@ -1669,13 +1667,13 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
 
     let replies = if case.reverse_order {
         vec![
-            QueryReply::evidence(TaskKind::CollectKlend, klend.clone()),
-            QueryReply::evidence(TaskKind::CollectPortfolio, portfolio.clone()),
+            QueryReply::accounts(klend.clone()),
+            QueryReply::sections(portfolio.clone()),
         ]
     } else {
         vec![
-            QueryReply::evidence(TaskKind::CollectPortfolio, portfolio.clone()),
-            QueryReply::evidence(TaskKind::CollectKlend, klend.clone()),
+            QueryReply::sections(portfolio.clone()),
+            QueryReply::accounts(klend.clone()),
         ]
     };
 
@@ -1701,10 +1699,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
         assert_eq!(session.terminal(), Some(&QueryTerminal::Cancelled));
         assert_eq!(session.reports_emitted(), 0);
         assert!(session.report().is_none());
-        let late = QueryReply::evidence(
-            TaskKind::CollectPortfolio,
-            empty_complete_evidence(session.target()),
-        );
+        let late = QueryReply::sections(empty_complete_evidence(session.target()));
         assert_eq!(
             session.accept_reply(late),
             ReplyDisposition::IgnoredTerminal
@@ -1764,7 +1759,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
                     None,
                 ),
             };
-            let reply = QueryReply::metrics(key.clone(), metrics_evidence);
+            let reply = QueryReply::fields(key.clone(), metrics_evidence);
             assert_eq!(
                 session.accept_reply(reply.clone()),
                 ReplyDisposition::Accepted
@@ -1859,7 +1854,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
     // A late terminal reply after sealing/cancelling never changes the report.
     let report_before = session.report().cloned();
     let emitted_before = session.reports_emitted();
-    let late = QueryReply::evidence(TaskKind::CollectPortfolio, portfolio);
+    let late = QueryReply::sections(portfolio);
     assert_eq!(
         session.accept_reply(late),
         ReplyDisposition::IgnoredTerminal,
@@ -2168,8 +2163,8 @@ fn mutation_checks_fail_fixed_expectations() {
         vec![],
         None,
     );
-    session.accept_reply(QueryReply::evidence(TaskKind::CollectPortfolio, portfolio));
-    session.accept_reply(QueryReply::evidence(TaskKind::CollectKlend, klend));
+    session.accept_reply(QueryReply::sections(portfolio));
+    session.accept_reply(QueryReply::accounts(klend));
     let dispatches = session.take_dispatches();
     assert_eq!(dispatches.len(), 1);
     let QueryDispatch::Metrics { key, .. } = &dispatches[0] else {
@@ -2186,7 +2181,7 @@ fn mutation_checks_fail_fixed_expectations() {
         vec![],
         None,
     );
-    session.accept_reply(QueryReply::metrics(key.clone(), missing_field_metrics));
+    session.accept_reply(QueryReply::fields(key.clone(), missing_field_metrics));
     let report = session.terminal().unwrap().report().unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(
@@ -2231,13 +2226,13 @@ fn mutation_checks_fail_fixed_expectations() {
         vec![],
         None,
     );
-    control.accept_reply(QueryReply::evidence(TaskKind::CollectPortfolio, portfolio));
-    control.accept_reply(QueryReply::evidence(TaskKind::CollectKlend, klend));
+    control.accept_reply(QueryReply::sections(portfolio));
+    control.accept_reply(QueryReply::accounts(klend));
     let dispatches = control.take_dispatches();
     let QueryDispatch::Metrics { key, .. } = &dispatches[0] else {
         panic!("expected metrics dispatch");
     };
-    control.accept_reply(QueryReply::metrics(
+    control.accept_reply(QueryReply::fields(
         key.clone(),
         evidence(
             control.target(),

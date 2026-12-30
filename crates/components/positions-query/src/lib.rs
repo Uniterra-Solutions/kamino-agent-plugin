@@ -89,6 +89,6 @@ pub mod query_task;
 pub use query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
     MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask,
-    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, QueryTaskSession, freeze_target_flow,
-    query_flow,
+    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, QueryTaskSession, ReplyKind, SectionKind,
+    SectionRequirement, freeze_target_flow, query_flow,
 };

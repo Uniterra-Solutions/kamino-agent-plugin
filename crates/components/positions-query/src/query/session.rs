@@ -17,7 +17,6 @@ use crate::query::{
     seal_dataset,
 };
 use crate::query::{freeze_target_flow, query_flow};
-use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::FieldCatalog;
 use uniclaviger_data::shapes::*;
@@ -171,11 +170,44 @@ pub struct MetricFieldRequirement {
     pub pricing: PricingBasis,
 }
 
+/// Neutral product-section selector requested from the section source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SectionKind {
+    Lending,
+    Multiply,
+    Leverage,
+    Earn,
+    PrivateCredit,
+    Liquidity,
+    Staking,
+    WithdrawTickets,
+}
+
+impl SectionKind {
+    pub const ALL: &'static [SectionKind] = &[
+        SectionKind::Lending,
+        SectionKind::Multiply,
+        SectionKind::Leverage,
+        SectionKind::Earn,
+        SectionKind::PrivateCredit,
+        SectionKind::Liquidity,
+        SectionKind::Staking,
+        SectionKind::WithdrawTickets,
+    ];
+}
+
+/// Neutral requirement for evidence from the requested product sections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionRequirement {
+    pub target: QueryTarget,
+    pub sections: Vec<SectionKind>,
+}
+
 /// Predefined sources and per-key-class required metrics for one query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryPlan {
-    /// Portfolio sections requested from the portfolio source.
-    pub portfolio_sections: Vec<PortfolioSection>,
+    /// Product sections requested from the section source.
+    pub sections: Vec<SectionKind>,
     /// Program id passed to the direct KLend account scan.
     pub klend_program_id: AccountId,
     /// Required metrics fields per equity key class. Keys whose class is not
@@ -248,7 +280,7 @@ impl QueryPlan {
             ],
         );
         Self {
-            portfolio_sections: PortfolioSection::ALL.to_vec(),
+            sections: SectionKind::ALL.to_vec(),
             klend_program_id,
             metrics_requirements,
         }
@@ -264,10 +296,10 @@ impl QueryPlan {
     }
 }
 
-/// One task dispatched by the query component for the Host to execute.
+/// One requirement dispatched by the query component for the Host to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryDispatch {
-    Portfolio(PortfolioReadRequest),
+    Sections(SectionRequirement),
     Klend(KlendReadRequest),
     Metrics {
         key: PositionKey,
@@ -276,46 +308,63 @@ pub enum QueryDispatch {
 }
 
 impl QueryDispatch {
-    pub fn kind(&self) -> TaskKind {
-        match self {
-            QueryDispatch::Portfolio(_) => TaskKind::CollectPortfolio,
-            QueryDispatch::Klend(_) => TaskKind::CollectKlend,
-            QueryDispatch::Metrics { .. } => TaskKind::CollectMetrics,
-        }
-    }
-
     pub fn target(&self) -> &QueryTarget {
         match self {
-            QueryDispatch::Portfolio(request) => &request.target,
+            QueryDispatch::Sections(requirement) => &requirement.target,
             QueryDispatch::Klend(request) => &request.target,
             QueryDispatch::Metrics { request, .. } => &request.target,
         }
     }
 }
 
-/// Terminal answer injected by one dispatched external task.
+/// Neutral requirement kind answered by one external reply event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplyKind {
+    Sections,
+    Accounts,
+    Fields,
+    Other,
+}
+
+/// Terminal answer event injected for one dispatched requirement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryReply {
-    pub kind: TaskKind,
+    pub kind: ReplyKind,
     pub evidence: ExternalEvidence,
-    /// Per-key correlation for field supplementation tasks.
+    /// Per-key correlation for field supplementation requirements.
     pub subject_key: Option<PositionKey>,
 }
 
 impl QueryReply {
-    pub fn evidence(kind: TaskKind, evidence: ExternalEvidence) -> Self {
+    pub fn sections(evidence: ExternalEvidence) -> Self {
         Self {
-            kind,
+            kind: ReplyKind::Sections,
             evidence,
             subject_key: None,
         }
     }
 
-    pub fn metrics(subject_key: PositionKey, evidence: ExternalEvidence) -> Self {
+    pub fn accounts(evidence: ExternalEvidence) -> Self {
         Self {
-            kind: TaskKind::CollectMetrics,
+            kind: ReplyKind::Accounts,
+            evidence,
+            subject_key: None,
+        }
+    }
+
+    pub fn fields(subject_key: PositionKey, evidence: ExternalEvidence) -> Self {
+        Self {
+            kind: ReplyKind::Fields,
             evidence,
             subject_key: Some(subject_key),
+        }
+    }
+
+    pub fn other(evidence: ExternalEvidence) -> Self {
+        Self {
+            kind: ReplyKind::Other,
+            evidence,
+            subject_key: None,
         }
     }
 
@@ -428,9 +477,9 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     let frozen_binding = Binding::bound(target.binding_revision, target.wallet.clone());
     let field_catalog = start.field_catalog;
     let mut pending_dispatches = VecDeque::new();
-    pending_dispatches.push_back(QueryDispatch::Portfolio(PortfolioReadRequest {
+    pending_dispatches.push_back(QueryDispatch::Sections(SectionRequirement {
         target: target.clone(),
-        sections: plan.portfolio_sections.clone(),
+        sections: plan.sections.clone(),
     }));
     pending_dispatches.push_back(QueryDispatch::Klend(KlendReadRequest {
         target: target.clone(),
@@ -443,9 +492,9 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         frozen_binding,
         field_catalog,
         plan,
-        pending_collect: vec![TaskKind::CollectPortfolio, TaskKind::CollectKlend],
-        collect_portfolio: None,
-        collect_klend: None,
+        pending_collect: vec![ReplyKind::Sections, ReplyKind::Accounts],
+        collect_sections: None,
+        collect_accounts: None,
         metrics_outstanding: BTreeMap::new(),
         accepted_metrics: BTreeMap::new(),
         pending_dispatches,
@@ -467,9 +516,9 @@ pub(crate) struct QuerySession {
     frozen_binding: Binding,
     field_catalog: FieldCatalog,
     plan: QueryPlan,
-    pending_collect: Vec<TaskKind>,
-    collect_portfolio: Option<ExternalEvidence>,
-    collect_klend: Option<ExternalEvidence>,
+    pending_collect: Vec<ReplyKind>,
+    collect_sections: Option<ExternalEvidence>,
+    collect_accounts: Option<ExternalEvidence>,
     metrics_outstanding: BTreeMap<PositionKey, MetricsReadRequest>,
     accepted_metrics: BTreeMap<PositionKey, ExternalEvidence>,
     pending_dispatches: VecDeque<QueryDispatch>,
@@ -579,7 +628,7 @@ impl QuerySession {
 
     fn accept_collect_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
         let kind = reply.kind;
-        if kind != TaskKind::CollectPortfolio && kind != TaskKind::CollectKlend {
+        if kind != ReplyKind::Sections && kind != ReplyKind::Accounts {
             self.record_contract_error("reply task type is not expected while collecting evidence");
             return ReplyDisposition::IgnoredWrongType;
         }
@@ -595,8 +644,8 @@ impl QuerySession {
         }
 
         let already_received = match kind {
-            TaskKind::CollectPortfolio => self.collect_portfolio.is_some(),
-            TaskKind::CollectKlend => self.collect_klend.is_some(),
+            ReplyKind::Sections => self.collect_sections.is_some(),
+            ReplyKind::Accounts => self.collect_accounts.is_some(),
             _ => false,
         };
         if already_received {
@@ -610,8 +659,8 @@ impl QuerySession {
 
         self.pending_collect.retain(|pending| *pending != kind);
         match kind {
-            TaskKind::CollectPortfolio => self.collect_portfolio = Some(reply.evidence),
-            TaskKind::CollectKlend => self.collect_klend = Some(reply.evidence),
+            ReplyKind::Sections => self.collect_sections = Some(reply.evidence),
+            ReplyKind::Accounts => self.collect_accounts = Some(reply.evidence),
             _ => unreachable!(),
         }
 
@@ -622,9 +671,9 @@ impl QuerySession {
     }
 
     fn accept_metrics_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
-        if reply.kind != TaskKind::CollectMetrics {
-            if (reply.kind == TaskKind::CollectPortfolio && self.collect_portfolio.is_some())
-                || (reply.kind == TaskKind::CollectKlend && self.collect_klend.is_some())
+        if reply.kind != ReplyKind::Fields {
+            if (reply.kind == ReplyKind::Sections && self.collect_sections.is_some())
+                || (reply.kind == ReplyKind::Accounts && self.collect_accounts.is_some())
             {
                 self.record_contract_error(
                     "duplicate terminal result for an already collected source",
@@ -771,10 +820,10 @@ impl QuerySession {
             observed_at: self.target.read_started_at,
         };
 
-        if let Some(evidence) = &self.collect_portfolio {
+        if let Some(evidence) = &self.collect_sections {
             merge_evidence(&mut dataset, evidence, None);
         }
-        if let Some(evidence) = &self.collect_klend {
+        if let Some(evidence) = &self.collect_accounts {
             merge_evidence(&mut dataset, evidence, None);
         }
 
