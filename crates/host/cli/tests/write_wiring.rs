@@ -24,6 +24,7 @@ use uniclaviger_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostRequest, HostRetryPolicy, HostSleeper,
     HostStatus, HostTasks,
 };
+use uniclaviger_store::{ReadBindingOutcome, StoreReadOutcome};
 use uniclaviger_terminal::WriteConfirmationAnswer;
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
@@ -91,8 +92,11 @@ impl HostTasks for ScriptedWriteTasks {
         ValidateAddressOutcome::Succeeded(wallet())
     }
 
-    fn read_binding(&mut self, _task: TaskDescriptor, _input: Scope) -> ProcessResult<Binding> {
-        ProcessResult::Completed(Binding::bound(Revision(1), wallet()))
+    fn read_binding(&mut self, _input: Scope) -> StoreReadOutcome {
+        StoreReadOutcome::new(ReadBindingOutcome::Binding(Binding::bound(
+            Revision(1),
+            wallet(),
+        )))
     }
 
     fn confirm_rebind(

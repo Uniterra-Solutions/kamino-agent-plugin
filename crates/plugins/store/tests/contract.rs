@@ -8,7 +8,8 @@ use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_store::{
-    LocalStore, StoreReadTask, StoreWriteTask, store_read_flow, store_write_flow,
+    LocalStore, ReadBindingOutcome, StoreReadTask, StoreWriteTask, read_binding_flow,
+    store_write_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -139,16 +140,52 @@ fn store_task_machine_has_declared_transition_paths() {
         ],
     );
     assert_machine(
-        "store_read_flow",
-        &store_read_flow::SPEC,
-        &["Begin", "ReadOk"],
-        &["Accepted", "Reading", "Completed"],
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockSkipped", "ReadAbsent"],
+        &["Requested", "Locking", "Reading", "Completed"],
     );
     assert_machine(
-        "store_read_flow",
-        &store_read_flow::SPEC,
-        &["Begin", "ReadFailed"],
-        &["Accepted", "Reading", "Failed"],
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockAcquired", "ReadPresent", "ContentValid"],
+        &["Requested", "Locking", "Reading", "Validating", "Completed"],
+    );
+    assert_machine(
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockFailed"],
+        &["Requested", "Locking", "Unavailable"],
+    );
+    assert_machine(
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockSkipped", "ReadFailed"],
+        &["Requested", "Locking", "Reading", "Unavailable"],
+    );
+    assert_machine(
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockSkipped", "ReadPresent", "ContentCorrupt"],
+        &["Requested", "Locking", "Reading", "Validating", "Corrupt"],
+    );
+    assert_machine(
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockSkipped", "ReadPresent", "VersionInvalid"],
+        &[
+            "Requested",
+            "Locking",
+            "Reading",
+            "Validating",
+            "InvalidVersion",
+        ],
+    );
+    assert_machine(
+        "read_binding_flow",
+        &read_binding_flow::SPEC,
+        &["Start", "LockSkipped", "ReadPresent", "IntegrityFailed"],
+        &["Requested", "Locking", "Reading", "Validating", "Insecure"],
     );
 }
 
@@ -189,11 +226,17 @@ fn assert_bounded_exhaustive<S, E>(
         let is_terminal = spec.terminal.contains(&from);
         for &event in events {
             let on = event_name(event);
-            let expected = spec
+            let declared = spec
                 .transitions
                 .iter()
-                .find(|transition| transition.from == from && transition.event == on)
-                .map(|transition| transition.target);
+                .find(|transition| transition.from == from && transition.event == on);
+            let expected = declared.and_then(|transition| {
+                if transition.target == uniclaviger_kernel::REJECT_TARGET {
+                    None
+                } else {
+                    Some(transition.target)
+                }
+            });
             match (step(state, event), expected) {
                 (Some(next), Some(target)) => {
                     assert!(
@@ -208,7 +251,17 @@ fn assert_bounded_exhaustive<S, E>(
                         queue.push_back((next, depth + 1));
                     }
                 }
-                (None, None) => {}
+                (None, None) => {
+                    if let Some(transition) = declared {
+                        assert_eq!(
+                            transition.target,
+                            uniclaviger_kernel::REJECT_TARGET,
+                            "{}: declared transition {from} on {on} -> {} was rejected",
+                            spec.name,
+                            transition.target
+                        );
+                    }
+                }
                 (Some(next), None) => panic!(
                     "{}: undeclared transition {from} on {on} -> {}",
                     spec.name,
@@ -230,6 +283,7 @@ fn assert_bounded_exhaustive<S, E>(
     let declared_edges: BTreeSet<(&'static str, &'static str)> = spec
         .transitions
         .iter()
+        .filter(|transition| transition.target != uniclaviger_kernel::REJECT_TARGET)
         .map(|transition| (transition.from, transition.event))
         .collect();
     assert_eq!(
@@ -258,10 +312,10 @@ fn store_task_machines_match_declared_form_under_bounded_exhaustion() {
         |state, event| state.step(event),
     );
     assert_bounded_exhaustive(
-        &store_read_flow::SPEC,
-        store_read_flow::State::Accepted,
-        store_read_flow::State::ALL,
-        store_read_flow::Event::ALL,
+        &read_binding_flow::SPEC,
+        read_binding_flow::State::Requested,
+        read_binding_flow::State::ALL,
+        read_binding_flow::Event::ALL,
         |state| state.name(),
         |event| event.name(),
         |state, event| state.step(event),
@@ -305,7 +359,8 @@ fn store_task_contract_holds_across_two_independent_stores() {
     for dir in [&first, &second] {
         let store = LocalStore::new(&dir.path);
         let initial_read = StoreReadTask::new(&store).run(&scope());
-        assert_eq!(initial_read.terminal, store_read_flow::State::Completed);
+        assert_eq!(initial_read.terminal, read_binding_flow::State::Completed);
+        assert_eq!(initial_read.outcome, ReadBindingOutcome::Absent);
         assert_eq!(
             initial_read.result,
             ProcessResult::Completed(Binding::unbound(Revision::INITIAL))
@@ -314,6 +369,16 @@ fn store_task_contract_holds_across_two_independent_stores() {
         assert_eq!(applied.terminal, store_write_flow::State::Applied);
         assert_eq!(applied.result_class.terminal_state(), applied.terminal);
         assert_eq!(applied.result, StoreWriteResult::Applied(Revision(1)));
+        let bound_read = StoreReadTask::new(&store).run(&scope());
+        assert_eq!(bound_read.terminal, read_binding_flow::State::Completed);
+        assert_eq!(
+            bound_read.outcome,
+            ReadBindingOutcome::Binding(Binding::bound(Revision(1), wallet(WALLET_A)))
+        );
+        assert_eq!(
+            bound_read.result,
+            ProcessResult::Completed(Binding::bound(Revision(1), wallet(WALLET_A)))
+        );
 
         let conflict = StoreWriteTask::new(&store).run(&write_proposal(Revision(0), WALLET_B));
         assert_eq!(conflict.terminal, store_write_flow::State::Conflict);

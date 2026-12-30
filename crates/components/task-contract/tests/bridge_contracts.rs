@@ -29,7 +29,6 @@ use uniclaviger_data::write::{
 
 fn legacy_tasks() -> Vec<TaskDescriptor> {
     vec![
-        ReadBindingTask::descriptor(),
         ConfirmRebindTask::descriptor(),
         StoreBindingTask::descriptor(),
         CreateQueryTargetTask::descriptor(),
@@ -396,7 +395,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 49);
+    assert_eq!(seen.len(), 48);
 
     // All read-only bridge operation tasks stay read-only.
     for task in [

@@ -48,7 +48,7 @@ use uniclaviger_data::position::{
     PreviewState,
 };
 use uniclaviger_data::shapes::{
-    AccountId, Binding, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
+    AccountId, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
     WalletAddress,
 };
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
@@ -388,8 +388,8 @@ impl HostTasks for AuthorizedTasks {
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
         self.inner.validate_address(input)
     }
-    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding> {
-        self.inner.read_binding(task, input)
+    fn read_binding(&mut self, input: Scope) -> uniclaviger_store::StoreReadOutcome {
+        self.inner.read_binding(input)
     }
     fn confirm_rebind(
         &mut self,

@@ -57,7 +57,7 @@ use uniclaviger_data::shapes::*;
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
 use uniclaviger_data::write::*;
 use uniclaviger_solana_tx::AssembleRequest;
-use uniclaviger_store::PreviewSignatureStage;
+use uniclaviger_store::{PreviewSignatureStage, StoreReadOutcome};
 use uniclaviger_terminal as terminal;
 use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask};
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
@@ -674,7 +674,7 @@ pub trait HostTasks {
     fn query_task_intruder(&mut self, task: TaskDescriptor, reply: QueryReply) -> SafeError;
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
-    fn read_binding(&mut self, task: TaskDescriptor, input: Scope) -> ProcessResult<Binding>;
+    fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
     fn confirm_rebind(
         &mut self,
         task: TaskDescriptor,
@@ -1074,7 +1074,7 @@ impl<'a> Host<'a> {
         loop {
             outcome = match outcome {
                 ViewBindingOutcome::ReadRequired => {
-                    let result = self.call_read_binding(&request.scope, run);
+                    let result = self.call_read_binding(&request.scope, run).result;
                     self.call_view_binding(run, ViewBindingInput::Read(result))
                 }
                 ViewBindingOutcome::Found(report)
@@ -1099,11 +1099,11 @@ impl<'a> Host<'a> {
         loop {
             outcome = match outcome {
                 UnbindBindingOutcome::ReadRequired => {
-                    let result = self.call_read_binding(&request.scope, run);
+                    let result = self.call_read_binding(&request.scope, run).result;
                     self.call_unbind_binding(run, UnbindBindingInput::Read(result))
                 }
                 UnbindBindingOutcome::RereadRequired => {
-                    let result = self.call_read_binding(&request.scope, run);
+                    let result = self.call_read_binding(&request.scope, run).result;
                     self.call_unbind_binding(run, UnbindBindingInput::Reread(result))
                 }
                 UnbindBindingOutcome::StoreRequired(proposal) => {
@@ -1139,7 +1139,7 @@ impl<'a> Host<'a> {
                     self.call_binding_task(run, BindingTaskInput::Validation(result))
                 }
                 BindingTaskOutcome::BindingReadRequired => {
-                    let result = self.call_read_binding(&request.scope, run);
+                    let result = self.call_read_binding(&request.scope, run).result;
                     self.call_binding_task(run, BindingTaskInput::Read(result))
                 }
                 BindingTaskOutcome::ConfirmationRequired(confirmation) => {
@@ -1153,7 +1153,7 @@ impl<'a> Host<'a> {
                     self.call_binding_task(run, BindingTaskInput::Store(result))
                 }
                 BindingTaskOutcome::BindingRereadRequired => {
-                    let result = self.call_read_binding(&request.scope, run);
+                    let result = self.call_read_binding(&request.scope, run).result;
                     self.call_binding_task(run, BindingTaskInput::Reread(result))
                 }
                 BindingTaskOutcome::ReportReady(report) => return report,
@@ -1173,7 +1173,7 @@ impl<'a> Host<'a> {
                 host_query_flow::State::ResolveWallet => {
                     let resolution =
                         position_io::run_resolve_wallet(&request.scope, None, &mut |scope| {
-                            self.call_read_binding(scope, run)
+                            self.call_read_binding(scope, run).result
                         });
                     pending.binding_result = Some(query_binding_result(resolution));
                     host_query_flow::Event::WalletResolved
@@ -1346,10 +1346,9 @@ impl<'a> Host<'a> {
             .validate_address(ValidateAddressInput::Start(candidate))
     }
 
-    fn call_read_binding(&mut self, scope: &Scope, run: &mut HostRun) -> ProcessResult<Binding> {
-        let task = ReadBindingTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.read_binding(task, scope.clone())
+    fn call_read_binding(&mut self, scope: &Scope, run: &mut HostRun) -> StoreReadOutcome {
+        run.task_order.push(TaskKind::ReadBinding);
+        self.tasks.read_binding(scope.clone())
     }
 
     fn call_confirm_rebind(

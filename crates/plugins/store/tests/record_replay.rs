@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_store::{
-    LocalStore, StoreReadTask, StoreWriteTask, store_read_flow, store_write_flow,
+    LocalStore, StoreReadTask, StoreWriteTask, read_binding_flow, store_write_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -60,7 +60,7 @@ fn store_replays_recorded_interaction_in_fresh_temporary_stores() {
         let store = LocalStore::new(&dir.path);
         let mut outcomes = Vec::new();
         let read = StoreReadTask::new(&store).run(&scope());
-        assert_eq!(read.terminal, store_read_flow::State::Completed);
+        assert_eq!(read.terminal, read_binding_flow::State::Completed);
         let set_a = StoreWriteTask::new(&store).run(&ConditionalWriteProposal {
             scope: scope(),
             expected_revision: Revision(0),

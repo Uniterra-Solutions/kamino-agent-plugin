@@ -452,49 +452,9 @@ fn strip_line_ending(raw: &str) -> &str {
         .unwrap_or(raw)
 }
 
-/// Read one raw address candidate through the address input task machine.
-/// The candidate stays wrapped in its redacting shape; rejected input is
-/// never echoed.
-fn read_address_candidate(
-    io: &mut (impl TerminalIo + ?Sized),
-) -> AddressInputOutcome<AddressCandidate> {
-    let mut flow = advance_address(
-        address_input_flow::State::Accepted,
-        address_input_flow::Event::Begin,
-    );
-    if let Err(error) = io.write_prompt(ADDRESS_PROMPT) {
-        flow = advance_address(flow, address_input_flow::Event::PromptFailed);
-        return AddressInputOutcome::new(flow, ProcessResult::Failed(error));
-    }
-    flow = advance_address(flow, address_input_flow::Event::PromptWritten);
-    match io.read_line() {
-        Ok(Some(line)) => {
-            let raw = strip_line_ending(&line);
-            flow = advance_address(flow, address_input_flow::Event::CandidateRead);
-            AddressInputOutcome::new(
-                flow,
-                ProcessResult::Completed(AddressCandidate::from_input(raw.to_string())),
-            )
-        }
-        Ok(None) => {
-            flow = advance_address(flow, address_input_flow::Event::EndOfInput);
-            AddressInputOutcome::new(
-                flow,
-                ProcessResult::Refused(SafeError::new(
-                    SafeErrorCode::InvalidInput,
-                    NO_ADDRESS_PROVIDED,
-                )),
-            )
-        }
-        Err(error) => {
-            flow = advance_address(flow, address_input_flow::Event::ReadFailed);
-            AddressInputOutcome::new(flow, ProcessResult::Failed(error))
-        }
-    }
-}
-
-/// Address input task wrapper over terminal streams. The task returns the
-/// redacted raw candidate; the binding component validates it.
+/// Address input task over terminal streams. The task returns the redacted
+/// raw candidate in one declared read input; the binding component validates
+/// it. The candidate is never echoed.
 pub struct AddressInputTask<'a> {
     io: &'a mut dyn TerminalIo,
 }
@@ -505,7 +465,39 @@ impl<'a> AddressInputTask<'a> {
     }
 
     pub fn run(&mut self) -> AddressInputOutcome<AddressCandidate> {
-        read_address_candidate(self.io)
+        let mut flow = advance_address(
+            address_input_flow::State::Accepted,
+            address_input_flow::Event::Begin,
+        );
+        if let Err(error) = self.io.write_prompt(ADDRESS_PROMPT) {
+            flow = advance_address(flow, address_input_flow::Event::PromptFailed);
+            return AddressInputOutcome::new(flow, ProcessResult::Failed(error));
+        }
+        flow = advance_address(flow, address_input_flow::Event::PromptWritten);
+        match self.io.read_line() {
+            Ok(Some(line)) => {
+                let raw = strip_line_ending(&line);
+                flow = advance_address(flow, address_input_flow::Event::CandidateRead);
+                AddressInputOutcome::new(
+                    flow,
+                    ProcessResult::Completed(AddressCandidate::from_input(raw.to_string())),
+                )
+            }
+            Ok(None) => {
+                flow = advance_address(flow, address_input_flow::Event::EndOfInput);
+                AddressInputOutcome::new(
+                    flow,
+                    ProcessResult::Refused(SafeError::new(
+                        SafeErrorCode::InvalidInput,
+                        NO_ADDRESS_PROVIDED,
+                    )),
+                )
+            }
+            Err(error) => {
+                flow = advance_address(flow, address_input_flow::Event::ReadFailed);
+                AddressInputOutcome::new(flow, ProcessResult::Failed(error))
+            }
+        }
     }
 }
 

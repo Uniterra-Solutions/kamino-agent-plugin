@@ -8,15 +8,16 @@
 use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
 
 uniclaviger_kernel::machine! {
-    /// Address input read: prompt -> read -> validate (optional) -> terminal.
+    /// Address input read: one prompt and one line read, returning only the
+    /// redacted candidate or a fixed input/stream failure. Every non-terminal
+    /// cell is declared or explicitly rejected; there are no open states.
     pub address_input_flow {
         initial: Accepted;
-        states { Accepted, Prompting, Reading, Validating }
-        terminal { AddressAccepted, Refused, Unavailable, Failed }
+        states { Accepted, Prompting, Reading }
+        terminal { AddressAccepted, Refused, Failed }
         events {
-            Begin, PromptWritten, PromptFailed, LineRead, EndOfInput,
-            ReadFailed, CandidateRead, InputAccepted, InputRejected,
-            InputUnavailable
+            Begin, PromptWritten, PromptFailed, EndOfInput, ReadFailed,
+            CandidateRead
         }
         open {}
         transitions {
@@ -28,33 +29,20 @@ uniclaviger_kernel::machine! {
                 PromptFailed => Failed,
             }
             Reading {
-                LineRead => Validating,
                 EndOfInput => Refused,
                 ReadFailed => Failed,
                 CandidateRead => AddressAccepted,
             }
-            Validating {
-                InputAccepted => AddressAccepted,
-                InputRejected => Refused,
-                InputUnavailable => Unavailable,
-            }
         }
         reject {
             Accepted {
-                PromptWritten, PromptFailed, LineRead, EndOfInput, ReadFailed,
-                CandidateRead, InputAccepted, InputRejected, InputUnavailable
+                PromptWritten, PromptFailed, EndOfInput, ReadFailed, CandidateRead
             }
             Prompting {
-                Begin, LineRead, EndOfInput, ReadFailed, CandidateRead,
-                InputAccepted, InputRejected, InputUnavailable
+                Begin, EndOfInput, ReadFailed, CandidateRead
             }
             Reading {
-                Begin, PromptWritten, PromptFailed,
-                InputAccepted, InputRejected, InputUnavailable
-            }
-            Validating {
-                Begin, PromptWritten, PromptFailed,
-                LineRead, EndOfInput, ReadFailed, CandidateRead
+                Begin, PromptWritten, PromptFailed
             }
         }
     }

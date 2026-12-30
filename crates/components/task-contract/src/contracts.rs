@@ -179,15 +179,6 @@ pub trait TaskContract {
     }
 }
 
-/// Reads the single binding or reports a setting error; never writes.
-pub struct ReadBindingTask;
-impl TaskContract for ReadBindingTask {
-    type Input = Scope;
-    type Output = ProcessResult<Binding>;
-    const KIND: TaskKind = TaskKind::ReadBinding;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Asks for explicit confirmation of old/new addresses before a rebind.
 pub struct ConfirmRebindTask;
 impl TaskContract for ConfirmRebindTask {

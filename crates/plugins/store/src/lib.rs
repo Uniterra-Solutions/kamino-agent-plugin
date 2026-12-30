@@ -33,7 +33,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_store::decode_setting;
+//! use uniclaviger_store::read_binding_setting;
 //! ```
 //!
 //! ```compile_fail
@@ -61,7 +61,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_store::LocalStore::read_binding;
+//! use uniclaviger_store::setting::read_binding_setting;
 //! ```
 //!
 //! ```compile_fail
@@ -70,6 +70,10 @@
 //!
 //! ```compile_fail
 //! use uniclaviger_store::acquire_lock;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_store::acquire_existing_lock;
 //! ```
 //!
 //! Preview records live in their own namespace and are reachable only through
@@ -148,7 +152,7 @@ mod setting;
 #[cfg(test)]
 mod tests;
 
-use setting::{ConfigDecodeError, decode_binding_config, encode_binding_config};
+use setting::{encode_binding_config, read_binding_setting};
 
 /// Store read/write task state machines and result classes.
 pub mod task;
@@ -157,7 +161,8 @@ pub use bridge::BridgeRecordTask;
 pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
 pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
 pub use task::{
-    StoreReadOutcome, StoreResultClass, StoreTaskOutcome, store_read_flow, store_write_flow,
+    ReadBindingOutcome, StoreReadOutcome, StoreResultClass, StoreTaskOutcome, read_binding_flow,
+    store_write_flow,
 };
 
 #[cfg(unix)]
@@ -168,6 +173,7 @@ use std::os::unix::io::AsRawFd;
 const SETTING_UNREADABLE: &str = "local binding setting could not be read";
 const SETTING_INVALID_VERSION: &str = "local binding setting version is not supported";
 const SETTING_CORRUPT: &str = "local binding setting is corrupt";
+const SETTING_INSECURE: &str = "local binding setting failed integrity checks";
 const WRITE_NOT_SUBMITTED: &str =
     "local binding write was not submitted; existing setting preserved";
 const WRITE_UNCERTAIN: &str = "local binding write result could not be verified";
@@ -208,22 +214,6 @@ impl LocalStore {
             .join(format!("{}.lock", scope.network.as_str()))
     }
 
-    /// Read the single binding for a scope. A missing file is the initial
-    /// unbound state; unreadable, corrupt or unknown-version files are errors.
-    fn read_binding(&self, scope: &Scope) -> Result<Binding, SafeError> {
-        let path = self.binding_file_path(scope);
-        match fs::read(&path) {
-            Ok(bytes) => decode_setting(scope, &bytes),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(Binding::unbound(Revision::INITIAL))
-            }
-            Err(_) => Err(SafeError::new(
-                SafeErrorCode::SettingUnreadable,
-                SETTING_UNREADABLE,
-            )),
-        }
-    }
-
     /// Run the conditional write task through its declared state machine.
     fn apply_conditional_task(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
         let scope = &proposal.scope;
@@ -257,12 +247,19 @@ impl LocalStore {
             }
         };
 
-        let current = match self.read_binding(scope) {
-            Ok(binding) => {
+        let current = match read_binding_setting(scope, &self.binding_file_path(scope)) {
+            ReadBindingOutcome::Binding(binding) => {
                 flow = advance_state(flow, store_write_flow::Event::VersionRead);
                 binding
             }
-            Err(error) => {
+            ReadBindingOutcome::Absent => {
+                flow = advance_state(flow, store_write_flow::Event::VersionRead);
+                Binding::unbound(Revision::INITIAL)
+            }
+            ReadBindingOutcome::Corrupt(error)
+            | ReadBindingOutcome::InvalidVersion(error)
+            | ReadBindingOutcome::Insecure(error)
+            | ReadBindingOutcome::Unavailable(error) => {
                 flow = advance_state(flow, store_write_flow::Event::VersionReadFailed);
                 return StoreTaskOutcome::new(flow, StoreWriteResult::NotSubmitted(error));
             }
@@ -348,8 +345,8 @@ impl LocalStore {
 
         let directory_synced = sync_directory(&dir).is_ok();
         let verified = matches!(
-            self.read_binding(scope),
-            Ok(actual) if actual == *expected_new
+            read_binding_setting(scope, &target),
+            ReadBindingOutcome::Binding(actual) if actual == *expected_new
         );
         if verified && directory_synced {
             flow = advance_state(flow, store_write_flow::Event::Verified);
@@ -388,6 +385,18 @@ fn advance_state(
     })
 }
 
+fn advance_read(
+    state: read_binding_flow::State,
+    event: read_binding_flow::Event,
+) -> read_binding_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "read_binding_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
 /// Store read-binding task wrapper used by the host adapter.
 pub struct StoreReadTask<'a> {
     store: &'a LocalStore,
@@ -399,26 +408,57 @@ impl<'a> StoreReadTask<'a> {
     }
 
     pub fn run(&self, scope: &Scope) -> StoreReadOutcome {
-        let mut flow = store_read_flow::State::Accepted;
-        flow = match flow.step(store_read_flow::Event::Begin) {
-            Some(next) => next,
-            None => unreachable!("store_read_flow declares the begin cell"),
-        };
-        let result = match self.store.read_binding(scope) {
-            Ok(binding) => {
-                flow = flow
-                    .step(store_read_flow::Event::ReadOk)
-                    .expect("store_read_flow declares read ok");
-                uniclaviger_data::contracts::ProcessResult::Completed(binding)
+        let mut flow = advance_read(
+            read_binding_flow::State::Requested,
+            read_binding_flow::Event::Start,
+        );
+        let lock = match acquire_existing_lock(&self.store.lock_file_path(scope)) {
+            Ok(Some(lock)) => {
+                flow = advance_read(flow, read_binding_flow::Event::LockAcquired);
+                Some(lock)
             }
-            Err(error) => {
-                flow = flow
-                    .step(store_read_flow::Event::ReadFailed)
-                    .expect("store_read_flow declares read failed");
-                uniclaviger_data::contracts::ProcessResult::Failed(error)
+            Ok(None) => {
+                flow = advance_read(flow, read_binding_flow::Event::LockSkipped);
+                None
+            }
+            Err(_) => {
+                flow = advance_read(flow, read_binding_flow::Event::LockFailed);
+                let outcome = ReadBindingOutcome::Unavailable(SafeError::new(
+                    SafeErrorCode::SettingUnreadable,
+                    SETTING_UNREADABLE,
+                ));
+                let result = StoreReadOutcome::new(outcome);
+                debug_assert_eq!(result.terminal, flow);
+                return result;
             }
         };
-        StoreReadOutcome::new(flow, result)
+        let outcome = read_binding_setting(scope, &self.store.binding_file_path(scope));
+        drop(lock);
+        flow = match &outcome {
+            ReadBindingOutcome::Binding(_) => {
+                let validating = advance_read(flow, read_binding_flow::Event::ReadPresent);
+                advance_read(validating, read_binding_flow::Event::ContentValid)
+            }
+            ReadBindingOutcome::Absent => advance_read(flow, read_binding_flow::Event::ReadAbsent),
+            ReadBindingOutcome::Corrupt(_) => {
+                let validating = advance_read(flow, read_binding_flow::Event::ReadPresent);
+                advance_read(validating, read_binding_flow::Event::ContentCorrupt)
+            }
+            ReadBindingOutcome::InvalidVersion(_) => {
+                let validating = advance_read(flow, read_binding_flow::Event::ReadPresent);
+                advance_read(validating, read_binding_flow::Event::VersionInvalid)
+            }
+            ReadBindingOutcome::Insecure(_) => {
+                let validating = advance_read(flow, read_binding_flow::Event::ReadPresent);
+                advance_read(validating, read_binding_flow::Event::IntegrityFailed)
+            }
+            ReadBindingOutcome::Unavailable(_) => {
+                advance_read(flow, read_binding_flow::Event::ReadFailed)
+            }
+        };
+        let result = StoreReadOutcome::new(outcome);
+        debug_assert_eq!(result.terminal, flow);
+        result
     }
 }
 
@@ -435,18 +475,6 @@ impl<'a> StoreWriteTask<'a> {
     pub fn run(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
         self.store.apply_conditional_task(proposal)
     }
-}
-
-fn decode_setting(scope: &Scope, bytes: &[u8]) -> Result<Binding, SafeError> {
-    decode_binding_config(scope, bytes).map_err(|error| match error {
-        ConfigDecodeError::InvalidVersion => SafeError::new(
-            SafeErrorCode::SettingInvalidVersion,
-            SETTING_INVALID_VERSION,
-        ),
-        ConfigDecodeError::Corrupt => {
-            SafeError::new(SafeErrorCode::SettingCorrupt, SETTING_CORRUPT)
-        }
-    })
 }
 
 /// Resolve the default user configuration root. Relative candidates are
@@ -567,6 +595,28 @@ fn acquire_lock(path: &Path) -> io::Result<SettingLock> {
         lock_exclusive(&file)?;
     }
     Ok(SettingLock { file })
+}
+
+/// Take the same cross-process lock for a read without creating any file or
+/// directory. A scope with no writer lock file yet is read without one; reads
+/// never create a lock as a side effect (view/show remain zero-write).
+fn acquire_existing_lock(path: &Path) -> io::Result<Option<SettingLock>> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(unix)]
+    {
+        lock_exclusive(&file)?;
+    }
+    Ok(Some(SettingLock { file }))
 }
 
 #[cfg(unix)]

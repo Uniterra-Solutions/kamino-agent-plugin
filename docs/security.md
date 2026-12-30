@@ -82,7 +82,7 @@ The Circle CCTP V2 bridge commands (`routes`, `quote`, `prepare`, `approve`, `bu
 - Never ask a user to paste secret keys, seed phrases, or passphrases into chat, issues, pull requests, CLI arguments, environment variables, or repository files. Passphrase entry belongs only to `uniclaviger-signer unlock` via `/dev/tty` or an inherited fd, or to the optional macOS Keychain helper in [docs/signing/signer-host.md](signing/signer-host.md), which reads a fixed Keychain item in memory and passes it over an anonymous pipe fd.
 - Reports, errors, help, and audit events never contain secret keys, passphrases, RPC credentials, raw RPC bodies, sensitive URL query data, socket paths, or complete signed transactions. Output projection scans for sensitive strings before writing and rejects the whole output on a match.
 - The RPC endpoint sees the public wallet address and transaction intent even in simulation-only mode. Read-only queries send the public wallet address to the configured RPC, Portfolio, and Metrics endpoints. Do not send secrets to endpoints you do not trust.
-- The local binding store contains only public addresses and revisions, never key material.
+- The local binding store contains only public addresses and revisions, never key material; setting reads take the existing scope lock without creating files, and symlink, non-regular or non-private (not owner 0600) setting files are rejected by the store read task rather than adopted.
 
 ## Verification status and honest limitations
 

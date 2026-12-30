@@ -11,7 +11,7 @@
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
     DescribePositionOraclesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
-    QuotePositionFeeTask, QuotePositionRentTask, ReadBindingTask, ReadPositionBatchTask,
+    QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBatchTask,
     ReadPositionBlockHeightTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
@@ -380,7 +380,7 @@ impl<'a> HostPositionSession<'a> {
         let resolution = {
             let tasks = &mut *self.tasks;
             let mut read = |read_scope: &uniclaviger_data::shapes::Scope| {
-                tasks.read_binding(ReadBindingTask::descriptor(), read_scope.clone())
+                tasks.read_binding(read_scope.clone()).result
             };
             super::position_io::run_resolve_wallet(&scope, explicit_wallet, &mut read)
         };

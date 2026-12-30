@@ -41,7 +41,7 @@ Each `--config <id>` + `--network <value>` pair has its own binding file. The lo
 - if `XDG_CONFIG_HOME` is an absolute path: `$XDG_CONFIG_HOME/uniclaviger`;
 - otherwise, if `HOME` is absolute: `$HOME/.config/uniclaviger`.
 
-The binding file is `<store-root>/<config-id>/<network>.json` with a sibling `.lock` file. Directories are user-private (0700) and files are 0600. The store contains public addresses and revisions only, never key material. Binding does not prove ownership or grant signing authority.
+The binding file is `<store-root>/<config-id>/<network>.json` with a sibling `.lock` file. Directories are user-private (0700) and files are 0600. Reads acquire the existing scope lock when present without creating files or directories; a missing file is the initial unbound state, while corrupt content, unsupported versions, non-private files and unreadable or non-regular settings are classified by the store task instead of falling back to unbound. The store contains public addresses and revisions only, never key material. Binding does not prove ownership or grant signing authority.
 
 ### Endpoint overrides and environment variables
 
