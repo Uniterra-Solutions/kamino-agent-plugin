@@ -349,6 +349,8 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: PortfolioReadRequest,
     ) -> ExternalEvidence {
+        // The Host wiring maps the component's neutral section requirement to
+        // this section-source read request before reaching the adapter.
         let read_at = input.target.read_started_at;
         if input.target.scope.network != Network::MainnetBeta {
             let offline = http::RejectedHttpTransport;

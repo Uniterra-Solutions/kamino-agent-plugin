@@ -39,7 +39,7 @@ use uniclaviger_data::bridge::{
 use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
     QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskReport,
+    QueryTaskReport, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -1416,21 +1416,26 @@ impl<'a> Host<'a> {
     }
 
     /// Wiring assembly: dispatch the declared collect task for the query
-    /// machine's dispatch payload. Task declarations are read-only; the store
-    /// CommitBinding task machine used above is the sole shared writer.
+    /// machine's neutral requirement payload. Task declarations are read-only;
+    /// the store CommitBinding task machine used above is the sole shared
+    /// writer.
     fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> QueryReply {
         match dispatch {
-            QueryDispatch::Portfolio(request) => {
+            QueryDispatch::Sections(requirement) => {
                 let task = CollectPortfolioTask::descriptor();
                 run.task_order.push(task.kind);
                 run.lifecycle.acquire("external:collect_portfolio");
-                let evidence = self.tasks.collect_portfolio(task, request.clone());
+                let request = PortfolioReadRequest {
+                    target: requirement.target.clone(),
+                    sections: requirement
+                        .sections
+                        .iter()
+                        .map(|section| portfolio_section(*section))
+                        .collect(),
+                };
+                let evidence = self.tasks.collect_portfolio(task, request);
                 run.lifecycle.release_one();
-                QueryReply {
-                    kind: TaskKind::CollectPortfolio,
-                    evidence,
-                    subject_key: None,
-                }
+                QueryReply::sections(evidence)
             }
             QueryDispatch::Klend(request) => {
                 let task = CollectKlendTask::descriptor();
@@ -1438,11 +1443,7 @@ impl<'a> Host<'a> {
                 run.lifecycle.acquire("external:collect_klend");
                 let evidence = self.tasks.collect_klend(task, request.clone());
                 run.lifecycle.release_one();
-                QueryReply {
-                    kind: TaskKind::CollectKlend,
-                    evidence,
-                    subject_key: None,
-                }
+                QueryReply::accounts(evidence)
             }
             QueryDispatch::Metrics { key, request } => {
                 let task = CollectMetricsTask::descriptor();
@@ -1450,11 +1451,7 @@ impl<'a> Host<'a> {
                 run.lifecycle.acquire("external:collect_metrics");
                 let evidence = self.tasks.collect_metrics(task, request.clone());
                 run.lifecycle.release_one();
-                QueryReply {
-                    kind: TaskKind::CollectMetrics,
-                    evidence,
-                    subject_key: Some(key.clone()),
-                }
+                QueryReply::fields(key.clone(), evidence)
             }
         }
     }
@@ -1490,6 +1487,21 @@ fn route_command(command: HostCommand) -> host_command_flow::State {
     host_command_flow::State::Received
         .step(event)
         .expect("host_command_flow declares every command cell")
+}
+
+/// Adapter mapping from the query requirement's neutral section selector to
+/// the section-source read request value. No business judgement is made here.
+fn portfolio_section(section: SectionKind) -> PortfolioSection {
+    match section {
+        SectionKind::Lending => PortfolioSection::Lending,
+        SectionKind::Multiply => PortfolioSection::Multiply,
+        SectionKind::Leverage => PortfolioSection::Leverage,
+        SectionKind::Earn => PortfolioSection::Earn,
+        SectionKind::PrivateCredit => PortfolioSection::PrivateCredit,
+        SectionKind::Liquidity => PortfolioSection::Liquidity,
+        SectionKind::Staking => PortfolioSection::Staking,
+        SectionKind::WithdrawTickets => PortfolioSection::WithdrawTickets,
+    }
 }
 
 /// Map the component ResolveWallet answer to the query task's declared binding

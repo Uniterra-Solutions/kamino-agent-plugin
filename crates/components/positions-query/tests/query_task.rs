@@ -8,9 +8,8 @@
 use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
     QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
-    freeze_target_flow,
+    ReplyKind, SectionKind, freeze_target_flow,
 };
-use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{FieldCatalog, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
@@ -55,7 +54,7 @@ fn plan(required: Vec<FieldId>, period: ObservationPeriod) -> QueryPlan {
         );
     }
     QueryPlan {
-        portfolio_sections: PortfolioSection::ALL.to_vec(),
+        sections: SectionKind::ALL.to_vec(),
         klend_program_id: AccountId::new(PROGRAM),
         metrics_requirements,
     }
@@ -155,8 +154,8 @@ fn bound_start(session: &mut QueryTaskSession, plan: QueryPlan) {
 fn collect_dispatches(session: &mut QueryTaskSession) -> (QueryDispatch, QueryDispatch) {
     let first = dispatch(session.advance(QueryTaskInput::Next));
     let second = dispatch(session.advance(QueryTaskInput::Next));
-    assert_eq!(first.kind(), TaskKind::CollectPortfolio);
-    assert_eq!(second.kind(), TaskKind::CollectKlend);
+    assert!(matches!(first, QueryDispatch::Sections(_)));
+    assert!(matches!(second, QueryDispatch::Klend(_)));
     (first, second)
 }
 
@@ -217,7 +216,7 @@ fn full_query_flow_freezes_target_dispatches_and_seals_one_report() {
     assert_eq!(klend_dispatch.target(), &target);
 
     let portfolio_reply = QueryReply {
-        kind: TaskKind::CollectPortfolio,
+        kind: ReplyKind::Sections,
         evidence: evidence(
             &target,
             SourceOrigin::PortfolioApi,
@@ -227,7 +226,7 @@ fn full_query_flow_freezes_target_dispatches_and_seals_one_report() {
         subject_key: None,
     };
     let klend_reply = QueryReply {
-        kind: TaskKind::CollectKlend,
+        kind: ReplyKind::Accounts,
         evidence: evidence(&target, SourceOrigin::KlendProgram, Vec::new(), Vec::new()),
         subject_key: None,
     };
@@ -264,7 +263,7 @@ fn source_origin_target_and_contract_mismatches_produce_error_reports() {
     let target = first.target().clone();
     let outcome = report(
         wrong_origin.advance(QueryTaskInput::AcceptReply(QueryReply {
-            kind: TaskKind::CollectPortfolio,
+            kind: ReplyKind::Sections,
             evidence: evidence(&target, SourceOrigin::MetricsApi, Vec::new(), Vec::new()),
             subject_key: None,
         })),
@@ -290,7 +289,7 @@ fn source_origin_target_and_contract_mismatches_produce_error_reports() {
         ..first.target().clone()
     };
     let outcome = report(stale.advance(QueryTaskInput::AcceptReply(QueryReply {
-        kind: TaskKind::CollectPortfolio,
+        kind: ReplyKind::Sections,
         evidence: evidence(
             &stale_target,
             SourceOrigin::PortfolioApi,
@@ -367,12 +366,12 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
     );
     let klend_evidence = evidence(&target, SourceOrigin::KlendProgram, Vec::new(), Vec::new());
     session.advance(QueryTaskInput::AcceptReply(QueryReply {
-        kind: TaskKind::CollectPortfolio,
+        kind: ReplyKind::Sections,
         evidence: portfolio_evidence,
         subject_key: None,
     }));
     session.advance(QueryTaskInput::AcceptReply(QueryReply {
-        kind: TaskKind::CollectKlend,
+        kind: ReplyKind::Accounts,
         evidence: klend_evidence,
         subject_key: None,
     }));
@@ -394,7 +393,7 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
 
     // Intruder classification: dispatched query kinds vs other task kinds.
     let collect_intruder = match session.advance(QueryTaskInput::ObserveIntruder(QueryReply {
-        kind: TaskKind::CollectPortfolio,
+        kind: ReplyKind::Sections,
         evidence: evidence(&target, SourceOrigin::PortfolioApi, Vec::new(), Vec::new()),
         subject_key: None,
     })) {
@@ -406,11 +405,9 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
         collect_intruder.message,
         "external query result arrived outside a Host dispatch and was ignored"
     );
-    let other_intruder = match session.advance(QueryTaskInput::ObserveIntruder(QueryReply {
-        kind: TaskKind::ProjectOutput,
-        evidence: evidence(&target, SourceOrigin::PortfolioApi, Vec::new(), Vec::new()),
-        subject_key: None,
-    })) {
+    let other_intruder = match session.advance(QueryTaskInput::ObserveIntruder(QueryReply::other(
+        evidence(&target, SourceOrigin::PortfolioApi, Vec::new(), Vec::new()),
+    ))) {
         QueryTaskOutcome::IntruderIgnored(error) => error,
         other => panic!("expected intruder ignored, got {other:?}"),
     };
@@ -428,7 +425,7 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
     }
     assert!(matches!(
         session.advance(QueryTaskInput::AcceptReply(QueryReply {
-            kind: TaskKind::CollectMetrics,
+            kind: ReplyKind::Fields,
             evidence: evidence(&target, SourceOrigin::MetricsApi, Vec::new(), Vec::new()),
             subject_key: Some(key),
         })),
@@ -560,7 +557,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
 
                         let intruder =
                             session.advance(QueryTaskInput::ObserveIntruder(QueryReply {
-                                kind: TaskKind::CollectPortfolio,
+                                kind: ReplyKind::Sections,
                                 evidence: evidence(
                                     &target,
                                     SourceOrigin::PortfolioApi,
@@ -577,7 +574,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                         ));
 
                         let portfolio_reply = QueryReply {
-                            kind: TaskKind::CollectPortfolio,
+                            kind: ReplyKind::Sections,
                             evidence: evidence(
                                 &target,
                                 SourceOrigin::PortfolioApi,
@@ -603,7 +600,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                             subject_key: None,
                         };
                         let klend_reply = QueryReply {
-                            kind: TaskKind::CollectKlend,
+                            kind: ReplyKind::Accounts,
                             evidence: evidence(
                                 &target,
                                 SourceOrigin::KlendProgram,
@@ -664,7 +661,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                             };
                             let outcome =
                                 session.advance(QueryTaskInput::AcceptReply(QueryReply {
-                                    kind: TaskKind::CollectMetrics,
+                                    kind: ReplyKind::Fields,
                                     evidence: evidence(
                                         &target,
                                         SourceOrigin::MetricsApi,
@@ -1030,7 +1027,7 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
     let klend_evidence = evidence(&target, SourceOrigin::KlendProgram, Vec::new(), Vec::new());
     assert!(matches!(
         session.advance(QueryTaskInput::AcceptReply(QueryReply {
-            kind: TaskKind::CollectPortfolio,
+            kind: ReplyKind::Sections,
             evidence: portfolio_evidence,
             subject_key: None,
         })),
@@ -1038,7 +1035,7 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
     ));
     assert!(matches!(
         session.advance(QueryTaskInput::AcceptReply(QueryReply {
-            kind: TaskKind::CollectKlend,
+            kind: ReplyKind::Accounts,
             evidence: klend_evidence,
             subject_key: None,
         })),

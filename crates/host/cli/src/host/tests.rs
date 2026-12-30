@@ -223,9 +223,9 @@ fn query_outcome_event_maps_every_outcome_class_and_records_contract_errors() {
         "obligation-unit",
     );
     let dispatches = [
-        QueryDispatch::Portfolio(PortfolioReadRequest {
+        QueryDispatch::Sections(SectionRequirement {
             target: query_target.clone(),
-            sections: vec![PortfolioSection::Lending],
+            sections: vec![SectionKind::Lending],
         }),
         QueryDispatch::Klend(KlendReadRequest {
             target: query_target.clone(),

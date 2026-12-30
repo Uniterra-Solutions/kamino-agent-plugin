@@ -11,8 +11,8 @@ use std::collections::VecDeque;
 
 pub use crate::query::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
-    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, freeze_target_flow,
-    query_flow,
+    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, ReplyKind,
+    SectionKind, SectionRequirement, freeze_target_flow, query_flow,
 };
 use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
 use crate::results::issue_from_safe_error;
@@ -337,19 +337,19 @@ impl QueryTaskSession {
 
 fn origin_violation(reply: &QueryReply) -> Option<SafeError> {
     let expected = match reply.kind {
-        TaskKind::CollectPortfolio => (
+        ReplyKind::Sections => (
             SourceOrigin::PortfolioApi,
             "portfolio task returned evidence from an unexpected source type",
         ),
-        TaskKind::CollectKlend => (
+        ReplyKind::Accounts => (
             SourceOrigin::KlendProgram,
             "KLend task returned evidence from an unexpected source type",
         ),
-        TaskKind::CollectMetrics => (
+        ReplyKind::Fields => (
             SourceOrigin::MetricsApi,
             "metrics task returned evidence from an unexpected source type",
         ),
-        _ => return None,
+        ReplyKind::Other => return None,
     };
     if reply.evidence.source.origin != expected.0 {
         Some(contract_violation(expected.1))
@@ -358,12 +358,12 @@ fn origin_violation(reply: &QueryReply) -> Option<SafeError> {
     }
 }
 
-fn intruder_message(kind: TaskKind) -> &'static str {
+fn intruder_message(kind: ReplyKind) -> &'static str {
     match kind {
-        TaskKind::CollectPortfolio | TaskKind::CollectKlend | TaskKind::CollectMetrics => {
+        ReplyKind::Sections | ReplyKind::Accounts | ReplyKind::Fields => {
             "external query result arrived outside a Host dispatch and was ignored"
         }
-        _ => "external result type is not a dispatched query task and was ignored",
+        ReplyKind::Other => "external result type is not a dispatched query task and was ignored",
     }
 }
 

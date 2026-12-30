@@ -17,7 +17,8 @@ pub(crate) use seal::{
 pub(crate) use seal::{may_claim_no_positions, requires_retry};
 pub use session::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
-    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart,
+    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, ReplyKind,
+    SectionKind, SectionRequirement,
 };
 pub(crate) use session::{
     QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query,

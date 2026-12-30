@@ -11,15 +11,16 @@
 //! * business rules: none in the Host; the closed owner Bind, View and Unbind
 //!   machines, ResolveWallet explicit/read/binding resolution, proposal/consent
 //!   checks, conditional-write reread handling, report/issue mapping, query
-//!   target freezing, correlation/sealing and source validation live in the
-//!   component task machines (`binding_task`, `query_task`). The Host holds no
-//!   second binding stage machine, binding outcome adapter, explicit-wallet
-//!   branch, target-freezing judgement, unbind decision/Reread branch or
-//!   unbound/unreadable branch; it only sends declared inputs (View sends only
-//!   the Read permit; Unbind sends its declared Read/Store/Reread inputs;
-//!   ResolveWallet sends its Start and the single Read permit; FreezeTarget
-//!   sends its Start with the resolved binding answer) and commits the
-//!   requested effects;
+//!   target freezing, neutral section/field/account requirement dispatch,
+//!   reply correlation/sealing and source validation live in the component task
+//!   machines (`binding_task`, `query_task`). The Host holds no second binding
+//!   stage machine, binding outcome adapter, explicit-wallet branch,
+//!   target-freezing judgement, unbind decision/Reread branch, unbound/unreadable
+//!   branch or field-based reply judgement; it only sends declared inputs (View
+//!   sends only the Read permit; Unbind sends its declared Read/Store/Reread
+//!   inputs; ResolveWallet sends its Start and the single Read permit;
+//!   FreezeTarget sends its Start with the resolved binding answer) and commits
+//!   the requested effects;
 //! * lifecycle: resource acquisition and reverse-order release are driven by
 //!   `host_lifecycle_flow` and the HostLifecycle stack.
 
