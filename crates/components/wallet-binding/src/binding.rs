@@ -14,9 +14,12 @@
 //! with terminals `Found`, `Unbound` and `SettingUnreadable`; it has no write
 //! or commit permit. The Unbind operation advances only through its own closed
 //! [`unbind_flow`] table (`Read` -> `(Commit)` -> `(Reread)`) with terminals
-//! `Cleared`, `Unbound`, `Conflict` and `WriteFailed`. The [`binding_flow`]
-//! table keeps only the frozen generic sequence stages used by the fixture and
-//! has no open states.
+//! `Cleared`, `Unbound`, `Conflict` and `WriteFailed`. ResolveWallet advances
+//! through its own closed [`resolve_wallet_flow`] table: an explicit wallet is
+//! a pure `Select` with no read permit, otherwise the scope binding is read
+//! once and classified into `Selected`, `Unbound` or `SettingUnreadable`. The
+//! [`binding_flow`] table keeps only the frozen generic sequence stages used
+//! by the fixture and has no open states.
 
 use uniclaviger_data::contracts::{BindingChange, ConditionalWriteProposal, ProcessResult};
 use uniclaviger_data::shapes::*;
@@ -216,6 +219,103 @@ uniclaviger_kernel::machine! {
             Commit { Start, ReadBound, ReadUnbound, ReadFailed, ConflictRereadSettled, UncertainRereadSettled }
             Reread { Start, ReadBound, ReadUnbound, ReadFailed, StoreApplied, StoreConflict, StoreUncertain, StoreNotSubmitted }
         }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// ResolveWallet operation machine:
+    /// Requested -> Classifying -> pure Select (explicit wallet, no read) or
+    /// Read (scope binding read permit) -> Selected / Unbound /
+    /// SettingUnreadable.
+    ///
+    /// Every non-terminal cell is either a declared transition or an explicit
+    /// reject returning `None`; the terminals have no outgoing cell. An
+    /// explicit wallet is selected without a read and is never written back.
+    pub resolve_wallet_flow {
+        initial: Requested;
+        states { Requested, Classifying, Select, Read }
+        terminal { Selected, Unbound, SettingUnreadable }
+        events {
+            Start, ExplicitProvided, ExplicitAbsent,
+            SelectExplicit, ReadSelected, ReadUnbound, ReadFailed
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Classifying,
+            }
+            Classifying {
+                ExplicitProvided => Select,
+                ExplicitAbsent => Read,
+            }
+            Select {
+                SelectExplicit => Selected,
+            }
+            Read {
+                ReadSelected => Selected,
+                ReadUnbound => Unbound,
+                ReadFailed => SettingUnreadable,
+            }
+        }
+        reject {
+            Requested { ExplicitProvided, ExplicitAbsent, SelectExplicit, ReadSelected, ReadUnbound, ReadFailed }
+            Classifying { Start, SelectExplicit, ReadSelected, ReadUnbound, ReadFailed }
+            Select { Start, ExplicitProvided, ExplicitAbsent, ReadSelected, ReadUnbound, ReadFailed }
+            Read { Start, ExplicitProvided, ExplicitAbsent, SelectExplicit }
+        }
+    }
+}
+
+/// Declared next action of the private explicit-wallet judgement: an explicit
+/// public wallet is selected as-is (no read, no write-back), otherwise the
+/// current scope binding must be read once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExplicitWalletChoice {
+    Selected(WalletAddress),
+    ReadRequired,
+}
+
+/// Private pure explicit-wallet priority judgement. The session only maps this
+/// answer to the declared `resolve_wallet_flow` event; it never writes back.
+pub(crate) fn judge_explicit_wallet(explicit: Option<&WalletAddress>) -> ExplicitWalletChoice {
+    match explicit {
+        Some(wallet) => ExplicitWalletChoice::Selected(wallet.clone()),
+        None => ExplicitWalletChoice::ReadRequired,
+    }
+}
+
+/// Pure read judgement of the ResolveWallet operation. A completed bound
+/// binding selects its wallet together with the original binding facts; an
+/// unbound or cleared binding is Unbound; any non-completed read is
+/// SettingUnreadable and never becomes an unbound selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResolveWalletReadClass {
+    Selected {
+        wallet: WalletAddress,
+        binding: Binding,
+    },
+    Unbound(Binding),
+    SettingUnreadable(SafeError),
+}
+
+/// Private pure ResolveWallet read judgement. The session only maps the
+/// returned class to the declared [`resolve_wallet_flow`] event.
+pub(crate) fn classify_resolve_wallet_read(
+    result: ProcessResult<Binding>,
+) -> ResolveWalletReadClass {
+    match result {
+        ProcessResult::Completed(binding) => match &binding.state {
+            BindingState::Bound(wallet) => ResolveWalletReadClass::Selected {
+                wallet: wallet.clone(),
+                binding,
+            },
+            BindingState::Unbound | BindingState::Cleared => {
+                ResolveWalletReadClass::Unbound(binding)
+            }
+        },
+        ProcessResult::Refused(error)
+        | ProcessResult::Unavailable(error)
+        | ProcessResult::Failed(error) => ResolveWalletReadClass::SettingUnreadable(error),
     }
 }
 

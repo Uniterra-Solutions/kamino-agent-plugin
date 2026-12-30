@@ -1,46 +1,55 @@
 //! Host-private I/O helpers for the v2 position session.
 //!
-//! Wallet resolution reads the single local binding task, and the observed
-//! snapshot adapter delegates the real T23 read to the injected planner port
-//! through the one immutable read transport. All protocol validation stays
-//! with the KLend plugin; this module never decodes KLend data, reads secrets,
-//! or opens a second endpoint.
+//! Host wiring for the wallet-binding ResolveWallet task machine and the
+//! observed snapshot adapter. Wallet resolution drives the component
+//! `ResolveWalletSession` through its single declared entry: the Host supplies
+//! the optional explicit wallet and, when the machine asks for the Read
+//! permit, injects one scope binding read; the component returns
+//! Selected/Unbound/SettingUnreadable without any Host-side explicit wallet
+//! branch or second judgement. The observed snapshot adapter delegates the
+//! real T23 read to the injected planner port through the one immutable read
+//! transport. All protocol validation stays with the KLend plugin; this module
+//! never decodes KLend data, reads secrets, or opens a second endpoint.
 
 use uniclaviger_component_task_contract::contracts::{
     ReadPositionBatchTask, TaskContract, TaskDescriptor, TaskKind,
+};
+use uniclaviger_component_wallet_binding::{
+    ResolveWalletInput, ResolveWalletOutcome, ResolveWalletSession, ResolveWalletStart,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{
     ObservedBatch, PositionBatchInput, PositionError, PositionFailure, PositionReadInput,
     PositionRequest, PositionSnapshot, PositionTaskResult,
 };
-use uniclaviger_data::shapes::{Timestamp, WalletAddress};
+use uniclaviger_data::shapes::{Binding, Scope, Timestamp, WalletAddress};
 use uniclaviger_klend::KlendBatchSource;
-use uniclaviger_store::StoreReadTask;
 
 use super::position::PositionPlannerPort;
 use super::rpc::HostPositionTransports;
 
-/// Resolve the request wallet without writing the binding: an explicit wallet
-/// wins, otherwise the current scope binding is read once. The returned flag
-/// tells the Host whether the binding read task was used.
-pub(super) fn resolve_wallet(
-    store: &uniclaviger_store::LocalStore,
-    request: &PositionRequest,
-) -> Result<(WalletAddress, bool), PositionError> {
-    if let Some(wallet) = PositionRequest::wallet(request) {
-        return Ok((wallet.clone(), false));
-    }
-    let scope = request.scope().clone();
-    match StoreReadTask::new(store).run(&scope).result {
-        ProcessResult::Completed(binding) => {
-            let wallet = uniclaviger_data::shapes::Binding::wallet(&binding)
-                .cloned()
-                .ok_or(PositionError::UnsupportedConfiguration)?;
-            Ok((wallet, true))
-        }
-        ProcessResult::Refused(_) | ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {
-            Err(PositionError::UnsupportedConfiguration)
+/// Drive the component ResolveWallet task machine as the single wallet
+/// resolution entry. The host passes the optional explicit wallet and injects
+/// exactly one scope binding read when the machine returns `ReadRequired`; all
+/// explicit-priority, unbound and setting-unreadable decisions stay in the
+/// wallet-binding owner.
+pub(super) fn run_resolve_wallet(
+    scope: &Scope,
+    explicit_wallet: Option<WalletAddress>,
+    read: &mut dyn FnMut(&Scope) -> ProcessResult<Binding>,
+) -> ResolveWalletOutcome {
+    let mut session = ResolveWalletSession::new();
+    let mut outcome = session.advance(ResolveWalletInput::Start(ResolveWalletStart {
+        scope: scope.clone(),
+        explicit_wallet,
+    }));
+    loop {
+        match outcome {
+            ResolveWalletOutcome::ReadRequired => {
+                let result = read(scope);
+                outcome = session.advance(ResolveWalletInput::Read(result));
+            }
+            other => return other,
         }
     }
 }

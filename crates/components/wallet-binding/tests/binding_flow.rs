@@ -1,8 +1,8 @@
 //! Integration contract tests for the declared binding task state machines.
 //!
 //! These tests drive only the frozen outward contract: the public
-//! `binding_flow`/`bind_flow`/`view_flow`/`unbind_flow` machines and the
-//! public address validation task. Private pure helpers are exercised only by
+//! `binding_flow`/`bind_flow`/`view_flow`/`unbind_flow`/`resolve_wallet_flow`
+//! machines and the public address validation task. Private pure helpers are exercised only by
 //! crate-internal unit tests.
 
 use std::collections::BTreeSet;
@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession,
 };
-use uniclaviger_component_wallet_binding::{bind_flow, binding_flow, unbind_flow, view_flow};
+use uniclaviger_component_wallet_binding::{
+    bind_flow, binding_flow, resolve_wallet_flow, unbind_flow, view_flow,
+};
 use uniclaviger_data::contracts::AddressCandidate;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
@@ -199,6 +201,22 @@ fn view_event_from_spec(name: &str) -> view_flow::Event {
         .copied()
         .find(|event| event.name() == name)
         .unwrap_or_else(|| panic!("unknown view event {name}"))
+}
+
+fn resolve_state_from_spec(name: &str) -> resolve_wallet_flow::State {
+    resolve_wallet_flow::State::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == name)
+        .unwrap_or_else(|| panic!("unknown resolve wallet state {name}"))
+}
+
+fn resolve_event_from_spec(name: &str) -> resolve_wallet_flow::Event {
+    resolve_wallet_flow::Event::ALL
+        .iter()
+        .copied()
+        .find(|event| event.name() == name)
+        .unwrap_or_else(|| panic!("unknown resolve wallet event {name}"))
 }
 
 fn reject_cells(spec: &MachineSpec) -> BTreeSet<(String, String)> {
@@ -567,6 +585,126 @@ fn unbind_flow_is_bounded_exhaustively_closed_with_typed_results() {
     }
 }
 
+fn walk_resolve_machine() -> WalkReport {
+    let spec: &MachineSpec = &resolve_wallet_flow::SPEC;
+    let declared: Vec<(
+        resolve_wallet_flow::State,
+        resolve_wallet_flow::Event,
+        resolve_wallet_flow::State,
+    )> = spec
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                resolve_state_from_spec(transition.from),
+                resolve_event_from_spec(transition.event),
+                resolve_state_from_spec(transition.target),
+            )
+        })
+        .collect();
+    let report = walk_machine(
+        resolve_state_from_spec(spec.initial),
+        resolve_wallet_flow::State::ALL,
+        spec.terminal,
+        resolve_wallet_flow::Event::ALL,
+        &declared,
+        |state| state.name(),
+        |event| event.name(),
+        |state, event| state.step(event),
+        16,
+    );
+    assert!(
+        spec.open.is_empty(),
+        "resolve_wallet_flow must not use open states"
+    );
+    assert_eq!(
+        report.ignored_cells,
+        reject_cells(spec),
+        "every non-declared resolve wallet cell must be an explicit reject"
+    );
+    report
+}
+
+#[test]
+fn resolve_wallet_flow_is_bounded_exhaustively_closed_with_typed_results() {
+    assert_eq!(validate_machine(&resolve_wallet_flow::SPEC), Ok(()));
+    let report = walk_resolve_machine();
+    let expected_states: BTreeSet<String> = resolve_wallet_flow::State::ALL
+        .iter()
+        .map(|state| state.name().to_string())
+        .collect();
+    assert_eq!(report.reachable_states, expected_states);
+    let declared_edges: BTreeSet<(String, String, String)> = resolve_wallet_flow::SPEC
+        .transitions
+        .iter()
+        .filter(|transition| {
+            transition.target != uniclaviger_kernel::REJECT_TARGET
+                && transition.target != uniclaviger_kernel::IGNORE_TARGET
+        })
+        .map(|transition| {
+            (
+                transition.from.to_string(),
+                transition.event.to_string(),
+                transition.target.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(report.reachable_edges, declared_edges);
+    assert_eq!(resolve_wallet_flow::SPEC.initial, "Requested");
+    assert_eq!(
+        resolve_wallet_flow::SPEC.terminal,
+        &["Selected", "Unbound", "SettingUnreadable"]
+    );
+    for state in ["Requested", "Classifying", "Select", "Read"] {
+        assert!(
+            resolve_wallet_flow::SPEC.states.contains(&state),
+            "resolve_wallet_flow must declare state {state}"
+        );
+    }
+    assert_eq!(
+        resolve_wallet_flow::SPEC.events,
+        &[
+            "Start",
+            "ExplicitProvided",
+            "ExplicitAbsent",
+            "SelectExplicit",
+            "ReadSelected",
+            "ReadUnbound",
+            "ReadFailed"
+        ]
+    );
+    for forbidden in [
+        "Commit",
+        "Store",
+        "StoreApplied",
+        "Clear",
+        "Confirmed",
+        "Write",
+    ] {
+        assert!(
+            !resolve_wallet_flow::SPEC.states.contains(&forbidden)
+                && !resolve_wallet_flow::SPEC.events.contains(&forbidden),
+            "ResolveWallet must have no write permit: {forbidden}"
+        );
+    }
+    for state in resolve_wallet_flow::State::ALL {
+        let has_outgoing = resolve_wallet_flow::Event::ALL
+            .iter()
+            .any(|event| state.step(*event).is_some());
+        let is_terminal = resolve_wallet_flow::SPEC.terminal.contains(&state.name());
+        assert_eq!(
+            has_outgoing,
+            !is_terminal,
+            "state {} terminal={is_terminal} outgoing={has_outgoing}",
+            state.name()
+        );
+    }
+}
+
 #[test]
 fn binding_flow_golden_paths_cover_every_answer_class() {
     use binding_flow::{Event, State};
@@ -746,6 +884,76 @@ fn binding_flow_golden_paths_cover_every_answer_class() {
         assert!(
             state.step(event).is_none(),
             "illegal unbind cell {} --{}--> must reject",
+            state.name(),
+            event.name()
+        );
+    }
+
+    // ResolveWallet is its own closed machine: explicit wallet is pure Select
+    // with no read, otherwise one Read permit leads to Selected / Unbound /
+    // SettingUnreadable.
+    use resolve_wallet_flow::{Event as ResolveEvent, State as ResolveState};
+    for (from, event, to) in [
+        (
+            ResolveState::Requested,
+            ResolveEvent::Start,
+            ResolveState::Classifying,
+        ),
+        (
+            ResolveState::Classifying,
+            ResolveEvent::ExplicitProvided,
+            ResolveState::Select,
+        ),
+        (
+            ResolveState::Select,
+            ResolveEvent::SelectExplicit,
+            ResolveState::Selected,
+        ),
+        (
+            ResolveState::Classifying,
+            ResolveEvent::ExplicitAbsent,
+            ResolveState::Read,
+        ),
+        (
+            ResolveState::Read,
+            ResolveEvent::ReadSelected,
+            ResolveState::Selected,
+        ),
+        (
+            ResolveState::Read,
+            ResolveEvent::ReadUnbound,
+            ResolveState::Unbound,
+        ),
+        (
+            ResolveState::Read,
+            ResolveEvent::ReadFailed,
+            ResolveState::SettingUnreadable,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "resolve_wallet_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (ResolveState::Requested, ResolveEvent::ExplicitProvided),
+        (ResolveState::Requested, ResolveEvent::ReadSelected),
+        (ResolveState::Classifying, ResolveEvent::SelectExplicit),
+        (ResolveState::Select, ResolveEvent::ExplicitProvided),
+        (ResolveState::Select, ResolveEvent::ReadUnbound),
+        (ResolveState::Read, ResolveEvent::Start),
+        (ResolveState::Read, ResolveEvent::SelectExplicit),
+        (ResolveState::Selected, ResolveEvent::Start),
+        (ResolveState::Unbound, ResolveEvent::ReadFailed),
+        (ResolveState::SettingUnreadable, ResolveEvent::ReadSelected),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "illegal resolve wallet cell {} --{}--> must reject",
             state.name(),
             event.name()
         );

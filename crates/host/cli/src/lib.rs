@@ -75,9 +75,3 @@
 pub mod host;
 
 pub use host::*;
-
-fn binding_wallet(
-    binding: &uniclaviger_data::shapes::Binding,
-) -> Option<uniclaviger_data::shapes::WalletAddress> {
-    binding.wallet().cloned()
-}

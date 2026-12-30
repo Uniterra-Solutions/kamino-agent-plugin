@@ -1622,3 +1622,55 @@ fn cli_runtime_request_id_has_a_single_construction_entry() {
         );
     }
 }
+
+#[test]
+fn host_query_resolves_wallet_through_the_closed_resolve_machine() {
+    let spec = &host_query_flow::SPEC;
+    assert_eq!(spec.initial, "ResolveWallet");
+    assert!(spec.states.contains(&"ResolveWallet"));
+    assert!(spec.events.contains(&"WalletResolved"));
+    assert!(!spec.states.contains(&"ReadBinding"));
+    assert!(!spec.events.contains(&"BindingReadSettled"));
+    for (from, event, to) in [
+        (
+            host_query_flow::State::ResolveWallet,
+            host_query_flow::Event::WalletResolved,
+            host_query_flow::State::AcquireTarget,
+        ),
+        (
+            host_query_flow::State::ResolveWallet,
+            host_query_flow::Event::TargetFrozen,
+            host_query_flow::State::QueryLoop,
+        ),
+    ] {
+        assert_eq!(from.step(event), Some(to));
+    }
+    // A query resolves the current scope binding once (no explicit wallet) and
+    // leaves the frozen target untouched for every later dispatch.
+    let mut h = Harness::new();
+    h.tasks
+        .read_results
+        .push_back(ProcessResult::Completed(Binding::unbound(Revision(
+            INITIAL_REVISION,
+        ))));
+    h.tasks
+        .query_outcomes
+        .extend([QueryTaskOutcome::ReportReady(QueryTaskReport {
+            report: sample_report(CommandKind::Query),
+            contract_errors: Vec::new(),
+        })]);
+    let outcome = h.run(request(HostCommand::Query, OutputMode::Json));
+    assert_eq!(outcome.status, HostStatus::Reported);
+    assert_eq!(
+        h.tasks.kinds(),
+        vec![
+            TaskKind::ReadBinding,
+            TaskKind::QueryTask,
+            TaskKind::ProjectOutput,
+        ]
+    );
+    assert_eq!(h.tasks.read_scopes, vec![scope()]);
+    assert_eq!(h.tasks.query_inputs, vec!["Start"]);
+    assert_eq!(h.tasks.store_call_count(), 0);
+    assert_single_write_authority(&h.tasks);
+}

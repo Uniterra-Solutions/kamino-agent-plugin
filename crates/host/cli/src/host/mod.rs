@@ -46,7 +46,9 @@ use uniclaviger_component_wallet_binding::binding_task::{
     UnbindBindingOutcome, UnbindBindingStart, ViewBindingInput, ViewBindingOutcome,
     ViewBindingStart,
 };
-use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddressOutcome};
+use uniclaviger_component_wallet_binding::{
+    ResolveWalletOutcome, ValidateAddressInput, ValidateAddressOutcome,
+};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
@@ -1160,7 +1162,7 @@ impl<'a> Host<'a> {
     }
 
     fn run_query_flow(&mut self, request: &HostRequest, run: &mut HostRun) -> QueryFlowOutcome {
-        let mut state = host_query_flow::State::ReadBinding;
+        let mut state = host_query_flow::State::ResolveWallet;
         let mut pending = QueryPending {
             binding_result: None,
             dispatch: None,
@@ -1168,10 +1170,13 @@ impl<'a> Host<'a> {
         };
         loop {
             let event = match state {
-                host_query_flow::State::ReadBinding => {
-                    let result = self.call_read_binding(&request.scope, run);
-                    pending.binding_result = Some(result);
-                    host_query_flow::Event::BindingReadSettled
+                host_query_flow::State::ResolveWallet => {
+                    let resolution =
+                        position_io::run_resolve_wallet(&request.scope, None, &mut |scope| {
+                            self.call_read_binding(scope, run)
+                        });
+                    pending.binding_result = Some(query_binding_result(resolution));
+                    host_query_flow::Event::WalletResolved
                 }
                 host_query_flow::State::AcquireTarget => {
                     let binding_result = pending
@@ -1442,6 +1447,26 @@ fn route_command(command: HostCommand) -> host_command_flow::State {
     host_command_flow::State::Received
         .step(event)
         .expect("host_command_flow declares every command cell")
+}
+
+/// Map the component ResolveWallet answer to the query task's declared binding
+/// input. Selected and Unbound keep the original binding facts; SettingUnreadable
+/// keeps the original safe error; the read permit never escapes the Host loop.
+fn query_binding_result(outcome: ResolveWalletOutcome) -> ProcessResult<Binding> {
+    match outcome {
+        ResolveWalletOutcome::Selected {
+            binding: Some(binding),
+            ..
+        } => ProcessResult::Completed(binding),
+        ResolveWalletOutcome::Unbound(binding) => ProcessResult::Completed(binding),
+        ResolveWalletOutcome::SettingUnreadable(error) => ProcessResult::Failed(error),
+        ResolveWalletOutcome::Failed(error) => ProcessResult::Failed(error),
+        ResolveWalletOutcome::Selected { binding: None, .. }
+        | ResolveWalletOutcome::ReadRequired => ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "query wallet resolution did not produce a binding answer",
+        )),
+    }
 }
 
 /// Wiring: carry payload values from the query outcome class to the next

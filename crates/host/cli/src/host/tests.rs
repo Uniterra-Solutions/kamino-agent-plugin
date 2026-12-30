@@ -328,7 +328,7 @@ fn query_outcome_event_maps_every_outcome_class_and_records_contract_errors() {
         "every outcome-derived query event must be reachable"
     );
     assert!(
-        !seen.contains("BindingReadSettled"),
-        "binding read settlement is a host step event, not an outcome event"
+        !seen.contains("WalletResolved"),
+        "wallet resolution is a host step event, not an outcome event"
     );
 }
