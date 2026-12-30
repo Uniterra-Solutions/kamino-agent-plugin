@@ -9,7 +9,8 @@ use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_metrics::{
     MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsReadTask, MetricsSource,
-    metrics_read_flow, read_obligation_pnl_flow, read_vault_metrics_flow, read_vault_pnl_flow,
+    metrics_read_flow, read_liquidity_pnl_flow, read_obligation_pnl_flow, read_vault_metrics_flow,
+    read_vault_pnl_flow,
 };
 
 fn test_field_contract(id: &str, unit: &str, status: &str) -> FieldContract {
@@ -302,6 +303,51 @@ fn vault_metrics_machine_has_declared_transition_paths() {
     assert!(
         read_vault_metrics_flow::State::Finalizing
             .step(read_vault_metrics_flow::Event::Decide)
+            .is_none()
+    );
+}
+
+#[test]
+fn liquidity_pnl_machine_has_declared_transition_paths() {
+    assert_machine(
+        "read_liquidity_pnl_flow",
+        &read_liquidity_pnl_flow::SPEC,
+        &["Get", "LookupComplete", "Decide", "ReachFields"],
+        &["Requested", "Fetching", "Deciding", "Finalizing", "Fields"],
+    );
+    for (event, terminal) in [
+        ("ReachNotProvided", "NotProvided"),
+        ("ReachWrongUnit", "WrongUnit"),
+        ("ReachUnknownPeriod", "UnknownPeriod"),
+        ("ReachBadShape", "BadShape"),
+        ("ReachRefused", "Refused"),
+        ("ReachTimeout", "UnavailableTimeout"),
+        ("ReachBudget", "StoppedByBudget"),
+        ("ReachDuplicateCursor", "StoppedDuplicateCursor"),
+        ("ReachUnsupported", "Unsupported"),
+        ("ReachFailed", "Failed"),
+    ] {
+        assert_machine(
+            "read_liquidity_pnl_flow",
+            &read_liquidity_pnl_flow::SPEC,
+            &["SkipGet", "Decide", event],
+            &["Requested", "Deciding", "Finalizing", terminal],
+        );
+    }
+    assert!(read_liquidity_pnl_flow::SPEC.open.is_empty());
+    assert!(
+        read_liquidity_pnl_flow::State::Requested
+            .step(read_liquidity_pnl_flow::Event::ReachFields)
+            .is_none()
+    );
+    assert!(
+        read_liquidity_pnl_flow::State::Fetching
+            .step(read_liquidity_pnl_flow::Event::Get)
+            .is_none()
+    );
+    assert!(
+        read_liquidity_pnl_flow::State::Finalizing
+            .step(read_liquidity_pnl_flow::Event::Decide)
             .is_none()
     );
 }
