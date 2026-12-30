@@ -131,6 +131,68 @@ pub use task::{
 };
 
 use uniclaviger_data::bridge::BridgeCommand;
+use uniclaviger_data::write::SignerSocketPath;
+
+/// Shared execute-only `--signer-socket` extraction for the position and bridge
+/// argv parsers. The option is removed from the residual argv together with
+/// its value; duplicate, missing and invalid paths are fixed syntax errors.
+/// `option_takes_value` belongs to the caller so an option value equal to
+/// `--signer-socket` is never mistaken for the flag.
+fn extract_signer_socket(
+    argv: &[String],
+    option_takes_value: impl Fn(&str) -> bool,
+) -> Result<(Vec<String>, Option<SignerSocketPath>), &'static str> {
+    let mut residual = Vec::with_capacity(argv.len());
+    let mut flag_socket: Option<SignerSocketPath> = None;
+    let mut index = 0usize;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if arg == "--signer-socket" {
+            if flag_socket.is_some() {
+                return Err("duplicate option");
+            }
+            let Some(value) = argv.get(index + 1) else {
+                return Err("missing signer socket path");
+            };
+            match SignerSocketPath::parse(value) {
+                Ok(socket) => flag_socket = Some(socket),
+                Err(_) => return Err("invalid signer socket path"),
+            }
+            index += 2;
+            continue;
+        }
+        residual.push(arg.clone());
+        index += 1;
+        if option_takes_value(arg) && index < argv.len() {
+            residual.push(argv[index].clone());
+            index += 1;
+        }
+    }
+    Ok((residual, flag_socket))
+}
+
+/// Shared execute-only signer-socket resolution: non-execute modes ignore both
+/// the flag and a possibly invalid environment candidate and return `None`;
+/// execute mode prefers the already validated flag over the trimmed non-blank
+/// environment candidate, whose path must then be a valid absolute socket path.
+fn resolve_signer_socket(
+    flag: Option<SignerSocketPath>,
+    env_socket: Option<&str>,
+    execute: bool,
+) -> Result<Option<SignerSocketPath>, &'static str> {
+    if !execute {
+        return Ok(None);
+    }
+    match flag {
+        Some(socket) => Ok(Some(socket)),
+        None => match env_socket.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(text) => SignerSocketPath::parse(text)
+                .map(Some)
+                .map_err(|_| "invalid signer socket path"),
+            None => Ok(None),
+        },
+    }
+}
 
 /// Single terminal command-token recognition table shared by root and bridge
 /// argv parsing. Host code must not rediscover command tokens.

@@ -75,7 +75,7 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub fn rpc_url(&self) -> &str {",
     "pub fn output_mode(&self) -> OutputMode {",
     "pub fn signer_socket(&self) -> Option<&SignerSocketPath> {",
-    "pub fn parse_position_argv(argv: &[String], env_rpc_url: Option<&str>) -> PositionParseOutcome {",
+    "pub fn parse_position_argv(",
     "pub fn position_help_text() -> &'static str {",
     "pub fn position_report_exit_code(report: &PositionReport) -> u8 {",
     "pub fn run(report: &PositionReport, mode: OutputMode) -> ProcessResult<RenderedOutput> {",

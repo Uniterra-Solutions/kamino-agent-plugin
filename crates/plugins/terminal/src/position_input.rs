@@ -191,38 +191,6 @@ fn option_takes_value(arg: &str) -> bool {
     )
 }
 
-fn extract_signer_socket(
-    argv: &[String],
-) -> Result<(Vec<String>, Option<SignerSocketPath>), &'static str> {
-    let mut residual = Vec::with_capacity(argv.len());
-    let mut flag_socket: Option<SignerSocketPath> = None;
-    let mut index = 0usize;
-    while index < argv.len() {
-        let arg = &argv[index];
-        if arg == "--signer-socket" {
-            if flag_socket.is_some() {
-                return Err("duplicate option");
-            }
-            let Some(value) = argv.get(index + 1) else {
-                return Err("missing signer socket path");
-            };
-            match SignerSocketPath::parse(value) {
-                Ok(socket) => flag_socket = Some(socket),
-                Err(_) => return Err("invalid signer socket path"),
-            }
-            index += 2;
-            continue;
-        }
-        residual.push(arg.clone());
-        index += 1;
-        if option_takes_value(arg) && index < argv.len() {
-            residual.push(argv[index].clone());
-            index += 1;
-        }
-    }
-    Ok((residual, flag_socket))
-}
-
 fn parse_account(
     text: Option<String>,
     missing: &'static str,
@@ -347,15 +315,22 @@ fn valid_rpc_url(raw: &str) -> bool {
     true
 }
 
-/// Parse positional arguments (without the program name) and the
-/// `UNICLAVIGER_RPC_URL` environment candidate.
+/// Parse positional arguments (without the program name), the
+/// `UNICLAVIGER_RPC_URL` environment candidate and the execute-only
+/// `UNICLAVIGER_SIGNER_SOCKET` environment candidate.
 ///
 /// Only `deposit-collateral`, `withdraw-collateral`, `repay` and `borrow` pass
 /// through these write-grammar rules; read-only commands are routed elsewhere
 /// and are reported here as an unsupported command without constructing a
-/// request.
-pub fn parse_position_argv(argv: &[String], env_rpc_url: Option<&str>) -> PositionParseOutcome {
-    match parse_inner(argv, env_rpc_url) {
+/// request. The signer socket is resolved only in execute mode: an explicit
+/// `--signer-socket` wins over the trimmed non-blank environment path, while
+/// simulate mode ignores both and exposes `None`.
+pub fn parse_position_argv(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+    env_signer_socket: Option<&str>,
+) -> PositionParseOutcome {
+    match parse_inner(argv, env_rpc_url, env_signer_socket) {
         Ok(Outcome::Help) => PositionParseOutcome::Help,
         Ok(Outcome::Parsed(parsed)) => PositionParseOutcome::Parsed(parsed),
         Err(message) => PositionParseOutcome::Syntax(PositionSyntaxError::new(message)),
@@ -367,8 +342,12 @@ enum Outcome {
     Parsed(ParsedPositionCommand),
 }
 
-fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'static str> {
-    let (residual, signer_socket) = extract_signer_socket(argv)?;
+fn parse_inner(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+    env_signer_socket: Option<&str>,
+) -> Result<Outcome, &'static str> {
+    let (residual, signer_socket) = super::extract_signer_socket(argv, option_takes_value)?;
     let argv = residual.as_slice();
     if super::argv_requests_help(argv) {
         return Ok(Outcome::Help);
@@ -567,6 +546,8 @@ fn parse_inner(argv: &[String], env_rpc_url: Option<&str>) -> Result<Outcome, &'
     let request = PositionRequest::new(scope, wallet, market, obligation, reserve, action, mode)
         .map_err(|_| "invalid position request")?;
     let rpc_url = resolve_rpc_url(rpc_flag.as_deref(), env_rpc_url)?;
+    let signer_socket =
+        super::resolve_signer_socket(signer_socket, env_signer_socket, mode.is_execute())?;
     Ok(Outcome::Parsed(ParsedPositionCommand {
         request,
         rpc_url,

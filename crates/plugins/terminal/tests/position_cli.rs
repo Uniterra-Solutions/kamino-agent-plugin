@@ -27,7 +27,7 @@ const DIGEST_UPPER: &str = "ABABABABABABABABABABABABABABABABABABABABABABABABABAB
 
 fn parse(argv: &[&str], env_rpc_url: Option<&str>) -> PositionParseOutcome {
     let owned: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
-    parse_position_argv(&owned, env_rpc_url)
+    parse_position_argv(&owned, env_rpc_url, None)
 }
 
 fn parsed(outcome: PositionParseOutcome) -> ParsedPositionCommand {
@@ -73,7 +73,15 @@ fn base_argv(command: &str) -> Vec<String> {
 }
 
 fn parse_owned(argv: &[String], env_rpc_url: Option<&str>) -> PositionParseOutcome {
-    parse_position_argv(argv, env_rpc_url)
+    parse_position_argv(argv, env_rpc_url, None)
+}
+
+fn parse_owned_with_signer_env(
+    argv: &[String],
+    env_rpc_url: Option<&str>,
+    env_signer_socket: Option<&str>,
+) -> PositionParseOutcome {
+    parse_position_argv(argv, env_rpc_url, env_signer_socket)
 }
 
 fn with_extra(command: &str, extra: &[&str]) -> Vec<String> {
@@ -688,23 +696,53 @@ fn input_matrix_rejects_missing_wrong_unit_mutual_exclusion_and_unknown_options(
     }
 
     // The terminal parser owns the shared execute-only signer socket flag
-    // syntax; a syntactically valid path parses and is exposed without echo.
-    let signer_argv = vec![
-        "deposit-collateral".into(),
-        "--market".into(),
-        MARKET.into(),
-        "--reserve".into(),
-        RESERVE.into(),
-        "--liquidity-base-units".into(),
-        "40".into(),
-        "--signer-socket".into(),
-        "/tmp/socket".into(),
-    ];
-    let signer_parsed = parsed(parse_owned(&signer_argv, None));
-    assert_eq!(
-        signer_parsed.signer_socket().unwrap().as_str(),
-        "/tmp/socket"
+    // syntax, path validation and execute-only environment resolution. A
+    // syntactically valid path on a simulate command parses but exposes no
+    // signer socket; execute exposes the flag, then a trimmed environment
+    // candidate, while an invalid execute environment path is a syntax error.
+    let signer_argv = with_extra("deposit-collateral", &["--signer-socket", "/tmp/socket"]);
+    let signer_parsed = parsed(parse_owned_with_signer_env(
+        &signer_argv,
+        None,
+        Some("relative-ignored-in-simulate.sock"),
+    ));
+    assert_eq!(signer_parsed.signer_socket(), None);
+
+    let execute_signer_argv = with_extra(
+        "deposit-collateral",
+        &[
+            "--execute",
+            "--confirm-digest",
+            DIGEST_LOWER,
+            "--signer-socket",
+            "/tmp/flag.sock",
+        ],
     );
+    let execute_signer_parsed = parsed(parse_owned_with_signer_env(
+        &execute_signer_argv,
+        None,
+        Some("relative-ignored-because-flag-wins.sock"),
+    ));
+    assert_eq!(
+        execute_signer_parsed.signer_socket().unwrap().as_str(),
+        "/tmp/flag.sock"
+    );
+    let execute_env_argv = with_extra(
+        "deposit-collateral",
+        &["--execute", "--confirm-digest", DIGEST_LOWER],
+    );
+    let execute_env_parsed = parsed(parse_owned_with_signer_env(
+        &execute_env_argv,
+        None,
+        Some("  /tmp/env.sock  "),
+    ));
+    assert_eq!(
+        execute_env_parsed.signer_socket().unwrap().as_str(),
+        "/tmp/env.sock"
+    );
+    let invalid_env =
+        parse_owned_with_signer_env(&execute_env_argv, None, Some("relative-env.sock"));
+    assert_eq!(syntax(invalid_env).message(), "invalid signer socket path");
 
     // Read-only commands never enter the write grammar; even write-only flags
     // after them do not produce write-mode or confirmation errors.

@@ -1,15 +1,13 @@
 //! Formal argv -> Host entry for the four v2 position-management commands.
 //!
-//! The module owns only CLI wiring: T04 grammar/endpoint parsing, the
-//! execute-only `--signer-socket` selector, construction of the frozen T12
-//! `HostPositionSession` with one immutable endpoint and its isolated
-//! read/transaction transports, one invocation identity, output mode and exit
-//! code. It performs no business decision, never prompts for confirmation and
-//! never opens a signer socket outside the reviewed execution port.
+//! The module owns only CLI wiring: T04 grammar/endpoint parsing, consuming
+//! the terminal-resolved execute-only `--signer-socket` selector, construction
+//! of the frozen T12 `HostPositionSession` with one immutable endpoint and its
+//! isolated read/transaction transports, one invocation identity, output mode
+//! and exit code. It performs no business decision, never prompts for
+//! confirmation and never opens a signer socket outside the reviewed execution
+//! port.
 #![allow(dead_code)]
-
-#[path = "signer_socket.rs"]
-mod signer_socket;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +24,6 @@ use uniclaviger_data::position::{
     PositionReadInput, PositionRequest, PositionSnapshot, PositionTaskResult,
 };
 use uniclaviger_data::shapes::{AccountId, RequestId, Slot, Timestamp};
-use uniclaviger_data::write::SignerSocketPath;
 use uniclaviger_host::{
     HostClock, HostIo, HostPositionSession, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
     PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
@@ -97,7 +94,6 @@ enum ParsedCli {
     Ready {
         parsed: ParsedPositionCommand,
         endpoint: PositionReadEndpoint,
-        signer_socket: Option<SignerSocketPath>,
     },
 }
 
@@ -106,7 +102,7 @@ fn parse_invocation(
     env_rpc_url: Option<&str>,
     env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    let parsed = match parse_position_argv(argv, env_rpc_url) {
+    let parsed = match parse_position_argv(argv, env_rpc_url, env_signer_socket) {
         PositionParseOutcome::Help => return ParsedCli::Help,
         PositionParseOutcome::Syntax(error) => return ParsedCli::Syntax(error.message()),
         PositionParseOutcome::Parsed(parsed) => parsed,
@@ -115,19 +111,7 @@ fn parse_invocation(
         Ok(endpoint) => endpoint,
         Err(_) => return ParsedCli::Syntax("invalid mainnet RPC endpoint"),
     };
-    let signer_socket = match signer_socket::resolve_signer_socket(
-        parsed.signer_socket().cloned(),
-        env_signer_socket,
-        parsed.request().mode().is_execute(),
-    ) {
-        Ok(socket) => socket,
-        Err(message) => return ParsedCli::Syntax(message),
-    };
-    ParsedCli::Ready {
-        parsed,
-        endpoint,
-        signer_socket,
-    }
+    ParsedCli::Ready { parsed, endpoint }
 }
 
 fn run_ready(
@@ -214,11 +198,7 @@ pub(super) fn run_production_with(
             stdout: String::new(),
             stderr: message.to_string(),
         },
-        ParsedCli::Ready {
-            parsed,
-            endpoint,
-            signer_socket,
-        } => {
+        ParsedCli::Ready { parsed, endpoint } => {
             let ProductionHostDependencies {
                 clock,
                 io,
@@ -233,7 +213,7 @@ pub(super) fn run_production_with(
                 store.clone(),
                 endpoint.clone(),
                 execution_write_transport,
-                signer_socket,
+                parsed.signer_socket().cloned(),
             );
             let mut planner = KlendPlannerAdapter;
             let mut nonce = ProductionNonce::new();
@@ -525,13 +505,10 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
             eprintln!("{message}");
             return ExitCode::from(2);
         }
-        ParsedCli::Ready {
-            parsed,
-            endpoint,
-            signer_socket,
-        } => (parsed, endpoint, signer_socket),
+        ParsedCli::Ready { parsed, endpoint } => (parsed, endpoint),
     };
-    let (parsed, endpoint, signer_socket) = parsed;
+    let (parsed, endpoint) = parsed;
+    let signer_socket = parsed.signer_socket().cloned();
     let clock = SystemClock;
     let store = match LocalStore::at_default_location() {
         Ok(store) => store,

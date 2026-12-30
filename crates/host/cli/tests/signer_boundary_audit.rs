@@ -318,6 +318,35 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
     let signer_client_lib =
         fs::read_to_string(root.join("crates/plugins/signer-client/src/lib.rs")).unwrap();
     assert!(signer_client_lib.contains("compile_fail"));
+
+    // The shared signer-socket grammar, path validation and execute-only
+    // environment resolution live once in the terminal crate; the Host CLI
+    // consumes the parsed socket and keeps no resolution module or helper.
+    assert!(
+        !root.join("crates/host/cli/src/signer_socket.rs").exists(),
+        "Host signer_socket module must stay deleted"
+    );
+    let terminal_lib = fs::read_to_string(root.join("crates/plugins/terminal/src/lib.rs")).unwrap();
+    assert!(terminal_lib.contains("fn extract_signer_socket("));
+    assert!(terminal_lib.contains("fn resolve_signer_socket("));
+    for relative in [
+        "crates/host/cli/src/position_cli.rs",
+        "crates/host/cli/src/bridge_cli.rs",
+    ] {
+        let source = fs::read_to_string(root.join(relative)).unwrap();
+        assert!(
+            !source.contains("resolve_signer_socket"),
+            "{relative} must consume the terminal-resolved signer socket"
+        );
+        assert!(
+            !source.contains("extract_signer_socket"),
+            "{relative} must not parse signer-socket flags"
+        );
+        assert!(
+            !source.contains("signer_socket::"),
+            "{relative} must not keep a Host signer_socket module"
+        );
+    }
 }
 
 #[test]

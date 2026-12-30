@@ -289,7 +289,7 @@ fn old_binding_query_position_and_help_commands_remain_unchanged_offline() {
         "mainnet-beta".to_string(),
     ];
     assert!(matches!(
-        parse_position_argv(&old_ok, None),
+        parse_position_argv(&old_ok, None, None),
         PositionParseOutcome::Parsed(_)
     ));
     for argv in [
@@ -301,12 +301,12 @@ fn old_binding_query_position_and_help_commands_remain_unchanged_offline() {
         let owned: Vec<String> = argv.iter().map(|value| (*value).to_string()).collect();
         assert!(
             matches!(
-                parse_position_argv(&owned, None),
+                parse_position_argv(&owned, None, None),
                 PositionParseOutcome::Syntax(_)
             ),
             "old position syntax must stay rejected: {argv:?}"
         );
-        assert_eq!(parse_position_argv(&owned, None).exit_code(), 2);
+        assert_eq!(parse_position_argv(&owned, None, None).exit_code(), 2);
     }
     let read_only_with_write =
         run_binary(&temp.path, &["view", "--market", market, "--json"], None);
@@ -573,7 +573,7 @@ fn evm_endpoints_never_fall_back_to_solana_settings_and_precedence_holds() {
         Some("\t"),
     );
     assert_eq!(code, 0, "{output}");
-    let parsed = match parse_bridge_argv(&["routes".to_string()], Some("   "), None, None) {
+    let parsed = match parse_bridge_argv(&["routes".to_string()], Some("   "), None, None, None) {
         BridgeParseOutcome::Parsed(parsed) => parsed,
         other => panic!("{other:?}"),
     };
@@ -590,7 +590,7 @@ fn evm_endpoints_never_fall_back_to_solana_settings_and_precedence_holds() {
         vec!["routes", "--network", "mainnet-beta"],
     ] {
         let owned: Vec<String> = rejected.iter().map(|value| (*value).to_string()).collect();
-        let outcome = parse_bridge_argv(&owned, Some(ETH_URL), Some(ARB_URL), Some(IRIS_URL));
+        let outcome = parse_bridge_argv(&owned, Some(ETH_URL), Some(ARB_URL), Some(IRIS_URL), None);
         assert!(matches!(outcome, BridgeParseOutcome::Syntax(_)));
     }
     // Bridge write commands default to simulate, never execute without pair.
@@ -609,7 +609,7 @@ fn evm_endpoints_never_fall_back_to_solana_settings_and_precedence_holds() {
         "--fee-bound".to_string(),
         "0.5".to_string(),
     ];
-    let parsed = match parse_bridge_argv(&owned, None, None, None) {
+    let parsed = match parse_bridge_argv(&owned, None, None, None, None) {
         BridgeParseOutcome::Parsed(parsed) => parsed,
         other => panic!("{other:?}"),
     };
@@ -861,7 +861,7 @@ fn bridge_parser_exposes_no_solana_endpoint_fallback_arguments() {
         ],
     ] {
         let owned: Vec<String> = argv.iter().map(|value| (*value).to_string()).collect();
-        let outcome = parse_bridge_argv(&owned, None, None, None);
+        let outcome = parse_bridge_argv(&owned, None, None, None, None);
         assert!(matches!(outcome, BridgeParseOutcome::Syntax(_)));
         assert_eq!(outcome.exit_code(), 2);
     }
@@ -880,14 +880,14 @@ fn bridge_parser_exposes_no_solana_endpoint_fallback_arguments() {
     .map(|value| (*value).to_string())
     .collect();
     assert!(matches!(
-        parse_bridge_argv(&owned, None, None, None),
+        parse_bridge_argv(&owned, None, None, None, None),
         BridgeParseOutcome::Parsed(_)
     ));
     let mut mixed = owned.clone();
     mixed.push("--transfer-id".into());
     mixed.push("transfer-0001".into());
     assert!(matches!(
-        parse_bridge_argv(&mixed, None, None, None),
+        parse_bridge_argv(&mixed, None, None, None, None),
         BridgeParseOutcome::Syntax(_)
     ));
     let _ =

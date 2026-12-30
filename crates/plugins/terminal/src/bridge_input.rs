@@ -320,38 +320,6 @@ fn option_takes_value(arg: &str) -> bool {
     )
 }
 
-fn extract_signer_socket(
-    argv: &[String],
-) -> Result<(Vec<String>, Option<SignerSocketPath>), &'static str> {
-    let mut residual = Vec::with_capacity(argv.len());
-    let mut flag_socket: Option<SignerSocketPath> = None;
-    let mut index = 0usize;
-    while index < argv.len() {
-        let arg = &argv[index];
-        if arg == "--signer-socket" {
-            if flag_socket.is_some() {
-                return Err("duplicate option");
-            }
-            let Some(value) = argv.get(index + 1) else {
-                return Err("missing signer socket path");
-            };
-            match SignerSocketPath::parse(value) {
-                Ok(socket) => flag_socket = Some(socket),
-                Err(_) => return Err("invalid signer socket path"),
-            }
-            index += 2;
-            continue;
-        }
-        residual.push(arg.clone());
-        index += 1;
-        if option_takes_value(arg) && index < argv.len() {
-            residual.push(argv[index].clone());
-            index += 1;
-        }
-    }
-    Ok((residual, flag_socket))
-}
-
 fn parse_chain(
     text: Option<&str>,
     missing: &'static str,
@@ -710,18 +678,29 @@ fn option_allowed(command: BridgeCommand, flag: &str) -> bool {
     }
 }
 
-/// Parse positional bridge arguments (without the program name) and the three
-/// network-specific endpoint environment candidates.
+/// Parse positional bridge arguments (without the program name), the three
+/// network-specific endpoint environment candidates and the execute-only
+/// `UNICLAVIGER_SIGNER_SOCKET` environment candidate.
 ///
 /// There is intentionally no Solana `UNICLAVIGER_RPC_URL` candidate and no
-/// generic `--rpc-url` alias in this grammar.
+/// generic `--rpc-url` alias in this grammar. The signer socket is resolved
+/// only for execute commands: an explicit `--signer-socket` wins over the
+/// trimmed non-blank environment path, while simulate/read-only commands
+/// ignore both and expose `None`.
 pub fn parse_bridge_argv(
     argv: &[String],
     ethereum_env: Option<&str>,
     arbitrum_env: Option<&str>,
     iris_env: Option<&str>,
+    env_signer_socket: Option<&str>,
 ) -> BridgeParseOutcome {
-    match parse_inner(argv, ethereum_env, arbitrum_env, iris_env) {
+    match parse_inner(
+        argv,
+        ethereum_env,
+        arbitrum_env,
+        iris_env,
+        env_signer_socket,
+    ) {
         Ok(Outcome::Help) => BridgeParseOutcome::Help,
         Ok(Outcome::Parsed(parsed)) => BridgeParseOutcome::Parsed(parsed),
         Err(message) => BridgeParseOutcome::Syntax(BridgeSyntaxError::new(message)),
@@ -739,8 +718,9 @@ fn parse_inner(
     ethereum_env: Option<&str>,
     arbitrum_env: Option<&str>,
     iris_env: Option<&str>,
+    env_signer_socket: Option<&str>,
 ) -> Result<Outcome, &'static str> {
-    let (residual, signer_socket) = extract_signer_socket(argv)?;
+    let (residual, signer_socket) = super::extract_signer_socket(argv, option_takes_value)?;
     let argv = residual.as_slice();
     if super::argv_requests_help(argv) {
         return Ok(Outcome::Help);
@@ -1092,6 +1072,8 @@ fn parse_inner(
         "invalid Iris URL",
     )?;
 
+    let execute = matches!(execution, BridgeExecutionMode::Execute(_));
+    let signer_socket = super::resolve_signer_socket(signer_socket, env_signer_socket, execute)?;
     Ok(Outcome::Parsed(ParsedBridgeCommand {
         command,
         input,

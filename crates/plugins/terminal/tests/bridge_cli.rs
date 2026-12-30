@@ -35,7 +35,18 @@ fn parse_env(
     iris_env: Option<&str>,
 ) -> BridgeParseOutcome {
     let owned: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
-    parse_bridge_argv(&owned, ethereum_env, arbitrum_env, iris_env)
+    parse_bridge_argv(&owned, ethereum_env, arbitrum_env, iris_env, None)
+}
+
+fn parse_env_signer(
+    argv: &[&str],
+    ethereum_env: Option<&str>,
+    arbitrum_env: Option<&str>,
+    iris_env: Option<&str>,
+    signer_env: Option<&str>,
+) -> BridgeParseOutcome {
+    let owned: Vec<String> = argv.iter().map(|value| value.to_string()).collect();
+    parse_bridge_argv(&owned, ethereum_env, arbitrum_env, iris_env, signer_env)
 }
 
 fn parse(argv: &[&str]) -> BridgeParseOutcome {
@@ -137,7 +148,7 @@ fn with_extra(base: &[String], extra: &[&str]) -> Vec<String> {
 }
 
 fn parse_owned(argv: &[String]) -> BridgeParseOutcome {
-    parse_bridge_argv(argv, None, None, None)
+    parse_bridge_argv(argv, None, None, None, None)
 }
 
 fn eth_to_sol() -> BridgeRoute {
@@ -1284,21 +1295,89 @@ fn command_matrix_rejects_missing_wrong_and_incompatible_options() {
         assert!(!error.message().contains(EVM_HASH));
         assert!(!error.message().contains("a.example"));
     }
-    let signer_parsed = parsed(parse(&[
-        "receive",
-        "--transfer-id",
-        "transfer-0001",
-        "--destination",
-        "solana-mainnet-beta",
-        "--payer",
-        SOL_WALLET,
-        "--signer-socket",
-        "/tmp/socket",
-    ]));
+    let simulate_signer = parse_env_signer(
+        &[
+            "receive",
+            "--transfer-id",
+            "transfer-0001",
+            "--destination",
+            "solana-mainnet-beta",
+            "--payer",
+            SOL_WALLET,
+            "--signer-socket",
+            "/tmp/socket",
+        ],
+        None,
+        None,
+        None,
+        Some("relative-ignored-in-simulate.sock"),
+    );
+    assert_eq!(parsed(simulate_signer).signer_socket(), None);
+    let execute_signer = parse_env_signer(
+        &[
+            "receive",
+            "--transfer-id",
+            "transfer-0001",
+            "--destination",
+            "solana-mainnet-beta",
+            "--payer",
+            SOL_WALLET,
+            "--execute",
+            "--confirm-digest",
+            DIGEST_LOWER,
+            "--signer-socket",
+            "/tmp/socket",
+        ],
+        None,
+        None,
+        None,
+        Some("relative-ignored-because-flag-wins.sock"),
+    );
     assert_eq!(
-        signer_parsed.signer_socket().unwrap().as_str(),
+        parsed(execute_signer).signer_socket().unwrap().as_str(),
         "/tmp/socket"
     );
+    let execute_env = parse_env_signer(
+        &[
+            "receive",
+            "--transfer-id",
+            "transfer-0001",
+            "--destination",
+            "solana-mainnet-beta",
+            "--payer",
+            SOL_WALLET,
+            "--execute",
+            "--confirm-digest",
+            DIGEST_LOWER,
+        ],
+        None,
+        None,
+        None,
+        Some("  /tmp/env.sock  "),
+    );
+    assert_eq!(
+        parsed(execute_env).signer_socket().unwrap().as_str(),
+        "/tmp/env.sock"
+    );
+    let invalid_env = parse_env_signer(
+        &[
+            "receive",
+            "--transfer-id",
+            "transfer-0001",
+            "--destination",
+            "solana-mainnet-beta",
+            "--payer",
+            SOL_WALLET,
+            "--execute",
+            "--confirm-digest",
+            DIGEST_LOWER,
+        ],
+        None,
+        None,
+        None,
+        Some("relative-env.sock"),
+    );
+    assert_eq!(syntax(invalid_env).message(), "invalid signer socket path");
 }
 
 #[test]
