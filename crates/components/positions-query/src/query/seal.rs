@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use uniclaviger_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
-use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
+use uniclaviger_data::positions::{
+    FieldCatalog, FieldContract, JSON_SCHEMA_VERSION, PendingVerification,
+};
 use uniclaviger_data::shapes::*;
 
 /// Summary of the coverage decision for one dataset.
@@ -26,13 +28,13 @@ pub(crate) struct CoverageAssessment {
 
 /// Decide the report status from a dataset without consuming the caller's
 /// evidence. The returned report is deterministic for equal input.
-pub(crate) fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {
-    reduce(binding, dataset).report
+pub(crate) fn seal_dataset(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Report {
+    reduce(binding, dataset, catalog).report
 }
 
 /// Return only the coverage decision for a dataset.
-pub(crate) fn assess_dataset(dataset: &Dataset) -> CoverageAssessment {
-    let reduction = reduce(&Binding::unbound(Revision::INITIAL), dataset);
+pub(crate) fn assess_dataset(dataset: &Dataset, catalog: &FieldCatalog) -> CoverageAssessment {
+    let reduction = reduce(&Binding::unbound(Revision::INITIAL), dataset, catalog);
     CoverageAssessment {
         usable_facts: reduction.usable_facts,
         proven_empty_scope: reduction.proven_empty_scope,
@@ -502,13 +504,23 @@ fn rekey_conflict(
     rekeyed
 }
 
-fn field_is_pending(field: &FieldId) -> bool {
-    let catalog = uniclaviger_data::positions::field_catalog();
-    match catalog.get(field.as_str()) {
+fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
+    catalog.fields.iter().find(|field| field.id == id)
+}
+
+fn catalog_pending<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a PendingVerification> {
+    catalog
+        .pending_verification
+        .iter()
+        .find(|pending| pending.field_id == id)
+}
+
+fn field_is_pending(field: &FieldId, catalog: &FieldCatalog) -> bool {
+    match catalog_field(catalog, field.as_str()) {
         None => true,
         Some(contract) => {
             contract.verification.status == "pending"
-                || catalog.pending_for(field.as_str()).is_some()
+                || catalog_pending(catalog, field.as_str()).is_some()
         }
     }
 }
@@ -525,6 +537,7 @@ fn values_conflict(first: &Observation, second: &Observation) -> bool {
 fn canonicalize_record_observations(
     key: &PositionKey,
     observations: Vec<Observation>,
+    catalog: &FieldCatalog,
 ) -> (Vec<Observation>, Vec<ConflictingObservation>) {
     let mut by_line_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
         BTreeMap::new();
@@ -552,7 +565,7 @@ fn canonicalize_record_observations(
             .map(merge_equal_observations)
             .collect();
         merged.sort_by_key(observation_sort_key);
-        if !field_is_pending(&field) {
+        if !field_is_pending(&field, catalog) {
             for i in 0..merged.len() {
                 for j in (i + 1)..merged.len() {
                     if values_conflict(&merged[i], &merged[j]) {
@@ -602,7 +615,7 @@ struct Reduction {
     proven_empty_scope: bool,
 }
 
-fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
+fn reduce(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Reduction {
     let target = &dataset.target;
     let mut issues: Vec<Issue> = Vec::new();
     for issue in &dataset.issues {
@@ -935,7 +948,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
     let mut attributed_observations: Vec<Observation> = Vec::new();
     let mut detected_conflicts: Vec<ConflictingObservation> = Vec::new();
     for (key, observations) in grouped_raw {
-        let (canonical, conflicts) = canonicalize_record_observations(&key, observations);
+        let (canonical, conflicts) = canonicalize_record_observations(&key, observations, catalog);
         attributed_observations.extend(canonical);
         detected_conflicts.extend(conflicts);
     }
@@ -954,8 +967,7 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
         {
             push_issue(&mut issues, issue);
         }
-        let catalog = uniclaviger_data::positions::field_catalog();
-        match catalog.get(observation.field.as_str()) {
+        match catalog_field(catalog, observation.field.as_str()) {
             None => push_issue(
                 &mut issues,
                 Issue {
@@ -975,10 +987,9 @@ fn reduce(binding: &Binding, dataset: &Dataset) -> Reduction {
             ),
             Some(contract)
                 if contract.verification.status == "pending"
-                    || catalog.pending_for(contract.id.as_str()).is_some() =>
+                    || catalog_pending(catalog, contract.id.as_str()).is_some() =>
             {
-                let reason = catalog
-                    .pending_for(contract.id.as_str())
+                let reason = catalog_pending(catalog, contract.id.as_str())
                     .map(|pending| pending.reason.clone())
                     .unwrap_or_else(|| contract.verification.note.clone());
                 push_issue(

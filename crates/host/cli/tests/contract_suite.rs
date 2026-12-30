@@ -19,10 +19,36 @@ use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PortfolioReadRequest, PricingBasis,
 };
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{FieldCatalog, MintDecimalsCatalog, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 use uniclaviger_metrics as metrics_plugin;
 use uniclaviger_portfolio as portfolio_plugin;
+use uniclaviger_store::{
+    LoadDecimalsOutcome, LoadDecimalsTask, LoadFieldCatalogOutcome, LoadFieldCatalogTask,
+};
+
+fn field_catalog() -> &'static FieldCatalog {
+    static CATALOG: std::sync::OnceLock<FieldCatalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| match LoadFieldCatalogTask::load() {
+        LoadFieldCatalogOutcome::Fields(fields) => fields,
+        other => panic!("field catalog must load, got {other:?}"),
+    })
+}
+
+fn mint_decimals() -> &'static MintDecimalsCatalog {
+    static DECIMALS: std::sync::OnceLock<MintDecimalsCatalog> = std::sync::OnceLock::new();
+    DECIMALS.get_or_init(|| match LoadDecimalsTask::load() {
+        LoadDecimalsOutcome::Decimals(decimals) => decimals,
+        other => panic!("decimals catalog must load, got {other:?}"),
+    })
+}
+
+fn catalog_field(field: &FieldId) -> bool {
+    field_catalog()
+        .fields
+        .iter()
+        .any(|row| row.id == field.as_str())
+}
 
 const API_BASE: &str = "https://api.kamino.finance";
 const READ_AT: i64 = 1_767_000_000_000;
@@ -1031,8 +1057,9 @@ fn replay_metrics(
     let source = metrics_plugin::MetricsHttpSource::new(
         Box::new(transport),
         metrics_plugin::MetricsConfig::new(API_BASE),
+        field_catalog(),
     );
-    let outcome = metrics_plugin::MetricsReadTask::new(&source).run(request);
+    let outcome = metrics_plugin::MetricsReadTask::new(&source, field_catalog()).run(request);
     let calls = calls.borrow().clone();
     (outcome, calls)
 }
@@ -1070,6 +1097,7 @@ fn replay_portfolio(entry: &ManifestEntry, body: &str) -> (ExternalEvidence, Vec
     let outcome = portfolio_plugin::PortfolioTask::new(
         &transport,
         portfolio_plugin::PortfolioConfig::new(API_BASE),
+        mint_decimals(),
     )
     .run(&request, Timestamp::from_millis(READ_AT));
     let calls = calls.borrow().clone();
@@ -1190,6 +1218,20 @@ fn every_manifest_fixture_replays_through_plugins() {
                     .collect();
                 assert_eq!(actual_net_values, expected_net_values);
                 assert_eq!(evidence.source.origin, SourceOrigin::PortfolioApi);
+                // Every real fixture observation maps to a catalog field; real
+                // lending fields are projected as dedicated field ids.
+                for observation in &evidence.observations {
+                    assert!(
+                        catalog_field(&observation.field),
+                        "unmapped observation field {}",
+                        observation.field.as_str()
+                    );
+                    assert!(
+                        !observation.field.as_str().ends_with("extra_columns"),
+                        "real fixture field hidden in {}",
+                        observation.field.as_str()
+                    );
+                }
             }
             FixtureKind::ObligationPnl => {
                 let target = target_for(&entry.wallet);

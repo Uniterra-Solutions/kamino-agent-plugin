@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use uniclaviger_data::positions::MintDecimalsCatalog;
 use uniclaviger_data::shapes::*;
 
 use super::json::{self, Json};
@@ -299,6 +300,7 @@ pub(crate) struct TranslateContext<'a> {
     pub(crate) row_index: usize,
     pub(crate) price_available: bool,
     pub(crate) rate_available: bool,
+    pub(crate) mint_decimals: &'a MintDecimalsCatalog,
 }
 
 pub(crate) struct RecordTranslation {
@@ -1532,7 +1534,7 @@ impl<'a> Translator<'a> {
                 line.clone(),
                 quantity_field,
                 amount,
-                Unit::TokenAmount(resolve_token_decimals(token, mint)),
+                Unit::TokenAmount(resolve_token_decimals(token, mint, self.ctx.mint_decimals)),
                 MissingPolicy::Generic,
             );
         }
@@ -1657,7 +1659,7 @@ impl<'a> Translator<'a> {
             );
         }
         let asset_mint = mint_field(record, &["tokenMint", "token_mint", "mint", "asset"]);
-        let decimals = resolve_token_decimals(record, asset_mint);
+        let decimals = resolve_token_decimals(record, asset_mint, self.ctx.mint_decimals);
         let balance = record.get_any(&["amount", "balance", "balance_token", "balanceToken"]);
         if let Some(raw) = balance {
             self.push_decimal_value(
@@ -1766,7 +1768,7 @@ impl<'a> Translator<'a> {
             );
         }
         let asset_mint = mint_field(record, &["tokenMint", "token_mint", "mint"]);
-        let decimals = resolve_token_decimals(record, asset_mint);
+        let decimals = resolve_token_decimals(record, asset_mint, self.ctx.mint_decimals);
         if let Some(raw) = record
             .get_any(&["shares", "share_quantity", "shareQuantity"])
             .or_else(|| record.get_any(&["amount"]))
@@ -1811,7 +1813,11 @@ impl<'a> Translator<'a> {
             "liquidity.share_quantity",
             record,
             &["share_quantity", "shareQuantity", "shares"],
-            Unit::TokenAmount(resolve_token_decimals(record, share_mint)),
+            Unit::TokenAmount(resolve_token_decimals(
+                record,
+                share_mint,
+                self.ctx.mint_decimals,
+            )),
             MissingPolicy::Generic,
         );
         self.push_optional_decimal(
@@ -1911,7 +1917,7 @@ impl<'a> Translator<'a> {
                     None,
                     field,
                     decoded,
-                    Unit::TokenAmount(resolve_token_decimals(raw, None)),
+                    Unit::TokenAmount(resolve_token_decimals(raw, None, self.ctx.mint_decimals)),
                 );
             } else {
                 self.push_text_obs(
@@ -1950,7 +1956,7 @@ impl<'a> Translator<'a> {
                 line.clone(),
                 field,
                 amount,
-                Unit::TokenAmount(resolve_token_decimals(raw, mint)),
+                Unit::TokenAmount(resolve_token_decimals(raw, mint, self.ctx.mint_decimals)),
                 MissingPolicy::Generic,
             );
         }
@@ -1993,7 +1999,7 @@ impl<'a> Translator<'a> {
             "staking.staked_quantity",
             record,
             &["amount", "staked", "staked_quantity", "stakedQuantity"],
-            Unit::TokenAmount(resolve_token_decimals(record, mint)),
+            Unit::TokenAmount(resolve_token_decimals(record, mint, self.ctx.mint_decimals)),
             MissingPolicy::Generic,
         );
         if let Some(symbol) = record.get("symbol") {
@@ -2039,7 +2045,7 @@ impl<'a> Translator<'a> {
             .get_any(&["tokenMint", "token_mint", "mint"])
             .and_then(Json::as_str)
             .filter(|value| !value.trim().is_empty());
-        let ticket_decimals = resolve_token_decimals(record, token_mint);
+        let ticket_decimals = resolve_token_decimals(record, token_mint, self.ctx.mint_decimals);
         let ticket_line = token_mint.map(|mint| AssetLine {
             direction: Direction::Ticket,
             reserve: reserve.clone(),
@@ -2237,14 +2243,22 @@ fn mint_field<'a>(record: &'a Json, keys: &[&str]) -> Option<&'a str> {
         .filter(|mint| !mint.trim().is_empty())
 }
 
+/// Mint decimals lookup owned by the portfolio plugin over Host-injected
+/// catalog values.
+fn mint_decimals_for(catalog: &MintDecimalsCatalog, mint: &str) -> Option<u8> {
+    catalog
+        .mints
+        .iter()
+        .find(|entry| entry.mint == mint)
+        .map(|entry| entry.decimals)
+}
+
 /// Resolve token decimals for one observation: an explicit record/token field
 /// wins, then the mint->decimals catalog for that observation's mint. Unknown
 /// mints with no explicit field keep the deterministic legacy fallback of 0.
-fn resolve_token_decimals(record: &Json, mint: Option<&str>) -> u8 {
+fn resolve_token_decimals(record: &Json, mint: Option<&str>, catalog: &MintDecimalsCatalog) -> u8 {
     explicit_decimals(record)
-        .or_else(|| {
-            mint.and_then(|mint| uniclaviger_data::positions::mint_decimals().decimals_for(mint))
-        })
+        .or_else(|| mint.and_then(|mint| mint_decimals_for(catalog, mint)))
         .unwrap_or(0)
 }
 

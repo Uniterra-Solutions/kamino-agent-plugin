@@ -4,18 +4,91 @@
 use std::collections::BTreeSet;
 
 use super::{
-    breaks_group_count, field_requirement, group_for_key, group_for_kind, group_for_section,
-    group_label, has_unique_key, is_field_mapped, is_underlying_borrow, kind_label, map_field,
-    missing_reason_issue_code, page_group_from_str, reconcile, reconcile_task, sections_for_group,
-    unit_matches_catalog, unmapped_field_issues, unmapped_fields, validate_field_catalog,
-    validate_field_contract,
+    breaks_group_count, group_for_key, group_for_kind, group_label, has_unique_key,
+    is_underlying_borrow, kind_label, missing_reason_issue_code, page_group_from_str,
+    unit_matches_catalog, validate_field_contract,
 };
 use serde_json::Value;
-use uniclaviger_data::contracts::{FieldRequirementStatus, ProcessResult, ReconciledPositions};
-use uniclaviger_data::positions::{
-    FieldContract, field_catalog, field_catalog as cached_catalog, source_map,
+use uniclaviger_data::contracts::{
+    FieldRequirement, FieldRequirementStatus, ProcessResult, ReconciledPositions,
 };
+use uniclaviger_data::positions::{FieldCatalog, FieldContract, SourceMap};
 use uniclaviger_data::shapes::*;
+
+fn fixtures_catalogs() -> (FieldCatalog, SourceMap) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../contracts/positions");
+    let catalog: FieldCatalog = serde_json::from_str(
+        &std::fs::read_to_string(root.join("field-catalog.json")).expect("read field catalog"),
+    )
+    .expect("parse field catalog");
+    let map: SourceMap = serde_json::from_str(
+        &std::fs::read_to_string(root.join("source-map.json")).expect("read source map"),
+    )
+    .expect("parse source map");
+    (catalog, map)
+}
+
+fn field_catalog() -> FieldCatalog {
+    fixtures_catalogs().0
+}
+
+fn cached_catalog() -> FieldCatalog {
+    fixtures_catalogs().0
+}
+
+fn source_map() -> SourceMap {
+    fixtures_catalogs().1
+}
+
+fn map_field(field: &FieldId) -> Option<FieldContract> {
+    let (catalog, _) = fixtures_catalogs();
+    super::map_field(&catalog, field).cloned()
+}
+
+fn is_field_mapped(field: &FieldId) -> bool {
+    map_field(field).is_some()
+}
+
+fn field_requirement(field: &FieldId) -> Option<FieldRequirement> {
+    let (catalog, _) = fixtures_catalogs();
+    super::field_requirement(&catalog, field)
+}
+
+fn group_for_section(section: PortfolioSection) -> PageGroup {
+    let (_, map) = fixtures_catalogs();
+    super::group_for_section(section, &map)
+}
+
+fn sections_for_group(group: PageGroup) -> Vec<PortfolioSection> {
+    let (_, map) = fixtures_catalogs();
+    super::sections_for_group(group, &map)
+}
+
+fn reconcile(dataset: &Dataset) -> ReconciledPositions {
+    let (catalog, map) = fixtures_catalogs();
+    super::reconcile(dataset, &catalog, &map)
+}
+
+fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
+    let (catalog, map) = fixtures_catalogs();
+    super::reconcile_task(dataset, catalog, map)
+}
+
+fn validate_field_catalog() -> Vec<Issue> {
+    let (catalog, map) = fixtures_catalogs();
+    super::validate_field_catalog(&catalog, &map)
+}
+
+fn unmapped_fields(dataset: &Dataset) -> Vec<FieldId> {
+    let (catalog, _) = fixtures_catalogs();
+    super::unmapped_fields(&catalog, dataset)
+}
+
+fn unmapped_field_issues(dataset: &Dataset) -> Vec<Issue> {
+    let (catalog, _) = fixtures_catalogs();
+    super::unmapped_field_issues(&catalog, dataset)
+}
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "CktdckSe6NPFRwUFEwx8GqKSsQnai7KhMdSeLKexrfz";
@@ -1219,7 +1292,10 @@ fn field_mapping_is_complete_pending_stays_explicit_and_unmapped_is_caught() {
                 field.id
             );
             assert!(
-                catalog.pending_for(&field.id).is_some(),
+                catalog
+                    .pending_verification
+                    .iter()
+                    .any(|pending| pending.field_id == field.id),
                 "{} needs a pending_verification entry",
                 field.id
             );

@@ -9,7 +9,10 @@ use uniclaviger_data::contracts::{
     Currency, EvidenceOutcome, ExternalEvidence, FieldAnswer, FieldRequest, MetricsReadRequest,
     ObservationPeriod, PricingBasis, StopReason,
 };
-use uniclaviger_data::positions::{PAGE_VERSION, field_catalog};
+use uniclaviger_data::positions::{
+    CONTRACT_VERSION, FieldCatalog, FieldContract, FieldSource, FieldVerification, PAGE_VERSION,
+    REFERENCE_DATE,
+};
 use uniclaviger_data::shapes::*;
 use uniclaviger_metrics::{
     MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsReadTask, MetricsSource,
@@ -19,11 +22,13 @@ fn collect_metrics(
     request: MetricsReadRequest,
     source: &dyn MetricsSource,
 ) -> uniclaviger_metrics::MetricsCollection {
-    MetricsReadTask::new(source).run(request).collection
+    MetricsReadTask::new(source, &field_catalog())
+        .run(request)
+        .collection
 }
 
 fn read_metrics(request: MetricsReadRequest, source: &dyn MetricsSource) -> ExternalEvidence {
-    MetricsReadTask::new(source)
+    MetricsReadTask::new(source, &field_catalog())
         .run(request)
         .collection
         .evidence
@@ -39,6 +44,70 @@ fn exact_decimal_is_zero(value: &ExactDecimal) -> bool {
 
 fn exact_decimal_is_negative(value: &ExactDecimal) -> bool {
     value.as_str().starts_with('-') && !exact_decimal_is_zero(value)
+}
+
+fn test_field_contract(id: &str, unit: &str, status: &str) -> FieldContract {
+    FieldContract {
+        id: id.to_string(),
+        page_version: PAGE_VERSION.to_string(),
+        group: "Test".to_string(),
+        display_name: id.to_string(),
+        applies_when: "test".to_string(),
+        definition: "test".to_string(),
+        unit: unit.to_string(),
+        source: FieldSource {
+            kind: "metrics_api".to_string(),
+            endpoint: "test".to_string(),
+            locator: "test".to_string(),
+        },
+        source_time: "test".to_string(),
+        display_precision: "test".to_string(),
+        missing_semantics: "test".to_string(),
+        fixed_samples: vec!["test".to_string()],
+        verification: FieldVerification {
+            status: status.to_string(),
+            source: "test".to_string(),
+            note: "test".to_string(),
+        },
+    }
+}
+
+fn field_catalog() -> FieldCatalog {
+    FieldCatalog {
+        page_version: PAGE_VERSION.to_string(),
+        contract_version: CONTRACT_VERSION.to_string(),
+        reference_date: REFERENCE_DATE.to_string(),
+        fields: [
+            ("borrowing.applicable_yield", "Ratio", "verified"),
+            (
+                "borrowing.apr_apy_rewards",
+                "PendingVerification",
+                "pending",
+            ),
+            ("borrowing.deposit_usd", "Usd", "verified"),
+            ("common.wallet", "Identifier", "verified"),
+            ("earn.apy", "Ratio", "verified"),
+            ("earn.balance_token", "TokenAmount(decimals)", "verified"),
+            ("earn.balance_usd", "Usd", "verified"),
+            ("earn.pnl_usd", "Usd", "verified"),
+            ("earn.total_earned", "PendingVerification", "pending"),
+            ("leverage.classification", "Text", "verified"),
+            ("liquidity.rewards_apy", "Ratio", "verified"),
+            ("liquidity.strategy_pnl", "Usd", "verified"),
+            ("liquidity.yield_rate", "Ratio", "verified"),
+            ("multiply.leverage", "Ratio", "verified"),
+            ("multiply.net_value", "Usd", "verified"),
+            ("multiply.pnl", "Usd", "verified"),
+            ("private_credit.product_label", "Text", "verified"),
+            ("staking.farm", "Identifier", "verified"),
+            ("unknown_product.name", "Text", "verified"),
+            ("withdraw_ticket.ticket_id", "Identifier", "verified"),
+        ]
+        .into_iter()
+        .map(|(id, unit, status)| test_field_contract(id, unit, status))
+        .collect(),
+        pending_verification: Vec::new(),
+    }
 }
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";

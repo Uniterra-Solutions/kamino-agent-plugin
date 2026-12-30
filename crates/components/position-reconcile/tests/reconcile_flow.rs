@@ -12,15 +12,30 @@ use uniclaviger_component_position_reconcile::reconcile::{
     ReconcileSession, ReconcileTask, ReconcileTerminal, reconcile_flow,
 };
 use uniclaviger_data::contracts::{ProcessResult, ReconciledPositions};
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{FieldCatalog, PAGE_VERSION, SourceMap};
 use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const OBSERVED_AT: i64 = 1_700_000_000_000;
 
+fn catalogs() -> (FieldCatalog, SourceMap) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../contracts/positions");
+    let catalog: FieldCatalog = serde_json::from_str(
+        &std::fs::read_to_string(root.join("field-catalog.json")).expect("read field catalog"),
+    )
+    .expect("parse field catalog");
+    let map: SourceMap = serde_json::from_str(
+        &std::fs::read_to_string(root.join("source-map.json")).expect("read source map"),
+    )
+    .expect("parse source map");
+    (catalog, map)
+}
+
 fn reconcile_positions(data: &Dataset) -> ReconciledPositions {
-    match ReconcileTask::run(data.clone()) {
+    let (catalog, map) = catalogs();
+    match ReconcileTask::run(data.clone(), catalog, map) {
         ProcessResult::Completed(positions) => positions,
         other => panic!("reconciliation must complete, got {other:?}"),
     }
@@ -215,7 +230,8 @@ fn trace_names(
 }
 
 fn assert_session(clean: bool, data: &Dataset, expected_terminal: &ReconcileTerminal) {
-    let mut session = ReconcileSession::new(data.clone());
+    let (catalog, map) = catalogs();
+    let mut session = ReconcileSession::new(data.clone(), catalog, map);
     assert_eq!(session.stage(), reconcile_flow::State::Receive);
     assert!(session.terminal().is_none());
     assert!(session.trace().is_empty());
@@ -271,11 +287,15 @@ fn assert_session(clean: bool, data: &Dataset, expected_terminal: &ReconcileTerm
     let positions = terminal.positions();
     assert_eq!(&reconcile_positions(data), positions);
     assert_eq!(
-        ReconcileTask::run(data.clone()),
+        {
+            let (catalog, map) = catalogs();
+            ReconcileTask::run(data.clone(), catalog, map)
+        },
         ProcessResult::Completed(positions.clone())
     );
 
-    let mut fresh = ReconcileSession::new(data.clone());
+    let (catalog, map) = catalogs();
+    let mut fresh = ReconcileSession::new(data.clone(), catalog, map);
     fresh.run_to_terminal();
     let result: ProcessResult<ReconciledPositions> = fresh.into_result();
     assert_eq!(result, ProcessResult::Completed(positions.clone()));

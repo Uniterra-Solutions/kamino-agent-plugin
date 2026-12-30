@@ -20,6 +20,7 @@ use uniclaviger_component_wallet_binding::{
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
+use uniclaviger_data::positions::{FieldCatalog, MintDecimalsCatalog};
 use uniclaviger_data::shapes::*;
 
 use uniclaviger_data::signer::{SignedMessage, SignerIdentity};
@@ -71,6 +72,8 @@ pub struct RealTaskRunner {
     view_session: ViewBindingSession,
     unbind_session: UnbindBindingSession,
     query_session: QueryTaskSession,
+    field_catalog: FieldCatalog,
+    mint_decimals: MintDecimalsCatalog,
     write_transport: Box<dyn SolanaRpcTransport>,
     write_rpc_url: Option<String>,
     signer_socket: Option<SignerSocketPath>,
@@ -83,6 +86,8 @@ impl RealTaskRunner {
     /// explicitly report source failure rather than pretending an empty
     /// portfolio. Queries therefore return an error report with a retry hint.
     pub fn offline(store: LocalStore) -> Self {
+        let field_catalog = super::loaded_field_catalog();
+        let mint_decimals = super::loaded_mint_decimals();
         Self {
             store,
             portfolio_transport: Box::new(http::RejectedHttpTransport),
@@ -94,6 +99,8 @@ impl RealTaskRunner {
             view_session: ViewBindingSession::new(),
             unbind_session: UnbindBindingSession::new(),
             query_session: QueryTaskSession::new(),
+            field_catalog,
+            mint_decimals,
             write_transport: Box::new(OfflineSolanaTransport),
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
             signer_socket: None,
@@ -147,6 +154,8 @@ impl RealTaskRunner {
             config.retry_policy,
             sleeper,
         );
+        let field_catalog = super::loaded_field_catalog();
+        let mint_decimals = super::loaded_mint_decimals();
         let (portfolio_transport, portfolio_config): (Box<dyn HttpTransport>, PortfolioConfig) =
             match &config.portfolio_url {
                 EndpointSetting::Endpoint(endpoint) => {
@@ -161,10 +170,12 @@ impl RealTaskRunner {
             EndpointSetting::Endpoint(endpoint) => Box::new(MetricsHttpSource::new(
                 metrics_transport,
                 MetricsConfig::new(endpoint.as_str()),
+                &field_catalog,
             )),
             EndpointSetting::Rejected(_) => Box::new(MetricsHttpSource::new(
                 Box::new(http::RejectedHttpTransport),
                 default_metrics_config(),
+                &field_catalog,
             )),
         };
         Self {
@@ -178,6 +189,8 @@ impl RealTaskRunner {
             view_session: ViewBindingSession::new(),
             unbind_session: UnbindBindingSession::new(),
             query_session: QueryTaskSession::new(),
+            field_catalog,
+            mint_decimals,
             write_transport: rpc::ureq_solana_transport(config.rpc_timeout),
             write_rpc_url: config.rpc_url.clone().into_option_string(),
             signer_socket: config.signer_socket.clone(),
@@ -207,6 +220,8 @@ impl RealTaskRunner {
         write_transport: Box<dyn SolanaRpcTransport>,
         signer_socket: Option<SignerSocketPath>,
     ) -> Self {
+        let field_catalog = super::loaded_field_catalog();
+        let mint_decimals = super::loaded_mint_decimals();
         Self {
             store,
             portfolio_transport: Box::new(http::RejectedHttpTransport),
@@ -218,6 +233,8 @@ impl RealTaskRunner {
             view_session: ViewBindingSession::new(),
             unbind_session: UnbindBindingSession::new(),
             query_session: QueryTaskSession::new(),
+            field_catalog,
+            mint_decimals,
             write_transport,
             write_rpc_url: Some(endpoint.as_str().to_string()),
             signer_socket,
@@ -235,6 +252,8 @@ impl RealTaskRunner {
         metrics_source: Box<dyn MetricsSource>,
         terminal: Box<dyn TerminalIo>,
     ) -> Self {
+        let field_catalog = super::loaded_field_catalog();
+        let mint_decimals = super::loaded_mint_decimals();
         Self {
             store,
             portfolio_transport,
@@ -246,6 +265,8 @@ impl RealTaskRunner {
             view_session: ViewBindingSession::new(),
             unbind_session: UnbindBindingSession::new(),
             query_session: QueryTaskSession::new(),
+            field_catalog,
+            mint_decimals,
             write_transport: Box::new(OfflineSolanaTransport),
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
             signer_socket: None,
@@ -326,13 +347,18 @@ impl HostTasks for RealTaskRunner {
         let read_at = input.target.read_started_at;
         if input.target.scope.network != Network::MainnetBeta {
             let offline = http::RejectedHttpTransport;
-            return PortfolioTask::new(&offline, self.portfolio_config.clone())
-                .run(&input, read_at)
-                .evidence;
+            return PortfolioTask::new(
+                &offline,
+                self.portfolio_config.clone(),
+                &self.mint_decimals,
+            )
+            .run(&input, read_at)
+            .evidence;
         }
         let task = PortfolioTask::new(
             self.portfolio_transport.as_ref(),
             self.portfolio_config.clone(),
+            &self.mint_decimals,
         );
         task.run(&input, read_at).evidence
     }
@@ -357,9 +383,12 @@ impl HostTasks for RealTaskRunner {
     ) -> ExternalEvidence {
         if input.target.scope.network != Network::MainnetBeta {
             let source = UnsupportedMetricsSource;
-            return MetricsReadTask::new(&source).run(input).collection.evidence;
+            return MetricsReadTask::new(&source, &self.field_catalog)
+                .run(input)
+                .collection
+                .evidence;
         }
-        MetricsReadTask::new(self.metrics_source.as_ref())
+        MetricsReadTask::new(self.metrics_source.as_ref(), &self.field_catalog)
             .run(input)
             .collection
             .evidence

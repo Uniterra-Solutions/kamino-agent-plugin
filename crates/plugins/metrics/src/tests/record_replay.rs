@@ -3,8 +3,43 @@
 use crate::task::metrics_read_flow;
 use crate::{MetricFact, MetricQuality, MetricTable, MetricsReadTask, ratio_as_percent};
 use uniclaviger_data::contracts::*;
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{
+    CONTRACT_VERSION, FieldCatalog, FieldContract, FieldSource, FieldVerification, PAGE_VERSION,
+    REFERENCE_DATE,
+};
 use uniclaviger_data::shapes::*;
+
+fn field_catalog() -> FieldCatalog {
+    FieldCatalog {
+        page_version: PAGE_VERSION.to_string(),
+        contract_version: CONTRACT_VERSION.to_string(),
+        reference_date: REFERENCE_DATE.to_string(),
+        fields: vec![FieldContract {
+            id: "multiply.leverage".to_string(),
+            page_version: PAGE_VERSION.to_string(),
+            group: "Test".to_string(),
+            display_name: "leverage".to_string(),
+            applies_when: "test".to_string(),
+            definition: "test".to_string(),
+            unit: "Ratio".to_string(),
+            source: FieldSource {
+                kind: "metrics_api".to_string(),
+                endpoint: "test".to_string(),
+                locator: "test".to_string(),
+            },
+            source_time: "test".to_string(),
+            display_precision: "test".to_string(),
+            missing_semantics: "test".to_string(),
+            fixed_samples: vec!["test".to_string()],
+            verification: FieldVerification {
+                status: "verified".to_string(),
+                source: "test".to_string(),
+                note: "test".to_string(),
+            },
+        }],
+        pending_verification: Vec::new(),
+    }
+}
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const MARKET: &str = "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq";
@@ -92,7 +127,7 @@ fn metrics_replays_recorded_ratio_fixture_without_network() {
             },
         }],
     };
-    let outcome = MetricsReadTask::new(&table).run(request.clone());
+    let outcome = MetricsReadTask::new(&table, &field_catalog()).run(request.clone());
     assert_eq!(outcome.terminal, metrics_read_flow::State::CompleteAnswers);
     assert_eq!(outcome.result_class.terminal_state(), outcome.terminal);
     assert_eq!(
@@ -112,7 +147,7 @@ fn metrics_replays_recorded_ratio_fixture_without_network() {
     let rendered = ratio_as_percent(ratio);
     assert_eq!(rendered, "-4.46%");
 
-    let replay = MetricsReadTask::new(&table).run(request);
+    let replay = MetricsReadTask::new(&table, &field_catalog()).run(request);
     assert_eq!(replay.terminal, outcome.terminal);
     assert_eq!(replay.collection, outcome.collection);
 }

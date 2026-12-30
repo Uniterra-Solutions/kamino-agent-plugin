@@ -1,13 +1,80 @@
 //! Contract tests for the metrics plugin task machine.
 
 use uniclaviger_data::contracts::*;
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{
+    CONTRACT_VERSION, FieldCatalog, FieldContract, FieldSource, FieldVerification, PAGE_VERSION,
+    REFERENCE_DATE,
+};
 use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_metrics::{
     MetricFact, MetricLookup, MetricQuality, MetricTable, MetricsReadTask, MetricsSource,
     metrics_read_flow,
 };
+
+fn test_field_contract(id: &str, unit: &str, status: &str) -> FieldContract {
+    FieldContract {
+        id: id.to_string(),
+        page_version: PAGE_VERSION.to_string(),
+        group: "Test".to_string(),
+        display_name: id.to_string(),
+        applies_when: "test".to_string(),
+        definition: "test".to_string(),
+        unit: unit.to_string(),
+        source: FieldSource {
+            kind: "metrics_api".to_string(),
+            endpoint: "test".to_string(),
+            locator: "test".to_string(),
+        },
+        source_time: "test".to_string(),
+        display_precision: "test".to_string(),
+        missing_semantics: "test".to_string(),
+        fixed_samples: vec!["test".to_string()],
+        verification: FieldVerification {
+            status: status.to_string(),
+            source: "test".to_string(),
+            note: "test".to_string(),
+        },
+    }
+}
+
+fn field_catalog() -> FieldCatalog {
+    FieldCatalog {
+        page_version: PAGE_VERSION.to_string(),
+        contract_version: CONTRACT_VERSION.to_string(),
+        reference_date: REFERENCE_DATE.to_string(),
+        fields: [
+            ("borrowing.applicable_yield", "Ratio", "verified"),
+            (
+                "borrowing.apr_apy_rewards",
+                "PendingVerification",
+                "pending",
+            ),
+            ("borrowing.deposit_usd", "Usd", "verified"),
+            ("common.wallet", "Identifier", "verified"),
+            ("earn.apy", "Ratio", "verified"),
+            ("earn.balance_token", "TokenAmount(decimals)", "verified"),
+            ("earn.balance_usd", "Usd", "verified"),
+            ("earn.pnl_usd", "Usd", "verified"),
+            ("earn.total_earned", "PendingVerification", "pending"),
+            ("leverage.classification", "Text", "verified"),
+            ("liquidity.rewards_apy", "Ratio", "verified"),
+            ("liquidity.strategy_pnl", "Usd", "verified"),
+            ("liquidity.yield_rate", "Ratio", "verified"),
+            ("multiply.leverage", "Ratio", "verified"),
+            ("multiply.net_value", "Usd", "verified"),
+            ("multiply.pnl", "Usd", "verified"),
+            ("private_credit.product_label", "Text", "verified"),
+            ("staking.farm", "Identifier", "verified"),
+            ("unknown_product.name", "Text", "verified"),
+            ("withdraw_ticket.ticket_id", "Identifier", "verified"),
+        ]
+        .into_iter()
+        .map(|(id, unit, status)| test_field_contract(id, unit, status))
+        .collect(),
+        pending_verification: Vec::new(),
+    }
+}
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const NOW: i64 = 1_700_000_000_000;
@@ -155,8 +222,8 @@ impl MetricsSource for RecordedMetrics {
 fn metrics_task_contract_is_implementation_independent() {
     let mut table = MetricTable::new();
     table.insert(metric_fact());
-    let first = MetricsReadTask::new(&table).run(metric_request());
-    let second = MetricsReadTask::new(&RecordedMetrics).run(metric_request());
+    let first = MetricsReadTask::new(&table, &field_catalog()).run(metric_request());
+    let second = MetricsReadTask::new(&RecordedMetrics, &field_catalog()).run(metric_request());
     assert_eq!(first.terminal, metrics_read_flow::State::CompleteAnswers);
     assert_eq!(first.result_class.terminal_state(), first.terminal);
     assert_eq!(first.collection.evidence.outcome, EvidenceOutcome::Complete);

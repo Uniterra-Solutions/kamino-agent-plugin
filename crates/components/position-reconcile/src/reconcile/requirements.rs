@@ -43,19 +43,34 @@ pub(super) fn field_requirement_from_contract(contract: &FieldContract) -> Field
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uniclaviger_data::positions::load_field_catalog;
+    use uniclaviger_data::positions::FieldCatalog;
+
+    fn field_catalog() -> FieldCatalog {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../contracts/positions/field-catalog.json");
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read field catalog fixture"))
+            .expect("parse field catalog fixture")
+    }
+
+    fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> &'a FieldContract {
+        catalog
+            .fields
+            .iter()
+            .find(|row| row.id == id)
+            .expect("field row")
+    }
 
     #[test]
     fn contract_rows_map_source_and_verification_status() {
-        let catalog = load_field_catalog().unwrap();
-        let field = catalog.get("multiply.pnl").unwrap();
+        let catalog = field_catalog();
+        let field = catalog_field(&catalog, "multiply.pnl");
         let requirement = field_requirement_from_contract(field);
         assert_eq!(requirement.field.as_str(), "multiply.pnl");
         assert_eq!(requirement.verification, FieldRequirementStatus::Verified);
         assert_eq!(requirement.source, SourceOrigin::MetricsApi);
         assert!(requirement.requires_metrics);
 
-        let pending = catalog.get("earn.total_earned").unwrap();
+        let pending = catalog_field(&catalog, "earn.total_earned");
         let requirement = field_requirement_from_contract(pending);
         assert_eq!(
             requirement.verification,
@@ -63,7 +78,7 @@ mod tests {
         );
         assert_eq!(requirement.source, SourceOrigin::MetricsApi);
 
-        let network = catalog.get("common.network").unwrap();
+        let network = catalog_field(&catalog, "common.network");
         let requirement = field_requirement_from_contract(network);
         assert_eq!(requirement.source, SourceOrigin::LocalSettings);
         assert_eq!(requirement.verification, FieldRequirementStatus::Verified);
@@ -72,7 +87,7 @@ mod tests {
 
     #[test]
     fn every_catalog_row_maps_to_a_typed_requirement() {
-        let catalog = load_field_catalog().unwrap();
+        let catalog = field_catalog();
         let mut ok_pending = 0usize;
         let mut ok_verified = 0usize;
         for field in &catalog.fields {

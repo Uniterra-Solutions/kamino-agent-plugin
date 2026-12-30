@@ -10,13 +10,20 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{FieldCatalog, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
 const NOW: i64 = 1_700_000_000_000;
 const PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
+
+fn field_catalog() -> FieldCatalog {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../contracts/positions/field-catalog.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect("read field catalog fixture"))
+        .expect("parse field catalog fixture")
+}
 
 fn wallet(text: &str) -> WalletAddress {
     WalletAddress::parse(text).unwrap()
@@ -60,6 +67,7 @@ fn start_input(binding_result: ProcessResult<Binding>, plan: QueryPlan) -> Query
             page_version: PageVersion::new(PAGE_VERSION),
             read_started_at: Timestamp::from_millis(NOW),
             binding_result,
+            field_catalog: field_catalog(),
         },
         plan,
     }

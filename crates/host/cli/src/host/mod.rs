@@ -52,12 +52,16 @@ use uniclaviger_component_wallet_binding::{
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
-use uniclaviger_data::positions::PAGE_VERSION;
+use uniclaviger_data::positions::{ContractVersions, FieldCatalog, MintDecimalsCatalog};
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
 use uniclaviger_data::write::*;
 use uniclaviger_solana_tx::AssembleRequest;
-use uniclaviger_store::{PreviewSignatureStage, StoreReadOutcome, StoreTaskOutcome};
+use uniclaviger_store::{
+    LoadDecimalsOutcome, LoadDecimalsTask, LoadFieldCatalogOutcome, LoadFieldCatalogTask,
+    LoadVersionsOutcome, LoadVersionsTask, PreviewSignatureStage, StoreReadOutcome,
+    StoreTaskOutcome,
+};
 use uniclaviger_terminal as terminal;
 use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask};
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
@@ -130,6 +134,27 @@ pub trait HostSleeper {
     fn sleep(&self, duration: Duration);
 }
 
+fn loaded_versions() -> ContractVersions {
+    match LoadVersionsTask::load() {
+        LoadVersionsOutcome::Versions(versions) => versions,
+        other => panic!("embedded positions versions catalog must load: {other:?}"),
+    }
+}
+
+fn loaded_field_catalog() -> FieldCatalog {
+    match LoadFieldCatalogTask::load() {
+        LoadFieldCatalogOutcome::Fields(fields) => fields,
+        other => panic!("embedded positions field catalog must load: {other:?}"),
+    }
+}
+
+fn loaded_mint_decimals() -> MintDecimalsCatalog {
+    match LoadDecimalsTask::load() {
+        LoadDecimalsOutcome::Decimals(decimals) => decimals,
+        other => panic!("embedded positions decimals catalog must load: {other:?}"),
+    }
+}
+
 /// Host configuration fixed for one invocation family.
 ///
 /// The Host runtime owns all built-in endpoint defaults, candidate priority
@@ -141,6 +166,7 @@ pub trait HostSleeper {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     page_version: PageVersion,
+    field_catalog: FieldCatalog,
     query_plan: QueryPlan,
     pub(super) rpc_url: endpoint::EndpointSetting,
     pub(super) portfolio_url: endpoint::EndpointSetting,
@@ -159,8 +185,10 @@ impl HostConfig {
     /// metrics plan. Endpoint overrides stay unset so Host built-in mainnet
     /// defaults apply.
     pub fn standard() -> Self {
+        let versions = loaded_versions();
         Self {
-            page_version: PageVersion::new(PAGE_VERSION),
+            page_version: PageVersion::new(versions.page_version),
+            field_catalog: loaded_field_catalog(),
             query_plan: QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID)),
             rpc_url: endpoint::EndpointSetting::parse_rpc(DEFAULT_MAINNET_RPC_URL),
             portfolio_url: endpoint::EndpointSetting::parse_service(
@@ -1181,6 +1209,7 @@ impl<'a> Host<'a> {
                         page_version: self.config.page_version.clone(),
                         read_started_at: run.now,
                         binding_result,
+                        field_catalog: self.config.field_catalog.clone(),
                     };
                     let outcome = self.call_query_task(
                         run,

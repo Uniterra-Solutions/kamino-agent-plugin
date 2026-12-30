@@ -30,7 +30,7 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub struct MetricsConfig {",
     "pub fn new(base_url: impl Into<String>) -> Self {",
     "pub struct MetricsHttpSource {",
-    "pub fn new(transport: Box<dyn HttpTransport>, config: MetricsConfig) -> Self {",
+    "pub fn new(transport: Box<dyn HttpTransport>, config: MetricsConfig, field_catalog: &FieldCatalog) -> Self {",
     "pub enum MetricQuality {",
     "pub struct MetricFact {",
     "pub observation: Observation,",
@@ -53,7 +53,7 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub answers: Vec<FieldMetricAnswer>,",
     "pub evidence: ExternalEvidence,",
     "pub struct MetricsReadTask<'a> {",
-    "pub fn new(source: &'a dyn MetricsSource) -> Self {",
+    "pub fn new(source: &'a dyn MetricsSource, field_catalog: &'a FieldCatalog) -> Self {",
     "pub fn run(&self, request: MetricsReadRequest) -> MetricsTaskOutcome {",
     // Task module: declared machine, result class and terminal outcome.
     "pub metrics_read_flow {",

@@ -165,6 +165,430 @@ pub use task::{
     commit_binding_flow, read_binding_flow,
 };
 
+const VERSIONS_JSON: &str = include_str!("../../../../contracts/positions/versions.json");
+const FIELD_CATALOG_JSON: &str = include_str!("../../../../contracts/positions/field-catalog.json");
+const MINT_DECIMALS_JSON: &str = include_str!("../../../../contracts/positions/mint-decimals.json");
+const SOURCE_MAP_JSON: &str = include_str!("../../../../contracts/positions/source-map.json");
+const VALUE_SEMANTICS_JSON: &str =
+    include_str!("../../../../contracts/positions/value-semantics.json");
+
+const CATALOG_INVALID: &str = "embedded positions catalog is invalid";
+const CATALOG_VERSION_MISMATCH: &str = "embedded positions catalog version mismatch";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogFault {
+    InvalidCatalog,
+    VersionMismatch,
+}
+
+impl CatalogFault {
+    fn error(self) -> SafeError {
+        match self {
+            Self::InvalidCatalog => {
+                SafeError::new(SafeErrorCode::ContractViolation, CATALOG_INVALID)
+            }
+            Self::VersionMismatch => {
+                SafeError::new(SafeErrorCode::ContractViolation, CATALOG_VERSION_MISMATCH)
+            }
+        }
+    }
+}
+
+fn decode_versions(
+    json: &str,
+) -> Result<uniclaviger_data::positions::ContractVersions, CatalogFault> {
+    let versions: uniclaviger_data::positions::ContractVersions =
+        serde_json::from_str(json).map_err(|_| CatalogFault::InvalidCatalog)?;
+    if versions.contract_version != uniclaviger_data::positions::CONTRACT_VERSION
+        || versions.page_version != uniclaviger_data::positions::PAGE_VERSION
+        || versions.config_version != uniclaviger_data::positions::CONFIG_VERSION
+        || versions.json_schema_version != uniclaviger_data::positions::JSON_SCHEMA_VERSION
+        || versions.reference_date != uniclaviger_data::positions::REFERENCE_DATE
+    {
+        return Err(CatalogFault::VersionMismatch);
+    }
+    Ok(versions)
+}
+
+fn decode_field_catalog(
+    json: &str,
+) -> Result<uniclaviger_data::positions::FieldCatalog, CatalogFault> {
+    let catalog: uniclaviger_data::positions::FieldCatalog =
+        serde_json::from_str(json).map_err(|_| CatalogFault::InvalidCatalog)?;
+    if catalog.page_version != uniclaviger_data::positions::PAGE_VERSION
+        || catalog.contract_version != uniclaviger_data::positions::CONTRACT_VERSION
+        || catalog.reference_date != uniclaviger_data::positions::REFERENCE_DATE
+    {
+        return Err(CatalogFault::VersionMismatch);
+    }
+    Ok(catalog)
+}
+
+fn decode_decimals(
+    json: &str,
+) -> Result<uniclaviger_data::positions::MintDecimalsCatalog, CatalogFault> {
+    let catalog: uniclaviger_data::positions::MintDecimalsCatalog =
+        serde_json::from_str(json).map_err(|_| CatalogFault::InvalidCatalog)?;
+    if catalog.page_version != uniclaviger_data::positions::PAGE_VERSION
+        || catalog.contract_version != uniclaviger_data::positions::CONTRACT_VERSION
+        || catalog.reference_date != uniclaviger_data::positions::REFERENCE_DATE
+    {
+        return Err(CatalogFault::VersionMismatch);
+    }
+    Ok(catalog)
+}
+
+fn decode_sources(json: &str) -> Result<uniclaviger_data::positions::SourceMap, CatalogFault> {
+    let map: uniclaviger_data::positions::SourceMap =
+        serde_json::from_str(json).map_err(|_| CatalogFault::InvalidCatalog)?;
+    if map.page_version != uniclaviger_data::positions::PAGE_VERSION
+        || map.reference_date != uniclaviger_data::positions::REFERENCE_DATE
+    {
+        return Err(CatalogFault::VersionMismatch);
+    }
+    Ok(map)
+}
+
+fn decode_semantics(
+    json: &str,
+) -> Result<uniclaviger_data::positions::ValueSemantics, CatalogFault> {
+    let semantics: uniclaviger_data::positions::ValueSemantics =
+        serde_json::from_str(json).map_err(|_| CatalogFault::InvalidCatalog)?;
+    if semantics.page_version != uniclaviger_data::positions::PAGE_VERSION
+        || semantics.contract_version != uniclaviger_data::positions::CONTRACT_VERSION
+        || semantics.reference_date != uniclaviger_data::positions::REFERENCE_DATE
+    {
+        return Err(CatalogFault::VersionMismatch);
+    }
+    Ok(semantics)
+}
+
+uniclaviger_kernel::machine! {
+    /// LoadVersions static resource machine: Requested -> Decoding, answering
+    /// the embedded contract versions or a typed invalid/version mismatch
+    /// failure. Every non-terminal cell is declared or explicitly rejected.
+    pub load_versions_flow {
+        initial: Requested;
+        states { Requested, Decoding }
+        terminal { Loaded, InvalidCatalog, VersionMismatch }
+        events { Start, Decoded, DecodeFailed, VersionMismatchFound }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Loaded,
+                DecodeFailed => InvalidCatalog,
+                VersionMismatchFound => VersionMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, DecodeFailed, VersionMismatchFound }
+            Decoding { Start }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// LoadFieldCatalog static resource machine: Requested -> Decoding,
+    /// answering decoded page field catalog values or a typed failure.
+    pub load_field_catalog_flow {
+        initial: Requested;
+        states { Requested, Decoding }
+        terminal { Loaded, InvalidCatalog, VersionMismatch }
+        events { Start, Decoded, DecodeFailed, VersionMismatchFound }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Loaded,
+                DecodeFailed => InvalidCatalog,
+                VersionMismatchFound => VersionMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, DecodeFailed, VersionMismatchFound }
+            Decoding { Start }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// LoadDecimals static resource machine: Requested -> Decoding, answering
+    /// decoded mint decimals catalog values or a typed failure.
+    pub load_decimals_flow {
+        initial: Requested;
+        states { Requested, Decoding }
+        terminal { Loaded, InvalidCatalog, VersionMismatch }
+        events { Start, Decoded, DecodeFailed, VersionMismatchFound }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Loaded,
+                DecodeFailed => InvalidCatalog,
+                VersionMismatchFound => VersionMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, DecodeFailed, VersionMismatchFound }
+            Decoding { Start }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// LoadSources static resource machine: Requested -> Decoding, answering
+    /// decoded source map values or a typed failure.
+    pub load_sources_flow {
+        initial: Requested;
+        states { Requested, Decoding }
+        terminal { Loaded, InvalidCatalog, VersionMismatch }
+        events { Start, Decoded, DecodeFailed, VersionMismatchFound }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Loaded,
+                DecodeFailed => InvalidCatalog,
+                VersionMismatchFound => VersionMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, DecodeFailed, VersionMismatchFound }
+            Decoding { Start }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// LoadSemantics static resource machine: Requested -> Decoding, answering
+    /// decoded value semantics/unit definitions or a typed failure.
+    pub load_semantics_flow {
+        initial: Requested;
+        states { Requested, Decoding }
+        terminal { Loaded, InvalidCatalog, VersionMismatch }
+        events { Start, Decoded, DecodeFailed, VersionMismatchFound }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Loaded,
+                DecodeFailed => InvalidCatalog,
+                VersionMismatchFound => VersionMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, DecodeFailed, VersionMismatchFound }
+            Decoding { Start }
+        }
+    }
+}
+
+/// Typed answer of the store static LoadVersions operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadVersionsOutcome {
+    Versions(uniclaviger_data::positions::ContractVersions),
+    InvalidCatalog(SafeError),
+    VersionMismatch(SafeError),
+}
+
+/// Typed answer of the store static LoadFieldCatalog operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadFieldCatalogOutcome {
+    Fields(uniclaviger_data::positions::FieldCatalog),
+    InvalidCatalog(SafeError),
+    VersionMismatch(SafeError),
+}
+
+/// Typed answer of the store static LoadDecimals operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadDecimalsOutcome {
+    Decimals(uniclaviger_data::positions::MintDecimalsCatalog),
+    InvalidCatalog(SafeError),
+    VersionMismatch(SafeError),
+}
+
+/// Typed answer of the store static LoadSources operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadSourcesOutcome {
+    Sources(uniclaviger_data::positions::SourceMap),
+    InvalidCatalog(SafeError),
+    VersionMismatch(SafeError),
+}
+
+/// Typed answer of the store static LoadSemantics operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadSemanticsOutcome {
+    Units(uniclaviger_data::positions::ValueSemantics),
+    InvalidCatalog(SafeError),
+    VersionMismatch(SafeError),
+}
+
+/// Store static resource task loading the embedded contract versions.
+pub struct LoadVersionsTask;
+
+impl LoadVersionsTask {
+    pub fn load() -> LoadVersionsOutcome {
+        use load_versions_flow::{Event, State};
+        let state = State::Requested
+            .step(Event::Start)
+            .expect("declared start cell");
+        match decode_versions(VERSIONS_JSON) {
+            Ok(versions) => {
+                let terminal = state.step(Event::Decoded).expect("declared decode cell");
+                debug_assert_eq!(terminal, State::Loaded);
+                LoadVersionsOutcome::Versions(versions)
+            }
+            Err(CatalogFault::InvalidCatalog) => {
+                let terminal = state
+                    .step(Event::DecodeFailed)
+                    .expect("declared failure cell");
+                debug_assert_eq!(terminal, State::InvalidCatalog);
+                LoadVersionsOutcome::InvalidCatalog(CatalogFault::InvalidCatalog.error())
+            }
+            Err(CatalogFault::VersionMismatch) => {
+                let terminal = state
+                    .step(Event::VersionMismatchFound)
+                    .expect("declared mismatch cell");
+                debug_assert_eq!(terminal, State::VersionMismatch);
+                LoadVersionsOutcome::VersionMismatch(CatalogFault::VersionMismatch.error())
+            }
+        }
+    }
+}
+
+/// Store static resource task loading the embedded page field catalog.
+pub struct LoadFieldCatalogTask;
+
+impl LoadFieldCatalogTask {
+    pub fn load() -> LoadFieldCatalogOutcome {
+        use load_field_catalog_flow::{Event, State};
+        let state = State::Requested
+            .step(Event::Start)
+            .expect("declared start cell");
+        match decode_field_catalog(FIELD_CATALOG_JSON) {
+            Ok(fields) => {
+                let terminal = state.step(Event::Decoded).expect("declared decode cell");
+                debug_assert_eq!(terminal, State::Loaded);
+                LoadFieldCatalogOutcome::Fields(fields)
+            }
+            Err(CatalogFault::InvalidCatalog) => {
+                let terminal = state
+                    .step(Event::DecodeFailed)
+                    .expect("declared failure cell");
+                debug_assert_eq!(terminal, State::InvalidCatalog);
+                LoadFieldCatalogOutcome::InvalidCatalog(CatalogFault::InvalidCatalog.error())
+            }
+            Err(CatalogFault::VersionMismatch) => {
+                let terminal = state
+                    .step(Event::VersionMismatchFound)
+                    .expect("declared mismatch cell");
+                debug_assert_eq!(terminal, State::VersionMismatch);
+                LoadFieldCatalogOutcome::VersionMismatch(CatalogFault::VersionMismatch.error())
+            }
+        }
+    }
+}
+
+/// Store static resource task loading the embedded mint decimals catalog.
+pub struct LoadDecimalsTask;
+
+impl LoadDecimalsTask {
+    pub fn load() -> LoadDecimalsOutcome {
+        use load_decimals_flow::{Event, State};
+        let state = State::Requested
+            .step(Event::Start)
+            .expect("declared start cell");
+        match decode_decimals(MINT_DECIMALS_JSON) {
+            Ok(decimals) => {
+                let terminal = state.step(Event::Decoded).expect("declared decode cell");
+                debug_assert_eq!(terminal, State::Loaded);
+                LoadDecimalsOutcome::Decimals(decimals)
+            }
+            Err(CatalogFault::InvalidCatalog) => {
+                let terminal = state
+                    .step(Event::DecodeFailed)
+                    .expect("declared failure cell");
+                debug_assert_eq!(terminal, State::InvalidCatalog);
+                LoadDecimalsOutcome::InvalidCatalog(CatalogFault::InvalidCatalog.error())
+            }
+            Err(CatalogFault::VersionMismatch) => {
+                let terminal = state
+                    .step(Event::VersionMismatchFound)
+                    .expect("declared mismatch cell");
+                debug_assert_eq!(terminal, State::VersionMismatch);
+                LoadDecimalsOutcome::VersionMismatch(CatalogFault::VersionMismatch.error())
+            }
+        }
+    }
+}
+
+/// Store static resource task loading the embedded source map.
+pub struct LoadSourcesTask;
+
+impl LoadSourcesTask {
+    pub fn load() -> LoadSourcesOutcome {
+        use load_sources_flow::{Event, State};
+        let state = State::Requested
+            .step(Event::Start)
+            .expect("declared start cell");
+        match decode_sources(SOURCE_MAP_JSON) {
+            Ok(sources) => {
+                let terminal = state.step(Event::Decoded).expect("declared decode cell");
+                debug_assert_eq!(terminal, State::Loaded);
+                LoadSourcesOutcome::Sources(sources)
+            }
+            Err(CatalogFault::InvalidCatalog) => {
+                let terminal = state
+                    .step(Event::DecodeFailed)
+                    .expect("declared failure cell");
+                debug_assert_eq!(terminal, State::InvalidCatalog);
+                LoadSourcesOutcome::InvalidCatalog(CatalogFault::InvalidCatalog.error())
+            }
+            Err(CatalogFault::VersionMismatch) => {
+                let terminal = state
+                    .step(Event::VersionMismatchFound)
+                    .expect("declared mismatch cell");
+                debug_assert_eq!(terminal, State::VersionMismatch);
+                LoadSourcesOutcome::VersionMismatch(CatalogFault::VersionMismatch.error())
+            }
+        }
+    }
+}
+
+/// Store static resource task loading embedded value semantics and units.
+pub struct LoadSemanticsTask;
+
+impl LoadSemanticsTask {
+    pub fn load() -> LoadSemanticsOutcome {
+        use load_semantics_flow::{Event, State};
+        let state = State::Requested
+            .step(Event::Start)
+            .expect("declared start cell");
+        match decode_semantics(VALUE_SEMANTICS_JSON) {
+            Ok(semantics) => {
+                let terminal = state.step(Event::Decoded).expect("declared decode cell");
+                debug_assert_eq!(terminal, State::Loaded);
+                LoadSemanticsOutcome::Units(semantics)
+            }
+            Err(CatalogFault::InvalidCatalog) => {
+                let terminal = state
+                    .step(Event::DecodeFailed)
+                    .expect("declared failure cell");
+                debug_assert_eq!(terminal, State::InvalidCatalog);
+                LoadSemanticsOutcome::InvalidCatalog(CatalogFault::InvalidCatalog.error())
+            }
+            Err(CatalogFault::VersionMismatch) => {
+                let terminal = state
+                    .step(Event::VersionMismatchFound)
+                    .expect("declared mismatch cell");
+                debug_assert_eq!(terminal, State::VersionMismatch);
+                LoadSemanticsOutcome::VersionMismatch(CatalogFault::VersionMismatch.error())
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]

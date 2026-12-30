@@ -191,7 +191,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("src/reader.rs", "pub struct PortfolioTask<'a> {"),
         (
             "src/reader.rs",
-            "pub fn new(transport: &'a dyn HttpTransport, config: PortfolioConfig) -> Self {",
+            "pub fn new(transport: &'a dyn HttpTransport, config: PortfolioConfig, mint_decimals: &'a MintDecimalsCatalog) -> Self {",
         ),
         (
             "src/reader.rs",

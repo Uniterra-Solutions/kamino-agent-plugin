@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use uniclaviger_data::contracts::{ProcessResult, ReconciledPositions};
-use uniclaviger_data::positions::field_catalog;
+use uniclaviger_data::positions::{FieldCatalog, SourceMap};
 
 /// One declared edge traversed by the reconciliation flow machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,6 +82,8 @@ struct Mapped {
 pub struct ReconcileSession {
     stage: super::reconcile_flow::State,
     dataset: Dataset,
+    field_catalog: FieldCatalog,
+    source_map: SourceMap,
     attributed: Option<Attributed>,
     deduplicated: Option<Deduplicated>,
     mapped: Option<Mapped>,
@@ -95,18 +97,25 @@ pub struct ReconcileSession {
 pub struct ReconcileTask;
 
 impl ReconcileTask {
-    pub fn run(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
-        let mut session = ReconcileSession::new(dataset);
+    #[rustfmt::skip]
+    pub fn run(dataset: Dataset, field_catalog: FieldCatalog, source_map: SourceMap) -> ProcessResult<ReconciledPositions> {
+        let mut session = ReconcileSession::new(dataset, field_catalog, source_map);
         session.run_to_terminal();
         session.into_result()
     }
 }
 
 /// Start a reconciliation session for one frozen dataset.
-fn start_reconcile(dataset: Dataset) -> ReconcileSession {
+fn start_reconcile(
+    dataset: Dataset,
+    field_catalog: FieldCatalog,
+    source_map: SourceMap,
+) -> ReconcileSession {
     ReconcileSession {
         stage: super::reconcile_flow::State::Receive,
         dataset,
+        field_catalog,
+        source_map,
         attributed: None,
         deduplicated: None,
         mapped: None,
@@ -116,9 +125,10 @@ fn start_reconcile(dataset: Dataset) -> ReconcileSession {
 }
 
 impl ReconcileSession {
-    /// Create a reconciliation session for one frozen dataset.
-    pub fn new(dataset: Dataset) -> Self {
-        start_reconcile(dataset)
+    /// Create a reconciliation session for one frozen dataset with decoded
+    /// catalog values injected by the Host.
+    pub fn new(dataset: Dataset, field_catalog: FieldCatalog, source_map: SourceMap) -> Self {
+        start_reconcile(dataset, field_catalog, source_map)
     }
 
     pub fn stage(&self) -> super::reconcile_flow::State {
@@ -264,7 +274,7 @@ impl ReconcileSession {
 
         for (key, record_observations) in grouped {
             let (canonical, conflicts) =
-                canonicalize_record_observations(&key, record_observations);
+                canonicalize_record_observations(&key, record_observations, &self.field_catalog);
             detected_conflicts.extend(conflicts);
             by_key.insert(key, canonical);
         }
@@ -283,7 +293,7 @@ impl ReconcileSession {
             .deduplicated
             .take()
             .expect("deduplicate stage ran before map_fields");
-        let catalog = field_catalog();
+        let catalog = &self.field_catalog;
         let mut all_issues = deduplicated.issues;
         let mut record_of_key: BTreeMap<PositionKey, (PageGroup, Vec<Observation>)> =
             BTreeMap::new();
@@ -417,7 +427,7 @@ impl ReconcileSession {
         for (key, (group, observations)) in mapped.record_of_key {
             let issues: Vec<Issue> = all_issues
                 .iter()
-                .filter(|issue| issue_applies_to_key(issue, &key, &observations))
+                .filter(|issue| issue_applies_to_key(issue, &key, &observations, &self.source_map))
                 .cloned()
                 .collect();
             records.push(PositionRecord {
@@ -434,7 +444,7 @@ impl ReconcileSession {
         }
         let mut groups = Vec::with_capacity(by_group.len());
         for (group, group_records) in &by_group {
-            let complete = group_is_complete(*group, &self.dataset, &all_issues);
+            let complete = group_is_complete(*group, &self.dataset, &all_issues, &self.source_map);
             groups.push(PositionGroup {
                 group: *group,
                 label: group_label(*group).to_string(),
