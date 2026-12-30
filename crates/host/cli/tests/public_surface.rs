@@ -157,7 +157,6 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub use host::*;"),
         // Declared Host actor state machines.
         ("host/machine.rs", "pub host_command_flow {"),
-        ("host/machine.rs", "pub host_binding_flow {"),
         ("host/machine.rs", "pub host_query_flow {"),
         ("host/machine.rs", "pub host_output_flow {"),
         ("host/machine.rs", "pub host_lifecycle_flow {"),

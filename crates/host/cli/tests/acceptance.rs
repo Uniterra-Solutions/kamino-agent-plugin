@@ -19,11 +19,11 @@ use uniclaviger_component_positions_query::query_task::{
     MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome,
 };
 use uniclaviger_component_task_contract::contracts::*;
-use uniclaviger_component_wallet_binding::binding_flow;
 use uniclaviger_component_wallet_binding::binding_task::{BindingTaskInput, BindingTaskOutcome};
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession, validate_address_flow,
 };
+use uniclaviger_component_wallet_binding::{bind_flow, binding_flow};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, JSON_SCHEMA_VERSION, PAGE_VERSION, REFERENCE_DATE,
@@ -1278,12 +1278,8 @@ struct RacingTasks {
 }
 
 impl HostTasks for RacingTasks {
-    fn binding_task(
-        &mut self,
-        task: TaskDescriptor,
-        input: BindingTaskInput,
-    ) -> BindingTaskOutcome {
-        self.inner.binding_task(task, input)
+    fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
+        self.inner.binding_task(input)
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -2384,12 +2380,8 @@ impl SwitchingTasks {
 }
 
 impl HostTasks for SwitchingTasks {
-    fn binding_task(
-        &mut self,
-        task: TaskDescriptor,
-        input: BindingTaskInput,
-    ) -> BindingTaskOutcome {
-        self.inner.binding_task(task, input)
+    fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
+        self.inner.binding_task(input)
     }
 
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
@@ -3793,6 +3785,135 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
             assert!(
                 !source.contains(forbidden),
                 "Host must not keep a second address judgement: {forbidden}"
+            );
+        }
+    }
+
+    // Bind is the independent closed bind_flow machine: Input -> Validate
+    // -> Read -> (Confirm) -> Commit -> (Reread) with typed result terminals
+    // and explicit reject cells; the Host holds no second binding stage machine
+    // or old outcome adapter.
+    let bind_spec = &bind_flow::SPEC;
+    assert_eq!(bind_spec.initial, "Input");
+    assert!(bind_spec.open.is_empty());
+    assert_eq!(
+        bind_spec.terminal,
+        &[
+            "Bound",
+            "Unchanged",
+            "Declined",
+            "InvalidInput",
+            "StaleRevision",
+            "WriteFailed"
+        ]
+    );
+    for (from, event, to) in [
+        (
+            bind_flow::State::Input,
+            bind_flow::Event::Start,
+            bind_flow::State::Input,
+        ),
+        (
+            bind_flow::State::Input,
+            bind_flow::Event::AddressInputCompleted,
+            bind_flow::State::Validate,
+        ),
+        (
+            bind_flow::State::Validate,
+            bind_flow::Event::ValidationSucceeded,
+            bind_flow::State::Read,
+        ),
+        (
+            bind_flow::State::Read,
+            bind_flow::Event::ReadSameAddress,
+            bind_flow::State::Unchanged,
+        ),
+        (
+            bind_flow::State::Read,
+            bind_flow::Event::ReadUnboundOrCleared,
+            bind_flow::State::Commit,
+        ),
+        (
+            bind_flow::State::Read,
+            bind_flow::Event::ReadDifferentAddress,
+            bind_flow::State::Confirm,
+        ),
+        (
+            bind_flow::State::Confirm,
+            bind_flow::Event::Confirmed,
+            bind_flow::State::Commit,
+        ),
+        (
+            bind_flow::State::Confirm,
+            bind_flow::Event::Declined,
+            bind_flow::State::Declined,
+        ),
+        (
+            bind_flow::State::Commit,
+            bind_flow::Event::StoreApplied,
+            bind_flow::State::Bound,
+        ),
+        (
+            bind_flow::State::Commit,
+            bind_flow::Event::StoreConflict,
+            bind_flow::State::Reread,
+        ),
+        (
+            bind_flow::State::Reread,
+            bind_flow::Event::StaleRereadSettled,
+            bind_flow::State::StaleRevision,
+        ),
+        (
+            bind_flow::State::Reread,
+            bind_flow::Event::UncertainRereadSettled,
+            bind_flow::State::WriteFailed,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "bind_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (bind_flow::State::Bound, bind_flow::Event::Start),
+        (
+            bind_flow::State::Unchanged,
+            bind_flow::Event::ReadSameAddress,
+        ),
+        (bind_flow::State::Declined, bind_flow::Event::Confirmed),
+        (bind_flow::State::InvalidInput, bind_flow::Event::Start),
+        (
+            bind_flow::State::StaleRevision,
+            bind_flow::Event::ReadFailed,
+        ),
+        (bind_flow::State::WriteFailed, bind_flow::Event::Start),
+        (bind_flow::State::Input, bind_flow::Event::StoreApplied),
+        (bind_flow::State::Read, bind_flow::Event::Confirmed),
+        (bind_flow::State::Commit, bind_flow::Event::Confirmed),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed bind_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    let host_mod_source =
+        fs::read_to_string(host_root.join("src/host/mod.rs")).expect("read host mod source");
+    let host_machine_source = fs::read_to_string(host_root.join("src/host/machine.rs"))
+        .expect("read host machine source");
+    for source in [&host_mod_source, &host_machine_source] {
+        for forbidden in [
+            "host_binding_flow",
+            "binding_outcome_event",
+            "BindingPending",
+            "BindingDecision",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep a binding second machine/adapter: {forbidden}"
             );
         }
     }

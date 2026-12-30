@@ -1,18 +1,24 @@
-//! Crate-internal pure-function tests for binding decisions.
+//! Crate-internal tests for the pure binding decisions and the Bind machine.
 //!
 //! These scripted test doubles hand out read and confirmation answers in
 //! arbitrary order, including success, failure/refusal, undecidable
-//! (non-committing) and delayed answers, and call the private decision helpers
-//! directly. Tests assert only on outward answers (`BindingDecision`) and
-//! their declared answer class, never on lower-layer internal fields.
+//! (non-committing) and delayed answers, and drive the public session plus the
+//! private pure decision helpers. Tests assert only on outward answers and the
+//! declared answer class, never on lower-layer internal fields.
 
 use std::collections::VecDeque;
 
+use crate::address::{ValidateAddressInput, ValidateAddressOutcome, ValidateAddressSession};
 use crate::binding::{
-    BindingDecision, BindingIntent, PendingRebind, answer_confirmation, binding_flow,
-    decide_binding,
+    BindReadClass, BindingDecision, BindingIntent, binding_flow, classify_bind_read, decide_binding,
 };
-use uniclaviger_data::contracts::{BindingChange, ConfirmationOutcome, ProcessResult};
+use crate::binding_task::{
+    BindingTaskInput, BindingTaskOutcome, BindingTaskRequest, BindingTaskSession, BindingTaskStart,
+};
+use uniclaviger_data::contracts::{
+    AddressCandidate, BindingChange, ConfirmationOutcome, ProcessResult,
+};
+use uniclaviger_data::positions::PAGE_VERSION;
 use uniclaviger_data::shapes::*;
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -26,6 +32,53 @@ fn wallet(text: &str) -> WalletAddress {
 
 fn scope() -> Scope {
     Scope::new("config-default", Network::MainnetBeta)
+}
+
+fn started_bind(proposed: &str) -> BindingTaskSession {
+    let mut session = BindingTaskSession::new();
+    assert!(matches!(
+        session.advance(BindingTaskInput::Start(BindingTaskStart {
+            scope: scope(),
+            request: BindingTaskRequest::Bind,
+            observed_at: Timestamp::from_millis(0),
+            page_version: PageVersion::new(PAGE_VERSION),
+        })),
+        BindingTaskOutcome::AddressInputRequired
+    ));
+    let candidate = match session.advance(BindingTaskInput::AddressInput(ProcessResult::Completed(
+        AddressCandidate::from_input(proposed.to_string()),
+    ))) {
+        BindingTaskOutcome::AddressValidationRequired(candidate) => candidate,
+        other => panic!("expected validation, got {other:?}"),
+    };
+    let validated = ValidateAddressSession::new().advance(ValidateAddressInput::Start(candidate));
+    assert!(matches!(validated, ValidateAddressOutcome::Succeeded(_)));
+    assert!(matches!(
+        session.advance(BindingTaskInput::Validation(validated)),
+        BindingTaskOutcome::BindingReadRequired
+    ));
+    session
+}
+
+fn report(outcome: BindingTaskOutcome) -> crate::binding_task::BindingTaskReport {
+    match outcome {
+        BindingTaskOutcome::ReportReady(report) => report,
+        other => panic!("expected report ready, got {other:?}"),
+    }
+}
+
+fn proposal(outcome: BindingTaskOutcome) -> uniclaviger_data::contracts::ConditionalWriteProposal {
+    match outcome {
+        BindingTaskOutcome::StoreRequired(proposal) => proposal,
+        other => panic!("expected store required, got {other:?}"),
+    }
+}
+
+fn confirmation(outcome: BindingTaskOutcome) -> uniclaviger_data::contracts::RebindConfirmation {
+    match outcome {
+        BindingTaskOutcome::ConfirmationRequired(confirmation) => confirmation,
+        other => panic!("expected confirmation required, got {other:?}"),
+    }
 }
 
 struct ScriptedReadMachine {
@@ -129,44 +182,67 @@ fn scripted_read_answers_advance_in_arbitrary_order_without_losing_outcomes() {
                 _ => unreachable!(),
             }
 
-            // Bind of wallet A: same address -> Current; different/absent ->
-            // proposal or confirmation; non-completed -> SettingError.
-            let bind_a = decide_binding(
-                scope.clone(),
-                BindingIntent::Bind(wallet(WALLET_A)),
-                answer.clone(),
-            );
+            // Bind of wallet A: same address -> Unchanged; different/absent ->
+            // commit proposal or confirmation; non-completed -> failure report.
+            if let ProcessResult::Completed(binding) = &answer {
+                assert_eq!(
+                    classify_bind_read(binding, &wallet(WALLET_A)),
+                    match binding.wallet() {
+                        Some(current) if current == &wallet(WALLET_A) => BindReadClass::SameAddress,
+                        Some(current) => BindReadClass::DifferentAddress(current.clone()),
+                        None => BindReadClass::UnboundOrCleared,
+                    }
+                );
+            }
+            let mut session = started_bind(WALLET_A);
+            let outcome = session.advance(BindingTaskInput::Read(answer.clone()));
             match (&completed_binding, expected_code) {
                 (Some(binding), _) if binding.wallet() == Some(&wallet(WALLET_A)) => {
-                    assert_eq!(bind_a, BindingDecision::Current(binding.clone()));
+                    let done = report(outcome);
+                    assert_eq!(done.report.status, Completeness::Complete);
+                    assert_eq!(done.report.binding, binding.clone());
+                    assert_eq!(done.report.command, CommandKind::Bind);
                 }
-                (Some(binding), _) if binding.wallet().is_none() => match bind_a {
-                    BindingDecision::SubmitProposal(proposal) => {
-                        assert_eq!(proposal.change, BindingChange::Set(wallet(WALLET_A)));
-                        assert_eq!(proposal.expected_revision, binding.revision);
-                    }
-                    other => panic!("bind of unbound/cleared must propose Set, got {other:?}"),
-                },
-                (Some(binding), _) => match bind_a {
-                    BindingDecision::AwaitConfirmation(pending) => {
-                        assert_eq!(
-                            pending.confirmation.current,
-                            binding.wallet().unwrap().clone()
-                        );
-                        assert_eq!(pending.confirmation.proposed, wallet(WALLET_A));
-                        assert_eq!(pending.expected_revision, binding.revision);
-                    }
-                    other => {
-                        panic!("bind of different address must await confirmation, got {other:?}")
-                    }
-                },
-                (None, Some(code)) => match bind_a {
-                    BindingDecision::SettingError(err) => assert_eq!(err.code, code),
-                    other => panic!("non-completed read must be SettingError, got {other:?}"),
-                },
+                (Some(binding), _) if binding.wallet().is_none() => {
+                    let proposal = proposal(outcome);
+                    assert_eq!(proposal.change, BindingChange::Set(wallet(WALLET_A)));
+                    assert_eq!(proposal.expected_revision, binding.revision);
+                    assert_eq!(proposal.scope, scope);
+                }
+                (Some(binding), _) => {
+                    let pending = confirmation(outcome);
+                    assert_eq!(pending.current, binding.wallet().unwrap().clone());
+                    assert_eq!(pending.proposed, wallet(WALLET_A));
+                    assert_eq!(pending.scope, scope);
+                    let mut session = started_bind(WALLET_A);
+                    let outcome = session.advance(BindingTaskInput::Read(answer.clone()));
+                    assert!(matches!(
+                        outcome,
+                        BindingTaskOutcome::ConfirmationRequired(_)
+                    ));
+                    let proposal = proposal(session.advance(BindingTaskInput::Confirmation(
+                        ProcessResult::Completed(ConfirmationOutcome::Confirmed),
+                    )));
+                    assert_eq!(proposal.expected_revision, binding.revision);
+                    assert_eq!(proposal.change, BindingChange::Set(wallet(WALLET_A)));
+                }
+                (None, Some(code)) => {
+                    let failed = report(outcome);
+                    assert_eq!(failed.report.status, Completeness::Error);
+                    assert_eq!(failed.report.binding, Binding::unbound(Revision::INITIAL));
+                    assert_eq!(failed.report.issues[0].code, issue_code(code));
+                }
                 _ => unreachable!(),
             }
         }
+    }
+}
+
+fn issue_code(code: SafeErrorCode) -> IssueCode {
+    match code {
+        SafeErrorCode::SettingCorrupt => IssueCode::SettingCorrupt,
+        SafeErrorCode::SettingUnreadable => IssueCode::SettingUnreadable,
+        _ => panic!("unexpected scripted read code {code:?}"),
     }
 }
 
@@ -180,29 +256,16 @@ struct ScriptedConfirmationMachine {
 fn scripted_confirmation_answers_in_arbitrary_order_including_delayed() {
     let scope = scope();
     let old = Binding::bound(Revision(7), wallet(WALLET_A));
-    let pending_for = |proposed: &str| -> PendingRebind {
-        let decision = decide_binding(
-            scope.clone(),
-            BindingIntent::Bind(wallet(proposed)),
+    let pending_for = |proposed: &str| -> BindingTaskSession {
+        let mut session = started_bind(proposed);
+        let pending = confirmation(session.advance(BindingTaskInput::Read(
             ProcessResult::Completed(old.clone()),
-        );
-        match decision {
-            BindingDecision::AwaitConfirmation(pending) => pending,
-            other => panic!("expected pending confirmation, got {other:?}"),
-        }
+        )));
+        assert_eq!(pending.scope, scope);
+        assert_eq!(pending.current, wallet(WALLET_A));
+        assert_eq!(pending.proposed, wallet(proposed));
+        session
     };
-    let pending_b = pending_for(WALLET_B);
-    let pending_c = pending_for(WALLET_C);
-    let pending_d = pending_for(WALLET_D);
-    assert_eq!(
-        decide_binding(
-            scope.clone(),
-            BindingIntent::Bind(wallet(WALLET_B)),
-            ProcessResult::Completed(old.clone()),
-        )
-        .machine_state(),
-        binding_flow::State::AwaitConfirmation
-    );
 
     // Every confirmation answer class, including failure/refusal/undecidable
     // and cancellation, keeps the old binding; only explicit Confirmed yields
@@ -237,18 +300,21 @@ fn scripted_confirmation_answers_in_arbitrary_order_including_delayed() {
         ),
     ];
     for (answer, expected_new_wallet) in cases {
-        let decision = answer_confirmation(&pending_b, answer);
+        let mut session = pending_for(WALLET_B);
+        let outcome = session.advance(BindingTaskInput::Confirmation(answer));
         match expected_new_wallet {
-            Some(new_wallet) => match decision {
-                BindingDecision::SubmitProposal(proposal) => {
-                    assert_eq!(proposal.expected_revision, Revision(7));
-                    assert_eq!(proposal.scope, scope);
-                    assert_eq!(proposal.change, BindingChange::Set(new_wallet));
-                }
-                other => panic!("confirmed answer must propose, got {other:?}"),
-            },
+            Some(new_wallet) => {
+                let proposal = proposal(outcome);
+                assert_eq!(proposal.expected_revision, Revision(7));
+                assert_eq!(proposal.scope, scope);
+                assert_eq!(proposal.change, BindingChange::Set(new_wallet));
+            }
             None => {
-                assert_eq!(decision, BindingDecision::Current(old.clone()));
+                let done = report(outcome);
+                assert_eq!(done.report.status, Completeness::Complete);
+                assert_eq!(done.report.command, CommandKind::Rebind);
+                assert_eq!(done.report.binding, old.clone());
+                assert_eq!(done.store_write, None);
             }
         }
     }
@@ -268,9 +334,12 @@ fn scripted_confirmation_answers_in_arbitrary_order_including_delayed() {
             Some(ProcessResult::Completed(ConfirmationOutcome::Confirmed)),
         ]),
     };
-    let mut awaiting: VecDeque<&PendingRebind> =
-        VecDeque::from(vec![&pending_b, &pending_c, &pending_d]);
-    let mut delivered: Vec<(usize, BindingDecision)> = Vec::new();
+    let mut awaiting: VecDeque<BindingTaskSession> = VecDeque::from(vec![
+        pending_for(WALLET_B),
+        pending_for(WALLET_C),
+        pending_for(WALLET_D),
+    ]);
+    let mut delivered: Vec<(usize, BindingTaskOutcome)> = Vec::new();
     let mut expected_count = 0usize;
     for tick in 0..double.queue.len() {
         match double.queue.pop_front().expect("queue length fixed") {
@@ -279,40 +348,35 @@ fn scripted_confirmation_answers_in_arbitrary_order_including_delayed() {
                 assert_eq!(delivered.len(), expected_count);
             }
             Some(answer) => {
-                let pending = awaiting
+                let mut session = awaiting
                     .pop_front()
                     .expect("one pending rebind per delivered answer");
                 expected_count += 1;
-                delivered.push((tick, answer_confirmation(pending, answer)));
+                delivered.push((
+                    tick,
+                    session.advance(BindingTaskInput::Confirmation(answer)),
+                ));
             }
         }
     }
     assert!(awaiting.is_empty());
     assert_eq!(delivered.len(), 3);
-    for (tick, decision) in delivered {
+    for (tick, outcome) in delivered {
         match tick {
-            1 => assert_eq!(decision, BindingDecision::Current(old.clone())),
-            3 => assert_eq!(decision, BindingDecision::Current(old.clone())),
-            4 => match decision {
-                BindingDecision::SubmitProposal(proposal) => {
-                    assert_eq!(proposal.expected_revision, Revision(7));
-                    assert_eq!(proposal.change, BindingChange::Set(wallet(WALLET_D)));
-                }
-                other => panic!("late confirmed answer must propose old revision, got {other:?}"),
-            },
+            1 => {
+                let done = report(outcome);
+                assert_eq!(done.report.binding, old.clone());
+            }
+            3 => {
+                let done = report(outcome);
+                assert_eq!(done.report.binding, old.clone());
+            }
+            4 => {
+                let proposal = proposal(outcome);
+                assert_eq!(proposal.expected_revision, Revision(7));
+                assert_eq!(proposal.change, BindingChange::Set(wallet(WALLET_D)));
+            }
             other => panic!("unexpected delivered tick {other}"),
         }
     }
-
-    // PendingRebind::answer follows the same table for the direct outcomes.
-    assert_eq!(
-        pending_b.answer(ConfirmationOutcome::Cancelled),
-        BindingDecision::Current(old.clone())
-    );
-    assert_eq!(
-        pending_b.answer(ConfirmationOutcome::Unconfirmed),
-        BindingDecision::Current(old.clone())
-    );
-    let confirmed = pending_b.answer(ConfirmationOutcome::Confirmed);
-    assert!(matches!(confirmed, BindingDecision::SubmitProposal(_)));
 }

@@ -19,7 +19,7 @@ use uniclaviger_component_positions_query::query_task::{
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
-    BindingTask, BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
+    BindingTaskInput, BindingTaskOutcome, BindingTaskReport,
 };
 use uniclaviger_component_wallet_binding::{
     ValidateAddressInput, ValidateAddressOutcome, ValidateAddressRefusal,
@@ -28,7 +28,7 @@ use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 use uniclaviger_host::host::machine::{
-    host_binding_flow, host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
+    host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
 };
 use uniclaviger_host::{
     FixedClock, Host, HostClock, HostCommand, HostConfig, HostIo, HostLifecycle, HostOutcome,
@@ -223,13 +223,9 @@ impl ScriptedTasks {
 }
 
 impl HostTasks for ScriptedTasks {
-    fn binding_task(
-        &mut self,
-        task: TaskDescriptor,
-        input: BindingTaskInput,
-    ) -> BindingTaskOutcome {
-        assert_eq!(task, BindingTask::descriptor());
-        self.record(task);
+    fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
+        self.calls
+            .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
         let label = match &input {
             BindingTaskInput::Start(start) => format!("Start:{:?}", start.request),
             BindingTaskInput::AddressInput(result) => {
@@ -1248,19 +1244,6 @@ fn host_declared_machines_are_bounded_exhaustively_closed() {
             edges,
         );
     }
-    // Binding task advancement: every outcome event maps to its action state
-    // and the terminal state has no outgoing edge.
-    {
-        let (spec, walk, edges) = walk_flow!(host_binding_flow, 2);
-        assert_closed_flow(
-            spec,
-            walk,
-            host_binding_flow::State::ALL
-                .iter()
-                .map(|s| s.name().to_string()),
-            edges,
-        );
-    }
     // Query task advancement: freeze target, dispatch, replies, seal, report
     // and cancel are closed.
     {
@@ -1319,7 +1302,6 @@ fn host_declared_machines_are_bounded_exhaustively_closed() {
     ];
     for spec in [
         &host_command_flow::SPEC,
-        &host_binding_flow::SPEC,
         &host_query_flow::SPEC,
         &host_output_flow::SPEC,
         &host_lifecycle_flow::SPEC,

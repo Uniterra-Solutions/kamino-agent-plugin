@@ -33,7 +33,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_host::host::binding_outcome_event;
+//! use uniclaviger_host::host::BindingTaskOutcome;
 //! ```
 //!
 //! ```compile_fail
@@ -45,7 +45,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_host::host::BindingPending;
+//! use uniclaviger_host::host::BindingTaskInput;
 //! ```
 //!
 //! ```compile_fail

@@ -1023,7 +1023,6 @@ dependencies = [
 name = "uniclaviger-component-wallet-binding"
 version = "0.2.0"
 dependencies = [
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]

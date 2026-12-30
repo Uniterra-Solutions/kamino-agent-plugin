@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use uniclaviger_host::host::machine::{
-    host_binding_flow, host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
+    host_command_flow, host_lifecycle_flow, host_output_flow, host_query_flow,
 };
 use uniclaviger_kernel::validate_machine;
 
@@ -208,6 +208,9 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "uniclaviger_solana_cctp::message::",
             "uniclaviger_solana_cctp::program::",
             "compute_quote(",
+            "host_binding_flow",
+            "binding_outcome_event",
+            "BindingPending",
         ],
     );
     // Host calls only declared tasks: the shared-write descriptor is used once
@@ -257,9 +260,14 @@ fn host_machines_have_no_scheduling_state_and_declare_every_cell() {
         "wait", "retry", "backoff", "sleep", "timeout", "timed", "poll", "delay", "deadline",
         "schedule", "interval",
     ];
+    let host_machine_source =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/host/machine.rs")).unwrap();
+    assert!(
+        !host_machine_source.contains("host_binding_flow"),
+        "the owner Bind machine is the only binding stage machine"
+    );
     let specs = [
         &host_command_flow::SPEC,
-        &host_binding_flow::SPEC,
         &host_query_flow::SPEC,
         &host_output_flow::SPEC,
         &host_lifecycle_flow::SPEC,

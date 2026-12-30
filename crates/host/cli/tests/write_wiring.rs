@@ -60,11 +60,7 @@ impl ScriptedWriteTasks {
 }
 
 impl HostTasks for ScriptedWriteTasks {
-    fn binding_task(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: BindingTaskInput,
-    ) -> BindingTaskOutcome {
+    fn binding_task(&mut self, _input: BindingTaskInput) -> BindingTaskOutcome {
         self.binding_outcomes
             .pop_front()
             .unwrap_or(BindingTaskOutcome::BindingReadRequired)

@@ -359,12 +359,8 @@ impl AuthorizedTasks {
 }
 
 impl HostTasks for AuthorizedTasks {
-    fn binding_task(
-        &mut self,
-        task: TaskDescriptor,
-        input: BindingTaskInput,
-    ) -> BindingTaskOutcome {
-        self.inner.binding_task(task, input)
+    fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
+        self.inner.binding_task(input)
     }
     fn query_task(
         &mut self,

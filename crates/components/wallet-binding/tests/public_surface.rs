@@ -13,7 +13,9 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub use binding_task::{",
     // Task machine declarations live in private modules and are re-exported
     // only as the declared task machines.
+    "pub use crate::binding::bind_flow;",
     "pub use crate::binding::binding_flow;",
+    "pub bind_flow {",
     "pub binding_flow {",
     "pub validate_address_flow {",
     // ValidateAddress task machine inputs, refusals and typed outcomes.
@@ -38,8 +40,6 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub struct BindingTaskSession {",
     "pub fn new() -> Self {",
     "pub fn advance(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {",
-    // Declared binding task contract handle.
-    "pub struct BindingTask;",
 ];
 
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -152,23 +152,19 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     assert_eq!(
         exports,
         vec![
-            "BindingTask",
             "BindingTaskInput",
             "BindingTaskOutcome",
             "BindingTaskReport",
             "BindingTaskRequest",
             "BindingTaskSession",
             "BindingTaskStart",
+            "bind_flow",
             "binding_flow",
         ]
     );
 
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed_dependencies = [
-        "uniclaviger-component-task-contract",
-        "uniclaviger-data",
-        "uniclaviger-kernel",
-    ];
+    let allowed_dependencies = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
         if !line.starts_with("uniclaviger-") {
             continue;
