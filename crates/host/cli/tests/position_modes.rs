@@ -32,6 +32,7 @@ use uniclaviger_host::{
     PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::PositionReadEndpoint;
+use uniclaviger_terminal::{RootHelpTopic, RootParseOutcome, parse_root_argv};
 
 use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with, run_with_env};
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
@@ -711,11 +712,14 @@ fn bare_deposit_and_withdraw_route_to_the_v2_entry_and_simulate_only_is_equivale
     ] {
         let bare = vec![command.to_string()];
         assert!(
-            position_cli::is_position_invocation(&bare),
+            matches!(parse_root_argv(&bare), RootParseOutcome::Position),
             "bare {command} must route to the v2 entry"
         );
         let simulate = vec![command.to_string(), "--simulate-only".to_string()];
-        assert!(position_cli::is_position_invocation(&simulate));
+        assert!(matches!(
+            parse_root_argv(&simulate),
+            RootParseOutcome::Position
+        ));
     }
     for command in [
         "deposit-collateral",
@@ -723,10 +727,10 @@ fn bare_deposit_and_withdraw_route_to_the_v2_entry_and_simulate_only_is_equivale
         "repay",
         "borrow",
     ] {
-        assert!(position_cli::is_position_invocation(&[
-            command.to_string(),
-            "--help".to_string()
-        ]));
+        assert!(matches!(
+            parse_root_argv(&[command.to_string(), "--help".to_string()]),
+            RootParseOutcome::Help(RootHelpTopic::Position)
+        ));
     }
     for argv in [
         vec!["--help".to_string()],
@@ -740,7 +744,10 @@ fn bare_deposit_and_withdraw_route_to_the_v2_entry_and_simulate_only_is_equivale
         vec!["query".to_string(), "--help".to_string()],
     ] {
         assert!(
-            !position_cli::is_position_invocation(&argv),
+            !matches!(
+                parse_root_argv(&argv),
+                RootParseOutcome::Position | RootParseOutcome::Help(RootHelpTopic::Position)
+            ),
             "root/read help must stay on root parser: {argv:?}"
         );
     }

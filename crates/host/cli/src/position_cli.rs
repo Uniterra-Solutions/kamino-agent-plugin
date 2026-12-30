@@ -20,7 +20,6 @@ use uniclaviger_component_task_contract::contracts::{
     PositionPlannerTask as PlannerDescriptor, ReadPositionBatchTask as BatchDescriptor,
     ReadPositionSnapshotTask as ReadDescriptor, TaskContract,
 };
-use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, OracleWork};
 use uniclaviger_data::position::{
     PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanningInput,
@@ -43,22 +42,10 @@ use uniclaviger_terminal::{
     ParsedPositionCommand, PositionParseOutcome, RootHelpTopic, StdioTerminal, parse_position_argv,
     position_report_exit_code, show_help,
 };
-#[cfg(test)]
-use uniclaviger_terminal::{RootParseOutcome, parse_root_argv};
 use uniclaviger_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
     RpcTransportError as TxTransportError, SolanaRpcTransport,
 };
-
-/// Test-facing recognition query backed by the single terminal root parser.
-/// Bare `--help`/`-h`/`help` and read/bind commands stay on the root parser.
-#[cfg(test)]
-pub(super) fn is_position_invocation(args: &[String]) -> bool {
-    matches!(
-        parse_root_argv(args),
-        RootParseOutcome::Position | RootParseOutcome::Help(RootHelpTopic::Position)
-    )
-}
 
 /// Terminal result of one CLI entry invocation. Syntax/help exits are explicit
 /// text; a parsed invocation returns the Host outcome whose single rendered
@@ -114,34 +101,12 @@ enum ParsedCli {
     },
 }
 
-fn option_takes_value(arg: &str) -> bool {
-    matches!(
-        arg,
-        "--market"
-            | "--reserve"
-            | "--obligation"
-            | "--wallet"
-            | "--liquidity-base-units"
-            | "--collateral-base-units"
-            | "--confirm-digest"
-            | "--rpc-url"
-            | "--config"
-            | "--network"
-    )
-}
-
 fn parse_invocation(
     argv: &[String],
     env_rpc_url: Option<&str>,
     env_signer_socket: Option<&str>,
 ) -> ParsedCli {
-    let (residual, flag_socket) =
-        match signer_socket::extract_signer_socket(argv, option_takes_value) {
-            Ok(value) => value,
-            Err(message) => return ParsedCli::Syntax(message),
-        };
-
-    let parsed = match parse_position_argv(&residual, env_rpc_url) {
+    let parsed = match parse_position_argv(argv, env_rpc_url) {
         PositionParseOutcome::Help => return ParsedCli::Help,
         PositionParseOutcome::Syntax(error) => return ParsedCli::Syntax(error.message()),
         PositionParseOutcome::Parsed(parsed) => parsed,
@@ -151,7 +116,7 @@ fn parse_invocation(
         Err(_) => return ParsedCli::Syntax("invalid mainnet RPC endpoint"),
     };
     let signer_socket = match signer_socket::resolve_signer_socket(
-        flag_socket,
+        parsed.signer_socket().cloned(),
         env_signer_socket,
         parsed.request().mode().is_execute(),
     ) {
@@ -620,11 +585,3 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
         CliTerminal::Hosted(outcome) => ExitCode::from(hosted_exit_code(&outcome)),
     }
 }
-
-// Keep the frozen error/output aliases intentionally referenced without
-// widening any public surface.
-#[allow(dead_code)]
-fn _outcome_alias(_: Option<PositionHostOutcome>, _: Option<OutputMode>) {}
-
-#[allow(dead_code)]
-fn _error_anchor(_: Option<PositionError>) {}

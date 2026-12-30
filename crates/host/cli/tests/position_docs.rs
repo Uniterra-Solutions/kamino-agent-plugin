@@ -471,11 +471,12 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     }
     let cli_source = read_repo("crates/host/cli/src/position_cli.rs");
     let shared_signer = read_repo("crates/host/cli/src/signer_socket.rs");
-    assert!(cli_source.contains("signer_socket::extract_signer_socket"));
+    let terminal_position = read_repo("crates/plugins/terminal/src/position_input.rs");
+    assert!(!cli_source.contains("extract_signer_socket"));
+    assert!(!cli_source.contains("option_takes_value"));
     assert!(cli_source.contains("signer_socket::resolve_signer_socket"));
-    assert!(shared_signer.contains("--signer-socket"));
+    assert!(terminal_position.contains("--signer-socket"));
     assert!(shared_signer.contains("UNICLAVIGER_SIGNER_SOCKET"));
-    assert!(shared_signer.contains("execute-only Unix signer socket"));
 
     // Real parser accepts all four documented commands and both documented
     // simulate forms; explicit execute requires the exact pair with 64 hex.
