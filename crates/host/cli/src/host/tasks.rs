@@ -6,7 +6,8 @@
 //! the hidden clock.
 
 use uniclaviger_component_positions_query::query_task::{
-    QueryReply, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, QueryReply, QueryTaskInput,
+    QueryTaskOutcome, QueryTaskSession,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -305,6 +306,10 @@ impl HostTasks for RealTaskRunner {
 
     fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
         self.unbind_session.advance(input)
+    }
+
+    fn freeze_target(&mut self, input: FreezeTargetInput) -> FreezeTargetOutcome {
+        FreezeTargetSession::new().advance(input)
     }
 
     fn query_task(&mut self, _task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {

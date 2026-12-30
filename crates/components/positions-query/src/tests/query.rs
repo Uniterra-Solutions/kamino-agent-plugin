@@ -278,20 +278,44 @@ fn start_plan(required_fields: Vec<FieldId>) -> QueryPlan {
     }
 }
 
+fn freeze_query_start(
+    query_scope: Scope,
+    request_id: RequestId,
+    page_version: PageVersion,
+    read_started_at: Timestamp,
+    binding_result: ProcessResult<Binding>,
+) -> QueryStart {
+    let target_result =
+        FreezeTargetSession::new().advance(FreezeTargetInput::Start(FreezeTargetStart {
+            scope: query_scope.clone(),
+            request_id: request_id.clone(),
+            page_version: page_version.clone(),
+            read_started_at,
+            binding_result,
+        }));
+    QueryStart {
+        scope: query_scope,
+        request_id,
+        page_version,
+        read_started_at,
+        target_result,
+        field_catalog: field_catalog(),
+    }
+}
+
 fn start_bound(
     network: Network,
     wallet_text: &str,
     request: &str,
     plan: QueryPlan,
 ) -> QuerySession {
-    let start = QueryStart {
-        scope: scope(network),
-        request_id: RequestId(request.to_string()),
-        page_version: PageVersion::new(PAGE_VERSION),
-        read_started_at: ts(0),
-        binding_result: ProcessResult::Completed(Binding::bound(Revision(1), wallet(wallet_text))),
-        field_catalog: field_catalog(),
-    };
+    let start = freeze_query_start(
+        scope(network),
+        RequestId(request.to_string()),
+        PageVersion::new(PAGE_VERSION),
+        ts(0),
+        ProcessResult::Completed(Binding::bound(Revision(1), wallet(wallet_text))),
+    );
     match start_query(start, plan) {
         StartOutcome::Started(session) => *session,
         other => panic!("expected started session, got {other:?}"),
@@ -361,14 +385,13 @@ fn check_complete_positions(
 #[test]
 fn unbound_cleared_and_unreadable_bindings_prompt_with_zero_queries() {
     for binding in [Binding::unbound(Revision(0)), Binding::cleared(Revision(3))] {
-        let start = QueryStart {
-            scope: scope(Network::MainnetBeta),
-            request_id: RequestId("req-unbound".to_string()),
-            page_version: PageVersion::new(PAGE_VERSION),
-            read_started_at: ts(0),
-            binding_result: ProcessResult::Completed(binding),
-            field_catalog: field_catalog(),
-        };
+        let start = freeze_query_start(
+            scope(Network::MainnetBeta),
+            RequestId("req-unbound".to_string()),
+            PageVersion::new(PAGE_VERSION),
+            ts(0),
+            ProcessResult::Completed(binding),
+        );
         match start_query(start, start_plan(Vec::new())) {
             StartOutcome::Unbound(error) => {
                 assert_eq!(error.code, SafeErrorCode::Unbound);
@@ -378,17 +401,16 @@ fn unbound_cleared_and_unreadable_bindings_prompt_with_zero_queries() {
         }
     }
 
-    let failed = QueryStart {
-        scope: scope(Network::Devnet),
-        request_id: RequestId("req-setting-error".to_string()),
-        page_version: PageVersion::new(PAGE_VERSION),
-        read_started_at: ts(0),
-        binding_result: ProcessResult::Failed(SafeError::new(
+    let failed = freeze_query_start(
+        scope(Network::Devnet),
+        RequestId("req-setting-error".to_string()),
+        PageVersion::new(PAGE_VERSION),
+        ts(0),
+        ProcessResult::Failed(SafeError::new(
             SafeErrorCode::SettingCorrupt,
             "settings corrupt",
         )),
-        field_catalog: field_catalog(),
-    };
+    );
     match start_query(failed, start_plan(Vec::new())) {
         StartOutcome::SettingError(error) => {
             assert_eq!(error.code, SafeErrorCode::SettingCorrupt);
@@ -816,14 +838,13 @@ fn fault_table_decision_table_matches_sealed_reports() {
             .collect();
 
         if id == "unbound_query" {
-            let start = QueryStart {
-                scope: scope(Network::MainnetBeta),
-                request_id: RequestId("req-unbound".to_string()),
-                page_version: PageVersion::new(PAGE_VERSION),
-                read_started_at: ts(0),
-                binding_result: ProcessResult::Completed(Binding::unbound(Revision(0))),
-                field_catalog: field_catalog(),
-            };
+            let start = freeze_query_start(
+                scope(Network::MainnetBeta),
+                RequestId("req-unbound".to_string()),
+                PageVersion::new(PAGE_VERSION),
+                ts(0),
+                ProcessResult::Completed(Binding::unbound(Revision(0))),
+            );
             match start_query(start, start_plan(Vec::new())) {
                 StartOutcome::Unbound(error) => {
                     assert_eq!(error.code, SafeErrorCode::Unbound);
@@ -1483,14 +1504,13 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
     } else {
         Vec::new()
     };
-    let start = QueryStart {
-        scope: Scope::new(format!("scope-{}", case.network.as_str()), case.network),
-        request_id: RequestId("req-walk".to_string()),
-        page_version: PageVersion::new(PAGE_VERSION),
-        read_started_at: ts(0),
+    let start = freeze_query_start(
+        Scope::new(format!("scope-{}", case.network.as_str()), case.network),
+        RequestId("req-walk".to_string()),
+        PageVersion::new(PAGE_VERSION),
+        ts(0),
         binding_result,
-        field_catalog: field_catalog(),
-    };
+    );
     let plan = start_plan(required);
     let mut session = match start_query(start, plan) {
         StartOutcome::Unbound(error) => {
@@ -1505,6 +1525,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
             assert_eq!(error.code, expected);
             return (None, "SettingError".to_string(), None);
         }
+        StartOutcome::Failed(error) => panic!("unexpected freeze contract violation: {error:?}"),
         StartOutcome::Started(session) => *session,
     };
 

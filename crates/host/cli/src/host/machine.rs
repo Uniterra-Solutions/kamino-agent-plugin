@@ -11,13 +11,15 @@
 //! * business rules: none in the Host; the closed owner Bind, View and Unbind
 //!   machines, ResolveWallet explicit/read/binding resolution, proposal/consent
 //!   checks, conditional-write reread handling, report/issue mapping, query
-//!   correlation/sealing and source validation live in the component task
-//!   machines (`binding_task`, `query_task`). The Host holds no second binding
-//!   stage machine, binding outcome adapter, explicit-wallet branch, unbind
-//!   decision/Reread branch or unbound/unreadable branch; it only sends
-//!   declared inputs (View sends only the Read permit; Unbind sends its
-//!   declared Read/Store/Reread inputs; ResolveWallet sends its Start and the
-//!   single Read permit) and commits the requested effects;
+//!   target freezing, correlation/sealing and source validation live in the
+//!   component task machines (`binding_task`, `query_task`). The Host holds no
+//!   second binding stage machine, binding outcome adapter, explicit-wallet
+//!   branch, target-freezing judgement, unbind decision/Reread branch or
+//!   unbound/unreadable branch; it only sends declared inputs (View sends only
+//!   the Read permit; Unbind sends its declared Read/Store/Reread inputs;
+//!   ResolveWallet sends its Start and the single Read permit; FreezeTarget
+//!   sends its Start with the resolved binding answer) and commits the
+//!   requested effects;
 //! * lifecycle: resource acquisition and reverse-order release are driven by
 //!   `host_lifecycle_flow` and the HostLifecycle stack.
 
@@ -41,12 +43,12 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Query-task advancement: resolve wallet -> freeze target -> dispatch
+    /// Query-task advancement: resolve wallet -> FreezeTarget -> dispatch
     /// collect -> accept replies -> seal -> report, with interruption/cancel
     /// terminating without a report.
     pub host_query_flow {
         initial: ResolveWallet;
-        states { ResolveWallet, AcquireTarget, QueryLoop, QueryDispatch }
+        states { ResolveWallet, FreezeTarget, QueryLoop, QueryDispatch }
         terminal { QueryReportReady, QueryCancelled }
         events {
             WalletResolved, TargetFrozen, DispatchRequired, ReplyAccepted,
@@ -55,7 +57,7 @@ uniclaviger_kernel::machine! {
         open {}
         transitions {
             ResolveWallet {
-                WalletResolved => AcquireTarget,
+                WalletResolved => FreezeTarget,
                 TargetFrozen => QueryLoop,
                 DispatchRequired => QueryDispatch,
                 ReplyAccepted => QueryLoop,
@@ -63,8 +65,8 @@ uniclaviger_kernel::machine! {
                 Cancelled => QueryCancelled,
                 IntruderIgnored => QueryLoop,
             }
-            AcquireTarget {
-                WalletResolved => AcquireTarget,
+            FreezeTarget {
+                WalletResolved => FreezeTarget,
                 TargetFrozen => QueryLoop,
                 DispatchRequired => QueryDispatch,
                 ReplyAccepted => QueryLoop,

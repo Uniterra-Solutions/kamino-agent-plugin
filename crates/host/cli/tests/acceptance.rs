@@ -16,7 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
 use uniclaviger_component_positions_query::query_flow;
 use uniclaviger_component_positions_query::query_task::{
-    MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
+    MetricFieldRequirement, QueryPlan, QueryTaskInput, QueryTaskOutcome, freeze_target_flow,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -4347,6 +4348,158 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
             assert!(
                 !source.contains(forbidden),
                 "Host must not keep a scattered explicit-wallet branch or second resolution judgement: {forbidden}"
+            );
+        }
+    }
+
+    // FreezeTarget is its own closed machine: Requested --Start--> private
+    // target judgement -> Target / Unbound / SettingError. It freezes wallet,
+    // scope, revision, request and page version; the query layer consumes the
+    // typed answer without re-judging the target.
+    let freeze_spec = &freeze_target_flow::SPEC;
+    assert_eq!(freeze_spec.initial, "Requested");
+    assert!(freeze_spec.open.is_empty());
+    assert_eq!(freeze_spec.terminal, &["Target", "Unbound", "SettingError"]);
+    for (from, event, to) in [
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::Start,
+            freeze_target_flow::State::Classifying,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::TargetFrozen,
+            freeze_target_flow::State::Target,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::UnboundFound,
+            freeze_target_flow::State::Unbound,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::ReadFailed,
+            freeze_target_flow::State::SettingError,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "freeze_target_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::TargetFrozen,
+        ),
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::UnboundFound,
+        ),
+        (
+            freeze_target_flow::State::Requested,
+            freeze_target_flow::Event::ReadFailed,
+        ),
+        (
+            freeze_target_flow::State::Classifying,
+            freeze_target_flow::Event::Start,
+        ),
+        (
+            freeze_target_flow::State::Target,
+            freeze_target_flow::Event::Start,
+        ),
+        (
+            freeze_target_flow::State::Unbound,
+            freeze_target_flow::Event::ReadFailed,
+        ),
+        (
+            freeze_target_flow::State::SettingError,
+            freeze_target_flow::Event::TargetFrozen,
+        ),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed freeze_target_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    for forbidden in ["Commit", "Store", "StoreApplied", "Write"] {
+        assert!(
+            !freeze_spec.states.contains(&forbidden) && !freeze_spec.events.contains(&forbidden),
+            "FreezeTarget must have no write permit: {forbidden}"
+        );
+    }
+    {
+        let bound = Binding::bound(Revision(4), wallet(WALLET_A));
+        let mut freeze = FreezeTargetSession::new();
+        let frozen = freeze.advance(FreezeTargetInput::Start(FreezeTargetStart {
+            scope: default_scope(),
+            request_id: RequestId("req-freeze".to_string()),
+            page_version: PageVersion::new(PAGE_VERSION),
+            read_started_at: Timestamp::from_millis(NOW),
+            binding_result: ProcessResult::Completed(bound),
+        }));
+        let FreezeTargetOutcome::Target(target) = frozen else {
+            panic!("bound binding must freeze a target");
+        };
+        assert_eq!(target.wallet, wallet(WALLET_A));
+        assert_eq!(target.binding_revision, Revision(4));
+        assert_eq!(target.scope, default_scope());
+        assert_eq!(target.request_id, RequestId("req-freeze".to_string()));
+        assert_eq!(target.read_started_at, Timestamp::from_millis(NOW));
+        assert_eq!(target.page_version, PageVersion::new(PAGE_VERSION));
+        assert!(matches!(
+            freeze.advance(FreezeTargetInput::Start(FreezeTargetStart {
+                scope: default_scope(),
+                request_id: RequestId("req-freeze-2".to_string()),
+                page_version: PageVersion::new(PAGE_VERSION),
+                read_started_at: Timestamp::from_millis(NOW),
+                binding_result: ProcessResult::Completed(Binding::bound(
+                    Revision(4),
+                    wallet(WALLET_A),
+                )),
+            })),
+            FreezeTargetOutcome::Failed(error)
+                if error.code == SafeErrorCode::ContractViolation
+        ));
+
+        let cleared = Binding::cleared(Revision(2));
+        let mut unbound = FreezeTargetSession::new();
+        assert_eq!(
+            unbound.advance(FreezeTargetInput::Start(FreezeTargetStart {
+                scope: default_scope(),
+                request_id: RequestId("req-freeze-unbound".to_string()),
+                page_version: PageVersion::new(PAGE_VERSION),
+                read_started_at: Timestamp::from_millis(NOW),
+                binding_result: ProcessResult::Completed(cleared.clone()),
+            })),
+            FreezeTargetOutcome::Unbound(cleared)
+        );
+        let setting_error = SafeError::new(SafeErrorCode::SettingUnreadable, "unreadable");
+        let mut failed = FreezeTargetSession::new();
+        assert_eq!(
+            failed.advance(FreezeTargetInput::Start(FreezeTargetStart {
+                scope: default_scope(),
+                request_id: RequestId("req-freeze-error".to_string()),
+                page_version: PageVersion::new(PAGE_VERSION),
+                read_started_at: Timestamp::from_millis(NOW),
+                binding_result: ProcessResult::Failed(setting_error.clone()),
+            })),
+            FreezeTargetOutcome::SettingError(setting_error)
+        );
+    }
+    assert!(host_mod_source.contains("fn freeze_target("));
+    assert!(host_mod_source.contains("self.call_freeze_target("));
+    assert!(host_tasks_source.contains("FreezeTargetSession::new().advance(input)"));
+    assert!(host_machine_source.contains("FreezeTarget"));
+    for source in [&host_mod_source, &host_tasks_source, &host_machine_source] {
+        for forbidden in ["create_query_target", "QueryTargetRequest", "AcquireTarget"] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep target re-judgement or private target refetch: {forbidden}"
             );
         }
     }

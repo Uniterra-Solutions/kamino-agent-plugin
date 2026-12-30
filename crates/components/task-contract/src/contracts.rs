@@ -180,15 +180,6 @@ pub trait TaskContract {
     }
 }
 
-/// Freezes the verified binding into an immutable query target.
-pub struct CreateQueryTargetTask;
-impl TaskContract for CreateQueryTargetTask {
-    type Input = QueryTargetRequest;
-    type Output = ProcessResult<QueryTarget>;
-    const KIND: TaskKind = TaskKind::CreateQueryTarget;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Portfolio plugin read returning product records and sync evidence.
 pub struct CollectPortfolioTask;
 impl TaskContract for CollectPortfolioTask {

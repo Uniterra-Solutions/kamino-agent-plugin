@@ -1,20 +1,22 @@
-//! Host-facing query task session.
+//! Host-facing query task session and FreezeTarget operation machine.
 //!
-//! The component query machine owns target freezing, dispatch draining, reply
-//! correlation, sealing and every error-report classification. The Host only
-//! sends listed inputs (start, next, accept reply, cancel, reject dispatch,
-//! observe intruder) and looks up its own host table from the returned
-//! [`QueryTaskOutcome`] class.
+//! FreezeTarget owns the single target judgement and answers Target / Unbound /
+//! SettingError; the query task machine consumes that already-frozen answer and
+//! owns dispatch draining, reply correlation, sealing and every error-report
+//! classification. The Host only sends listed inputs (start, next, accept
+//! reply, cancel, reject dispatch, observe intruder) and looks up its own host
+//! table from the returned [`QueryTaskOutcome`] class.
 
 use std::collections::VecDeque;
 
 pub use crate::query::{
-    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, query_flow,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart,
+    MetricFieldRequirement, QueryDispatch, QueryPlan, QueryReply, QueryStart, freeze_target_flow,
+    query_flow,
 };
 use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
 use crate::results::issue_from_safe_error;
 use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
-use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
 
@@ -98,11 +100,14 @@ impl QueryTaskSession {
         self.scope = Some(start.scope.clone());
         self.observed_at = start.read_started_at;
         self.page_version = start.page_version.clone();
-        let binding_for_report = match &start.binding_result {
-            ProcessResult::Completed(binding) => binding.clone(),
-            ProcessResult::Refused(_)
-            | ProcessResult::Unavailable(_)
-            | ProcessResult::Failed(_) => Binding::unbound(Revision::INITIAL),
+        let binding_for_report = match &start.target_result {
+            FreezeTargetOutcome::Target(target) => {
+                Binding::bound(target.binding_revision, target.wallet.clone())
+            }
+            FreezeTargetOutcome::Unbound(binding) => binding.clone(),
+            FreezeTargetOutcome::SettingError(_) | FreezeTargetOutcome::Failed(_) => {
+                Binding::unbound(Revision::INITIAL)
+            }
         };
         match start_query(start, plan) {
             StartOutcome::Unbound(error) => {
@@ -127,6 +132,18 @@ impl QueryTaskSession {
                 QueryTaskOutcome::ReportReady(QueryTaskReport {
                     report,
                     contract_errors: Vec::new(),
+                })
+            }
+            StartOutcome::Failed(error) => {
+                let report = self.error_report(
+                    binding_for_report,
+                    None,
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors: vec![error],
                 })
             }
             StartOutcome::Started(mut session) => {
