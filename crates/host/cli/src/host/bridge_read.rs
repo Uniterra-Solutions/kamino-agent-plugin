@@ -1060,7 +1060,7 @@ fn evm_approve_transfer_id(
         let Ok(route) = BridgeRoute::new(profile.chain(), BridgeChain::SolanaMainnetBeta) else {
             continue;
         };
-        return Some(super::transfer_id_for_approve(
+        return Some(RuntimeNow::approve_transfer_id(
             route, &payer, &native, &spender, amount,
         ));
     }
@@ -1559,7 +1559,7 @@ fn source_facts_from_raw(
             ChainAccountAddress::solana(WalletAddress::from_bytes(parsed.message_sender))
         }
     };
-    let transfer_id = super::transfer_id_for_transfer(
+    let transfer_id = RuntimeNow::bridge_transfer_id(
         route,
         &payer,
         verified.recipient(),

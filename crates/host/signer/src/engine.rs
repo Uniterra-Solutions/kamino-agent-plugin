@@ -34,10 +34,11 @@ use uniclaviger_data::write::{
 use uniclaviger_openssl_signer::{
     ControlResponse, EphemeralEventKey, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes,
     UnlockedEvmKey, UnlockedKey, generate_event_account_key, key_file_snapshot, probe_openssl,
-    random_event_account_handle, sign_event_account_message, sign_evm_digest, sign_message,
-    unlock_evm_key, unlock_key, verify_message,
+    sign_event_account_message, sign_evm_digest, sign_message, unlock_evm_key, unlock_key,
+    verify_message,
 };
 
+use crate::host_internal::RuntimeHandles;
 use crate::signer_unlock_flow;
 
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
@@ -1357,12 +1358,11 @@ impl SignerEngine {
                 return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
             }
         };
-        let handle = match random_event_account_handle()
-            .ok()
-            .and_then(|text| SignerEventAccountHandle::parse(&text).ok())
-        {
-            Some(handle) if !self.event_accounts.contains_key(&handle) => handle,
-            _ => {
+        let handle = match RuntimeHandles::allocate_event_account_handle(|candidate| {
+            self.event_accounts.contains_key(candidate)
+        }) {
+            Ok(handle) => handle,
+            Err(_) => {
                 let public_key = key.public_key().clone();
                 key.wipe();
                 self.audit.push(AuditEvent::new_event_account(

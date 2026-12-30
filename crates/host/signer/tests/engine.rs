@@ -961,3 +961,24 @@ fn signer_never_constructs_or_concatenates_request_ids() {
     assert_eq!(engine_source.matches("request.request_id()").count(), 3);
     assert!(!engine_source.contains(".request_id().0.clone()"));
 }
+
+#[test]
+fn signer_engine_delegates_event_account_handle_issuance_to_runtime() {
+    let engine =
+        fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine.rs"))
+            .unwrap();
+    let runtime = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host_internal.rs"),
+    )
+    .unwrap();
+    assert!(!engine.contains("random_event_account_handle"));
+    assert!(!engine.contains("SignerEventAccountHandle::parse"));
+    assert_eq!(
+        engine
+            .matches("RuntimeHandles::allocate_event_account_handle")
+            .count(),
+        1
+    );
+    assert!(runtime.contains("pub(crate) struct RuntimeHandles;"));
+    assert!(runtime.contains("if is_reserved(&handle)"));
+}

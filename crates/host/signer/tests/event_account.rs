@@ -502,3 +502,103 @@ fn event_capability_expiry_boundary_is_monotonic_elapsed_ttl() {
             && event.detail().contains("result=expired")
     }));
 }
+
+#[test]
+fn event_account_handle_is_runtime_issued_and_restart_is_fail_closed() {
+    let dir = TempDir::new("event-handle-runtime");
+    let key = DynamicKey::generate();
+    let key_path = dir.path().join("key.pem");
+    write_key_file(&key_path, &key.pem(b"handle passphrase"), 0o600);
+    let cfg = config(dir.path(), &key_path, key.public_key.clone(), 300);
+    let mut first = SignerEngine::new(cfg.clone(), 0).unwrap();
+    let first_allocation = allocate(&mut first, "bridge-handle-1", 0);
+    let first_handle = first_allocation.handle().as_str().to_string();
+    assert!(first_handle.starts_with("event-"));
+    assert_eq!(first_handle.len(), 6 + 32);
+    assert!(
+        first_handle[6..]
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    let second = allocate(&mut first, "bridge-handle-2", 0);
+    assert_ne!(second.handle().as_str(), first_handle.as_str());
+    let second_handle = second.handle().as_str().to_string();
+
+    // Restart forgets all in-memory event handles: the old handle is
+    // unavailable and a fresh allocation yields a new runtime-issued handle.
+    let mut restarted = SignerEngine::new(cfg, 0).unwrap();
+    let old_request = sign_request(&first_allocation, "req-old", "bridge-handle-1", b"old");
+    assert_eq!(
+        restarted.sign_event_account(&old_request, 10),
+        SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
+    );
+    let fresh = allocate(&mut restarted, "bridge-handle-3", 0);
+    assert_ne!(fresh.handle().as_str(), first_handle.as_str());
+    assert_ne!(fresh.handle().as_str(), second_handle.as_str());
+    let fresh_request = sign_request(&fresh, "req-fresh", "bridge-handle-3", b"fresh");
+    assert!(matches!(
+        restarted.sign_event_account(&fresh_request, 10),
+        SignerResponseV2::EventAccountSigned(_)
+    ));
+}
+
+#[test]
+fn signer_runtime_owns_single_event_account_handle_issuer() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let name = path
+                    .strip_prefix(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    let mut handle_calls = Vec::new();
+    let mut handle_parses = Vec::new();
+    for (name, text) in &files {
+        let calls = text.matches("random_event_account_handle()").count();
+        if calls > 0 {
+            handle_calls.push((name.clone(), calls));
+        }
+        if text.contains("SignerEventAccountHandle::parse") {
+            handle_parses.push(name.clone());
+        }
+    }
+    assert_eq!(handle_calls, vec![("host_internal.rs".to_string(), 1)]);
+    assert_eq!(handle_parses, vec!["host_internal.rs".to_string()]);
+    let runtime = files
+        .iter()
+        .find(|(name, _)| name == "host_internal.rs")
+        .map(|(_, text)| text)
+        .expect("signer runtime helper source present");
+    assert!(runtime.contains("pub(crate) struct RuntimeHandles;"));
+    assert!(runtime.contains("fn allocate_event_account_handle("));
+    assert!(runtime.contains("if is_reserved(&handle)"));
+    let engine = files
+        .iter()
+        .find(|(name, _)| name == "engine.rs")
+        .map(|(_, text)| text)
+        .expect("engine source present");
+    assert!(!engine.contains("random_event_account_handle"));
+    assert!(!engine.contains("SignerEventAccountHandle::parse"));
+    assert_eq!(
+        engine
+            .matches("RuntimeHandles::allocate_event_account_handle")
+            .count(),
+        1
+    );
+    assert!(engine.contains("self.event_accounts.contains_key(candidate)"));
+}

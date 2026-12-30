@@ -30,6 +30,12 @@ use machine::{host_binding_flow, host_command_flow, host_output_flow, host_query
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+use uniclaviger_data::bridge::{
+    BridgeMode, BridgeRecipient, BridgeRecipientAddress, BridgeRoute, BridgeTransferId,
+    ChainAccountAddress, ChainAddress, EvmAddress, MessageId, UsdcAmount, UsdcFee,
+};
+
 use uniclaviger_component_positions_query::query_task::{
     QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
     QueryTaskReport,
@@ -359,7 +365,7 @@ impl<'a> RuntimeNow<'a> {
         RequestId(format!(
             "req-bridge-{}-{}",
             tag,
-            &bridge::sha256_hex(&[tag, digest_seed])[..24]
+            &Self::sha256_hex(&[tag, digest_seed])[..24]
         ))
     }
 
@@ -376,6 +382,134 @@ impl<'a> RuntimeNow<'a> {
     /// Bridge Solana burn event-account request identity for the same step.
     fn bridge_event_request_id(digest_hex: &str, step: &str) -> RequestId {
         RequestId(format!("bridge-{}-{}-event", &digest_hex[..16], step))
+    }
+
+    fn hex_bytes(bytes: &[u8]) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            out.push(DIGITS[(byte >> 4) as usize] as char);
+            out.push(DIGITS[(byte & 0x0f) as usize] as char);
+        }
+        out
+    }
+
+    /// Length-prefixed SHA-256 used only by the CLI runtime resource-id
+    /// constructors below.
+    fn sha256_hex(parts: &[&str]) -> String {
+        let mut hasher = Sha256::new();
+        for part in parts {
+            hasher.update((part.len() as u32).to_be_bytes());
+            hasher.update(part.as_bytes());
+        }
+        Self::hex_bytes(&hasher.finalize())
+    }
+
+    fn chain_address_text(address: &ChainAddress) -> String {
+        match address {
+            ChainAddress::Evm(value) => value.as_str().to_string(),
+            ChainAddress::Solana(value) => value.as_str().to_string(),
+        }
+    }
+
+    fn recipient_text(recipient: &BridgeRecipient) -> String {
+        match recipient.address() {
+            BridgeRecipientAddress::Evm(address) => address.as_str().to_string(),
+            BridgeRecipientAddress::Solana(value) => format!(
+                "{}:{}:{}:{}:{}",
+                value.owner().as_str(),
+                value.usdc_mint().0,
+                value.ata().as_str(),
+                value.ata_mint().0,
+                value.ata_owner().as_str()
+            ),
+        }
+    }
+
+    /// Deterministic bridge transfer resource identity; the original seed
+    /// fields and `bridge-<40 hex>` format are frozen.
+    fn bridge_transfer_id(
+        route: BridgeRoute,
+        payer: &ChainAccountAddress,
+        recipient: &BridgeRecipient,
+        amount: UsdcAmount,
+        mode: BridgeMode,
+        fee_bound: UsdcFee,
+    ) -> BridgeTransferId {
+        let digest = Self::sha256_hex(&[
+            "transfer",
+            route.source().as_str(),
+            route.destination().as_str(),
+            payer.chain().as_str(),
+            &Self::chain_address_text(payer.address()),
+            recipient.chain().as_str(),
+            &Self::recipient_text(recipient),
+            &amount.base_units().to_string(),
+            mode.as_str(),
+            &fee_bound.base_units().to_string(),
+        ]);
+        BridgeTransferId::parse(&format!("bridge-{}", &digest[..40]))
+            .expect("deterministic bridge transfer id is valid")
+    }
+
+    /// Deterministic approve transfer resource identity; the original seed
+    /// fields and `approve-<40 hex>` format are frozen.
+    fn approve_transfer_id(
+        route: BridgeRoute,
+        payer: &ChainAccountAddress,
+        token: &EvmAddress,
+        spender: &EvmAddress,
+        allowance: UsdcAmount,
+    ) -> BridgeTransferId {
+        let digest = Self::sha256_hex(&[
+            "approve",
+            route.source().as_str(),
+            route.destination().as_str(),
+            payer.chain().as_str(),
+            &Self::chain_address_text(payer.address()),
+            token.as_str(),
+            spender.as_str(),
+            &allowance.base_units().to_string(),
+        ]);
+        BridgeTransferId::parse(&format!("approve-{}", &digest[..40]))
+            .expect("deterministic approve transfer id is valid")
+    }
+
+    /// Deterministic simulated burn message resource identity; the original
+    /// seed fields, byte derivation and non-zero fallback are frozen.
+    fn simulated_burn_message_id(
+        transfer_id: &BridgeTransferId,
+        amount: UsdcAmount,
+        mode: BridgeMode,
+        fee_bound: UsdcFee,
+    ) -> MessageId {
+        let digest = Self::sha256_hex(&[
+            "simulated-burn-message",
+            transfer_id.as_str(),
+            &amount.base_units().to_string(),
+            mode.as_str(),
+            &fee_bound.base_units().to_string(),
+        ]);
+        let mut bytes = [0u8; 32];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
+        }
+        if bytes.iter().all(|byte| *byte == 0) {
+            bytes[31] = 1;
+        }
+        MessageId::from_bytes(bytes).expect("non-zero simulated message id")
+    }
+
+    /// Deterministic placeholder event-account resource identity used only
+    /// for simulation and reconciliation before allocation; bytes are frozen.
+    fn event_account_for_transfer(transfer_id: &BridgeTransferId) -> WalletAddress {
+        let digest = Self::sha256_hex(&["event-account", transfer_id.as_str()]);
+        let mut bytes = [0u8; 32];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
+        }
+        bytes[0] |= 1;
+        WalletAddress::from_bytes(bytes)
     }
 
     /// Process-local preview sequence shared by the CLI runtime nonce

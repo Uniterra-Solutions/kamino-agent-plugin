@@ -10,7 +10,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use uniclaviger_component_bridge_transfer::{BridgeTaskStep, BridgeTransferTask};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
@@ -32,8 +31,6 @@ use uniclaviger_tx_submit::{
 mod bridge_read;
 #[path = "bridge_write.rs"]
 mod bridge_write;
-
-use uniclaviger_data::bridge::ChainAddress;
 
 pub use super::endpoint::BridgeEndpoints;
 use super::{HostClock, HostRetryPolicy, HostSleeper, RuntimeNow};
@@ -956,127 +953,6 @@ pub(crate) fn cctp_error(
         matches!(error, C::RateLimited | C::SourceUnavailable | C::TimedOut),
         "fix the CCTP input or re-query the same endpoint",
     )
-}
-
-pub(crate) fn chain_address_text(address: &ChainAddress) -> String {
-    match address {
-        ChainAddress::Evm(value) => value.as_str().to_string(),
-        ChainAddress::Solana(value) => value.as_str().to_string(),
-    }
-}
-
-pub(crate) fn recipient_text(recipient: &BridgeRecipient) -> String {
-    match recipient.address() {
-        BridgeRecipientAddress::Evm(address) => address.as_str().to_string(),
-        BridgeRecipientAddress::Solana(value) => format!(
-            "{}:{}:{}:{}:{}",
-            value.owner().as_str(),
-            value.usdc_mint().0,
-            value.ata().as_str(),
-            value.ata_mint().0,
-            value.ata_owner().as_str()
-        ),
-    }
-}
-
-fn hex_bytes(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
-pub(crate) fn sha256_hex(parts: &[&str]) -> String {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update((part.len() as u32).to_be_bytes());
-        hasher.update(part.as_bytes());
-    }
-    hex_bytes(&hasher.finalize())
-}
-
-pub(crate) fn transfer_id_for_transfer(
-    route: BridgeRoute,
-    payer: &ChainAccountAddress,
-    recipient: &BridgeRecipient,
-    amount: UsdcAmount,
-    mode: BridgeMode,
-    fee_bound: UsdcFee,
-) -> BridgeTransferId {
-    let digest = sha256_hex(&[
-        "transfer",
-        route.source().as_str(),
-        route.destination().as_str(),
-        payer.chain().as_str(),
-        &chain_address_text(payer.address()),
-        recipient.chain().as_str(),
-        &recipient_text(recipient),
-        &amount.base_units().to_string(),
-        mode.as_str(),
-        &fee_bound.base_units().to_string(),
-    ]);
-    BridgeTransferId::parse(&format!("bridge-{}", &digest[..40]))
-        .expect("deterministic bridge transfer id is valid")
-}
-
-pub(crate) fn transfer_id_for_approve(
-    route: BridgeRoute,
-    payer: &ChainAccountAddress,
-    token: &EvmAddress,
-    spender: &EvmAddress,
-    allowance: UsdcAmount,
-) -> BridgeTransferId {
-    let digest = sha256_hex(&[
-        "approve",
-        route.source().as_str(),
-        route.destination().as_str(),
-        payer.chain().as_str(),
-        &chain_address_text(payer.address()),
-        token.as_str(),
-        spender.as_str(),
-        &allowance.base_units().to_string(),
-    ]);
-    BridgeTransferId::parse(&format!("approve-{}", &digest[..40]))
-        .expect("deterministic approve transfer id is valid")
-}
-
-pub(crate) fn simulated_burn_message_id(
-    transfer_id: &BridgeTransferId,
-    amount: UsdcAmount,
-    mode: BridgeMode,
-    fee_bound: UsdcFee,
-) -> MessageId {
-    let digest = sha256_hex(&[
-        "simulated-burn-message",
-        transfer_id.as_str(),
-        &amount.base_units().to_string(),
-        mode.as_str(),
-        &fee_bound.base_units().to_string(),
-    ]);
-    let mut bytes = [0u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
-    }
-    if bytes.iter().all(|byte| *byte == 0) {
-        bytes[31] = 1;
-    }
-    MessageId::from_bytes(bytes).expect("non-zero simulated message id")
-}
-
-pub(crate) fn event_account_for_transfer(
-    transfer_id: &BridgeTransferId,
-) -> uniclaviger_data::shapes::WalletAddress {
-    use uniclaviger_data::shapes::WalletAddress;
-    let digest = sha256_hex(&["event-account", transfer_id.as_str()]);
-    let mut bytes = [0u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
-    }
-    bytes[0] |= 1;
-    WalletAddress::from_bytes(bytes)
 }
 
 /// All fields for one sealed bridge report. Missing fields receive exactly one
