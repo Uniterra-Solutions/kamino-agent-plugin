@@ -58,6 +58,7 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     // Task module: declared machine, result class and terminal outcome.
     "pub metrics_read_flow {",
     "pub read_obligation_pnl_flow {",
+    "pub read_vault_pnl_flow {",
     "pub enum MetricsResultClass {",
     "pub fn terminal_state(self) -> metrics_read_flow::State {",
     "pub fn from_terminal(state: metrics_read_flow::State) -> Option<Self> {",
@@ -188,7 +189,8 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "MetricsResultClass",
             "MetricsTaskOutcome",
             "metrics_read_flow",
-            "read_obligation_pnl_flow"
+            "read_obligation_pnl_flow",
+            "read_vault_pnl_flow"
         ]
     );
 }
