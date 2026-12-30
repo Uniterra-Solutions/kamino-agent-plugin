@@ -14,6 +14,19 @@
 //! use uniclaviger_data::signer::UnlockFrame;
 //! ```
 //!
+//! Key material, key-file paths and decrypt/unlock operations are absent from
+//! the CLI-facing signer data module:
+//!
+//! ```compile_fail
+//! use uniclaviger_data::signer::SignerPrivateKey;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_data::signer::SignerIdentityV2;
+//! let identity: SignerIdentityV2 = unreachable!();
+//! let _ = identity.decrypt_private_key();
+//! ```
+//!
 //! ```compile_fail
 //! use uniclaviger_data::signer::SignMessageRequest;
 //! let _ = SignMessageRequest {
@@ -650,6 +663,7 @@ data! {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SignerIdentityWire {
     protocol_version: u16,
     scheme: SignatureScheme,
@@ -1134,6 +1148,7 @@ data! {
     /// bytes, their digest, network and public context. No transaction parser,
     /// file path or secret field exists here.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct SignMessageRequest {
         request_id: RequestId,
         message_bytes: Vec<u8>,
@@ -1199,11 +1214,26 @@ impl SignMessageRequest {
 data! {
     /// Successful `SignMessage` reply: a 64-byte Ed25519 signature and the
     /// signer public key that produced it for local verification.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
     pub struct SignedMessage {
         request_id: RequestId,
         signature: SignatureBytes,
         signer_public_key: SignerPublicKey,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedMessageWire {
+    request_id: RequestId,
+    signature: SignatureBytes,
+    signer_public_key: SignerPublicKey,
+}
+
+impl<'de> Deserialize<'de> for SignedMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignedMessageWire::deserialize(deserializer)?;
+        Self::new(wire.request_id, wire.signature, wire.signer_public_key).map_err(D::Error::custom)
     }
 }
 
@@ -2633,10 +2663,24 @@ data! {
 data! {
     /// Request-scoped metadata accepted by the signer transport layer; no
     /// secret or control-channel content.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
     pub struct SignerConnectionConfig {
         socket_path: SignerSocketPath,
         max_frame_bytes: u32,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignerConnectionConfigWire {
+    socket_path: SignerSocketPath,
+    max_frame_bytes: u32,
+}
+
+impl<'de> Deserialize<'de> for SignerConnectionConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SignerConnectionConfigWire::deserialize(deserializer)?;
+        Self::new(wire.socket_path, wire.max_frame_bytes).map_err(D::Error::custom)
     }
 }
 

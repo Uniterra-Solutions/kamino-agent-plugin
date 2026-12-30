@@ -219,6 +219,23 @@ fn protocol_constants_and_v1_wire_contract_are_frozen() {
         .find(|entry| entry["name"] == "v1_identity_evm_scheme")
         .unwrap();
     assert!(serde_json::from_value::<SignerIdentity>(invalid_v1["value"].clone()).is_err());
+
+    // v1 deserialization goes through the same constructors and rejects
+    // unknown secret fields on every CLI-facing shape.
+    let mut v1_identity_secret = identity_value.clone();
+    v1_identity_secret["private_key"] = json!("must-not-be-accepted");
+    assert!(serde_json::from_value::<SignerIdentity>(v1_identity_secret).is_err());
+    let mut v1_request_secret = request_value.clone();
+    v1_request_secret["passphrase"] = json!("must-not-be-accepted");
+    assert!(serde_json::from_value::<SignMessageRequest>(v1_request_secret).is_err());
+    let mut v1_signed_secret = signed_value.clone();
+    v1_signed_secret["key_path"] = json!("must-not-be-accepted");
+    assert!(serde_json::from_value::<SignedMessage>(v1_signed_secret).is_err());
+
+    // SignedMessage deserialization also runs the completeness constructor.
+    let mut empty_id_signed = signed_value.clone();
+    empty_id_signed["request_id"] = json!("");
+    assert!(serde_json::from_value::<SignedMessage>(empty_id_signed).is_err());
 }
 
 #[test]
@@ -1012,6 +1029,34 @@ fn v2_signed_messages_and_responses_bind_the_request_binding() {
     assert_eq!(
         serde_json::to_value(SignerProtocolError::UnsupportedCapability).unwrap(),
         json!("unsupported_capability")
+    );
+
+    // The connection config shares construction/deserialization validation and
+    // rejects unknown fields.
+    let config = SignerConnectionConfig::new(
+        uniclaviger_data::write::SignerSocketPath::parse("/tmp/signer.sock").unwrap(),
+        65_536,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_value::<SignerConnectionConfig>(serde_json::to_value(&config).unwrap())
+            .unwrap(),
+        config
+    );
+    assert!(
+        serde_json::from_value::<SignerConnectionConfig>(json!({
+            "socket_path": "/tmp/signer.sock",
+            "max_frame_bytes": 0
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<SignerConnectionConfig>(json!({
+            "socket_path": "/tmp/signer.sock",
+            "max_frame_bytes": 65_536,
+            "passphrase": "must-not-be-accepted"
+        }))
+        .is_err()
     );
 }
 
