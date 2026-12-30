@@ -37,9 +37,9 @@ use uniclaviger_data::bridge::{
 };
 
 use uniclaviger_component_positions_query::query_task::{
-    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
-    QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskReport, SectionKind, SectionRequirement,
+    FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession,
+    FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput,
+    QueryTaskOutcome, QueryTaskReport, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -1445,13 +1445,14 @@ impl<'a> Host<'a> {
                 run.lifecycle.release_one();
                 QueryReply::accounts(evidence)
             }
-            QueryDispatch::Metrics { key, request } => {
+            QueryDispatch::Fields(requirement) => {
                 let task = CollectMetricsTask::descriptor();
                 run.task_order.push(task.kind);
                 run.lifecycle.acquire("external:collect_metrics");
-                let evidence = self.tasks.collect_metrics(task, request.clone());
+                let request = field_supplement_request(requirement);
+                let evidence = self.tasks.collect_metrics(task, request);
                 run.lifecycle.release_one();
-                QueryReply::fields(key.clone(), evidence)
+                QueryReply::fields(requirement.key.clone(), evidence)
             }
         }
     }
@@ -1501,6 +1502,25 @@ fn portfolio_section(section: SectionKind) -> PortfolioSection {
         SectionKind::Liquidity => PortfolioSection::Liquidity,
         SectionKind::Staking => PortfolioSection::Staking,
         SectionKind::WithdrawTickets => PortfolioSection::WithdrawTickets,
+    }
+}
+
+/// Adapter mapping from the query requirement's neutral field-supplement
+/// groups to the field-source read request value. No business judgement or
+/// field applicability decision is made here.
+fn field_supplement_request(requirement: &FieldSupplementRequirement) -> MetricsReadRequest {
+    MetricsReadRequest {
+        target: requirement.target.clone(),
+        requests: requirement
+            .groups
+            .iter()
+            .map(|group| FieldRequest {
+                target: requirement.target.clone(),
+                key: requirement.key.clone(),
+                fields: group.fields.clone(),
+                pricing: group.pricing.clone(),
+            })
+            .collect(),
     }
 }
 

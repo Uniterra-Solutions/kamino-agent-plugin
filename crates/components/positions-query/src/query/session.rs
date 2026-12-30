@@ -1,5 +1,6 @@
 //! FreezeTarget task machine and scripted query session: target freezing,
-//! collection, field supplement and sealing with strict reply correlation.
+//! collection, neutral field supplement and sealing with strict reply
+//! correlation.
 //!
 //! FreezeTarget owns the single target judgement: it freezes a verified
 //! binding into an immutable target (wallet, scope, revision, request,
@@ -163,9 +164,9 @@ pub struct QueryStart {
     pub field_catalog: FieldCatalog,
 }
 
-/// One metrics field requirement with its explicit pricing basis.
+/// One required field with its explicit pricing basis.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MetricFieldRequirement {
+pub struct RequiredField {
     pub field: FieldId,
     pub pricing: PricingBasis,
 }
@@ -203,30 +204,45 @@ pub struct SectionRequirement {
     pub sections: Vec<SectionKind>,
 }
 
-/// Predefined sources and per-key-class required metrics for one query.
+/// Neutral group of missing fields sharing one explicit pricing basis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSupplementGroup {
+    pub fields: Vec<FieldId>,
+    pub pricing: PricingBasis,
+}
+
+/// Neutral requirement for missing field values belonging to one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSupplementRequirement {
+    pub target: QueryTarget,
+    pub key: PositionKey,
+    pub groups: Vec<FieldSupplementGroup>,
+}
+
+/// Predefined sources and per-key-class required fields for one query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryPlan {
     /// Product sections requested from the section source.
     pub sections: Vec<SectionKind>,
     /// Program id passed to the direct KLend account scan.
     pub klend_program_id: AccountId,
-    /// Required metrics fields per equity key class. Keys whose class is not
-    /// listed receive no metrics dispatch and no not-provided gap.
-    pub metrics_requirements: BTreeMap<EquityKind, Vec<MetricFieldRequirement>>,
+    /// Required supplement fields per equity key class. Keys whose class is
+    /// not listed receive no field dispatch and no not-provided gap.
+    pub required_fields: BTreeMap<EquityKind, Vec<RequiredField>>,
 }
 
 impl QueryPlan {
-    /// Standard plan across all eight portfolio sections with explicit
-    /// per-key-class metrics requirements. Multiply obligations request USD
+    /// Standard plan across all eight product sections with explicit
+    /// per-key-class field requirements. Multiply obligations request USD
     /// since-inception P&L; Earn vaults request since-inception P&L and
     /// current snapshot APY; Liquidity strategies request since-inception P&L
-    /// and current yield/reward APY. Other key classes are supplied by
-    /// Portfolio and dispatch no standard metrics request.
+    /// and current yield/reward APY. Other key classes are supplied by the
+    /// section source and dispatch no standard field supplement request.
     pub fn all_sections(klend_program_id: AccountId) -> Self {
-        let mut metrics_requirements = BTreeMap::new();
-        metrics_requirements.insert(
+        let mut required_fields = BTreeMap::new();
+        required_fields.insert(
             EquityKind::Multiply,
-            vec![MetricFieldRequirement {
+            vec![RequiredField {
                 field: FieldId::new("multiply.pnl"),
                 pricing: PricingBasis {
                     currency: Currency::Usd,
@@ -234,17 +250,17 @@ impl QueryPlan {
                 },
             }],
         );
-        metrics_requirements.insert(
+        required_fields.insert(
             EquityKind::Earn,
             vec![
-                MetricFieldRequirement {
+                RequiredField {
                     field: FieldId::new("earn.pnl_usd"),
                     pricing: PricingBasis {
                         currency: Currency::Usd,
                         period: ObservationPeriod::SinceInception,
                     },
                 },
-                MetricFieldRequirement {
+                RequiredField {
                     field: FieldId::new("earn.apy"),
                     pricing: PricingBasis {
                         currency: Currency::Usd,
@@ -253,24 +269,24 @@ impl QueryPlan {
                 },
             ],
         );
-        metrics_requirements.insert(
+        required_fields.insert(
             EquityKind::Liquidity,
             vec![
-                MetricFieldRequirement {
+                RequiredField {
                     field: FieldId::new("liquidity.strategy_pnl"),
                     pricing: PricingBasis {
                         currency: Currency::Usd,
                         period: ObservationPeriod::SinceInception,
                     },
                 },
-                MetricFieldRequirement {
+                RequiredField {
                     field: FieldId::new("liquidity.yield_rate"),
                     pricing: PricingBasis {
                         currency: Currency::Usd,
                         period: ObservationPeriod::Current,
                     },
                 },
-                MetricFieldRequirement {
+                RequiredField {
                     field: FieldId::new("liquidity.rewards_apy"),
                     pricing: PricingBasis {
                         currency: Currency::Usd,
@@ -282,14 +298,15 @@ impl QueryPlan {
         Self {
             sections: SectionKind::ALL.to_vec(),
             klend_program_id,
-            metrics_requirements,
+            required_fields,
         }
     }
 
-    /// Required metrics for one equity key class; non-applicable classes
-    /// return an empty slice so no request or NotProvided gap is produced.
-    pub fn requirements_for(&self, kind: EquityKind) -> &[MetricFieldRequirement] {
-        self.metrics_requirements
+    /// Required supplement fields for one equity key class; non-applicable
+    /// classes return an empty slice so no request or NotProvided gap is
+    /// produced.
+    pub fn requirements_for(&self, kind: EquityKind) -> &[RequiredField] {
+        self.required_fields
             .get(&kind)
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -301,10 +318,7 @@ impl QueryPlan {
 pub enum QueryDispatch {
     Sections(SectionRequirement),
     Klend(KlendReadRequest),
-    Metrics {
-        key: PositionKey,
-        request: MetricsReadRequest,
-    },
+    Fields(FieldSupplementRequirement),
 }
 
 impl QueryDispatch {
@@ -312,7 +326,7 @@ impl QueryDispatch {
         match self {
             QueryDispatch::Sections(requirement) => &requirement.target,
             QueryDispatch::Klend(request) => &request.target,
-            QueryDispatch::Metrics { request, .. } => &request.target,
+            QueryDispatch::Fields(requirement) => &requirement.target,
         }
     }
 }
@@ -495,8 +509,8 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         pending_collect: vec![ReplyKind::Sections, ReplyKind::Accounts],
         collect_sections: None,
         collect_accounts: None,
-        metrics_outstanding: BTreeMap::new(),
-        accepted_metrics: BTreeMap::new(),
+        field_requirements_outstanding: BTreeMap::new(),
+        accepted_fields: BTreeMap::new(),
         pending_dispatches,
         report: None,
         terminal: None,
@@ -519,8 +533,8 @@ pub(crate) struct QuerySession {
     pending_collect: Vec<ReplyKind>,
     collect_sections: Option<ExternalEvidence>,
     collect_accounts: Option<ExternalEvidence>,
-    metrics_outstanding: BTreeMap<PositionKey, MetricsReadRequest>,
-    accepted_metrics: BTreeMap<PositionKey, ExternalEvidence>,
+    field_requirements_outstanding: BTreeMap<PositionKey, FieldSupplementRequirement>,
+    accepted_fields: BTreeMap<PositionKey, ExternalEvidence>,
     pending_dispatches: VecDeque<QueryDispatch>,
     report: Option<Report>,
     terminal: Option<QueryTerminal>,
@@ -578,7 +592,7 @@ impl QuerySession {
             return false;
         };
         self.pending_dispatches.clear();
-        self.metrics_outstanding.clear();
+        self.field_requirements_outstanding.clear();
         let from = self.stage;
         self.stage = next;
         self.trace.push(QueryEdge {
@@ -599,7 +613,7 @@ impl QuerySession {
         }
         match self.stage {
             query_flow::State::Collect => self.accept_collect_reply(reply),
-            query_flow::State::FillFields => self.accept_metrics_reply(reply),
+            query_flow::State::FillFields => self.accept_field_reply(reply),
             _ => {
                 self.record_contract_error("reply has no matching dispatched query task");
                 ReplyDisposition::IgnoredWrongType
@@ -670,7 +684,7 @@ impl QuerySession {
         ReplyDisposition::Accepted
     }
 
-    fn accept_metrics_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
+    fn accept_field_reply(&mut self, reply: QueryReply) -> ReplyDisposition {
         if reply.kind != ReplyKind::Fields {
             if (reply.kind == ReplyKind::Sections && self.collect_sections.is_some())
                 || (reply.kind == ReplyKind::Accounts && self.collect_accounts.is_some())
@@ -693,19 +707,19 @@ impl QuerySession {
             self.record_contract_error("field supplement reply has no subject correlation");
             return ReplyDisposition::IgnoredWrongType;
         };
-        if self.accepted_metrics.contains_key(&key) {
+        if self.accepted_fields.contains_key(&key) {
             self.record_contract_error("duplicate terminal result for a supplemented field key");
             return ReplyDisposition::IgnoredDuplicate;
         }
-        if !self.metrics_outstanding.contains_key(&key) {
+        if !self.field_requirements_outstanding.contains_key(&key) {
             self.record_contract_error("field supplement reply has no matching dispatched request");
             return ReplyDisposition::IgnoredWrongType;
         }
 
-        self.metrics_outstanding.remove(&key);
-        self.accepted_metrics.insert(key, reply.evidence);
+        self.field_requirements_outstanding.remove(&key);
+        self.accepted_fields.insert(key, reply.evidence);
 
-        if self.metrics_outstanding.is_empty() {
+        if self.field_requirements_outstanding.is_empty() {
             self.advance(query_flow::Event::FieldsResolved);
             let dataset = self.finish_field_dataset();
             self.seal_and_terminal(dataset);
@@ -733,9 +747,9 @@ impl QuerySession {
             if requirements.is_empty() {
                 continue;
             }
-            // FieldRequest carries one PricingBasis, so missing fields for a
-            // key are grouped by their explicit field pricing into multiple
-            // FieldRequest entries inside one per-key MetricsReadRequest.
+            // Missing fields for one key are grouped by their explicit field
+            // pricing into neutral supplement groups inside one per-key
+            // requirement; field-to-source mapping stays with the source.
             let mut grouped: Vec<(PricingBasis, Vec<FieldId>)> = Vec::new();
             for requirement in requirements {
                 if has_known_field(&dataset, &key, &requirement.field) {
@@ -765,23 +779,19 @@ impl QuerySession {
 
         self.advance(query_flow::Event::NeedsFields);
         for (key, grouped) in planned {
-            let requests: Vec<FieldRequest> = grouped
+            let groups: Vec<FieldSupplementGroup> = grouped
                 .into_iter()
-                .map(|(pricing, fields)| FieldRequest {
-                    target: self.target.clone(),
-                    key: key.clone(),
-                    fields,
-                    pricing,
-                })
+                .map(|(pricing, fields)| FieldSupplementGroup { fields, pricing })
                 .collect();
-            let request = MetricsReadRequest {
+            let requirement = FieldSupplementRequirement {
                 target: self.target.clone(),
-                requests,
+                key: key.clone(),
+                groups,
             };
-            self.metrics_outstanding
-                .insert(key.clone(), request.clone());
+            self.field_requirements_outstanding
+                .insert(key, requirement.clone());
             self.pending_dispatches
-                .push_back(QueryDispatch::Metrics { key, request });
+                .push_back(QueryDispatch::Fields(requirement));
         }
     }
 
@@ -832,7 +842,7 @@ impl QuerySession {
 
     fn finish_field_dataset(&self) -> Dataset {
         let mut dataset = self.collect_dataset();
-        for (key, evidence) in &self.accepted_metrics {
+        for (key, evidence) in &self.accepted_fields {
             merge_evidence(&mut dataset, evidence, Some(key));
         }
         add_missing_required_fields(&mut dataset, &self.plan);

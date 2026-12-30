@@ -254,13 +254,13 @@ fn fixture(name: &str) -> serde_json::Value {
 }
 
 fn start_plan(required_fields: Vec<FieldId>) -> QueryPlan {
-    let mut metrics_requirements = BTreeMap::new();
+    let mut field_requirements = BTreeMap::new();
     if !required_fields.is_empty() {
-        metrics_requirements.insert(
+        field_requirements.insert(
             EquityKind::Lending,
             required_fields
                 .into_iter()
-                .map(|field| MetricFieldRequirement {
+                .map(|field| RequiredField {
                     field,
                     pricing: PricingBasis {
                         currency: Currency::Usd,
@@ -273,7 +273,7 @@ fn start_plan(required_fields: Vec<FieldId>) -> QueryPlan {
     QueryPlan {
         sections: SectionKind::ALL.to_vec(),
         klend_program_id: AccountId::new(PROGRAM_ID),
-        metrics_requirements,
+        required_fields: field_requirements,
     }
 }
 
@@ -440,9 +440,28 @@ fn query_flow_is_bounded_exhaustively_reachable() {
 
     assert_eq!(validate_machine(&query_flow::SPEC), Ok(()));
     let spec: &MachineSpec = &query_flow::SPEC;
+    assert!(
+        spec.open.is_empty(),
+        "query_flow must close every open state"
+    );
+    assert_eq!(
+        spec.transitions
+            .iter()
+            .filter(|transition| transition.target == uniclaviger_kernel::REJECT_TARGET)
+            .count(),
+        47,
+        "query_flow must declare explicit rejects for all non-transition cells"
+    );
+    assert!(
+        spec.transitions
+            .iter()
+            .all(|transition| transition.target != uniclaviger_kernel::IGNORE_TARGET),
+        "query_flow must reject rather than ignore illegal events"
+    );
     let declared: Vec<(query_flow::State, query_flow::Event, query_flow::State)> = spec
         .transitions
         .iter()
+        .filter(|transition| transition.target != uniclaviger_kernel::REJECT_TARGET)
         .map(|transition| {
             (
                 query_state_from_spec(transition.from),
@@ -471,6 +490,7 @@ fn query_flow_is_bounded_exhaustively_reachable() {
     let declared_edges: BTreeSet<(String, String, String)> = spec
         .transitions
         .iter()
+        .filter(|transition| transition.target != uniclaviger_kernel::REJECT_TARGET)
         .map(|transition| {
             (
                 transition.from.to_string(),
@@ -1138,7 +1158,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
     let mut keys: Vec<PositionKey> = metric_dispatches
         .iter()
         .map(|dispatch| match dispatch {
-            QueryDispatch::Metrics { key, .. } => key.clone(),
+            QueryDispatch::Fields(requirement) => requirement.key.clone(),
             other => panic!("unexpected dispatch {other:?}"),
         })
         .collect();
@@ -1713,9 +1733,10 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
             ordered.reverse();
         }
         for (index, dispatch) in ordered.iter().enumerate() {
-            let QueryDispatch::Metrics { key, .. } = dispatch else {
-                panic!("expected metrics dispatch");
+            let QueryDispatch::Fields(requirement) = dispatch else {
+                panic!("expected field supplement dispatch");
             };
+            let key = &requirement.key;
             let metrics_evidence = match case.failure {
                 BoundaryFailure::MetricsTimeout => evidence(
                     session.target(),
@@ -1974,6 +1995,7 @@ fn bounded_exhaustive_scripted_walk_records_terminals_and_uncovered_cells() {
     let declared_edges: BTreeSet<(String, String, String)> = query_flow::SPEC
         .transitions
         .iter()
+        .filter(|transition| transition.target != uniclaviger_kernel::REJECT_TARGET)
         .map(|transition| {
             (
                 transition.from.to_string(),
@@ -2167,9 +2189,10 @@ fn mutation_checks_fail_fixed_expectations() {
     session.accept_reply(QueryReply::accounts(klend));
     let dispatches = session.take_dispatches();
     assert_eq!(dispatches.len(), 1);
-    let QueryDispatch::Metrics { key, .. } = &dispatches[0] else {
-        panic!("expected metrics dispatch");
+    let QueryDispatch::Fields(requirement) = &dispatches[0] else {
+        panic!("expected field supplement dispatch");
     };
+    let key = &requirement.key;
     // Mutant: metrics says Complete but supplies no required field observation.
     let missing_field_metrics = evidence(
         session.target(),
@@ -2229,9 +2252,10 @@ fn mutation_checks_fail_fixed_expectations() {
     control.accept_reply(QueryReply::sections(portfolio));
     control.accept_reply(QueryReply::accounts(klend));
     let dispatches = control.take_dispatches();
-    let QueryDispatch::Metrics { key, .. } = &dispatches[0] else {
-        panic!("expected metrics dispatch");
+    let QueryDispatch::Fields(requirement) = &dispatches[0] else {
+        panic!("expected field supplement dispatch");
     };
+    let key = &requirement.key;
     control.accept_reply(QueryReply::fields(
         key.clone(),
         evidence(

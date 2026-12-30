@@ -388,6 +388,9 @@ impl HostTasks for RealTaskRunner {
         _task: TaskDescriptor,
         input: MetricsReadRequest,
     ) -> ExternalEvidence {
+        // The Host wiring maps the component's neutral field-supplement
+        // requirement to this field-source read request before reaching the
+        // adapter.
         if input.target.scope.network != Network::MainnetBeta {
             let source = UnsupportedMetricsSource;
             return MetricsReadTask::new(&source, &self.field_catalog)
