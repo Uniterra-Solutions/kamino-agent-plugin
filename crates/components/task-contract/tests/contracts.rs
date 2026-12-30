@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use uniclaviger_component_task_contract::contracts::{
-    CollectKlendTask, CollectMetricsTask, ProjectOutputTask, ReconcilePositionsTask,
-    SealReportTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
+    CollectKlendTask, ProjectOutputTask, ReconcilePositionsTask, SealReportTask, TaskContract,
+    TaskKind, TaskSignature, WriteAuthority,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
@@ -594,7 +594,6 @@ fn abstract_task_declarations_and_conditional_write_contract() {
 
     assert_ne!(TaskKind::StoreBinding, TaskKind::PreviewStore);
     assert_eq!(CollectKlendTask::KIND, TaskKind::CollectKlend);
-    assert_eq!(CollectMetricsTask::KIND, TaskKind::CollectMetrics);
     assert_eq!(ReconcilePositionsTask::KIND, TaskKind::ReconcilePositions);
     assert_eq!(SealReportTask::KIND, TaskKind::SealReport);
     assert_eq!(ProjectOutputTask::KIND, TaskKind::ProjectOutput);
@@ -604,7 +603,6 @@ fn abstract_task_declarations_and_conditional_write_contract() {
     // declares it.
     let authorities = [
         CollectKlendTask::AUTHORITY,
-        CollectMetricsTask::AUTHORITY,
         ReconcilePositionsTask::AUTHORITY,
         SealReportTask::AUTHORITY,
         ProjectOutputTask::AUTHORITY,

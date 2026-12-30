@@ -14,7 +14,7 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub mod task;",
     "pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};",
     "pub use http_source::{MetricsConfig, MetricsHttpSource};",
-    "pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};",
+    "pub use task::{",
     // Declared metrics HTTP boundary types.
     "pub struct HttpRequest {",
     "pub url: String,",
@@ -57,6 +57,7 @@ const ALLOWED_PUBLIC_ITEMS: &[&str] = &[
     "pub fn run(&self, request: MetricsReadRequest) -> MetricsTaskOutcome {",
     // Task module: declared machine, result class and terminal outcome.
     "pub metrics_read_flow {",
+    "pub read_obligation_pnl_flow {",
     "pub enum MetricsResultClass {",
     "pub fn terminal_state(self) -> metrics_read_flow::State {",
     "pub fn from_terminal(state: metrics_read_flow::State) -> Option<Self> {",
@@ -186,7 +187,8 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         vec![
             "MetricsResultClass",
             "MetricsTaskOutcome",
-            "metrics_read_flow"
+            "metrics_read_flow",
+            "read_obligation_pnl_flow"
         ]
     );
 }

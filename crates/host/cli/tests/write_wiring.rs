@@ -118,11 +118,7 @@ impl HostTasks for ScriptedWriteTasks {
         unreachable!("read-only view route must not call KLend source")
     }
 
-    fn collect_metrics(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: MetricsReadRequest,
-    ) -> ExternalEvidence {
+    fn collect_metrics(&mut self, _input: MetricsReadRequest) -> ExternalEvidence {
         unreachable!("read-only view route must not call metrics source")
     }
 

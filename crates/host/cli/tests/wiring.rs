@@ -426,13 +426,9 @@ impl HostTasks for ScriptedTasks {
             .unwrap_or_else(|| evidence(&target, SourceOrigin::KlendProgram))
     }
 
-    fn collect_metrics(
-        &mut self,
-        task: TaskDescriptor,
-        input: MetricsReadRequest,
-    ) -> ExternalEvidence {
-        assert_eq!(task, CollectMetricsTask::descriptor());
-        self.record(task);
+    fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
+        self.calls
+            .push((TaskKind::CollectMetrics, WriteAuthority::ReadOnly));
         let target = input.target.clone();
         self.metrics_requests.push(input);
         self.metrics_evidence

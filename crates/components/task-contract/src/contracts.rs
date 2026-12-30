@@ -189,15 +189,6 @@ impl TaskContract for CollectKlendTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Metrics plugin read returning field facts and quality.
-pub struct CollectMetricsTask;
-impl TaskContract for CollectMetricsTask {
-    type Input = MetricsReadRequest;
-    type Output = ExternalEvidence;
-    const KIND: TaskKind = TaskKind::CollectMetrics;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Reconciles attributed equity keys, field catalog and evidence.
 pub struct ReconcilePositionsTask;
 impl TaskContract for ReconcilePositionsTask {
