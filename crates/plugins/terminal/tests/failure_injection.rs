@@ -5,7 +5,7 @@ use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
 use uniclaviger_terminal::{
-    AddressInputTask, ConfirmationInputTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
+    AddressInputTask, ConfirmRebindTask, OutputProjectionTask, OutputWriteTask, TerminalIo,
     output_projection_flow, output_write_flow,
 };
 
@@ -87,12 +87,13 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
         fail_output: false,
         line: None,
     };
-    let outcome = ConfirmationInputTask::new(&mut confirmation).run(&RebindConfirmation {
+    let outcome = ConfirmRebindTask::new(&mut confirmation).run(&RebindConfirmation {
         scope: scope(),
         current: wallet(WALLET_A),
         proposed: wallet(WALLET_B),
     });
-    assert_eq!(outcome.terminal.name(), "Failed");
+    assert_eq!(outcome.terminal.name(), "InvalidInput");
+    assert!(matches!(outcome.result, ProcessResult::Failed(_)));
 
     let rendered = RenderedOutput {
         mode: OutputMode::Json,

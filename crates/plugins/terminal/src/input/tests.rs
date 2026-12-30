@@ -214,7 +214,7 @@ fn rebind_prompt_shows_verified_addresses_and_answer_never_leaks_or_confirms_imp
     ];
     for (answer, expected) in cases {
         let mut io = MemoryIo::with_line(answer);
-        let outcome = expect_completed(prompt_for_rebind_confirmation(&mut io, &confirmation));
+        let outcome = expect_completed(ConfirmRebindTask::new(&mut io).run(&confirmation).result);
         assert_eq!(outcome, expected, "answer {answer:?}");
         assert_eq!(io.prompts.len(), 1);
         let prompt = &io.prompts[0];
@@ -234,25 +234,31 @@ fn rebind_prompt_shows_verified_addresses_and_answer_never_leaks_or_confirms_imp
 
     let mut eof_io = MemoryIo::new();
     assert_eq!(
-        expect_completed(prompt_for_rebind_confirmation(&mut eof_io, &confirmation)),
+        expect_completed(
+            ConfirmRebindTask::new(&mut eof_io)
+                .run(&confirmation)
+                .result
+        ),
         ConfirmationOutcome::Unconfirmed
     );
 
     let mut failed_io = MemoryIo::new();
     failed_io.fail_read = true;
-    let error = expect_failed(prompt_for_rebind_confirmation(
-        &mut failed_io,
-        &confirmation,
-    ));
+    let error = expect_failed(
+        ConfirmRebindTask::new(&mut failed_io)
+            .run(&confirmation)
+            .result,
+    );
     assert_eq!(error.code, SafeErrorCode::InvalidInput);
     assert_eq!(error.message, INPUT_READ_FAILED);
 
     let mut prompt_failed_io = MemoryIo::with_line("yes");
     prompt_failed_io.fail_prompt = true;
-    let error = expect_failed(prompt_for_rebind_confirmation(
-        &mut prompt_failed_io,
-        &confirmation,
-    ));
+    let error = expect_failed(
+        ConfirmRebindTask::new(&mut prompt_failed_io)
+            .run(&confirmation)
+            .result,
+    );
     assert_eq!(error.code, SafeErrorCode::OutputFailed);
     assert_eq!(error.message, PROMPT_WRITE_FAILED);
 

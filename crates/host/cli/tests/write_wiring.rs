@@ -99,11 +99,7 @@ impl HostTasks for ScriptedWriteTasks {
         )))
     }
 
-    fn confirm_rebind(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
+    fn confirm_rebind(&mut self, _input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
         ProcessResult::Failed(SafeError::new(SafeErrorCode::ContractViolation, "unused"))
     }
 

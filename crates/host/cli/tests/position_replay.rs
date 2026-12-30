@@ -363,11 +363,7 @@ impl HostTasks for AuthorizedTasks {
     fn read_binding(&mut self, _: Scope) -> uniclaviger_store::StoreReadOutcome {
         unimplemented!("position harness uses explicit wallet")
     }
-    fn confirm_rebind(
-        &mut self,
-        _: TaskDescriptor,
-        _: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
+    fn confirm_rebind(&mut self, _: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
         unimplemented!("position harness never confirms rebind")
     }
     fn store_binding(

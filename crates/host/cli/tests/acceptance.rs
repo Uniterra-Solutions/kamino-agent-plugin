@@ -1316,12 +1316,8 @@ impl HostTasks for RacingTasks {
         self.inner.read_binding(input)
     }
 
-    fn confirm_rebind(
-        &mut self,
-        task: TaskDescriptor,
-        input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
-        let requested = self.inner.confirm_rebind(task, input);
+    fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
+        let requested = self.inner.confirm_rebind(input);
         let raced = StoreWriteTask::new(&self.store)
             .run(&ConditionalWriteProposal {
                 scope: self.scope.clone(),
@@ -2426,12 +2422,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.read_binding(input)
     }
 
-    fn confirm_rebind(
-        &mut self,
-        task: TaskDescriptor,
-        input: RebindConfirmation,
-    ) -> ProcessResult<ConfirmationOutcome> {
-        self.inner.confirm_rebind(task, input)
+    fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
+        self.inner.confirm_rebind(input)
     }
 
     fn store_binding(

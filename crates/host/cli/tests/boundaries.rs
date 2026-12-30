@@ -236,6 +236,11 @@ fn host_has_no_direct_pure_function_dependency_edges() {
         1
     );
     assert_eq!(host_mod.matches("self.tasks.store_binding(").count(), 1);
+    assert!(!host_mod.contains("ConfirmRebindTask::descriptor()"));
+    assert_eq!(host_mod.matches("self.tasks.confirm_rebind(").count(), 1);
+    assert!(host_mod.contains("self.tasks.confirm_rebind(confirmation.clone())"));
+    assert!(!host_mod.contains("parse_confirmation_answer"));
+    assert!(!host_mod.contains("read_line"));
     assert!(!host_mod.contains("fn decide_binding"));
     assert!(!host_mod.contains("fn answer_confirmation"));
     assert!(host_mod.contains("fn binding_task("));
