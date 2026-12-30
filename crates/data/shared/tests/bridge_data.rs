@@ -2342,3 +2342,169 @@ fn step_preview_pointer_fields_history_and_backward_compatible_record_loading() 
     }
     assert_valid_shape::<BridgePreviewReference>();
 }
+#[test]
+fn bridge_data_roundtrips_frozen_output_fixture_and_rejects_missing_or_forged_fields() {
+    let fixture_text = include_str!("../../../../fixtures/transactions/bridge-output.json");
+    let fixture: serde_json::Value = serde_json::from_str(fixture_text).unwrap();
+    let report: BridgeReport = serde_json::from_str(fixture_text).unwrap();
+    assert_eq!(report.command(), BridgeCommand::Receive);
+    assert_eq!(report.step_result(), BridgeStepResult::Confirmed);
+    assert_eq!(report.submitted(), SubmittedState::True);
+    assert_eq!(report.transfer_status(), BridgeTransferStatus::Completed);
+    assert_eq!(report.next_step(), Some(BridgeNextStep::Complete));
+    let encoded = serde_json::to_value(&report).unwrap();
+    assert_eq!(encoded, fixture);
+    assert_eq!(
+        encoded["quote"]["sourceNativeFee"]["value"]["baseUnits"],
+        "1000"
+    );
+    assert!(encoded["quote"]["sourceNativeFee"]["value"]["baseUnits"].is_string());
+    assert_eq!(
+        encoded["quote"]["solanaRent"]["value"]["lamports"],
+        "2039280"
+    );
+    assert!(encoded["quote"]["solanaRent"]["value"]["lamports"].is_string());
+    assert_eq!(encoded["quote"]["solanaRent"]["value"]["accountBytes"], 165);
+
+    // Every required top-level report field must be present; only optional
+    // additive diagnostics may be omitted.
+    for field in [
+        "schemaVersion",
+        "command",
+        "stepResult",
+        "submitted",
+        "transferStatus",
+        "transferId",
+        "route",
+        "mode",
+        "amount",
+        "quote",
+        "sourceTx",
+        "destinationTx",
+        "messageId",
+        "attestation",
+        "confirmationDigest",
+        "expiresAt",
+        "nextStep",
+        "error",
+        "warnings",
+        "missingReasons",
+        "observedAt",
+    ] {
+        let mut value = fixture.clone();
+        value.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<BridgeReport>(value).is_err(),
+            "missing {field} must be rejected"
+        );
+    }
+    for (parent, field) in [
+        ("quote", "feeBound"),
+        ("quote", "sourceNativeFee"),
+        ("quote", "solanaRent"),
+        ("attestation", "messageId"),
+    ] {
+        let mut value = fixture.clone();
+        value[parent].as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<BridgeReport>(value).is_err(),
+            "missing {parent}.{field} must be rejected"
+        );
+    }
+
+    // Completed reports must carry the complete next step and a destination
+    // transaction in both construction and deserialization.
+    let route = eth_to_sol();
+    let completed = BridgeReport::new(
+        BridgeCommand::Receive,
+        BridgeStepResult::Confirmed,
+        SubmittedState::True,
+        BridgeTransferStatus::Completed,
+        Some(BridgeTransferId::parse("transfer-completed").unwrap()),
+        Some(route),
+        Some(BridgeMode::Standard),
+        Some(UsdcAmount::new(100_000_000).unwrap()),
+        Some(quote(route, 100_000_000, 0)),
+        Some(evm_tx(BridgeChain::EthereumMainnet)),
+        Some(sol_tx()),
+        Some(message_id()),
+        None,
+        None,
+        None,
+        Some(BridgeNextStep::WaitForAttestation),
+        None,
+        Vec::new(),
+        report_missing_reasons(&["attestation", "confirmationDigest", "expiresAt"]),
+        Timestamp::from_millis(TIME + 10),
+    );
+    assert!(completed.is_err());
+    let mut forged_completed = fixture.clone();
+    forged_completed["nextStep"] = serde_json::Value::String("wait_for_attestation".to_string());
+    assert!(serde_json::from_value::<BridgeReport>(forged_completed).is_err());
+
+    // Native fee and rent integers cross the boundary as canonical decimal
+    // strings; numeric, negative, padded or overflowing text is rejected.
+    assert!(NativeFee::new(BridgeChain::EthereumMainnet, NativeCurrency::Eth, 1_000).is_ok());
+    assert!(
+        serde_json::from_str::<NativeFee>(
+            r#"{"chain":"solana-mainnet-beta","currency":"eth","baseUnits":"1"}"#
+        )
+        .is_err()
+    );
+    let fee: NativeFee = serde_json::from_str(
+        r#"{"chain":"solana-mainnet-beta","currency":"sol","baseUnits":"5000"}"#,
+    )
+    .unwrap();
+    let fee_json = serde_json::to_value(fee).unwrap();
+    assert_eq!(fee_json["baseUnits"], "5000");
+    assert_eq!(serde_json::from_value::<NativeFee>(fee_json).unwrap(), fee);
+    for bad in ["0", "-1", "+1", "01", "18446744073709551616", " 1", "1.0"] {
+        assert!(
+            serde_json::from_value::<NativeFee>(serde_json::json!({
+                "chain": "solana-mainnet-beta",
+                "currency": "sol",
+                "baseUnits": bad,
+            }))
+            .is_err(),
+            "baseUnits {bad:?} must be rejected"
+        );
+        assert!(
+            serde_json::from_value::<SolanaRentEstimate>(serde_json::json!({
+                "accountBytes": 165,
+                "lamports": bad,
+            }))
+            .is_err(),
+            "lamports {bad:?} must be rejected"
+        );
+    }
+    let rent: SolanaRentEstimate =
+        serde_json::from_value(serde_json::json!({"accountBytes": 165, "lamports": "2039280"}))
+            .unwrap();
+    let rent_json = serde_json::to_value(rent).unwrap();
+    assert_eq!(rent_json["accountBytes"], 165);
+    assert_eq!(rent_json["lamports"], "2039280");
+    assert_eq!(
+        serde_json::from_value::<SolanaRentEstimate>(rent_json).unwrap(),
+        rent
+    );
+
+    // Diagnostic HTTP status is bounded by the frozen schema range.
+    for bad in [0u16, 99, 600, u16::MAX] {
+        assert!(
+            serde_json::from_value::<BridgeSimulationDiagnostics>(serde_json::json!({
+                "category": "iris_http_error",
+                "httpStatus": bad,
+            }))
+            .is_err(),
+            "httpStatus {bad} must be rejected"
+        );
+    }
+    for good in [100u16, 403, 599] {
+        let decoded = serde_json::from_value::<BridgeSimulationDiagnostics>(serde_json::json!({
+            "category": "iris_http_error",
+            "httpStatus": good,
+        }))
+        .unwrap();
+        assert_eq!(decoded.http_status(), Some(good));
+    }
+}
