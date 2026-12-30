@@ -57,7 +57,7 @@ use uniclaviger_data::shapes::*;
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
 use uniclaviger_data::write::*;
 use uniclaviger_solana_tx::AssembleRequest;
-use uniclaviger_store::{PreviewSignatureStage, StoreReadOutcome};
+use uniclaviger_store::{PreviewSignatureStage, StoreReadOutcome, StoreTaskOutcome};
 use uniclaviger_terminal as terminal;
 use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask};
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
@@ -676,11 +676,7 @@ pub trait HostTasks {
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
-    fn store_binding(
-        &mut self,
-        task: TaskDescriptor,
-        input: ConditionalWriteProposal,
-    ) -> StoreWriteResult;
+    fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome;
     fn collect_portfolio(
         &mut self,
         task: TaskDescriptor,
@@ -1104,7 +1100,7 @@ impl<'a> Host<'a> {
                 }
                 UnbindBindingOutcome::StoreRequired(proposal) => {
                     run.lifecycle.acquire("setting-write");
-                    let result = self.call_store_binding(proposal, run);
+                    let result = self.call_store_binding(proposal, run).result;
                     run.lifecycle.release_one();
                     self.call_unbind_binding(run, UnbindBindingInput::Store(result))
                 }
@@ -1144,7 +1140,7 @@ impl<'a> Host<'a> {
                 }
                 BindingTaskOutcome::StoreRequired(proposal) => {
                     run.lifecycle.acquire("setting-write");
-                    let result = self.call_store_binding(proposal, run);
+                    let result = self.call_store_binding(proposal, run).result;
                     run.lifecycle.release_one();
                     self.call_binding_task(run, BindingTaskInput::Store(result))
                 }
@@ -1360,15 +1356,14 @@ impl<'a> Host<'a> {
         &mut self,
         proposal: ConditionalWriteProposal,
         run: &mut HostRun,
-    ) -> StoreWriteResult {
-        let task = StoreBindingTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.store_binding(task, proposal)
+    ) -> StoreTaskOutcome {
+        run.task_order.push(TaskKind::StoreBinding);
+        self.tasks.store_binding(proposal)
     }
 
     /// Wiring assembly: dispatch the declared collect task for the query
-    /// machine's dispatch payload. Task declarations are read-only; the only
-    /// shared-write task is StoreBindingTask used above.
+    /// machine's dispatch payload. Task declarations are read-only; the store
+    /// CommitBinding task machine used above is the sole shared writer.
     fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> QueryReply {
         match dispatch {
             QueryDispatch::Portfolio(request) => {

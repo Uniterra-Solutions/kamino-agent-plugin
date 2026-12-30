@@ -36,7 +36,9 @@ use uniclaviger_host::{
     HostRequest, HostStatus, HostTasks, KLEND_PROGRAM_ID, RuntimeNow,
 };
 use uniclaviger_kernel::{MachineSpec, validate_machine};
-use uniclaviger_store::{ReadBindingOutcome, StoreReadOutcome};
+use uniclaviger_store::{
+    CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreTaskOutcome,
+};
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const WALLET_B: &str = "8qbVKHS3o5A7Lgxowd2qQ4ZCiCaueRW8wxnaxH4DXMH";
@@ -141,6 +143,16 @@ fn store_class(result: &StoreWriteResult) -> &'static str {
         StoreWriteResult::NotSubmitted(_) => "NotSubmitted",
         StoreWriteResult::Uncertain(_) => "Uncertain",
     }
+}
+
+fn store_outcome(result: StoreWriteResult) -> StoreTaskOutcome {
+    let outcome = match result {
+        StoreWriteResult::Applied(revision) => CommitBindingOutcome::Committed(revision),
+        StoreWriteResult::Conflict(conflict) => CommitBindingOutcome::RevisionConflict(conflict),
+        StoreWriteResult::NotSubmitted(error) => CommitBindingOutcome::NotSubmitted(error),
+        StoreWriteResult::Uncertain(error) => CommitBindingOutcome::Uncertain(error),
+    };
+    StoreTaskOutcome::new(outcome)
 }
 
 struct ScriptedTasks {
@@ -368,17 +380,17 @@ impl HostTasks for ScriptedTasks {
             .unwrap_or(ProcessResult::Completed(ConfirmationOutcome::Unconfirmed))
     }
 
-    fn store_binding(
-        &mut self,
-        task: TaskDescriptor,
-        input: ConditionalWriteProposal,
-    ) -> StoreWriteResult {
-        assert_eq!(task, StoreBindingTask::descriptor());
-        self.record(task);
+    fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
+        self.calls.push((
+            TaskKind::StoreBinding,
+            WriteAuthority::HostExclusiveSharedWrite,
+        ));
         self.proposals.push(input);
-        self.store_results
+        let result = self
+            .store_results
             .pop_front()
-            .expect("unexpected store task invocation: script a store result")
+            .expect("unexpected store task invocation: script a store result");
+        store_outcome(result)
     }
 
     fn collect_portfolio(

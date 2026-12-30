@@ -29,7 +29,6 @@ use uniclaviger_data::write::{
 
 fn legacy_tasks() -> Vec<TaskDescriptor> {
     vec![
-        StoreBindingTask::descriptor(),
         CreateQueryTargetTask::descriptor(),
         CollectPortfolioTask::descriptor(),
         CollectKlendTask::descriptor(),
@@ -114,11 +113,15 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
 
     // The four host-exclusive store authorities stay globally unique and each
     // belongs to its own task and namespace.
-    unique(
-        WriteAuthority::HostExclusiveSharedWrite,
-        TaskKind::StoreBinding,
-        "binding shared write",
-    )?;
+    if tasks
+        .iter()
+        .any(|task| task.authority == WriteAuthority::HostExclusiveSharedWrite)
+    {
+        return Err(
+            "binding shared write moved to the store CommitBinding task machine; no task-contract descriptor may hold it"
+                .to_string(),
+        );
+    }
     unique(
         WriteAuthority::HostExclusivePreviewWrite,
         TaskKind::PreviewStore,
@@ -173,8 +176,7 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
     for task in tasks {
         let is_authority_holder = matches!(
             task.kind,
-            TaskKind::StoreBinding
-                | TaskKind::PreviewStore
+            TaskKind::PreviewStore
                 | TaskKind::BridgeRecord
                 | TaskKind::BridgePreview
                 | TaskKind::SignMessage
@@ -312,7 +314,7 @@ fn negative_bridge_authority_matrix_rejects_duplicate_missing_and_misplaced_writ
     // and bridge-only tasks must not claim signing or broadcast authority.
     let mut legacy_swapped = baseline.clone();
     for task in &mut legacy_swapped {
-        if task.kind == TaskKind::StoreBinding {
+        if task.kind == TaskKind::PreviewStore {
             task.authority = WriteAuthority::HostExclusiveBridgeRecordWrite;
         }
     }
@@ -340,10 +342,13 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
     let tasks = all_tasks();
     validate_authority_matrix(&tasks).expect("combined authority matrix must hold");
 
-    // Existing authority declarations stay exactly on their legacy tasks.
-    assert_eq!(
-        StoreBindingTask::AUTHORITY,
-        WriteAuthority::HostExclusiveSharedWrite
+    // Existing authority declarations stay exactly on their legacy tasks and
+    // the withdrawn binding store descriptor leaves shared write to store only.
+    assert!(!tasks.iter().any(|task| task.kind == TaskKind::StoreBinding));
+    assert!(
+        !tasks
+            .iter()
+            .any(|task| task.authority == WriteAuthority::HostExclusiveSharedWrite)
     );
     assert_eq!(
         PreviewStoreTask::AUTHORITY,
@@ -366,7 +371,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
     );
     assert_ne!(BridgeRecordTask::AUTHORITY, BridgePreviewTask::AUTHORITY);
     for legacy in [
-        StoreBindingTask::AUTHORITY,
+        WriteAuthority::HostExclusiveSharedWrite,
         PreviewStoreTask::AUTHORITY,
         SignMessageTask::AUTHORITY,
         SubmitTransactionTask::AUTHORITY,
@@ -378,9 +383,9 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
     // The bridge store tasks and their namespaces are independent from the
     // binding, position preview, signing and broadcast tasks.
     assert_ne!(BridgeRecordTask::KIND, BridgePreviewTask::KIND);
-    assert_ne!(BridgeRecordTask::KIND, StoreBindingTask::KIND);
+    assert_ne!(BridgeRecordTask::KIND, TaskKind::StoreBinding);
     assert_ne!(BridgeRecordTask::KIND, PreviewStoreTask::KIND);
-    assert_ne!(BridgePreviewTask::KIND, StoreBindingTask::KIND);
+    assert_ne!(BridgePreviewTask::KIND, TaskKind::StoreBinding);
     assert_ne!(BridgePreviewTask::KIND, PreviewStoreTask::KIND);
     assert_ne!(BridgeSignerCapabilityTask::KIND, SignMessageTask::KIND);
     assert_ne!(BridgeSubmitTask::KIND, SubmitTransactionTask::KIND);
@@ -394,7 +399,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 47);
+    assert_eq!(seen.len(), 46);
 
     // All read-only bridge operation tasks stay read-only.
     for task in [

@@ -2,8 +2,9 @@
 //!
 //! The Host is the only actor that owns shared-setting write authority. Task
 //! declarations state their input/output types and authority; binding tasks
-//! only hand back a [`ConditionalWriteProposal`] and the conditional store task
-//! is the sole task marked [`WriteAuthority::HostExclusiveSharedWrite`]. The v2
+//! only hand back a [`ConditionalWriteProposal`] and the store CommitBinding
+//! task machine is the sole shared writer holding
+//! [`WriteAuthority::HostExclusiveSharedWrite`]. The v2
 //! position preview record lives in its own namespace and is written only by
 //! [`PreviewStoreTask`] under [`WriteAuthority::HostExclusivePreviewWrite`].
 //! Durable bridge transfer records and single-step bridge previews live in two
@@ -177,17 +178,6 @@ pub trait TaskContract {
             authority: Self::AUTHORITY,
         }
     }
-}
-
-/// The only task allowed to write/delete local binding settings; Host injects
-/// the exclusive shared write authority and store plugin performs the locked
-/// conditional replacement under the revision guard.
-pub struct StoreBindingTask;
-impl TaskContract for StoreBindingTask {
-    type Input = ConditionalWriteProposal;
-    type Output = StoreWriteResult;
-    const KIND: TaskKind = TaskKind::StoreBinding;
-    const AUTHORITY: WriteAuthority = WriteAuthority::HostExclusiveSharedWrite;
 }
 
 /// Freezes the verified binding into an immutable query target.

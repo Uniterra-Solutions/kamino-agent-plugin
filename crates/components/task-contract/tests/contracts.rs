@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use uniclaviger_component_task_contract::contracts::{
     CollectKlendTask, CollectMetricsTask, CollectPortfolioTask, CreateQueryTargetTask,
-    ProjectOutputTask, ReconcilePositionsTask, SealReportTask, StoreBindingTask, TaskContract,
-    TaskKind, TaskSignature, WriteAuthority,
+    ProjectOutputTask, ReconcilePositionsTask, SealReportTask, TaskContract, TaskKind,
+    TaskSignature, WriteAuthority,
 };
 use uniclaviger_data::contracts::{
     AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
@@ -594,11 +594,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
         ConfirmationOutcome::Cancelled
     );
 
-    assert_eq!(StoreBindingTask::KIND, TaskKind::StoreBinding);
-    assert_eq!(
-        StoreBindingTask::AUTHORITY,
-        WriteAuthority::HostExclusiveSharedWrite
-    );
+    assert_ne!(TaskKind::StoreBinding, TaskKind::PreviewStore);
     assert_eq!(CreateQueryTargetTask::KIND, TaskKind::CreateQueryTarget);
     assert_eq!(CollectPortfolioTask::KIND, TaskKind::CollectPortfolio);
     assert_eq!(CollectKlendTask::KIND, TaskKind::CollectKlend);
@@ -607,9 +603,10 @@ fn abstract_task_declarations_and_conditional_write_contract() {
     assert_eq!(SealReportTask::KIND, TaskKind::SealReport);
     assert_eq!(ProjectOutputTask::KIND, TaskKind::ProjectOutput);
 
-    // Only the store task owns shared write authority.
+    // The shared-write descriptor is withdrawn; the store CommitBinding task
+    // machine owns shared write authority and no remaining task descriptor
+    // declares it.
     let authorities = [
-        StoreBindingTask::AUTHORITY,
         CreateQueryTargetTask::AUTHORITY,
         CollectPortfolioTask::AUTHORITY,
         CollectKlendTask::AUTHORITY,
@@ -623,7 +620,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
             .iter()
             .filter(|a| **a == WriteAuthority::HostExclusiveSharedWrite)
             .count(),
-        1
+        0
     );
     let _sig: TaskSignature<ConditionalWriteProposal, StoreWriteResult> = TaskSignature::default();
 

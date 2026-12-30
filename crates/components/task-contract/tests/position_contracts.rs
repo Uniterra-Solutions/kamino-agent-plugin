@@ -199,7 +199,6 @@ fn report() -> PositionReport {
 
 fn all_tasks() -> Vec<TaskDescriptor> {
     vec![
-        StoreBindingTask::descriptor(),
         CreateQueryTargetTask::descriptor(),
         CollectPortfolioTask::descriptor(),
         CollectKlendTask::descriptor(),
@@ -259,11 +258,15 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
             }
             Ok(())
         };
-    unique(
-        WriteAuthority::HostExclusiveSharedWrite,
-        TaskKind::StoreBinding,
-        "binding shared write",
-    )?;
+    if tasks
+        .iter()
+        .any(|task| task.authority == WriteAuthority::HostExclusiveSharedWrite)
+    {
+        return Err(
+            "binding shared write moved to the store CommitBinding task machine; no task-contract descriptor may hold it"
+                .to_string(),
+        );
+    }
     unique(
         WriteAuthority::HostExclusivePreviewWrite,
         TaskKind::PreviewStore,
@@ -280,11 +283,6 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
         "frozen transaction broadcast",
     )?;
     for task in tasks {
-        if task.kind == TaskKind::StoreBinding
-            && task.authority != WriteAuthority::HostExclusiveSharedWrite
-        {
-            return Err("binding store task lost its shared write authority".to_string());
-        }
         if task.kind == TaskKind::PreviewStore
             && task.authority != WriteAuthority::HostExclusivePreviewWrite
         {
@@ -292,8 +290,7 @@ fn validate_authority_matrix(tasks: &[TaskDescriptor]) -> Result<(), String> {
                 "preview store task lost its exclusive preview write authority".to_string(),
             );
         }
-        if task.kind != TaskKind::StoreBinding
-            && task.kind != TaskKind::PreviewStore
+        if task.kind != TaskKind::PreviewStore
             && task.kind != TaskKind::SignMessage
             && task.kind != TaskKind::SubmitTransaction
             && task.authority != WriteAuthority::ReadOnly
@@ -353,13 +350,19 @@ fn negative_authority_matrix_rejects_duplicate_or_misplaced_writers_and_signers(
     }
     assert!(validate_authority_matrix(&preview_as_shared).is_err());
 
-    let mut store_as_read_only = baseline.clone();
-    for task in &mut store_as_read_only {
-        if task.kind == TaskKind::StoreBinding {
-            task.authority = WriteAuthority::ReadOnly;
-        }
-    }
-    assert!(validate_authority_matrix(&store_as_read_only).is_err());
+    assert!(
+        !baseline
+            .iter()
+            .any(|task| task.kind == TaskKind::StoreBinding)
+    );
+    let mut store_descriptor = baseline.clone();
+    store_descriptor.push(TaskDescriptor {
+        kind: TaskKind::StoreBinding,
+        input_type: "NegativeSample",
+        output_type: "NegativeSample",
+        authority: WriteAuthority::HostExclusiveSharedWrite,
+    });
+    assert!(validate_authority_matrix(&store_descriptor).is_err());
 
     let mut new_task_as_write = baseline;
     for task in &mut new_task_as_write {
@@ -587,9 +590,11 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
     let tasks = all_tasks();
     validate_authority_matrix(&tasks).expect("frozen authority matrix must hold");
 
-    assert_eq!(
-        StoreBindingTask::AUTHORITY,
-        WriteAuthority::HostExclusiveSharedWrite
+    assert!(!tasks.iter().any(|task| task.kind == TaskKind::StoreBinding));
+    assert!(
+        !tasks
+            .iter()
+            .any(|task| task.authority == WriteAuthority::HostExclusiveSharedWrite)
     );
     assert_eq!(
         PreviewStoreTask::AUTHORITY,
@@ -601,14 +606,15 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         WriteAuthority::ExternalTransactionBroadcast
     );
 
-    // The preview store is not the binding store and vice versa.
-    assert_ne!(PreviewStoreTask::KIND, StoreBindingTask::KIND);
+    // The preview store is not the withdrawn binding store descriptor and its
+    // authority stays distinct from the store-owned shared write.
+    assert_ne!(PreviewStoreTask::KIND, TaskKind::StoreBinding);
     assert_ne!(
         PreviewStoreTask::AUTHORITY,
         WriteAuthority::HostExclusiveSharedWrite
     );
     assert_ne!(
-        StoreBindingTask::AUTHORITY,
+        WriteAuthority::HostExclusiveSharedWrite,
         WriteAuthority::HostExclusivePreviewWrite
     );
 
@@ -622,7 +628,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 36);
+    assert_eq!(seen.len(), 35);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));

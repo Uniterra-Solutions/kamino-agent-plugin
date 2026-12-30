@@ -141,7 +141,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use task::{ConditionalWritePlan, plan_conditional_write};
-use uniclaviger_data::contracts::{ConditionalWriteProposal, StoreWriteResult};
+use uniclaviger_data::contracts::ConditionalWriteProposal;
 use uniclaviger_data::shapes::*;
 
 mod bridge;
@@ -161,8 +161,8 @@ pub use bridge::BridgeRecordTask;
 pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
 pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
 pub use task::{
-    ReadBindingOutcome, StoreReadOutcome, StoreResultClass, StoreTaskOutcome, read_binding_flow,
-    store_write_flow,
+    CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreResultClass, StoreTaskOutcome,
+    commit_binding_flow, read_binding_flow,
 };
 
 #[cfg(unix)]
@@ -218,86 +218,113 @@ impl LocalStore {
     fn apply_conditional_task(&self, proposal: &ConditionalWriteProposal) -> StoreTaskOutcome {
         let scope = &proposal.scope;
         let dir = self.scope_dir(scope);
-        let mut flow = store_write_flow::State::Accepted;
+        let mut flow = commit_binding_flow::State::Requested;
         if create_private_dir(&dir).is_err() {
-            flow = advance_state(flow, store_write_flow::Event::DirectoryFailed);
-            return StoreTaskOutcome::new(
-                flow,
-                StoreWriteResult::NotSubmitted(SafeError::new(
-                    SafeErrorCode::WriteNotSubmitted,
-                    WRITE_NOT_SUBMITTED,
-                )),
-            );
+            flow = advance_commit(flow, commit_binding_flow::Event::DirectoryFailed);
+            let outcome = CommitBindingOutcome::NotSubmitted(SafeError::new(
+                SafeErrorCode::WriteNotSubmitted,
+                WRITE_NOT_SUBMITTED,
+            ));
+            let result = StoreTaskOutcome::new(outcome);
+            debug_assert_eq!(result.terminal, flow);
+            return result;
         }
-        flow = advance_state(flow, store_write_flow::Event::Begin);
+        flow = advance_commit(flow, commit_binding_flow::Event::Start);
         let lock = match acquire_lock(&self.lock_file_path(scope)) {
             Ok(lock) => {
-                flow = advance_state(flow, store_write_flow::Event::LockAcquired);
+                flow = advance_commit(flow, commit_binding_flow::Event::LockAcquired);
                 lock
             }
             Err(_) => {
-                flow = advance_state(flow, store_write_flow::Event::LockFailed);
-                return StoreTaskOutcome::new(
-                    flow,
-                    StoreWriteResult::NotSubmitted(SafeError::new(
-                        SafeErrorCode::WriteNotSubmitted,
-                        WRITE_NOT_SUBMITTED,
-                    )),
-                );
+                flow = advance_commit(flow, commit_binding_flow::Event::LockFailed);
+                let outcome = CommitBindingOutcome::NotSubmitted(SafeError::new(
+                    SafeErrorCode::WriteNotSubmitted,
+                    WRITE_NOT_SUBMITTED,
+                ));
+                let result = StoreTaskOutcome::new(outcome);
+                debug_assert_eq!(result.terminal, flow);
+                return result;
             }
         };
 
         let current = match read_binding_setting(scope, &self.binding_file_path(scope)) {
-            ReadBindingOutcome::Binding(binding) => {
-                flow = advance_state(flow, store_write_flow::Event::VersionRead);
-                binding
+            ReadBindingOutcome::Binding(binding) => binding,
+            ReadBindingOutcome::Absent => Binding::unbound(Revision::INITIAL),
+            ReadBindingOutcome::Corrupt(error) => {
+                flow = advance_commit(flow, commit_binding_flow::Event::SettingCorrupt);
+                let result = StoreTaskOutcome::new(CommitBindingOutcome::Corrupt(error));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
             }
-            ReadBindingOutcome::Absent => {
-                flow = advance_state(flow, store_write_flow::Event::VersionRead);
-                Binding::unbound(Revision::INITIAL)
+            ReadBindingOutcome::InvalidVersion(error) => {
+                flow = advance_commit(flow, commit_binding_flow::Event::SettingInvalidVersion);
+                let result = StoreTaskOutcome::new(CommitBindingOutcome::Corrupt(error));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
             }
-            ReadBindingOutcome::Corrupt(error)
-            | ReadBindingOutcome::InvalidVersion(error)
-            | ReadBindingOutcome::Insecure(error)
-            | ReadBindingOutcome::Unavailable(error) => {
-                flow = advance_state(flow, store_write_flow::Event::VersionReadFailed);
-                return StoreTaskOutcome::new(flow, StoreWriteResult::NotSubmitted(error));
+            ReadBindingOutcome::Insecure(error) => {
+                flow = advance_commit(flow, commit_binding_flow::Event::SettingInsecure);
+                let result = StoreTaskOutcome::new(CommitBindingOutcome::Insecure(error));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
+            }
+            ReadBindingOutcome::Unavailable(error) => {
+                flow = advance_commit(flow, commit_binding_flow::Event::SettingUnavailable);
+                let result = StoreTaskOutcome::new(CommitBindingOutcome::NotSubmitted(error));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
             }
         };
         let next = match plan_conditional_write(&current, proposal) {
             ConditionalWritePlan::NoOp(revision) => {
-                flow = advance_state(flow, store_write_flow::Event::UnchangedNoop);
-                return StoreTaskOutcome::new(flow, StoreWriteResult::Applied(revision));
+                flow = advance_commit(flow, commit_binding_flow::Event::UnchangedNoop);
+                let result = StoreTaskOutcome::new(CommitBindingOutcome::Committed(revision));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
             }
             ConditionalWritePlan::Conflict(conflict) => {
-                flow = advance_state(flow, store_write_flow::Event::RevisionConflict);
-                return StoreTaskOutcome::new(flow, StoreWriteResult::Conflict(conflict));
+                flow = advance_commit(flow, commit_binding_flow::Event::RevisionConflict);
+                let result =
+                    StoreTaskOutcome::new(CommitBindingOutcome::RevisionConflict(conflict));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
             }
             ConditionalWritePlan::Write(next) => {
-                flow = advance_state(flow, store_write_flow::Event::RevisionCurrent);
+                flow = advance_commit(flow, commit_binding_flow::Event::RevisionCurrent);
                 next
             }
         };
         let placement_event = match &proposal.change {
-            uniclaviger_data::contracts::BindingChange::Set(_) => store_write_flow::Event::Replaced,
+            uniclaviger_data::contracts::BindingChange::Set(_) => {
+                commit_binding_flow::Event::Replaced
+            }
             uniclaviger_data::contracts::BindingChange::Clear => {
-                store_write_flow::Event::ClearedMarkerWritten
+                commit_binding_flow::Event::ClearedMarkerWritten
             }
         };
 
         let bytes = match encode_binding_config(scope, &next) {
             Ok(bytes) => {
-                flow = advance_state(flow, store_write_flow::Event::Encoded);
+                flow = advance_commit(flow, commit_binding_flow::Event::Encoded);
                 bytes
             }
             Err(error) => {
-                flow = advance_state(flow, store_write_flow::Event::EncodeFailed);
-                return StoreTaskOutcome::new(flow, StoreWriteResult::NotSubmitted(error));
+                flow = advance_commit(flow, commit_binding_flow::Event::EncodeFailed);
+                let result = StoreTaskOutcome::new(CommitBindingOutcome::NotSubmitted(error));
+                debug_assert_eq!(result.terminal, flow);
+                drop(lock);
+                return result;
             }
         };
-        let (result, final_flow) = self.commit_locked(scope, &bytes, &next, flow, placement_event);
+        let result = self.commit_locked(scope, &bytes, &next, flow, placement_event);
         drop(lock);
-        StoreTaskOutcome::new(final_flow, result)
+        result
     }
 
     fn commit_locked(
@@ -305,9 +332,9 @@ impl LocalStore {
         scope: &Scope,
         bytes: &[u8],
         expected_new: &Binding,
-        mut flow: store_write_flow::State,
-        placement_event: store_write_flow::Event,
-    ) -> (StoreWriteResult, store_write_flow::State) {
+        mut flow: commit_binding_flow::State,
+        placement_event: commit_binding_flow::Event,
+    ) -> StoreTaskOutcome {
         let dir = self.scope_dir(scope);
         let target = self.binding_file_path(scope);
         let temp_name = format!(
@@ -320,28 +347,26 @@ impl LocalStore {
 
         if write_temp_file(&temp_path, bytes).is_err() {
             let _ = fs::remove_file(&temp_path);
-            flow = advance_state(flow, store_write_flow::Event::TempWriteFailed);
-            return (
-                StoreWriteResult::NotSubmitted(SafeError::new(
-                    SafeErrorCode::WriteNotSubmitted,
-                    WRITE_NOT_SUBMITTED,
-                )),
-                flow,
-            );
+            flow = advance_commit(flow, commit_binding_flow::Event::TempWriteFailed);
+            let result = StoreTaskOutcome::new(CommitBindingOutcome::NotSubmitted(SafeError::new(
+                SafeErrorCode::WriteNotSubmitted,
+                WRITE_NOT_SUBMITTED,
+            )));
+            debug_assert_eq!(result.terminal, flow);
+            return result;
         }
-        flow = advance_state(flow, store_write_flow::Event::TempWritten);
+        flow = advance_commit(flow, commit_binding_flow::Event::TempWritten);
         if fs::rename(&temp_path, &target).is_err() {
             let _ = fs::remove_file(&temp_path);
-            flow = advance_state(flow, store_write_flow::Event::ReplaceFailed);
-            return (
-                StoreWriteResult::NotSubmitted(SafeError::new(
-                    SafeErrorCode::WriteNotSubmitted,
-                    WRITE_NOT_SUBMITTED,
-                )),
-                flow,
-            );
+            flow = advance_commit(flow, commit_binding_flow::Event::ReplaceFailed);
+            let result = StoreTaskOutcome::new(CommitBindingOutcome::NotSubmitted(SafeError::new(
+                SafeErrorCode::WriteNotSubmitted,
+                WRITE_NOT_SUBMITTED,
+            )));
+            debug_assert_eq!(result.terminal, flow);
+            return result;
         }
-        flow = advance_state(flow, placement_event);
+        flow = advance_commit(flow, placement_event);
 
         let directory_synced = sync_directory(&dir).is_ok();
         let verified = matches!(
@@ -349,37 +374,38 @@ impl LocalStore {
             ReadBindingOutcome::Binding(actual) if actual == *expected_new
         );
         if verified && directory_synced {
-            flow = advance_state(flow, store_write_flow::Event::Verified);
-            (StoreWriteResult::Applied(expected_new.revision), flow)
+            flow = advance_commit(flow, commit_binding_flow::Event::Verified);
+            let result =
+                StoreTaskOutcome::new(CommitBindingOutcome::Committed(expected_new.revision));
+            debug_assert_eq!(result.terminal, flow);
+            result
         } else if !directory_synced {
-            flow = advance_state(flow, store_write_flow::Event::DirectorySyncFailed);
-            (
-                StoreWriteResult::Uncertain(SafeError::new(
-                    SafeErrorCode::WriteUncertain,
-                    WRITE_UNCERTAIN,
-                )),
-                flow,
-            )
+            flow = advance_commit(flow, commit_binding_flow::Event::DirectorySyncFailed);
+            let result = StoreTaskOutcome::new(CommitBindingOutcome::Uncertain(SafeError::new(
+                SafeErrorCode::WriteUncertain,
+                WRITE_UNCERTAIN,
+            )));
+            debug_assert_eq!(result.terminal, flow);
+            result
         } else {
-            flow = advance_state(flow, store_write_flow::Event::VerifyFailed);
-            (
-                StoreWriteResult::Uncertain(SafeError::new(
-                    SafeErrorCode::WriteUncertain,
-                    WRITE_UNCERTAIN,
-                )),
-                flow,
-            )
+            flow = advance_commit(flow, commit_binding_flow::Event::VerifyFailed);
+            let result = StoreTaskOutcome::new(CommitBindingOutcome::Uncertain(SafeError::new(
+                SafeErrorCode::WriteUncertain,
+                WRITE_UNCERTAIN,
+            )));
+            debug_assert_eq!(result.terminal, flow);
+            result
         }
     }
 }
 
-fn advance_state(
-    state: store_write_flow::State,
-    event: store_write_flow::Event,
-) -> store_write_flow::State {
+fn advance_commit(
+    state: commit_binding_flow::State,
+    event: commit_binding_flow::Event,
+) -> commit_binding_flow::State {
     state.step(event).unwrap_or_else(|| {
         panic!(
-            "store_write_flow has no cell from {:?} on {:?}",
+            "commit_binding_flow has no cell from {:?} on {:?}",
             state, event
         )
     })

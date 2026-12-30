@@ -8,8 +8,8 @@ use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_store::{
-    LocalStore, ReadBindingOutcome, StoreReadTask, StoreWriteTask, read_binding_flow,
-    store_write_flow,
+    CommitBindingOutcome, LocalStore, ReadBindingOutcome, StoreReadTask, StoreWriteTask,
+    commit_binding_flow, read_binding_flow,
 };
 
 const WALLET_A: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -47,12 +47,11 @@ fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&st
 #[test]
 fn store_task_machine_has_declared_transition_paths() {
     assert_machine(
-        "store_write_flow",
-        &store_write_flow::SPEC,
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
         &[
-            "Begin",
+            "Start",
             "LockAcquired",
-            "VersionRead",
             "RevisionCurrent",
             "Encoded",
             "TempWritten",
@@ -60,24 +59,22 @@ fn store_task_machine_has_declared_transition_paths() {
             "Verified",
         ],
         &[
-            "Accepted",
+            "Requested",
             "Locking",
-            "ReadingVersion",
-            "CheckingRevision",
+            "LockedCompareWrite",
             "Encoding",
             "WritingTemp",
             "Replacing",
             "Verifying",
-            "Applied",
+            "Committed",
         ],
     );
     assert_machine(
-        "store_write_flow",
-        &store_write_flow::SPEC,
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
         &[
-            "Begin",
+            "Start",
             "LockAcquired",
-            "VersionRead",
             "RevisionCurrent",
             "Encoded",
             "TempWritten",
@@ -85,42 +82,63 @@ fn store_task_machine_has_declared_transition_paths() {
             "Verified",
         ],
         &[
-            "Accepted",
+            "Requested",
             "Locking",
-            "ReadingVersion",
-            "CheckingRevision",
+            "LockedCompareWrite",
             "Encoding",
             "WritingTemp",
             "Replacing",
             "Verifying",
-            "Applied",
+            "Committed",
         ],
     );
     assert_machine(
-        "store_write_flow",
-        &store_write_flow::SPEC,
-        &["Begin", "LockFailed"],
-        &["Accepted", "Locking", "NotSubmitted"],
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
+        &["Start", "LockFailed"],
+        &["Requested", "Locking", "NotSubmitted"],
     );
     assert_machine(
-        "store_write_flow",
-        &store_write_flow::SPEC,
-        &["Begin", "LockAcquired", "VersionRead", "RevisionConflict"],
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
+        &["Start", "LockAcquired", "RevisionConflict"],
         &[
-            "Accepted",
+            "Requested",
             "Locking",
-            "ReadingVersion",
-            "CheckingRevision",
-            "Conflict",
+            "LockedCompareWrite",
+            "RevisionConflict",
         ],
     );
     assert_machine(
-        "store_write_flow",
-        &store_write_flow::SPEC,
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
+        &["Start", "LockAcquired", "UnchangedNoop"],
+        &["Requested", "Locking", "LockedCompareWrite", "Committed"],
+    );
+    assert_machine(
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
+        &["Start", "LockAcquired", "SettingCorrupt"],
+        &["Requested", "Locking", "LockedCompareWrite", "Corrupt"],
+    );
+    assert_machine(
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
+        &["Start", "LockAcquired", "SettingInvalidVersion"],
+        &["Requested", "Locking", "LockedCompareWrite", "Corrupt"],
+    );
+    assert_machine(
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
+        &["Start", "LockAcquired", "SettingInsecure"],
+        &["Requested", "Locking", "LockedCompareWrite", "Insecure"],
+    );
+    assert_machine(
+        "commit_binding_flow",
+        &commit_binding_flow::SPEC,
         &[
-            "Begin",
+            "Start",
             "LockAcquired",
-            "VersionRead",
             "RevisionCurrent",
             "Encoded",
             "TempWritten",
@@ -128,16 +146,21 @@ fn store_task_machine_has_declared_transition_paths() {
             "VerifyFailed",
         ],
         &[
-            "Accepted",
+            "Requested",
             "Locking",
-            "ReadingVersion",
-            "CheckingRevision",
+            "LockedCompareWrite",
             "Encoding",
             "WritingTemp",
             "Replacing",
             "Verifying",
             "Uncertain",
         ],
+    );
+    assert!(commit_binding_flow::SPEC.open.is_empty());
+    assert!(
+        commit_binding_flow::State::Requested
+            .step(commit_binding_flow::Event::LockAcquired)
+            .is_none()
     );
     assert_machine(
         "read_binding_flow",
@@ -303,10 +326,10 @@ fn assert_bounded_exhaustive<S, E>(
 #[test]
 fn store_task_machines_match_declared_form_under_bounded_exhaustion() {
     assert_bounded_exhaustive(
-        &store_write_flow::SPEC,
-        store_write_flow::State::Accepted,
-        store_write_flow::State::ALL,
-        store_write_flow::Event::ALL,
+        &commit_binding_flow::SPEC,
+        commit_binding_flow::State::Requested,
+        commit_binding_flow::State::ALL,
+        commit_binding_flow::Event::ALL,
         |state| state.name(),
         |event| event.name(),
         |state, event| state.step(event),
@@ -366,9 +389,13 @@ fn store_task_contract_holds_across_two_independent_stores() {
             ProcessResult::Completed(Binding::unbound(Revision::INITIAL))
         );
         let applied = StoreWriteTask::new(&store).run(&write_proposal(Revision(0), WALLET_A));
-        assert_eq!(applied.terminal, store_write_flow::State::Applied);
+        assert_eq!(applied.terminal, commit_binding_flow::State::Committed);
         assert_eq!(applied.result_class.terminal_state(), applied.terminal);
         assert_eq!(applied.result, StoreWriteResult::Applied(Revision(1)));
+        assert_eq!(
+            applied.outcome,
+            CommitBindingOutcome::Committed(Revision(1))
+        );
         let bound_read = StoreReadTask::new(&store).run(&scope());
         assert_eq!(bound_read.terminal, read_binding_flow::State::Completed);
         assert_eq!(
@@ -381,7 +408,10 @@ fn store_task_contract_holds_across_two_independent_stores() {
         );
 
         let conflict = StoreWriteTask::new(&store).run(&write_proposal(Revision(0), WALLET_B));
-        assert_eq!(conflict.terminal, store_write_flow::State::Conflict);
+        assert_eq!(
+            conflict.terminal,
+            commit_binding_flow::State::RevisionConflict
+        );
         assert_eq!(
             conflict.result,
             StoreWriteResult::Conflict(WriteConflict {
@@ -389,17 +419,29 @@ fn store_task_contract_holds_across_two_independent_stores() {
                 actual: Revision(1)
             })
         );
+        assert_eq!(
+            conflict.outcome,
+            CommitBindingOutcome::RevisionConflict(WriteConflict {
+                expected: Revision(0),
+                actual: Revision(1)
+            })
+        );
 
         let noop = StoreWriteTask::new(&store).run(&write_proposal(Revision(1), WALLET_A));
-        assert_eq!(noop.terminal, store_write_flow::State::Applied);
+        assert_eq!(noop.terminal, commit_binding_flow::State::Committed);
         assert_eq!(noop.result, StoreWriteResult::Applied(Revision(1)));
+        assert_eq!(noop.outcome, CommitBindingOutcome::Committed(Revision(1)));
 
         let cleared = StoreWriteTask::new(&store).run(&ConditionalWriteProposal {
             scope: scope(),
             expected_revision: Revision(1),
             change: BindingChange::Clear,
         });
-        assert_eq!(cleared.terminal, store_write_flow::State::Applied);
+        assert_eq!(cleared.terminal, commit_binding_flow::State::Committed);
         assert_eq!(cleared.result, StoreWriteResult::Applied(Revision(2)));
+        assert_eq!(
+            cleared.outcome,
+            CommitBindingOutcome::Committed(Revision(2))
+        );
     }
 }

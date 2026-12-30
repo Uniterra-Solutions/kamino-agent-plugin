@@ -231,11 +231,13 @@ fn host_has_no_direct_pure_function_dependency_edges() {
     // decision functions directly.
     let host_mod =
         fs::read_to_string(workspace_root().join("crates/host/cli/src/host/mod.rs")).unwrap();
+    assert!(!host_mod.contains("StoreBindingTask"));
     assert_eq!(
         host_mod.matches("StoreBindingTask::descriptor()").count(),
-        1
+        0
     );
     assert_eq!(host_mod.matches("self.tasks.store_binding(").count(), 1);
+    assert!(host_mod.contains("self.tasks.store_binding(proposal)"));
     assert!(!host_mod.contains("ConfirmRebindTask::descriptor()"));
     assert_eq!(host_mod.matches("self.tasks.confirm_rebind(").count(), 1);
     assert!(host_mod.contains("self.tasks.confirm_rebind(confirmation.clone())"));
@@ -779,8 +781,8 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         contracts
             .matches("WriteAuthority::HostExclusiveSharedWrite")
             .count(),
-        2,
-        "one authority enum variant plus one StoreBindingTask declaration"
+        1,
+        "one authority enum variant with the shared-write descriptor withdrawn to store"
     );
     assert_eq!(
         contracts
@@ -803,7 +805,7 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         2,
         "one authority enum variant plus one BridgePreviewTask declaration"
     );
-    assert_eq!(contracts.matches("pub struct StoreBindingTask;").count(), 1);
+    assert_eq!(contracts.matches("pub struct StoreBindingTask;").count(), 0);
     assert_eq!(contracts.matches("pub struct PreviewStoreTask;").count(), 1);
     assert_eq!(contracts.matches("pub struct BridgeRecordTask;").count(), 1);
     assert_eq!(
@@ -827,8 +829,9 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
         host_sources
             .matches("StoreBindingTask::descriptor()")
             .count(),
-        1
+        0
     );
+    assert!(!host_sources.contains("StoreBindingTask"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,27 +1372,26 @@ fn t30_exclusive_authority_counts_do_not_grow() {
         workspace_root().join("crates/components/task-contract/src/contracts.rs"),
     )
     .unwrap();
-    for (authority, task, label) in [
-        (
-            "HostExclusiveSharedWrite",
-            "StoreBindingTask",
-            "shared write",
-        ),
-        (
-            "HostExclusivePreviewWrite",
-            "PreviewStoreTask",
-            "preview write",
-        ),
-    ] {
-        assert_eq!(
-            contracts
-                .matches(&format!("WriteAuthority::{authority}"))
-                .count(),
-            2,
-            "{label} must remain one enum variant plus one task declaration"
-        );
-        assert!(contracts.contains(&format!("pub struct {task};")));
-    }
+    assert_eq!(
+        contracts
+            .matches("WriteAuthority::HostExclusiveSharedWrite")
+            .count(),
+        1,
+        "shared write authority keeps the enum variant and no task descriptor"
+    );
+    assert!(!contracts.contains("StoreBindingTask"));
+    assert!(
+        task_authority_declarers(&contracts, "HostExclusiveSharedWrite").is_empty(),
+        "the store CommitBinding task machine, not a task-contract descriptor, holds shared write"
+    );
+    assert_eq!(
+        contracts
+            .matches("WriteAuthority::HostExclusivePreviewWrite")
+            .count(),
+        2,
+        "preview write must remain one enum variant plus one task declaration"
+    );
+    assert!(contracts.contains("pub struct PreviewStoreTask;"));
     // Effect capabilities are not duplicated per task name: only the
     // declarative allowlist may declare the shared signing and broadcast
     // authorities. Any unlisted task, duplicate declarer or missing declarer
