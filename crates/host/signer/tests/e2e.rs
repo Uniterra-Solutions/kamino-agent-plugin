@@ -767,6 +767,7 @@ fn dual_slot_cli_v2_client_legacy_isolation_and_audit() {
         "unlocked"
     );
     let signed_evm = client.sign_message_v2(&evm_request).unwrap();
+    assert_eq!(signed_evm.request_id(), evm_request.request_id());
     assert_eq!(signed_evm.chain(), SignerChain::EthereumMainnet);
     assert_eq!(signed_evm.slot(), SignerKeySlot::EvmEcdsa);
     let uniclaviger_data::signer::SignerSignature::EvmEcdsa(signature) = signed_evm.signature()
@@ -782,6 +783,7 @@ fn dual_slot_cli_v2_client_legacy_isolation_and_audit() {
     .unwrap();
     let sol_request = solana_v2_request(&sol_key.public_key, b"e2e solana v2 message");
     let signed_sol = client.sign_message_v2(&sol_request).unwrap();
+    assert_eq!(signed_sol.request_id(), sol_request.request_id());
     let uniclaviger_data::signer::SignerSignature::Ed25519(ed_signature) = signed_sol.signature()
     else {
         panic!("expected Ed25519 signature");
@@ -902,6 +904,8 @@ fn dual_slot_cli_v2_client_legacy_isolation_and_audit() {
     assert!(stderr.contains("audit"));
     assert!(stderr.contains("slot=evm_ecdsa"));
     assert!(stderr.contains("slot=solana_ed25519"));
+    assert!(stderr.contains("request_id=req-e2e-evm "));
+    assert!(stderr.contains("request_id=req-e2e-sol "));
     let sol_secret = std::str::from_utf8(sol_pass).unwrap();
     let evm_secret = std::str::from_utf8(evm_pass).unwrap();
     for secret in [sol_secret, evm_secret] {
@@ -1119,6 +1123,7 @@ fn event_account_v2_socket_capability_is_one_time_audited_and_invisible_to_v1() 
     )
     .unwrap();
     let signed = client.sign_event_account_digest(&sign_request).unwrap();
+    assert_eq!(signed.request_id(), sign_request.request_id());
     assert_eq!(signed.validate_against_request(&sign_request), Ok(()));
     verify_message(allocation.event_public_key(), message, &signed.signature()).unwrap();
     // One-time capability: a second sign request is refused.

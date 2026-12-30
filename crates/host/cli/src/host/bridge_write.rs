@@ -54,8 +54,8 @@ use super::{
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
     bridge_submit_solana_diagnostics, cctp_error, event_account_for_transfer, evm_error,
     from_safe_result, parts_from_record, preview_nonce, seal_report, simulated_burn_message_id,
-    solana_event_message_matches_template, source_request_id, transfer_id_for_approve,
-    transfer_id_for_transfer, tx_error, verify_evm_signature,
+    solana_event_message_matches_template, transfer_id_for_approve, transfer_id_for_transfer,
+    tx_error, verify_evm_signature,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1619,11 +1619,7 @@ fn local_verify_and_artifact(
                     "signer EVM address does not match the confirmed payer",
                 )));
             }
-            let request_id = RequestId(format!(
-                "bridge-{}-{}",
-                &digest.to_hex()[..16],
-                step.as_str()
-            ));
+            let request_id = RuntimeNow::bridge_signer_request_id(&digest.to_hex(), step.as_str());
             let request = SignMessageRequestV2::new(
                 SIGNER_PROTOCOL_VERSION_V2,
                 request_id,
@@ -1716,11 +1712,8 @@ fn local_verify_and_artifact(
             if owner_signers.is_empty() || owner_signers.len() > 2 || owner_signers[0] != owner {
                 return Err(unsupported_stage(BridgeStage::Sign));
             }
-            let owner_request_id = RequestId(format!(
-                "bridge-{}-{}-0",
-                &digest.to_hex()[..16],
-                step.as_str()
-            ));
+            let owner_request_id =
+                RuntimeNow::bridge_owner_request_id(&digest.to_hex(), step.as_str());
             let owner_request = SignMessageRequestV2::new(
                 SIGNER_PROTOCOL_VERSION_V2,
                 owner_request_id,
@@ -1798,11 +1791,8 @@ fn local_verify_and_artifact(
                         "event account capability does not match the frozen burn message",
                     )));
                 }
-                let event_request_id = RequestId(format!(
-                    "bridge-{}-{}-event",
-                    &digest.to_hex()[..16],
-                    step.as_str()
-                ));
+                let event_request_id =
+                    RuntimeNow::bridge_event_request_id(&digest.to_hex(), step.as_str());
                 let event_request = SignerSignEventAccountRequest::new(
                     SIGNER_PROTOCOL_VERSION_V2,
                     event_request_id,
@@ -3288,7 +3278,7 @@ fn run_approve(
         .map_err(|error| evm_error(error, BridgeStage::Approve))?;
     let recipient = placeholder_approve_recipient(deps, route)?;
     let transfer_id = transfer_id_for_approve(route, &payer, &token, &spender, allowance);
-    let request_id = source_request_id("approve", transfer_id.as_str());
+    let request_id = RuntimeNow::bridge_source_request_id("approve", transfer_id.as_str());
     let initial = new_record(
         transfer_id.clone(),
         route,
@@ -3453,7 +3443,7 @@ fn run_burn(
     };
     let transfer_id =
         transfer_id_for_transfer(route, &payer, &bridge_recipient, amount, mode, fee_bound);
-    let request_id = source_request_id("burn", transfer_id.as_str());
+    let request_id = RuntimeNow::bridge_source_request_id("burn", transfer_id.as_str());
     let initial = new_record(
         transfer_id.clone(),
         route,
