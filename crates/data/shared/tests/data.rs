@@ -2,6 +2,7 @@
 //! the same constructors, serialization round trips and macro coverage.
 
 use std::collections::BTreeSet;
+use std::str::FromStr;
 
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::*;
@@ -78,6 +79,42 @@ fn every_data_shape_is_declared_with_the_data_macro() {
     assert_valid_shape::<Report>();
     assert_valid_shape::<SafeErrorCode>();
     assert_valid_shape::<SafeError>();
+
+    // neutral facts in shapes.rs
+    assert_valid_shape::<ScopeId>();
+    assert_valid_shape::<Address>();
+    assert_valid_shape::<PageCursor>();
+    assert_valid_shape::<TransactionId>();
+    assert_valid_shape::<TransferId>();
+    assert_valid_shape::<ChainId>();
+    assert_valid_shape::<AssetId>();
+    assert_valid_shape::<OccurredAt>();
+    assert_valid_shape::<BlockPosition>();
+    assert_valid_shape::<Asset>();
+    assert_valid_shape::<AssetAmount>();
+    assert_valid_shape::<AmountLimit>();
+    assert_valid_shape::<FeeSample>();
+    assert_valid_shape::<AccountContent>();
+    assert_valid_shape::<AccountAbsenceReason>();
+    assert_valid_shape::<AccountAbsenceEvidence>();
+    assert_valid_shape::<AccountObservation>();
+    assert_valid_shape::<DigestValue>();
+    assert_valid_shape::<SignatureValue>();
+    assert_valid_shape::<MessageSignature>();
+    assert_valid_shape::<Payer>();
+    assert_valid_shape::<RecipientAccount>();
+    assert_valid_shape::<TransactionParameter>();
+    assert_valid_shape::<TransactionParameters>();
+    assert_valid_shape::<TransactionReference>();
+    assert_valid_shape::<SourceEventFact>();
+    assert_valid_shape::<SourceEventProof>();
+    assert_valid_shape::<ObservedCredit>();
+    assert_valid_shape::<VersionStamp>();
+    assert_valid_shape::<MetricSample>();
+    assert_valid_shape::<HistorySummary>();
+    assert_valid_shape::<ObservedFact>();
+    assert_valid_shape::<SimulationValue>();
+    assert_valid_shape::<SimulationDiff>();
 
     // contracts.rs
     assert_valid_shape::<AddressCandidate>();
@@ -576,4 +613,664 @@ fn observation_provenance_collection_round_trips_and_defaults_for_legacy_json() 
     assert!(legacy.get("corroborating_sources").is_none());
     let decoded: Observation = serde_json::from_value(legacy).unwrap();
     assert!(decoded.corroborating_sources.is_empty());
+}
+
+fn assert_round_trip<T>(value: &T)
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let encoded = serde_json::to_string(value).unwrap();
+    let decoded: T = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(&decoded, value);
+}
+
+fn neutral_address() -> Address {
+    Address::parse(WALLET_A).unwrap()
+}
+
+fn neutral_chain() -> ChainId {
+    ChainId::parse("ethereum-mainnet").unwrap()
+}
+
+fn neutral_asset() -> Asset {
+    Asset::new(AssetId::parse("usdc").unwrap(), "USDC", 6).unwrap()
+}
+
+fn neutral_block() -> BlockPosition {
+    BlockPosition::new(Slot(42), Some(100), Some("abc123".to_string())).unwrap()
+}
+
+fn neutral_source() -> SourceRef {
+    SourceRef {
+        origin: SourceOrigin::HostClock,
+        locator: "fixture:neutral".to_string(),
+    }
+}
+
+fn neutral_occurred_at() -> OccurredAt {
+    OccurredAt::from_millis(1_700_000_000_000).unwrap()
+}
+
+fn neutral_amount() -> AssetAmount {
+    AssetAmount::new(neutral_asset(), 1_000_000, Unit::TokenAmount(6)).unwrap()
+}
+
+fn neutral_digest() -> DigestValue {
+    DigestValue::parse_hex(&"ab".repeat(32)).unwrap()
+}
+
+fn neutral_signature() -> SignatureValue {
+    SignatureValue::new(vec![1, 2, 3, 4]).unwrap()
+}
+
+#[test]
+fn neutral_identifiers_reject_blank_or_whitespace_and_round_trip() {
+    let scope_id = ScopeId::parse("cfg-1").unwrap();
+    assert_eq!(ScopeId::from_str("cfg-1").unwrap(), scope_id);
+    assert_eq!(scope_id.to_string(), "cfg-1");
+    assert_eq!(scope_id.as_str(), "cfg-1");
+    assert_eq!(ScopeId::new("cfg-1").unwrap(), scope_id);
+
+    macro_rules! check_id {
+        ($ty:ty, $value:expr) => {{
+            let value: $ty = $value;
+            let encoded = serde_json::to_string(&value).unwrap();
+            assert!(encoded.starts_with('"'));
+            assert!(!value.as_str().is_empty());
+            assert_eq!(value.to_string(), value.as_str());
+            let decoded: $ty = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, value);
+        }};
+    }
+    check_id!(ScopeId, scope_id.clone());
+    check_id!(Address, Address::parse(WALLET_A).unwrap());
+    check_id!(PageCursor, PageCursor::parse("cursor:1").unwrap());
+    check_id!(TransactionId, TransactionId::parse("0xdeadbeef").unwrap());
+    check_id!(TransferId, TransferId::parse("transfer-1_A").unwrap());
+    check_id!(ChainId, ChainId::parse("ethereum-mainnet").unwrap());
+    check_id!(AssetId, AssetId::parse("usdc").unwrap());
+    assert_eq!(
+        serde_json::from_str::<Address>(&serde_json::to_string(WALLET_A).unwrap()).unwrap(),
+        neutral_address()
+    );
+
+    let rejected = ["", " ", "  ", "a b", "\t", "a\nb", " a", "a "];
+    for bad in rejected {
+        assert!(ScopeId::parse(bad).is_err(), "ScopeId accepted {bad:?}");
+        assert!(Address::parse(bad).is_err(), "Address accepted {bad:?}");
+        assert!(
+            PageCursor::parse(bad).is_err(),
+            "PageCursor accepted {bad:?}"
+        );
+        assert!(
+            TransactionId::parse(bad).is_err(),
+            "TransactionId accepted {bad:?}"
+        );
+        assert!(
+            TransferId::parse(bad).is_err(),
+            "TransferId accepted {bad:?}"
+        );
+        assert!(ChainId::parse(bad).is_err(), "ChainId accepted {bad:?}");
+        assert!(AssetId::parse(bad).is_err(), "AssetId accepted {bad:?}");
+        assert!(serde_json::from_str::<ScopeId>(&serde_json::to_string(bad).unwrap()).is_err());
+        assert!(serde_json::from_str::<Address>(&serde_json::to_string(bad).unwrap()).is_err());
+        assert!(serde_json::from_str::<PageCursor>(&serde_json::to_string(bad).unwrap()).is_err());
+        assert!(
+            serde_json::from_str::<TransactionId>(&serde_json::to_string(bad).unwrap()).is_err()
+        );
+        assert!(serde_json::from_str::<TransferId>(&serde_json::to_string(bad).unwrap()).is_err());
+        assert!(serde_json::from_str::<ChainId>(&serde_json::to_string(bad).unwrap()).is_err());
+        assert!(serde_json::from_str::<AssetId>(&serde_json::to_string(bad).unwrap()).is_err());
+    }
+    for bad in ["-", "_", "a/b", "a:b", "a,b", "é"] {
+        assert!(
+            TransferId::parse(bad).is_err(),
+            "TransferId accepted {bad:?}"
+        );
+        assert!(Address::parse(bad).is_err(), "Address accepted {bad:?}");
+    }
+    for bad in ["a/b", "a,b", "é"] {
+        assert!(ChainId::parse(bad).is_err(), "ChainId accepted {bad:?}");
+        assert!(AssetId::parse(bad).is_err(), "AssetId accepted {bad:?}");
+    }
+    assert!(PageCursor::parse("é").is_err());
+    assert!(TransactionId::parse("é").is_err());
+    assert!(ScopeId::parse("é").is_ok());
+}
+
+#[test]
+fn neutral_facts_round_trip_and_keep_checked_fields() {
+    let occurred = neutral_occurred_at();
+    assert_eq!(occurred.as_millis(), 1_700_000_000_000);
+    assert_eq!(occurred.to_string(), "1700000000000");
+    assert_round_trip(&occurred);
+
+    let block = neutral_block();
+    assert_eq!(block.slot(), Slot(42));
+    assert_eq!(block.height(), Some(100));
+    assert_eq!(block.block_hash(), Some("abc123"));
+    assert_round_trip(&block);
+
+    let asset = neutral_asset();
+    assert_eq!(asset.id().as_str(), "usdc");
+    assert_eq!(asset.symbol(), "USDC");
+    assert_eq!(asset.decimals(), 6);
+    assert_round_trip(&asset);
+
+    let amount = neutral_amount();
+    assert_eq!(amount.amount(), 1_000_000);
+    assert_eq!(amount.unit(), &Unit::TokenAmount(6));
+    assert_round_trip(&amount);
+
+    let limit = AmountLimit::new(asset.clone(), 10_000_000, Unit::TokenAmount(6)).unwrap();
+    assert_eq!(limit.limit(), 10_000_000);
+    assert_round_trip(&limit);
+
+    let fee = FeeSample::new(
+        asset.clone(),
+        5_000,
+        Unit::TokenAmount(6),
+        neutral_source(),
+        occurred,
+    )
+    .unwrap();
+    assert_eq!(fee.amount(), 5_000);
+    assert_eq!(fee.observed_at(), occurred);
+    assert_round_trip(&fee);
+
+    let content = AccountContent::new(
+        neutral_address(),
+        Address::parse("11111111111111111111111111111111").unwrap(),
+        vec![1, 2, 3],
+        Slot(42),
+    );
+    assert_eq!(content.data(), &[1, 2, 3]);
+    assert_round_trip(&content);
+
+    let absence = AccountAbsenceEvidence::new(
+        neutral_address(),
+        Slot(42),
+        occurred,
+        neutral_source(),
+        AccountAbsenceReason::MissingAccount,
+    )
+    .unwrap();
+    assert_eq!(absence.slot(), Slot(42));
+    assert_eq!(absence.reason(), AccountAbsenceReason::MissingAccount);
+    assert_round_trip(&absence);
+
+    let present = AccountObservation::Present(content);
+    let absent = AccountObservation::Absent(absence);
+    assert_round_trip(&present);
+    assert_round_trip(&absent);
+
+    let digest = neutral_digest();
+    assert_eq!(digest.to_hex(), "ab".repeat(32));
+    assert_eq!(digest.to_string(), "ab".repeat(32));
+    assert_eq!(digest.bytes(), [0xab; 32]);
+    assert_eq!(DigestValue::from_bytes(digest.bytes()), digest);
+    assert_eq!(digest.to_string().parse::<DigestValue>().unwrap(), digest);
+    assert_round_trip(&digest);
+
+    let signature = neutral_signature();
+    assert_eq!(signature.as_bytes(), &[1, 2, 3, 4]);
+    assert_eq!(signature.to_hex(), "01020304");
+    assert_eq!("01020304".parse::<SignatureValue>().unwrap(), signature);
+    assert_eq!(SignatureValue::parse_hex("01020304").unwrap(), signature);
+    assert_round_trip(&signature);
+
+    let message_signature = MessageSignature::new(digest, signature);
+    assert_eq!(message_signature.digest(), digest);
+    assert_round_trip(&message_signature);
+
+    let payer = Payer::new(neutral_chain(), neutral_address());
+    assert_eq!(payer.chain().as_str(), "ethereum-mainnet");
+    assert_round_trip(&payer);
+
+    let recipient = RecipientAccount::new(neutral_chain(), neutral_address());
+    assert_round_trip(&recipient);
+
+    let parameter = TransactionParameter::new(
+        FieldId::new("amount"),
+        ObservationValue::Decimal(ExactDecimal::parse("10").unwrap()),
+        Unit::TokenAmount(6),
+    )
+    .unwrap();
+    assert_round_trip(&parameter);
+
+    let parameters = TransactionParameters::new(
+        neutral_chain(),
+        payer.clone(),
+        Some(recipient.clone()),
+        Some(limit),
+        vec![parameter],
+    )
+    .unwrap();
+    assert_eq!(parameters.parameters().len(), 1);
+    assert_round_trip(&parameters);
+
+    let transaction =
+        TransactionReference::new(neutral_chain(), TransactionId::parse("0xabc").unwrap());
+    assert_round_trip(&transaction);
+
+    let source_event = SourceEventFact::new(
+        neutral_chain(),
+        transaction.clone(),
+        7,
+        neutral_address(),
+        block.clone(),
+        occurred,
+    )
+    .unwrap();
+    assert_eq!(source_event.event_index(), 7);
+    assert_round_trip(&source_event);
+
+    let proof = SourceEventProof::new(
+        TransferId::parse("transfer-1").unwrap(),
+        digest,
+        source_event.clone(),
+        vec![0xde, 0xad],
+        occurred,
+    )
+    .unwrap();
+    assert_eq!(proof.proof(), &[0xde, 0xad]);
+    assert_round_trip(&proof);
+
+    let credit = ObservedCredit::new(
+        TransferId::parse("transfer-1").unwrap(),
+        transaction,
+        neutral_address(),
+        asset.clone(),
+        amount,
+        block.clone(),
+        occurred,
+    )
+    .unwrap();
+    assert_eq!(credit.asset(), &asset);
+    assert_round_trip(&credit);
+
+    let version = VersionStamp::new(FormatVersion::new("fact/v1"), Revision(3)).unwrap();
+    assert_eq!(version.revision(), Revision(3));
+    assert_round_trip(&version);
+
+    let metric = MetricSample::new(
+        FieldId::new("apy"),
+        ObservationValue::Decimal(ExactDecimal::parse("0.05").unwrap()),
+        Unit::Ratio,
+        neutral_source(),
+        occurred,
+        Some(block.clone()),
+    )
+    .unwrap();
+    assert_eq!(metric.observed_at(), occurred);
+    assert_round_trip(&metric);
+
+    let history = HistorySummary::new(Revision(1), Revision(3), 2, occurred).unwrap();
+    assert_eq!(history.entry_count(), 2);
+    assert_round_trip(&history);
+
+    let fact = ObservedFact::new(
+        FieldId::new("balance"),
+        ObservationValue::Boolean(true),
+        Unit::Boolean,
+        neutral_source(),
+        occurred,
+        Some(Slot(7)),
+    )
+    .unwrap();
+    assert_eq!(fact.slot(), Some(Slot(7)));
+    assert_round_trip(&fact);
+
+    let simulation_value = SimulationValue::new(
+        neutral_address(),
+        FieldId::new("balance"),
+        ObservationValue::Decimal(ExactDecimal::parse("10").unwrap()),
+        ObservationValue::Decimal(ExactDecimal::parse("12").unwrap()),
+        Unit::TokenAmount(6),
+    )
+    .unwrap();
+    assert_round_trip(&simulation_value);
+
+    let simulation = SimulationDiff::new(block, vec![simulation_value], occurred);
+    assert_eq!(simulation.values().len(), 1);
+    assert_round_trip(&simulation);
+}
+
+#[test]
+fn neutral_facts_reject_negative_wrong_unit_and_missing_fields() {
+    assert!(OccurredAt::from_millis(-1).is_err());
+    assert!(serde_json::from_str::<OccurredAt>("-1").is_err());
+
+    let asset = neutral_asset();
+    let wrong_unit_amounts = [Unit::TokenAmount(9), Unit::Usd, Unit::Count];
+    for unit in wrong_unit_amounts {
+        assert!(AssetAmount::new(asset.clone(), 1, unit.clone()).is_err());
+        assert!(AmountLimit::new(asset.clone(), 1, unit.clone()).is_err());
+        assert!(
+            FeeSample::new(
+                asset.clone(),
+                1,
+                unit,
+                neutral_source(),
+                neutral_occurred_at()
+            )
+            .is_err()
+        );
+    }
+    for unit in [Unit::Boolean, Unit::Text, Unit::Identifier] {
+        assert!(
+            ObservedFact::new(
+                FieldId::new("field"),
+                ObservationValue::Decimal(ExactDecimal::parse("1").unwrap()),
+                unit,
+                neutral_source(),
+                neutral_occurred_at(),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    let mut amount_json = serde_json::to_value(neutral_amount()).unwrap();
+    amount_json["amount"] = serde_json::json!(-1);
+    assert!(serde_json::from_value::<AssetAmount>(amount_json).is_err());
+
+    let mut amount_json = serde_json::to_value(neutral_amount()).unwrap();
+    amount_json["unit"] = serde_json::json!({"TokenAmount": 9});
+    assert!(serde_json::from_value::<AssetAmount>(amount_json).is_err());
+
+    let mut amount_json = serde_json::to_value(neutral_amount()).unwrap();
+    amount_json.as_object_mut().unwrap().remove("asset");
+    assert!(serde_json::from_value::<AssetAmount>(amount_json).is_err());
+
+    let mut limit_json =
+        serde_json::to_value(AmountLimit::new(asset.clone(), 10, Unit::TokenAmount(6)).unwrap())
+            .unwrap();
+    limit_json["limit"] = serde_json::json!(-5);
+    assert!(serde_json::from_value::<AmountLimit>(limit_json).is_err());
+
+    let fee = FeeSample::new(
+        asset.clone(),
+        1,
+        Unit::TokenAmount(6),
+        neutral_source(),
+        neutral_occurred_at(),
+    )
+    .unwrap();
+    let mut fee_json = serde_json::to_value(&fee).unwrap();
+    fee_json["amount"] = serde_json::json!(-1);
+    assert!(serde_json::from_value::<FeeSample>(fee_json).is_err());
+
+    let mut fee_json = serde_json::to_value(&fee).unwrap();
+    fee_json["source"]["locator"] = serde_json::json!(" ");
+    assert!(serde_json::from_value::<FeeSample>(fee_json).is_err());
+
+    assert!(
+        FeeSample::new(
+            asset.clone(),
+            1,
+            Unit::TokenAmount(6),
+            SourceRef {
+                origin: SourceOrigin::HostClock,
+                locator: String::new(),
+            },
+            neutral_occurred_at(),
+        )
+        .is_err()
+    );
+
+    for bad_name in ["", " ", "a b", "x\ny"] {
+        assert!(
+            TransactionParameter::new(
+                FieldId::new(bad_name),
+                ObservationValue::Boolean(true),
+                Unit::Boolean,
+            )
+            .is_err(),
+            "blank field name accepted {bad_name:?}"
+        );
+        assert!(
+            ObservedFact::new(
+                FieldId::new(bad_name),
+                ObservationValue::Boolean(true),
+                Unit::Boolean,
+                neutral_source(),
+                neutral_occurred_at(),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            MetricSample::new(
+                FieldId::new(bad_name),
+                ObservationValue::Boolean(true),
+                Unit::Boolean,
+                neutral_source(),
+                neutral_occurred_at(),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            SimulationValue::new(
+                neutral_address(),
+                FieldId::new(bad_name),
+                ObservationValue::Boolean(true),
+                ObservationValue::Boolean(false),
+                Unit::Boolean,
+            )
+            .is_err()
+        );
+    }
+
+    assert!(
+        TransactionParameter::new(
+            FieldId::new("flag"),
+            ObservationValue::Decimal(ExactDecimal::parse("1").unwrap()),
+            Unit::Boolean,
+        )
+        .is_err()
+    );
+    assert!(
+        TransactionParameter::new(
+            FieldId::new("label"),
+            ObservationValue::Text("x".to_string()),
+            Unit::TokenAmount(6),
+        )
+        .is_err()
+    );
+    assert!(
+        SimulationValue::new(
+            neutral_address(),
+            FieldId::new("field"),
+            ObservationValue::Decimal(ExactDecimal::parse("1").unwrap()),
+            ObservationValue::Boolean(true),
+            Unit::TokenAmount(6),
+        )
+        .is_err()
+    );
+
+    let block = neutral_block();
+    let mut block_json = serde_json::to_value(&block).unwrap();
+    block_json.as_object_mut().unwrap().remove("slot");
+    assert!(serde_json::from_value::<BlockPosition>(block_json).is_err());
+
+    let asset_json = serde_json::to_value(&asset).unwrap();
+    let mut missing_asset = asset_json.clone();
+    missing_asset.as_object_mut().unwrap().remove("decimals");
+    assert!(serde_json::from_value::<Asset>(missing_asset).is_err());
+    let mut blank_asset = asset_json;
+    blank_asset["symbol"] = serde_json::json!(" ");
+    assert!(serde_json::from_value::<Asset>(blank_asset).is_err());
+
+    let content = AccountContent::new(neutral_address(), neutral_address(), vec![1], Slot(1));
+    let mut content_json = serde_json::to_value(&content).unwrap();
+    content_json.as_object_mut().unwrap().remove("data");
+    assert!(serde_json::from_value::<AccountContent>(content_json).is_err());
+
+    let parameters = TransactionParameters::new(
+        neutral_chain(),
+        Payer::new(neutral_chain(), neutral_address()),
+        None,
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    let mut parameters_json = serde_json::to_value(&parameters).unwrap();
+    parameters_json
+        .as_object_mut()
+        .unwrap()
+        .remove("parameters");
+    assert!(serde_json::from_value::<TransactionParameters>(parameters_json).is_err());
+    let mut parameters_json = serde_json::to_value(&parameters).unwrap();
+    parameters_json["payer"]["chain"] = serde_json::json!("solana-mainnet-beta");
+    assert!(serde_json::from_value::<TransactionParameters>(parameters_json).is_err());
+
+    let signature = MessageSignature::new(neutral_digest(), neutral_signature());
+    let mut signature_json = serde_json::to_value(&signature).unwrap();
+    signature_json.as_object_mut().unwrap().remove("signature");
+    assert!(serde_json::from_value::<MessageSignature>(signature_json).is_err());
+
+    let version = VersionStamp::new(FormatVersion::new("v1"), Revision(0)).unwrap();
+    let mut version_json = serde_json::to_value(&version).unwrap();
+    version_json["schema"] = serde_json::json!(" ");
+    assert!(serde_json::from_value::<VersionStamp>(version_json).is_err());
+
+    let mut history_json = serde_json::to_value(
+        HistorySummary::new(Revision(1), Revision(2), 1, neutral_occurred_at()).unwrap(),
+    )
+    .unwrap();
+    history_json["from_revision"] = serde_json::json!(3);
+    assert!(serde_json::from_value::<HistorySummary>(history_json).is_err());
+
+    let transaction =
+        TransactionReference::new(neutral_chain(), TransactionId::parse("0xabc").unwrap());
+    let source_event = SourceEventFact::new(
+        neutral_chain(),
+        transaction.clone(),
+        0,
+        neutral_address(),
+        block.clone(),
+        neutral_occurred_at(),
+    )
+    .unwrap();
+    let proof = SourceEventProof::new(
+        TransferId::parse("transfer-1").unwrap(),
+        neutral_digest(),
+        source_event.clone(),
+        vec![1],
+        neutral_occurred_at(),
+    )
+    .unwrap();
+    let mut proof_json = serde_json::to_value(&proof).unwrap();
+    proof_json["proof"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<SourceEventProof>(proof_json).is_err());
+    let mut proof_json = serde_json::to_value(&proof).unwrap();
+    proof_json.as_object_mut().unwrap().remove("proof");
+    assert!(serde_json::from_value::<SourceEventProof>(proof_json).is_err());
+    let mut source_json = serde_json::to_value(&source_event).unwrap();
+    source_json["transaction"]["chain"] = serde_json::json!("arbitrum-one");
+    assert!(serde_json::from_value::<SourceEventFact>(source_json).is_err());
+
+    let other_asset = Asset::new(AssetId::parse("weth").unwrap(), "WETH", 18).unwrap();
+    assert!(
+        ObservedCredit::new(
+            TransferId::parse("transfer-1").unwrap(),
+            transaction.clone(),
+            neutral_address(),
+            other_asset,
+            neutral_amount(),
+            block,
+            neutral_occurred_at(),
+        )
+        .is_err()
+    );
+
+    let simulation_value = SimulationValue::new(
+        neutral_address(),
+        FieldId::new("balance"),
+        ObservationValue::Decimal(ExactDecimal::parse("1").unwrap()),
+        ObservationValue::Decimal(ExactDecimal::parse("2").unwrap()),
+        Unit::TokenAmount(6),
+    )
+    .unwrap();
+    let mut simulation_json = serde_json::to_value(SimulationDiff::new(
+        neutral_block(),
+        vec![simulation_value],
+        neutral_occurred_at(),
+    ))
+    .unwrap();
+    simulation_json
+        .as_object_mut()
+        .unwrap()
+        .remove("observed_at");
+    assert!(serde_json::from_value::<SimulationDiff>(simulation_json).is_err());
+}
+
+#[test]
+fn neutral_absence_evidence_cannot_be_forged() {
+    let source = SourceRef {
+        origin: SourceOrigin::KlendProgram,
+        locator: " ".to_string(),
+    };
+    assert!(
+        AccountAbsenceEvidence::new(
+            neutral_address(),
+            Slot(1),
+            neutral_occurred_at(),
+            source,
+            AccountAbsenceReason::MissingAccount,
+        )
+        .is_err()
+    );
+
+    let evidence = AccountAbsenceEvidence::new(
+        neutral_address(),
+        Slot(1),
+        neutral_occurred_at(),
+        neutral_source(),
+        AccountAbsenceReason::OwnerMismatch,
+    )
+    .unwrap();
+    let valid = serde_json::to_value(&evidence).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AccountAbsenceEvidence>(valid.clone()).unwrap(),
+        evidence
+    );
+
+    let mut missing_source = valid.clone();
+    missing_source.as_object_mut().unwrap().remove("source");
+    assert!(serde_json::from_value::<AccountAbsenceEvidence>(missing_source).is_err());
+
+    let mut missing_time = valid.clone();
+    missing_time.as_object_mut().unwrap().remove("observed_at");
+    assert!(serde_json::from_value::<AccountAbsenceEvidence>(missing_time).is_err());
+
+    let mut missing_slot = valid.clone();
+    missing_slot.as_object_mut().unwrap().remove("slot");
+    assert!(serde_json::from_value::<AccountAbsenceEvidence>(missing_slot).is_err());
+
+    let mut blank_source = valid.clone();
+    blank_source["source"]["locator"] = serde_json::json!("");
+    assert!(serde_json::from_value::<AccountAbsenceEvidence>(blank_source).is_err());
+
+    let mut negative_time = valid.clone();
+    negative_time["observed_at"] = serde_json::json!(-1);
+    assert!(serde_json::from_value::<AccountAbsenceEvidence>(negative_time).is_err());
+
+    let mut forged_with_bytes = valid.clone();
+    forged_with_bytes["data"] = serde_json::json!([1, 2, 3]);
+    assert!(serde_json::from_value::<AccountAbsenceEvidence>(forged_with_bytes).is_err());
+
+    let mut forged_absence = serde_json::json!({
+        "Absent": {
+            "address": WALLET_A,
+            "slot": 1,
+            "observed_at": 1
+        }
+    });
+    assert!(serde_json::from_value::<AccountObservation>(forged_absence.clone()).is_err());
+    forged_absence["Absent"]["source"] = serde_json::json!(null);
+    forged_absence["Absent"]["reason"] = serde_json::json!("missing_account");
+    assert!(serde_json::from_value::<AccountObservation>(forged_absence).is_err());
 }

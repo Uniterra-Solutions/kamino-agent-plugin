@@ -1091,3 +1091,1815 @@ impl fmt::Display for SafeError {
 }
 
 impl std::error::Error for SafeError {}
+
+fn fact_invalid(message: &'static str) -> SafeError {
+    SafeError::new(SafeErrorCode::InvalidInput, message)
+}
+
+fn valid_identifier(text: &str, max_len: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max_len
+        && text.chars().all(|c| !c.is_whitespace() && !c.is_control())
+}
+
+fn validate_source_locator(source: &SourceRef) -> Result<(), SafeError> {
+    if !valid_identifier(&source.locator, 512) {
+        return Err(fact_invalid(
+            "source locator must be non-empty without whitespace",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_field_name(field: &FieldId) -> Result<(), SafeError> {
+    if !valid_identifier(field.as_str(), 128) {
+        return Err(fact_invalid(
+            "field name must be non-empty without whitespace",
+        ));
+    }
+    Ok(())
+}
+
+fn unit_accepts_value(unit: &Unit, value: &ObservationValue) -> bool {
+    match value {
+        ObservationValue::Null | ObservationValue::Missing(_) => true,
+        ObservationValue::Boolean(_) => matches!(unit, Unit::Boolean),
+        ObservationValue::Text(_) => matches!(unit, Unit::Text | Unit::Identifier),
+        ObservationValue::Decimal(_) => {
+            !matches!(unit, Unit::Boolean | Unit::Text | Unit::Identifier)
+        }
+    }
+}
+
+fn validate_observation_value(unit: &Unit, value: &ObservationValue) -> Result<(), SafeError> {
+    if !unit_accepts_value(unit, value) {
+        return Err(fact_invalid(
+            "observation value does not match its declared unit",
+        ));
+    }
+    Ok(())
+}
+
+fn encode_hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex_bytes(
+    input: &str,
+    expected_bytes: Option<usize>,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    if input.is_empty() || input.len() % 2 != 0 {
+        return None;
+    }
+    let byte_len = input.len() / 2;
+    if byte_len > max_bytes || expected_bytes.is_some_and(|expected| byte_len != expected) {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(byte_len);
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        decoded.push(((hi << 4) | lo) as u8);
+    }
+    Some(decoded)
+}
+
+macro_rules! string_identifier_impls {
+    ($name:ident) => {
+        impl $name {
+            pub fn new(value: impl AsRef<str>) -> Result<Self, SafeError> {
+                Self::parse(value.as_ref())
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = SafeError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Self::parse(s)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let raw = String::deserialize(deserializer)?;
+                Self::parse(&raw).map_err(D::Error::custom)
+            }
+        }
+    };
+}
+
+data! {
+    /// Checked local scope identifier: non-empty, bounded, and without whitespace.
+    ///
+    /// ```compile_fail
+    /// use uniclaviger_data::shapes::ScopeId;
+    /// let _ = ScopeId("cfg".to_string());
+    /// ```
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct ScopeId(String);
+}
+
+impl ScopeId {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if !valid_identifier(input, 256) {
+            return Err(fact_invalid(
+                "scope id must be non-empty without whitespace",
+            ));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(ScopeId);
+
+data! {
+    /// Checked neutral public address text (Base58 or hex style); rejects blank,
+    /// whitespace, control and non-ASCII input.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct Address(String);
+}
+
+impl Address {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if input.is_empty()
+            || input.len() > 128
+            || !input.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Err(fact_invalid(
+                "address must be non-empty ASCII alphanumeric text",
+            ));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(Address);
+
+data! {
+    /// Opaque bounded page cursor; never blank or whitespace-bearing.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct PageCursor(String);
+}
+
+impl PageCursor {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if input.is_empty() || input.len() > 2048 || !input.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(fact_invalid(
+                "page cursor must be non-empty ASCII without whitespace",
+            ));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(PageCursor);
+
+data! {
+    /// Checked chain-neutral transaction identifier text.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct TransactionId(String);
+}
+
+impl TransactionId {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if input.is_empty() || input.len() > 128 || !input.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(fact_invalid(
+                "transaction id must be non-empty ASCII without whitespace",
+            ));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(TransactionId);
+
+data! {
+    /// Safe cross-chain transfer identifier usable as one path component.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct TransferId(String);
+}
+
+impl TransferId {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if input.is_empty()
+            || input.len() > 128
+            || !input
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || input == "-"
+            || input == "_"
+        {
+            return Err(fact_invalid("invalid transfer id"));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(TransferId);
+
+data! {
+    /// Chain-neutral identifier label for transaction and proof facts.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct ChainId(String);
+}
+
+impl ChainId {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if !valid_identifier(input, 64)
+            || !input
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        {
+            return Err(fact_invalid(
+                "chain id must be non-empty ASCII label without whitespace",
+            ));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(ChainId);
+
+data! {
+    /// Checked asset identifier text.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct AssetId(String);
+}
+
+impl AssetId {
+    pub fn parse(input: &str) -> Result<Self, SafeError> {
+        if !valid_identifier(input, 128)
+            || !input
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        {
+            return Err(fact_invalid(
+                "asset id must be non-empty ASCII label without whitespace",
+            ));
+        }
+        Ok(Self(input.to_string()))
+    }
+}
+
+string_identifier_impls!(AssetId);
+
+data! {
+    /// Non-negative Unix millisecond occurrence time observed from a source.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct OccurredAt(i64);
+}
+
+impl OccurredAt {
+    pub fn from_millis(unix_millis: i64) -> Result<Self, SafeError> {
+        if unix_millis < 0 {
+            return Err(fact_invalid("occurrence time must not be negative"));
+        }
+        Ok(Self(unix_millis))
+    }
+
+    pub const fn as_millis(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for OccurredAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Serialize for OccurredAt {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for OccurredAt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = i64::deserialize(deserializer)?;
+        Self::from_millis(raw).map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// One observed block position: required slot with optional height and hash.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawBlockPosition", deny_unknown_fields)]
+    pub struct BlockPosition {
+        slot: Slot,
+        height: Option<u64>,
+        block_hash: Option<String>,
+    }
+}
+
+impl BlockPosition {
+    pub fn new(
+        slot: Slot,
+        height: Option<u64>,
+        block_hash: Option<String>,
+    ) -> Result<Self, SafeError> {
+        if let Some(hash) = block_hash.as_deref()
+            && (!valid_identifier(hash, 128) || !hash.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(fact_invalid(
+                "block hash must be non-empty ASCII without whitespace",
+            ));
+        }
+        Ok(Self {
+            slot,
+            height,
+            block_hash,
+        })
+    }
+
+    pub const fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    pub const fn height(&self) -> Option<u64> {
+        self.height
+    }
+
+    pub fn block_hash(&self) -> Option<&str> {
+        self.block_hash.as_deref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBlockPosition {
+    slot: Slot,
+    height: Option<u64>,
+    block_hash: Option<String>,
+}
+
+impl TryFrom<RawBlockPosition> for BlockPosition {
+    type Error = SafeError;
+
+    fn try_from(raw: RawBlockPosition) -> Result<Self, Self::Error> {
+        Self::new(raw.slot, raw.height, raw.block_hash)
+    }
+}
+
+data! {
+    /// Neutral asset identity with its base-unit decimal precision.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawAsset", deny_unknown_fields)]
+    pub struct Asset {
+        id: AssetId,
+        symbol: String,
+        decimals: u8,
+    }
+}
+
+impl Asset {
+    pub fn new(id: AssetId, symbol: impl Into<String>, decimals: u8) -> Result<Self, SafeError> {
+        let symbol = symbol.into();
+        if !valid_identifier(&symbol, 64) || !symbol.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(fact_invalid(
+                "asset symbol must be non-empty ASCII without whitespace",
+            ));
+        }
+        Ok(Self {
+            id,
+            symbol,
+            decimals,
+        })
+    }
+
+    pub fn id(&self) -> &AssetId {
+        &self.id
+    }
+
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    pub const fn decimals(&self) -> u8 {
+        self.decimals
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAsset {
+    id: AssetId,
+    symbol: String,
+    decimals: u8,
+}
+
+impl TryFrom<RawAsset> for Asset {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAsset) -> Result<Self, Self::Error> {
+        Self::new(raw.id, raw.symbol, raw.decimals)
+    }
+}
+
+data! {
+    /// Non-negative asset amount whose declared unit must match the asset's
+    /// base-unit decimals.
+    ///
+    /// ```compile_fail
+    /// use uniclaviger_data::shapes::AssetAmount;
+    /// fn no_judgement(amount: AssetAmount) {
+    ///     let _ = amount.is_zero();
+    /// }
+    /// ```
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawAssetAmount", deny_unknown_fields)]
+    pub struct AssetAmount {
+        asset: Asset,
+        amount: u64,
+        unit: Unit,
+    }
+}
+
+impl AssetAmount {
+    pub fn new(asset: Asset, amount: u64, unit: Unit) -> Result<Self, SafeError> {
+        if unit != Unit::TokenAmount(asset.decimals) {
+            return Err(fact_invalid("amount unit does not match asset decimals"));
+        }
+        Ok(Self {
+            asset,
+            amount,
+            unit,
+        })
+    }
+
+    pub fn asset(&self) -> &Asset {
+        &self.asset
+    }
+
+    pub const fn amount(&self) -> u64 {
+        self.amount
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAssetAmount {
+    asset: Asset,
+    amount: u64,
+    unit: Unit,
+}
+
+impl TryFrom<RawAssetAmount> for AssetAmount {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAssetAmount) -> Result<Self, Self::Error> {
+        Self::new(raw.asset, raw.amount, raw.unit)
+    }
+}
+
+data! {
+    /// Non-negative per-asset spending limit with the exact asset unit.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawAmountLimit", deny_unknown_fields)]
+    pub struct AmountLimit {
+        asset: Asset,
+        limit: u64,
+        unit: Unit,
+    }
+}
+
+impl AmountLimit {
+    pub fn new(asset: Asset, limit: u64, unit: Unit) -> Result<Self, SafeError> {
+        if unit != Unit::TokenAmount(asset.decimals) {
+            return Err(fact_invalid("limit unit does not match asset decimals"));
+        }
+        Ok(Self { asset, limit, unit })
+    }
+
+    pub fn asset(&self) -> &Asset {
+        &self.asset
+    }
+
+    pub const fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAmountLimit {
+    asset: Asset,
+    limit: u64,
+    unit: Unit,
+}
+
+impl TryFrom<RawAmountLimit> for AmountLimit {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAmountLimit) -> Result<Self, Self::Error> {
+        Self::new(raw.asset, raw.limit, raw.unit)
+    }
+}
+
+data! {
+    /// Observed non-negative fee sample with its asset unit, source and time.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawFeeSample", deny_unknown_fields)]
+    pub struct FeeSample {
+        asset: Asset,
+        amount: u64,
+        unit: Unit,
+        source: SourceRef,
+        observed_at: OccurredAt,
+    }
+}
+
+impl FeeSample {
+    pub fn new(
+        asset: Asset,
+        amount: u64,
+        unit: Unit,
+        source: SourceRef,
+        observed_at: OccurredAt,
+    ) -> Result<Self, SafeError> {
+        if unit != Unit::TokenAmount(asset.decimals) {
+            return Err(fact_invalid("fee unit does not match asset decimals"));
+        }
+        validate_source_locator(&source)?;
+        Ok(Self {
+            asset,
+            amount,
+            unit,
+            source,
+            observed_at,
+        })
+    }
+
+    pub fn asset(&self) -> &Asset {
+        &self.asset
+    }
+
+    pub const fn amount(&self) -> u64 {
+        self.amount
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+
+    pub fn source(&self) -> &SourceRef {
+        &self.source
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFeeSample {
+    asset: Asset,
+    amount: u64,
+    unit: Unit,
+    source: SourceRef,
+    observed_at: OccurredAt,
+}
+
+impl TryFrom<RawFeeSample> for FeeSample {
+    type Error = SafeError;
+
+    fn try_from(raw: RawFeeSample) -> Result<Self, Self::Error> {
+        Self::new(raw.asset, raw.amount, raw.unit, raw.source, raw.observed_at)
+    }
+}
+
+data! {
+    /// Observed on-chain account content for one address, owner, slot and bytes.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawAccountContent", deny_unknown_fields)]
+    pub struct AccountContent {
+        address: Address,
+        owner: Address,
+        data: Vec<u8>,
+        slot: Slot,
+    }
+}
+
+impl AccountContent {
+    pub fn new(address: Address, owner: Address, data: Vec<u8>, slot: Slot) -> Self {
+        Self {
+            address,
+            owner,
+            data,
+            slot,
+        }
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    pub fn owner(&self) -> &Address {
+        &self.owner
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub const fn slot(&self) -> Slot {
+        self.slot
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccountContent {
+    address: Address,
+    owner: Address,
+    data: Vec<u8>,
+    slot: Slot,
+}
+
+impl TryFrom<RawAccountContent> for AccountContent {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAccountContent) -> Result<Self, Self::Error> {
+        Ok(Self::new(raw.address, raw.owner, raw.data, raw.slot))
+    }
+}
+
+data! {
+    /// Why a source explicitly observed an account as absent.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AccountAbsenceReason {
+        MissingAccount,
+        OwnerMismatch,
+    }
+}
+
+data! {
+    /// Explicit absence evidence: requires address, slot, non-negative observed
+    /// time, non-blank source locator and a reason. A missing field, blank source
+    /// or extra account bytes cannot be forged through JSON.
+    ///
+    /// ```compile_fail
+    /// use uniclaviger_data::shapes::AccountAbsenceEvidence;
+    /// fn no_judgement(evidence: AccountAbsenceEvidence) {
+    ///     let _ = evidence.is_absent();
+    /// }
+    /// ```
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawAccountAbsenceEvidence", deny_unknown_fields)]
+    pub struct AccountAbsenceEvidence {
+        address: Address,
+        slot: Slot,
+        observed_at: OccurredAt,
+        source: SourceRef,
+        reason: AccountAbsenceReason,
+    }
+}
+
+impl AccountAbsenceEvidence {
+    pub fn new(
+        address: Address,
+        slot: Slot,
+        observed_at: OccurredAt,
+        source: SourceRef,
+        reason: AccountAbsenceReason,
+    ) -> Result<Self, SafeError> {
+        validate_source_locator(&source)?;
+        Ok(Self {
+            address,
+            slot,
+            observed_at,
+            source,
+            reason,
+        })
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    pub const fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+
+    pub fn source(&self) -> &SourceRef {
+        &self.source
+    }
+
+    pub const fn reason(&self) -> AccountAbsenceReason {
+        self.reason
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccountAbsenceEvidence {
+    address: Address,
+    slot: Slot,
+    observed_at: OccurredAt,
+    source: SourceRef,
+    reason: AccountAbsenceReason,
+}
+
+impl TryFrom<RawAccountAbsenceEvidence> for AccountAbsenceEvidence {
+    type Error = SafeError;
+
+    fn try_from(raw: RawAccountAbsenceEvidence) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.address,
+            raw.slot,
+            raw.observed_at,
+            raw.source,
+            raw.reason,
+        )
+    }
+}
+
+data! {
+    /// Account fact: observed content or explicit absence evidence.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AccountObservation {
+        Present(AccountContent),
+        Absent(AccountAbsenceEvidence),
+    }
+}
+
+data! {
+    /// Checked 32-byte message digest serialized as lowercase hex.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct DigestValue([u8; 32]);
+}
+
+impl DigestValue {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn parse_hex(input: &str) -> Result<Self, SafeError> {
+        let bytes = decode_hex_bytes(input, Some(32), 32)
+            .ok_or_else(|| fact_invalid("invalid message digest"))?;
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| fact_invalid("invalid message digest"))?;
+        Ok(Self(bytes))
+    }
+
+    pub fn bytes(&self) -> [u8; 32] {
+        self.0
+    }
+
+    pub fn to_hex(&self) -> String {
+        encode_hex_bytes(&self.0)
+    }
+}
+
+impl fmt::Debug for DigestValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DigestValue").field(&self.to_hex()).finish()
+    }
+}
+
+impl fmt::Display for DigestValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl FromStr for DigestValue {
+    type Err = SafeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse_hex(s)
+    }
+}
+
+impl Serialize for DigestValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for DigestValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse_hex(&raw).map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// Chain-neutral bounded signature bytes serialized as lowercase hex.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct SignatureValue(Vec<u8>);
+}
+
+impl SignatureValue {
+    pub fn new(bytes: Vec<u8>) -> Result<Self, SafeError> {
+        if bytes.is_empty() || bytes.len() > 128 {
+            return Err(fact_invalid("signature size is out of range"));
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn parse_hex(input: &str) -> Result<Self, SafeError> {
+        let bytes = decode_hex_bytes(input, None, 128)
+            .ok_or_else(|| fact_invalid("invalid signature bytes"))?;
+        Self::new(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn to_hex(&self) -> String {
+        encode_hex_bytes(&self.0)
+    }
+}
+
+impl fmt::Debug for SignatureValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SignatureValue")
+            .field(&self.to_hex())
+            .finish()
+    }
+}
+
+impl fmt::Display for SignatureValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl FromStr for SignatureValue {
+    type Err = SafeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse_hex(s)
+    }
+}
+
+impl Serialize for SignatureValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for SignatureValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse_hex(&raw).map_err(D::Error::custom)
+    }
+}
+
+data! {
+    /// Message digest together with its observed signature.
+    ///
+    /// ```compile_fail
+    /// use uniclaviger_data::shapes::MessageSignature;
+    /// fn no_judgement(signature: MessageSignature) {
+    ///     let _ = signature.is_valid();
+    /// }
+    /// ```
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct MessageSignature {
+        digest: DigestValue,
+        signature: SignatureValue,
+    }
+}
+
+impl MessageSignature {
+    pub fn new(digest: DigestValue, signature: SignatureValue) -> Self {
+        Self { digest, signature }
+    }
+
+    pub const fn digest(&self) -> DigestValue {
+        self.digest
+    }
+
+    pub fn signature(&self) -> &SignatureValue {
+        &self.signature
+    }
+}
+
+data! {
+    /// Transaction payer fact on one chain.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Payer {
+        chain: ChainId,
+        address: Address,
+    }
+}
+
+impl Payer {
+    pub fn new(chain: ChainId, address: Address) -> Self {
+        Self { chain, address }
+    }
+
+    pub fn chain(&self) -> &ChainId {
+        &self.chain
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+}
+
+data! {
+    /// Recipient account fact on one chain.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct RecipientAccount {
+        chain: ChainId,
+        address: Address,
+    }
+}
+
+impl RecipientAccount {
+    pub fn new(chain: ChainId, address: Address) -> Self {
+        Self { chain, address }
+    }
+
+    pub fn chain(&self) -> &ChainId {
+        &self.chain
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+}
+
+data! {
+    /// One named transaction parameter with a unit-compatible value.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawTransactionParameter", deny_unknown_fields)]
+    pub struct TransactionParameter {
+        name: FieldId,
+        value: ObservationValue,
+        unit: Unit,
+    }
+}
+
+impl TransactionParameter {
+    pub fn new(name: FieldId, value: ObservationValue, unit: Unit) -> Result<Self, SafeError> {
+        validate_field_name(&name)?;
+        validate_observation_value(&unit, &value)?;
+        Ok(Self { name, value, unit })
+    }
+
+    pub fn name(&self) -> &FieldId {
+        &self.name
+    }
+
+    pub fn value(&self) -> &ObservationValue {
+        &self.value
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTransactionParameter {
+    name: FieldId,
+    value: ObservationValue,
+    unit: Unit,
+}
+
+impl TryFrom<RawTransactionParameter> for TransactionParameter {
+    type Error = SafeError;
+
+    fn try_from(raw: RawTransactionParameter) -> Result<Self, Self::Error> {
+        Self::new(raw.name, raw.value, raw.unit)
+    }
+}
+
+data! {
+    /// Neutral transaction parameter set: chain, payer, optional recipient and
+    /// limit, plus typed named parameters.
+    ///
+    /// ```compile_fail
+    /// use uniclaviger_data::shapes::TransactionParameters;
+    /// fn no_judgement(params: TransactionParameters) {
+    ///     let _ = params.exceeds_limit();
+    /// }
+    /// ```
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawTransactionParameters", deny_unknown_fields)]
+    pub struct TransactionParameters {
+        chain: ChainId,
+        payer: Payer,
+        recipient: Option<RecipientAccount>,
+        limit: Option<AmountLimit>,
+        parameters: Vec<TransactionParameter>,
+    }
+}
+
+impl TransactionParameters {
+    pub fn new(
+        chain: ChainId,
+        payer: Payer,
+        recipient: Option<RecipientAccount>,
+        limit: Option<AmountLimit>,
+        parameters: Vec<TransactionParameter>,
+    ) -> Result<Self, SafeError> {
+        if payer.chain != chain {
+            return Err(fact_invalid("transaction payer chain must match"));
+        }
+        Ok(Self {
+            chain,
+            payer,
+            recipient,
+            limit,
+            parameters,
+        })
+    }
+
+    pub fn chain(&self) -> &ChainId {
+        &self.chain
+    }
+
+    pub fn payer(&self) -> &Payer {
+        &self.payer
+    }
+
+    pub fn recipient(&self) -> Option<&RecipientAccount> {
+        self.recipient.as_ref()
+    }
+
+    pub fn limit(&self) -> Option<&AmountLimit> {
+        self.limit.as_ref()
+    }
+
+    pub fn parameters(&self) -> &[TransactionParameter] {
+        &self.parameters
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTransactionParameters {
+    chain: ChainId,
+    payer: Payer,
+    recipient: Option<RecipientAccount>,
+    limit: Option<AmountLimit>,
+    parameters: Vec<TransactionParameter>,
+}
+
+impl TryFrom<RawTransactionParameters> for TransactionParameters {
+    type Error = SafeError;
+
+    fn try_from(raw: RawTransactionParameters) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.chain,
+            raw.payer,
+            raw.recipient,
+            raw.limit,
+            raw.parameters,
+        )
+    }
+}
+
+data! {
+    /// Chain-bound transaction reference.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct TransactionReference {
+        chain: ChainId,
+        transaction_id: TransactionId,
+    }
+}
+
+impl TransactionReference {
+    pub fn new(chain: ChainId, transaction_id: TransactionId) -> Self {
+        Self {
+            chain,
+            transaction_id,
+        }
+    }
+
+    pub fn chain(&self) -> &ChainId {
+        &self.chain
+    }
+
+    pub fn transaction_id(&self) -> &TransactionId {
+        &self.transaction_id
+    }
+}
+
+data! {
+    /// Observed source-chain event with its block position and emitter.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawSourceEventFact", deny_unknown_fields)]
+    pub struct SourceEventFact {
+        chain: ChainId,
+        transaction: TransactionReference,
+        event_index: u64,
+        emitter: Address,
+        block: BlockPosition,
+        observed_at: OccurredAt,
+    }
+}
+
+impl SourceEventFact {
+    pub fn new(
+        chain: ChainId,
+        transaction: TransactionReference,
+        event_index: u64,
+        emitter: Address,
+        block: BlockPosition,
+        observed_at: OccurredAt,
+    ) -> Result<Self, SafeError> {
+        if transaction.chain != chain {
+            return Err(fact_invalid(
+                "source event chain must match its transaction",
+            ));
+        }
+        Ok(Self {
+            chain,
+            transaction,
+            event_index,
+            emitter,
+            block,
+            observed_at,
+        })
+    }
+
+    pub fn chain(&self) -> &ChainId {
+        &self.chain
+    }
+
+    pub fn transaction(&self) -> &TransactionReference {
+        &self.transaction
+    }
+
+    pub const fn event_index(&self) -> u64 {
+        self.event_index
+    }
+
+    pub fn emitter(&self) -> &Address {
+        &self.emitter
+    }
+
+    pub fn block(&self) -> &BlockPosition {
+        &self.block
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSourceEventFact {
+    chain: ChainId,
+    transaction: TransactionReference,
+    event_index: u64,
+    emitter: Address,
+    block: BlockPosition,
+    observed_at: OccurredAt,
+}
+
+impl TryFrom<RawSourceEventFact> for SourceEventFact {
+    type Error = SafeError;
+
+    fn try_from(raw: RawSourceEventFact) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.chain,
+            raw.transaction,
+            raw.event_index,
+            raw.emitter,
+            raw.block,
+            raw.observed_at,
+        )
+    }
+}
+
+data! {
+    /// Source event together with the non-empty proof bytes for one transfer.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawSourceEventProof", deny_unknown_fields)]
+    pub struct SourceEventProof {
+        transfer_id: TransferId,
+        message_digest: DigestValue,
+        source_event: SourceEventFact,
+        proof: Vec<u8>,
+        observed_at: OccurredAt,
+    }
+}
+
+impl SourceEventProof {
+    pub fn new(
+        transfer_id: TransferId,
+        message_digest: DigestValue,
+        source_event: SourceEventFact,
+        proof: Vec<u8>,
+        observed_at: OccurredAt,
+    ) -> Result<Self, SafeError> {
+        if proof.is_empty() {
+            return Err(fact_invalid("source proof must not be empty"));
+        }
+        Ok(Self {
+            transfer_id,
+            message_digest,
+            source_event,
+            proof,
+            observed_at,
+        })
+    }
+
+    pub fn transfer_id(&self) -> &TransferId {
+        &self.transfer_id
+    }
+
+    pub const fn message_digest(&self) -> DigestValue {
+        self.message_digest
+    }
+
+    pub fn source_event(&self) -> &SourceEventFact {
+        &self.source_event
+    }
+
+    pub fn proof(&self) -> &[u8] {
+        &self.proof
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSourceEventProof {
+    transfer_id: TransferId,
+    message_digest: DigestValue,
+    source_event: SourceEventFact,
+    proof: Vec<u8>,
+    observed_at: OccurredAt,
+}
+
+impl TryFrom<RawSourceEventProof> for SourceEventProof {
+    type Error = SafeError;
+
+    fn try_from(raw: RawSourceEventProof) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.transfer_id,
+            raw.message_digest,
+            raw.source_event,
+            raw.proof,
+            raw.observed_at,
+        )
+    }
+}
+
+data! {
+    /// Observed destination credit fact bound to one transfer, transaction and asset.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawObservedCredit", deny_unknown_fields)]
+    pub struct ObservedCredit {
+        transfer_id: TransferId,
+        transaction: TransactionReference,
+        recipient: Address,
+        asset: Asset,
+        amount: AssetAmount,
+        block: BlockPosition,
+        observed_at: OccurredAt,
+    }
+}
+
+impl ObservedCredit {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        transfer_id: TransferId,
+        transaction: TransactionReference,
+        recipient: Address,
+        asset: Asset,
+        amount: AssetAmount,
+        block: BlockPosition,
+        observed_at: OccurredAt,
+    ) -> Result<Self, SafeError> {
+        if amount.asset != asset {
+            return Err(fact_invalid("credited amount asset does not match"));
+        }
+        Ok(Self {
+            transfer_id,
+            transaction,
+            recipient,
+            asset,
+            amount,
+            block,
+            observed_at,
+        })
+    }
+
+    pub fn transfer_id(&self) -> &TransferId {
+        &self.transfer_id
+    }
+
+    pub fn transaction(&self) -> &TransactionReference {
+        &self.transaction
+    }
+
+    pub fn recipient(&self) -> &Address {
+        &self.recipient
+    }
+
+    pub fn asset(&self) -> &Asset {
+        &self.asset
+    }
+
+    pub fn amount(&self) -> &AssetAmount {
+        &self.amount
+    }
+
+    pub fn block(&self) -> &BlockPosition {
+        &self.block
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawObservedCredit {
+    transfer_id: TransferId,
+    transaction: TransactionReference,
+    recipient: Address,
+    asset: Asset,
+    amount: AssetAmount,
+    block: BlockPosition,
+    observed_at: OccurredAt,
+}
+
+impl TryFrom<RawObservedCredit> for ObservedCredit {
+    type Error = SafeError;
+
+    fn try_from(raw: RawObservedCredit) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.transfer_id,
+            raw.transaction,
+            raw.recipient,
+            raw.asset,
+            raw.amount,
+            raw.block,
+            raw.observed_at,
+        )
+    }
+}
+
+data! {
+    /// Non-blank version tag together with its revision.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawVersionStamp", deny_unknown_fields)]
+    pub struct VersionStamp {
+        schema: FormatVersion,
+        revision: Revision,
+    }
+}
+
+impl VersionStamp {
+    pub fn new(schema: FormatVersion, revision: Revision) -> Result<Self, SafeError> {
+        if !valid_identifier(schema.as_str(), 128) {
+            return Err(fact_invalid(
+                "version schema must be non-empty without whitespace",
+            ));
+        }
+        Ok(Self { schema, revision })
+    }
+
+    pub fn schema(&self) -> &FormatVersion {
+        &self.schema
+    }
+
+    pub const fn revision(&self) -> Revision {
+        self.revision
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawVersionStamp {
+    schema: FormatVersion,
+    revision: Revision,
+}
+
+impl TryFrom<RawVersionStamp> for VersionStamp {
+    type Error = SafeError;
+
+    fn try_from(raw: RawVersionStamp) -> Result<Self, Self::Error> {
+        Self::new(raw.schema, raw.revision)
+    }
+}
+
+data! {
+    /// One observed metric sample with unit-compatible value, source and time.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawMetricSample", deny_unknown_fields)]
+    pub struct MetricSample {
+        name: FieldId,
+        value: ObservationValue,
+        unit: Unit,
+        source: SourceRef,
+        observed_at: OccurredAt,
+        block: Option<BlockPosition>,
+    }
+}
+
+impl MetricSample {
+    pub fn new(
+        name: FieldId,
+        value: ObservationValue,
+        unit: Unit,
+        source: SourceRef,
+        observed_at: OccurredAt,
+        block: Option<BlockPosition>,
+    ) -> Result<Self, SafeError> {
+        validate_field_name(&name)?;
+        validate_observation_value(&unit, &value)?;
+        validate_source_locator(&source)?;
+        Ok(Self {
+            name,
+            value,
+            unit,
+            source,
+            observed_at,
+            block,
+        })
+    }
+
+    pub fn name(&self) -> &FieldId {
+        &self.name
+    }
+
+    pub fn value(&self) -> &ObservationValue {
+        &self.value
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+
+    pub fn source(&self) -> &SourceRef {
+        &self.source
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+
+    pub fn block(&self) -> Option<&BlockPosition> {
+        self.block.as_ref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMetricSample {
+    name: FieldId,
+    value: ObservationValue,
+    unit: Unit,
+    source: SourceRef,
+    observed_at: OccurredAt,
+    block: Option<BlockPosition>,
+}
+
+impl TryFrom<RawMetricSample> for MetricSample {
+    type Error = SafeError;
+
+    fn try_from(raw: RawMetricSample) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.name,
+            raw.value,
+            raw.unit,
+            raw.source,
+            raw.observed_at,
+            raw.block,
+        )
+    }
+}
+
+data! {
+    /// Summary of a revision history range with observation time.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawHistorySummary", deny_unknown_fields)]
+    pub struct HistorySummary {
+        from_revision: Revision,
+        to_revision: Revision,
+        entry_count: u64,
+        last_observed_at: OccurredAt,
+    }
+}
+
+impl HistorySummary {
+    pub fn new(
+        from_revision: Revision,
+        to_revision: Revision,
+        entry_count: u64,
+        last_observed_at: OccurredAt,
+    ) -> Result<Self, SafeError> {
+        if from_revision > to_revision {
+            return Err(fact_invalid("history summary range must not be reversed"));
+        }
+        Ok(Self {
+            from_revision,
+            to_revision,
+            entry_count,
+            last_observed_at,
+        })
+    }
+
+    pub const fn from_revision(&self) -> Revision {
+        self.from_revision
+    }
+
+    pub const fn to_revision(&self) -> Revision {
+        self.to_revision
+    }
+
+    pub const fn entry_count(&self) -> u64 {
+        self.entry_count
+    }
+
+    pub const fn last_observed_at(&self) -> OccurredAt {
+        self.last_observed_at
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHistorySummary {
+    from_revision: Revision,
+    to_revision: Revision,
+    entry_count: u64,
+    last_observed_at: OccurredAt,
+}
+
+impl TryFrom<RawHistorySummary> for HistorySummary {
+    type Error = SafeError;
+
+    fn try_from(raw: RawHistorySummary) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.from_revision,
+            raw.to_revision,
+            raw.entry_count,
+            raw.last_observed_at,
+        )
+    }
+}
+
+data! {
+    /// Neutral observation value with field, unit, provenance and time.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawObservedFact", deny_unknown_fields)]
+    pub struct ObservedFact {
+        name: FieldId,
+        value: ObservationValue,
+        unit: Unit,
+        source: SourceRef,
+        observed_at: OccurredAt,
+        slot: Option<Slot>,
+    }
+}
+
+impl ObservedFact {
+    pub fn new(
+        name: FieldId,
+        value: ObservationValue,
+        unit: Unit,
+        source: SourceRef,
+        observed_at: OccurredAt,
+        slot: Option<Slot>,
+    ) -> Result<Self, SafeError> {
+        validate_field_name(&name)?;
+        validate_observation_value(&unit, &value)?;
+        validate_source_locator(&source)?;
+        Ok(Self {
+            name,
+            value,
+            unit,
+            source,
+            observed_at,
+            slot,
+        })
+    }
+
+    pub fn name(&self) -> &FieldId {
+        &self.name
+    }
+
+    pub fn value(&self) -> &ObservationValue {
+        &self.value
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+
+    pub fn source(&self) -> &SourceRef {
+        &self.source
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+
+    pub const fn slot(&self) -> Option<Slot> {
+        self.slot
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawObservedFact {
+    name: FieldId,
+    value: ObservationValue,
+    unit: Unit,
+    source: SourceRef,
+    observed_at: OccurredAt,
+    slot: Option<Slot>,
+}
+
+impl TryFrom<RawObservedFact> for ObservedFact {
+    type Error = SafeError;
+
+    fn try_from(raw: RawObservedFact) -> Result<Self, Self::Error> {
+        Self::new(
+            raw.name,
+            raw.value,
+            raw.unit,
+            raw.source,
+            raw.observed_at,
+            raw.slot,
+        )
+    }
+}
+
+data! {
+    /// One simulated account field before and after value in a consistent unit.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawSimulationValue", deny_unknown_fields)]
+    pub struct SimulationValue {
+        account: Address,
+        field: FieldId,
+        before: ObservationValue,
+        after: ObservationValue,
+        unit: Unit,
+    }
+}
+
+impl SimulationValue {
+    pub fn new(
+        account: Address,
+        field: FieldId,
+        before: ObservationValue,
+        after: ObservationValue,
+        unit: Unit,
+    ) -> Result<Self, SafeError> {
+        validate_field_name(&field)?;
+        validate_observation_value(&unit, &before)?;
+        validate_observation_value(&unit, &after)?;
+        Ok(Self {
+            account,
+            field,
+            before,
+            after,
+            unit,
+        })
+    }
+
+    pub fn account(&self) -> &Address {
+        &self.account
+    }
+
+    pub fn field(&self) -> &FieldId {
+        &self.field
+    }
+
+    pub fn before(&self) -> &ObservationValue {
+        &self.before
+    }
+
+    pub fn after(&self) -> &ObservationValue {
+        &self.after
+    }
+
+    pub fn unit(&self) -> &Unit {
+        &self.unit
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSimulationValue {
+    account: Address,
+    field: FieldId,
+    before: ObservationValue,
+    after: ObservationValue,
+    unit: Unit,
+}
+
+impl TryFrom<RawSimulationValue> for SimulationValue {
+    type Error = SafeError;
+
+    fn try_from(raw: RawSimulationValue) -> Result<Self, Self::Error> {
+        Self::new(raw.account, raw.field, raw.before, raw.after, raw.unit)
+    }
+}
+
+data! {
+    /// Simulated before/after field values observed at one block and time.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(try_from = "RawSimulationDiff", deny_unknown_fields)]
+    pub struct SimulationDiff {
+        block: BlockPosition,
+        values: Vec<SimulationValue>,
+        observed_at: OccurredAt,
+    }
+}
+
+impl SimulationDiff {
+    pub fn new(
+        block: BlockPosition,
+        values: Vec<SimulationValue>,
+        observed_at: OccurredAt,
+    ) -> Self {
+        Self {
+            block,
+            values,
+            observed_at,
+        }
+    }
+
+    pub fn block(&self) -> &BlockPosition {
+        &self.block
+    }
+
+    pub fn values(&self) -> &[SimulationValue] {
+        &self.values
+    }
+
+    pub const fn observed_at(&self) -> OccurredAt {
+        self.observed_at
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSimulationDiff {
+    block: BlockPosition,
+    values: Vec<SimulationValue>,
+    observed_at: OccurredAt,
+}
+
+impl TryFrom<RawSimulationDiff> for SimulationDiff {
+    type Error = SafeError;
+
+    fn try_from(raw: RawSimulationDiff) -> Result<Self, Self::Error> {
+        Ok(Self::new(raw.block, raw.values, raw.observed_at))
+    }
+}
