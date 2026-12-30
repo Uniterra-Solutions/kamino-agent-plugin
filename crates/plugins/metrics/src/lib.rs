@@ -186,7 +186,7 @@ pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 pub use http_source::{MetricsConfig, MetricsHttpSource};
 pub use task::{
     MetricsResultClass, MetricsTaskOutcome, metrics_read_flow, read_obligation_pnl_flow,
-    read_vault_pnl_flow,
+    read_vault_metrics_flow, read_vault_pnl_flow,
 };
 
 /// Field lookup owned by the metrics plugin over Host-injected catalog values.
@@ -889,6 +889,10 @@ fn is_vault_pnl_field(field: &FieldId) -> bool {
     matches!(field.as_str(), "earn.pnl_usd" | "earn.total_earned")
 }
 
+fn is_vault_metrics_field(field: &FieldId) -> bool {
+    matches!(field.as_str(), "earn.apy")
+}
+
 fn advance_obligation_pnl(
     state: read_obligation_pnl_flow::State,
     event: read_obligation_pnl_flow::Event,
@@ -1014,6 +1018,72 @@ fn vault_terminal(
         FieldVerdict::Failed => (
             read_vault_pnl_flow::State::Failed,
             read_vault_pnl_flow::Event::ReachFailed,
+        ),
+    }
+}
+
+fn advance_vault_metrics(
+    state: read_vault_metrics_flow::State,
+    event: read_vault_metrics_flow::Event,
+) -> read_vault_metrics_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "read_vault_metrics_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+fn vault_metrics_terminal(
+    verdict: FieldVerdict,
+) -> (
+    read_vault_metrics_flow::State,
+    read_vault_metrics_flow::Event,
+) {
+    match verdict {
+        FieldVerdict::Fields => (
+            read_vault_metrics_flow::State::Fields,
+            read_vault_metrics_flow::Event::ReachFields,
+        ),
+        FieldVerdict::NotProvided => (
+            read_vault_metrics_flow::State::NotProvided,
+            read_vault_metrics_flow::Event::ReachNotProvided,
+        ),
+        FieldVerdict::WrongUnit => (
+            read_vault_metrics_flow::State::WrongUnit,
+            read_vault_metrics_flow::Event::ReachWrongUnit,
+        ),
+        FieldVerdict::UnknownPeriod => (
+            read_vault_metrics_flow::State::UnknownPeriod,
+            read_vault_metrics_flow::Event::ReachUnknownPeriod,
+        ),
+        FieldVerdict::BadShape => (
+            read_vault_metrics_flow::State::BadShape,
+            read_vault_metrics_flow::Event::ReachBadShape,
+        ),
+        FieldVerdict::Refused => (
+            read_vault_metrics_flow::State::Refused,
+            read_vault_metrics_flow::Event::ReachRefused,
+        ),
+        FieldVerdict::UnavailableTimeout => (
+            read_vault_metrics_flow::State::UnavailableTimeout,
+            read_vault_metrics_flow::Event::ReachTimeout,
+        ),
+        FieldVerdict::StoppedByBudget => (
+            read_vault_metrics_flow::State::StoppedByBudget,
+            read_vault_metrics_flow::Event::ReachBudget,
+        ),
+        FieldVerdict::StoppedDuplicateCursor => (
+            read_vault_metrics_flow::State::StoppedDuplicateCursor,
+            read_vault_metrics_flow::Event::ReachDuplicateCursor,
+        ),
+        FieldVerdict::Unsupported => (
+            read_vault_metrics_flow::State::Unsupported,
+            read_vault_metrics_flow::Event::ReachUnsupported,
+        ),
+        FieldVerdict::Failed => (
+            read_vault_metrics_flow::State::Failed,
+            read_vault_metrics_flow::Event::ReachFailed,
         ),
     }
 }
@@ -1308,6 +1378,43 @@ fn read_vault_pnl(
     processed
 }
 
+fn read_vault_metrics(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    source: &dyn MetricsSource,
+    catalog: &FieldCatalog,
+) -> Processed {
+    let mut flow = read_vault_metrics_flow::State::Requested;
+    let processed = match precheck_field(target, field_request, field, catalog) {
+        Err(processed) => {
+            flow = advance_vault_metrics(flow, read_vault_metrics_flow::Event::SkipGet);
+            processed
+        }
+        Ok((contract, expected_unit)) => {
+            flow = advance_vault_metrics(flow, read_vault_metrics_flow::Event::Get);
+            let processed = lookup_field(
+                target,
+                field_request,
+                field,
+                contract,
+                expected_unit,
+                source,
+            );
+            flow = advance_vault_metrics(flow, read_vault_metrics_flow::Event::LookupComplete);
+            processed
+        }
+    };
+    flow = advance_vault_metrics(flow, read_vault_metrics_flow::Event::Decide);
+    let (terminal, event) = vault_metrics_terminal(processed.verdict);
+    flow = advance_vault_metrics(flow, event);
+    debug_assert_eq!(
+        flow, terminal,
+        "ReadVaultMetrics terminal state must match its field verdict"
+    );
+    processed
+}
+
 fn process_field(
     target: &QueryTarget,
     field_request: &FieldRequest,
@@ -1320,6 +1427,9 @@ fn process_field(
     }
     if is_vault_pnl_field(field) {
         return read_vault_pnl(target, field_request, field, source, catalog);
+    }
+    if is_vault_metrics_field(field) {
+        return read_vault_metrics(target, field_request, field, source, catalog);
     }
     match precheck_field(target, field_request, field, catalog) {
         Ok((contract, expected_unit)) => lookup_field(
