@@ -219,13 +219,20 @@ pub struct FieldSupplementRequirement {
     pub groups: Vec<FieldSupplementGroup>,
 }
 
+/// Neutral requirement for direct account evidence for the frozen wallet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEvidenceRequirement {
+    pub target: QueryTarget,
+    pub program_id: AccountId,
+}
+
 /// Predefined sources and per-key-class required fields for one query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryPlan {
     /// Product sections requested from the section source.
     pub sections: Vec<SectionKind>,
-    /// Program id passed to the direct KLend account scan.
-    pub klend_program_id: AccountId,
+    /// Program id passed to the direct account scan.
+    pub account_program_id: AccountId,
     /// Required supplement fields per equity key class. Keys whose class is
     /// not listed receive no field dispatch and no not-provided gap.
     pub required_fields: BTreeMap<EquityKind, Vec<RequiredField>>,
@@ -238,7 +245,7 @@ impl QueryPlan {
     /// current snapshot APY; Liquidity strategies request since-inception P&L
     /// and current yield/reward APY. Other key classes are supplied by the
     /// section source and dispatch no standard field supplement request.
-    pub fn all_sections(klend_program_id: AccountId) -> Self {
+    pub fn all_sections(account_program_id: AccountId) -> Self {
         let mut required_fields = BTreeMap::new();
         required_fields.insert(
             EquityKind::Multiply,
@@ -297,7 +304,7 @@ impl QueryPlan {
         );
         Self {
             sections: SectionKind::ALL.to_vec(),
-            klend_program_id,
+            account_program_id,
             required_fields,
         }
     }
@@ -317,7 +324,7 @@ impl QueryPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryDispatch {
     Sections(SectionRequirement),
-    Klend(KlendReadRequest),
+    AccountEvidence(AccountEvidenceRequirement),
     Fields(FieldSupplementRequirement),
 }
 
@@ -325,7 +332,7 @@ impl QueryDispatch {
     pub fn target(&self) -> &QueryTarget {
         match self {
             QueryDispatch::Sections(requirement) => &requirement.target,
-            QueryDispatch::Klend(request) => &request.target,
+            QueryDispatch::AccountEvidence(requirement) => &requirement.target,
             QueryDispatch::Fields(requirement) => &requirement.target,
         }
     }
@@ -495,9 +502,9 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         target: target.clone(),
         sections: plan.sections.clone(),
     }));
-    pending_dispatches.push_back(QueryDispatch::Klend(KlendReadRequest {
+    pending_dispatches.push_back(QueryDispatch::AccountEvidence(AccountEvidenceRequirement {
         target: target.clone(),
-        program_id: plan.klend_program_id.clone(),
+        program_id: plan.account_program_id.clone(),
     }));
 
     let mut session = QuerySession {

@@ -272,7 +272,7 @@ fn start_plan(required_fields: Vec<FieldId>) -> QueryPlan {
     }
     QueryPlan {
         sections: SectionKind::ALL.to_vec(),
-        klend_program_id: AccountId::new(PROGRAM_ID),
+        account_program_id: AccountId::new(PROGRAM_ID),
         required_fields: field_requirements,
     }
 }
@@ -988,7 +988,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     let dispatches = session.take_dispatches();
     assert_eq!(dispatches.len(), 2);
     assert!(matches!(dispatches[0], QueryDispatch::Sections(_)));
-    assert!(matches!(dispatches[1], QueryDispatch::Klend(_)));
+    assert!(matches!(dispatches[1], QueryDispatch::AccountEvidence(_)));
     assert!(
         dispatches
             .iter()
@@ -1056,12 +1056,15 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
     assert_eq!(session.stage(), query_flow::State::Collect);
     assert_eq!(session.reports_emitted(), 0);
 
-    // Out-of-order delivery is accepted: Klend arrives before Portfolio.
+    // Out-of-order delivery is accepted: account evidence arrives before
+    // base sections. Account evidence alone never seals an empty report.
     assert_eq!(
         session.accept_reply(QueryReply::accounts(klend.clone())),
         ReplyDisposition::Accepted
     );
     assert_eq!(session.stage(), query_flow::State::Collect);
+    assert!(session.terminal().is_none());
+    assert_eq!(session.reports_emitted(), 0);
     assert_eq!(
         session.accept_reply(QueryReply::sections(portfolio.clone())),
         ReplyDisposition::Accepted

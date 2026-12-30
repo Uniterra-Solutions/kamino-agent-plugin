@@ -184,13 +184,13 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("lib.rs", "module query_task"),
         declaration(
             "lib.rs",
-            "pubusequery_task::{FieldSupplementGroup,FieldSupplementRequirement,FreezeTargetInput,FreezeTargetOutcome,FreezeTargetSession,FreezeTargetStart,QueryDispatch,QueryPlan,QueryReply,QueryStart,QueryTask,QueryTaskInput,QueryTaskOutcome,QueryTaskReport,QueryTaskSession,ReplyKind,RequiredField,SectionKind,SectionRequirement,freeze_target_flow,query_flow,};",
+            "pubusequery_task::{AccountEvidenceRequirement,FieldSupplementGroup,FieldSupplementRequirement,FreezeTargetInput,FreezeTargetOutcome,FreezeTargetSession,FreezeTargetStart,QueryDispatch,QueryPlan,QueryReply,QueryStart,QueryTask,QueryTaskInput,QueryTaskOutcome,QueryTaskReport,QueryTaskSession,ReplyKind,RequiredField,SectionKind,SectionRequirement,freeze_target_flow,query_flow,};",
         ),
         declaration("query/mod.rs", "module freeze_target_flow"),
         declaration("query/mod.rs", "module query_flow"),
         declaration(
             "query/mod.rs",
-            "pubusesession::{FieldSupplementGroup,FieldSupplementRequirement,FreezeTargetInput,FreezeTargetOutcome,FreezeTargetSession,FreezeTargetStart,QueryDispatch,QueryPlan,QueryReply,QueryStart,ReplyKind,RequiredField,SectionKind,SectionRequirement,};",
+            "pubusesession::{AccountEvidenceRequirement,FieldSupplementGroup,FieldSupplementRequirement,FreezeTargetInput,FreezeTargetOutcome,FreezeTargetSession,FreezeTargetStart,QueryDispatch,QueryPlan,QueryReply,QueryStart,ReplyKind,RequiredField,SectionKind,SectionRequirement,};",
         ),
         declaration("query/session.rs", "const ALL"),
         declaration("query/session.rs", "enum FreezeTargetInput"),
@@ -200,9 +200,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("query/session.rs", "enum SectionKind"),
         declaration("query/session.rs", "field evidence"),
         declaration("query/session.rs", "field field"),
+        declaration("query/session.rs", "field program_id"),
         declaration("query/session.rs", "field field_catalog"),
         declaration("query/session.rs", "field kind"),
-        declaration("query/session.rs", "field klend_program_id"),
+        declaration("query/session.rs", "field account_program_id"),
         declaration("query/session.rs", "field required_fields"),
         declaration("query/session.rs", "field page_version"),
         declaration("query/session.rs", "field page_version"),
@@ -223,6 +224,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("query/session.rs", "field subject_key"),
         declaration("query/session.rs", "field target"),
         declaration("query/session.rs", "field target"),
+        declaration("query/session.rs", "field target"),
         declaration("query/session.rs", "field target_result"),
         declaration("query/session.rs", "fn accounts"),
         declaration("query/session.rs", "fn advance"),
@@ -234,6 +236,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("query/session.rs", "fn sections"),
         declaration("query/session.rs", "fn target"),
         declaration("query/session.rs", "fn with_subject_key"),
+        declaration("query/session.rs", "struct AccountEvidenceRequirement"),
         declaration("query/session.rs", "struct FreezeTargetSession"),
         declaration("query/session.rs", "struct FreezeTargetStart"),
         declaration("query/session.rs", "struct FieldSupplementGroup"),
@@ -251,7 +254,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("query_task.rs", "fn new"),
         declaration(
             "query_task.rs",
-            "pubusecrate::query::{FieldSupplementGroup,FieldSupplementRequirement,FreezeTargetInput,FreezeTargetOutcome,FreezeTargetSession,FreezeTargetStart,QueryDispatch,QueryPlan,QueryReply,QueryStart,ReplyKind,RequiredField,SectionKind,SectionRequirement,freeze_target_flow,query_flow,};",
+            "pubusecrate::query::{AccountEvidenceRequirement,FieldSupplementGroup,FieldSupplementRequirement,FreezeTargetInput,FreezeTargetOutcome,FreezeTargetSession,FreezeTargetStart,QueryDispatch,QueryPlan,QueryReply,QueryStart,ReplyKind,RequiredField,SectionKind,SectionRequirement,freeze_target_flow,query_flow,};",
         ),
         declaration("query_task.rs", "struct QueryTask"),
         declaration("query_task.rs", "struct QueryTaskReport"),
@@ -264,11 +267,13 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     );
 
     for declaration in &actual {
+        let lower = declaration.to_lowercase();
         assert!(
             !declaration.contains("Portfolio")
                 && !declaration.contains("Metrics")
                 && !declaration.contains("Metric")
-                && !declaration.contains("TaskKind"),
+                && !declaration.contains("TaskKind")
+                && !lower.contains("klend"),
             "concrete source or task-kind noun leaked into the component contract: {declaration}"
         );
     }

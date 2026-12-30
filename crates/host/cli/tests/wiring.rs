@@ -14,9 +14,9 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 
 use uniclaviger_component_positions_query::query_task::{
-    FieldSupplementGroup, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
-    QueryDispatch, QueryPlan, QueryReply, QueryTask, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskReport, ReplyKind, SectionKind, SectionRequirement,
+    AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
+    FreezeTargetInput, FreezeTargetOutcome, QueryDispatch, QueryPlan, QueryReply, QueryTask,
+    QueryTaskInput, QueryTaskOutcome, QueryTaskReport, ReplyKind, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -1105,6 +1105,10 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         target: frozen.clone(),
         program_id: AccountId::new(KLEND_PROGRAM_ID),
     };
+    let account_evidence_requirement = AccountEvidenceRequirement {
+        target: frozen.clone(),
+        program_id: AccountId::new(KLEND_PROGRAM_ID),
+    };
     let field_key = PositionKey::obligation(
         Network::MainnetBeta,
         wallet(WALLET_B),
@@ -1147,7 +1151,9 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         QueryTaskOutcome::Started,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
         QueryTaskOutcome::ReplyAccepted,
-        QueryTaskOutcome::DispatchRequired(QueryDispatch::Klend(klend_request.clone())),
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::AccountEvidence(
+            account_evidence_requirement.clone(),
+        )),
         QueryTaskOutcome::ReplyAccepted,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Fields(field_requirement)),
         QueryTaskOutcome::ReplyAccepted,

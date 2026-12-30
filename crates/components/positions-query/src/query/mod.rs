@@ -16,9 +16,9 @@ pub(crate) use seal::{
 #[cfg(test)]
 pub(crate) use seal::{may_claim_no_positions, requires_retry};
 pub use session::{
-    FieldSupplementGroup, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
-    FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
-    ReplyKind, RequiredField, SectionKind, SectionRequirement,
+    AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
+    FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
+    QueryPlan, QueryReply, QueryStart, ReplyKind, RequiredField, SectionKind, SectionRequirement,
 };
 pub(crate) use session::{
     QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query,

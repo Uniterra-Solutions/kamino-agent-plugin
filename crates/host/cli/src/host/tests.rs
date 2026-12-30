@@ -228,7 +228,7 @@ fn query_outcome_event_maps_every_outcome_class_and_records_contract_errors() {
             target: query_target.clone(),
             sections: vec![SectionKind::Lending],
         }),
-        QueryDispatch::Klend(KlendReadRequest {
+        QueryDispatch::AccountEvidence(AccountEvidenceRequirement {
             target: query_target.clone(),
             program_id: AccountId::new(KLEND_PROGRAM_ID),
         }),
