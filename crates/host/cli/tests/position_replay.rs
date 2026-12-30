@@ -366,7 +366,7 @@ impl HostTasks for AuthorizedTasks {
     fn collect_klend(&mut self, _: TaskDescriptor, _: KlendReadRequest) -> ExternalEvidence {
         unimplemented!("position harness never collects legacy klend")
     }
-    fn collect_metrics(&mut self, _: TaskDescriptor, _: MetricsReadRequest) -> ExternalEvidence {
+    fn collect_metrics(&mut self, _: MetricsReadRequest) -> ExternalEvidence {
         unimplemented!("position harness never collects metrics")
     }
     fn project_output(

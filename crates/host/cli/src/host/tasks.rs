@@ -33,8 +33,8 @@ use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
 };
 use uniclaviger_metrics::{
-    HttpTransport as MetricsHttpTransport, MetricLookup, MetricTable, MetricsConfig,
-    MetricsHttpSource, MetricsReadTask, MetricsSource,
+    HttpTransport as MetricsHttpTransport, MetricTable, MetricsConfig, MetricsHttpSource,
+    MetricsReadTask, MetricsSource,
 };
 use uniclaviger_portfolio::{HttpTransport, PortfolioConfig, PortfolioTask};
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
@@ -362,21 +362,11 @@ impl HostTasks for RealTaskRunner {
         task.run(&input)
     }
 
-    fn collect_metrics(
-        &mut self,
-        _task: TaskDescriptor,
-        input: MetricsReadRequest,
-    ) -> ExternalEvidence {
+    fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
         // The Host wiring maps the component's neutral field-supplement
-        // requirement to this field-source read request before reaching the
-        // adapter.
-        if input.target.scope.network != Network::MainnetBeta {
-            let source = UnsupportedMetricsSource;
-            return MetricsReadTask::new(&source, &self.field_catalog)
-                .run(input)
-                .collection
-                .evidence;
-        }
+        // requirement to this field-source read request; the ReadObligationPnl
+        // operation machine and field/pricing/quality judgement stay in the
+        // metrics owner.
         MetricsReadTask::new(self.metrics_source.as_ref(), &self.field_catalog)
             .run(input)
             .collection
@@ -652,18 +642,6 @@ impl KlendAccountSource for UnsupportedKlendSource {
         AccountResponse::Failed {
             reason: StopReason::Unsupported,
             context_slot: None,
-        }
-    }
-}
-
-struct UnsupportedMetricsSource;
-
-impl MetricsSource for UnsupportedMetricsSource {
-    fn lookup(&self, _key: &PositionKey, _field: &FieldId) -> MetricLookup {
-        MetricLookup::Failed {
-            stop: StopReason::Unsupported,
-            detail: "requested network has no trusted metrics source mapping; mainnet was not substituted"
-                .to_string(),
         }
     }
 }

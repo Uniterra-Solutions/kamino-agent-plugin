@@ -710,11 +710,7 @@ pub trait HostTasks {
     fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome;
     fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence;
     fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence;
-    fn collect_metrics(
-        &mut self,
-        task: TaskDescriptor,
-        input: MetricsReadRequest,
-    ) -> ExternalEvidence;
+    fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence;
     fn project_output(
         &mut self,
         task: TaskDescriptor,
@@ -1448,11 +1444,10 @@ impl<'a> Host<'a> {
                 QueryReply::accounts(evidence)
             }
             QueryDispatch::Fields(requirement) => {
-                let task = CollectMetricsTask::descriptor();
-                run.task_order.push(task.kind);
+                run.task_order.push(TaskKind::CollectMetrics);
                 run.lifecycle.acquire("external:collect_metrics");
                 let request = field_supplement_request(requirement);
-                let evidence = self.tasks.collect_metrics(task, request);
+                let evidence = self.tasks.collect_metrics(request);
                 run.lifecycle.release_one();
                 QueryReply::fields(requirement.key.clone(), evidence)
             }

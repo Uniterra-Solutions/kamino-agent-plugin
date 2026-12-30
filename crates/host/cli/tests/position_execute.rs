@@ -396,12 +396,8 @@ impl HostTasks for AuthorizedTasks {
     fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
         self.inner.collect_klend(task, input)
     }
-    fn collect_metrics(
-        &mut self,
-        task: TaskDescriptor,
-        input: MetricsReadRequest,
-    ) -> ExternalEvidence {
-        self.inner.collect_metrics(task, input)
+    fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
+        self.inner.collect_metrics(input)
     }
     fn project_output(
         &mut self,

@@ -184,7 +184,9 @@ mod tests;
 
 pub use http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
 pub use http_source::{MetricsConfig, MetricsHttpSource};
-pub use task::{MetricsResultClass, MetricsTaskOutcome, metrics_read_flow};
+pub use task::{
+    MetricsResultClass, MetricsTaskOutcome, metrics_read_flow, read_obligation_pnl_flow,
+};
 
 /// Field lookup owned by the metrics plugin over Host-injected catalog values.
 fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
@@ -585,6 +587,21 @@ fn ratio_as_percent(ratio: &ExactDecimal) -> String {
     rendered
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldVerdict {
+    Fields,
+    NotProvided,
+    WrongUnit,
+    UnknownPeriod,
+    BadShape,
+    Refused,
+    UnavailableTimeout,
+    StoppedByBudget,
+    StoppedDuplicateCursor,
+    Unsupported,
+    Failed,
+}
+
 struct Processed {
     answer: FieldAnswer,
     extra_observations: Vec<Observation>,
@@ -592,6 +609,7 @@ struct Processed {
     source_basis: Option<PricingBasis>,
     stop: Option<StopReason>,
     unexamined: Option<UnexaminedScope>,
+    verdict: FieldVerdict,
 }
 
 impl Processed {
@@ -603,6 +621,7 @@ impl Processed {
             source_basis: None,
             stop: None,
             unexamined: None,
+            verdict: FieldVerdict::Fields,
         }
     }
 
@@ -614,6 +633,7 @@ impl Processed {
             source_basis: None,
             stop: None,
             unexamined: None,
+            verdict: FieldVerdict::Fields,
         }
     }
 
@@ -625,6 +645,7 @@ impl Processed {
             source_basis: None,
             stop: None,
             unexamined: None,
+            verdict: FieldVerdict::UnknownPeriod,
         }
     }
 
@@ -636,6 +657,7 @@ impl Processed {
             source_basis: None,
             stop: None,
             unexamined: None,
+            verdict: FieldVerdict::Failed,
         }
     }
 
@@ -651,6 +673,11 @@ impl Processed {
 
     fn with_unexamined(mut self, scope: UnexaminedScope) -> Self {
         self.unexamined = Some(scope);
+        self
+    }
+
+    fn with_verdict(mut self, verdict: FieldVerdict) -> Self {
+        self.verdict = verdict;
         self
     }
 }
@@ -853,13 +880,82 @@ fn synthesized_missing_observation(
     }
 }
 
-fn process_field(
+fn is_obligation_pnl_field(field: &FieldId) -> bool {
+    matches!(field.as_str(), "multiply.pnl" | "borrowing.apr_apy_rewards")
+}
+
+fn advance_obligation_pnl(
+    state: read_obligation_pnl_flow::State,
+    event: read_obligation_pnl_flow::Event,
+) -> read_obligation_pnl_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "read_obligation_pnl_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+fn obligation_terminal(
+    verdict: FieldVerdict,
+) -> (
+    read_obligation_pnl_flow::State,
+    read_obligation_pnl_flow::Event,
+) {
+    match verdict {
+        FieldVerdict::Fields => (
+            read_obligation_pnl_flow::State::Fields,
+            read_obligation_pnl_flow::Event::ReachFields,
+        ),
+        FieldVerdict::NotProvided => (
+            read_obligation_pnl_flow::State::NotProvided,
+            read_obligation_pnl_flow::Event::ReachNotProvided,
+        ),
+        FieldVerdict::WrongUnit => (
+            read_obligation_pnl_flow::State::WrongUnit,
+            read_obligation_pnl_flow::Event::ReachWrongUnit,
+        ),
+        FieldVerdict::UnknownPeriod => (
+            read_obligation_pnl_flow::State::UnknownPeriod,
+            read_obligation_pnl_flow::Event::ReachUnknownPeriod,
+        ),
+        FieldVerdict::BadShape => (
+            read_obligation_pnl_flow::State::BadShape,
+            read_obligation_pnl_flow::Event::ReachBadShape,
+        ),
+        FieldVerdict::Refused => (
+            read_obligation_pnl_flow::State::Refused,
+            read_obligation_pnl_flow::Event::ReachRefused,
+        ),
+        FieldVerdict::UnavailableTimeout => (
+            read_obligation_pnl_flow::State::UnavailableTimeout,
+            read_obligation_pnl_flow::Event::ReachTimeout,
+        ),
+        FieldVerdict::StoppedByBudget => (
+            read_obligation_pnl_flow::State::StoppedByBudget,
+            read_obligation_pnl_flow::Event::ReachBudget,
+        ),
+        FieldVerdict::StoppedDuplicateCursor => (
+            read_obligation_pnl_flow::State::StoppedDuplicateCursor,
+            read_obligation_pnl_flow::Event::ReachDuplicateCursor,
+        ),
+        FieldVerdict::Unsupported => (
+            read_obligation_pnl_flow::State::Unsupported,
+            read_obligation_pnl_flow::Event::ReachUnsupported,
+        ),
+        FieldVerdict::Failed => (
+            read_obligation_pnl_flow::State::Failed,
+            read_obligation_pnl_flow::Event::ReachFailed,
+        ),
+    }
+}
+
+fn precheck_field<'a>(
     target: &QueryTarget,
     field_request: &FieldRequest,
     field: &FieldId,
-    source: &dyn MetricsSource,
-    catalog: &FieldCatalog,
-) -> Processed {
+    catalog: &'a FieldCatalog,
+) -> Result<(&'a FieldContract, CatalogUnit), Processed> {
     if field_request.target != *target {
         let issue = field_issue(
             IssueCode::ContractViolation,
@@ -869,9 +965,10 @@ fn process_field(
             "re-issue the field request bound to the frozen query target",
             false,
         );
-        return Processed::unavailable(issue)
+        return Err(Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::BadShape));
     }
     if field_request.key.network != target.scope.network
         || field_request.key.wallet != target.wallet
@@ -884,9 +981,10 @@ fn process_field(
             "read metrics only for positions owned by the frozen target",
             false,
         );
-        return Processed::unavailable(issue)
+        return Err(Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::BadShape));
     }
     if target.page_version.as_str() != PAGE_VERSION {
         let issue = field_issue(
@@ -901,9 +999,10 @@ fn process_field(
             "freeze the query with the supported field catalog version",
             false,
         );
-        return Processed::unavailable(issue)
+        return Err(Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::BadShape));
     }
     let Some(contract) = catalog_field(catalog, field.as_str()) else {
         let issue = field_issue(
@@ -918,9 +1017,10 @@ fn process_field(
             "map the field in the field catalog before reading it",
             false,
         );
-        return Processed::unavailable(issue)
+        return Err(Processed::unavailable(issue)
             .with_stop(StopReason::Unsupported)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::NotProvided));
     };
     let expected_unit = parse_catalog_unit(&contract.unit);
     if let Err(detail) = request_pricing_compatible(expected_unit, &field_request.pricing) {
@@ -932,9 +1032,10 @@ fn process_field(
             "request a pricing currency that matches the field unit",
             false,
         );
-        return Processed::unavailable(issue)
+        return Err(Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::WrongUnit));
     }
     if field_requires_period(field.as_str())
         && field_request.pricing.period == ObservationPeriod::Unknown
@@ -963,9 +1064,19 @@ fn process_field(
                 .extra_issues
                 .push(pending_issue(&field_request.key, field));
         }
-        return processed;
+        return Err(processed);
     }
+    Ok((contract, expected_unit))
+}
 
+fn lookup_field(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    contract: &FieldContract,
+    expected_unit: CatalogUnit,
+    source: &dyn MetricsSource,
+) -> Processed {
     match source.lookup_for(
         &field_request.key,
         field,
@@ -1008,6 +1119,16 @@ fn process_field(
                     (IssueCode::SourceFailed, "retry the metrics read", true)
                 }
             };
+            let verdict = match stop {
+                StopReason::Timeout => FieldVerdict::UnavailableTimeout,
+                StopReason::Rejected => FieldVerdict::Refused,
+                StopReason::LimitReached => FieldVerdict::StoppedByBudget,
+                StopReason::DuplicateCursor => FieldVerdict::StoppedDuplicateCursor,
+                StopReason::Unsupported => FieldVerdict::Unsupported,
+                StopReason::PaginationInterrupted | StopReason::SourceFailed => {
+                    FieldVerdict::Failed
+                }
+            };
             let issue = field_issue(
                 code,
                 &field_request.key,
@@ -1019,6 +1140,7 @@ fn process_field(
             Processed::unavailable(issue)
                 .with_stop(stop)
                 .with_unexamined(unexamined_field(field, &field_request.key))
+                .with_verdict(verdict)
         }
         MetricLookup::NotProvided { reason } => {
             let issue = field_issue(
@@ -1036,10 +1158,71 @@ fn process_field(
             Processed::unavailable(issue)
                 .with_stop(StopReason::Unsupported)
                 .with_unexamined(unexamined_field(field, &field_request.key))
+                .with_verdict(FieldVerdict::NotProvided)
         }
         MetricLookup::Fact(fact) => {
             process_fact(field_request, field, contract, expected_unit, *fact)
         }
+    }
+}
+
+fn read_obligation_pnl(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    source: &dyn MetricsSource,
+    catalog: &FieldCatalog,
+) -> Processed {
+    let mut flow = read_obligation_pnl_flow::State::Requested;
+    let processed = match precheck_field(target, field_request, field, catalog) {
+        Err(processed) => {
+            flow = advance_obligation_pnl(flow, read_obligation_pnl_flow::Event::SkipGet);
+            processed
+        }
+        Ok((contract, expected_unit)) => {
+            flow = advance_obligation_pnl(flow, read_obligation_pnl_flow::Event::Get);
+            let processed = lookup_field(
+                target,
+                field_request,
+                field,
+                contract,
+                expected_unit,
+                source,
+            );
+            flow = advance_obligation_pnl(flow, read_obligation_pnl_flow::Event::LookupComplete);
+            processed
+        }
+    };
+    flow = advance_obligation_pnl(flow, read_obligation_pnl_flow::Event::Decide);
+    let (terminal, event) = obligation_terminal(processed.verdict);
+    flow = advance_obligation_pnl(flow, event);
+    debug_assert_eq!(
+        flow, terminal,
+        "ReadObligationPnl terminal state must match its field verdict"
+    );
+    processed
+}
+
+fn process_field(
+    target: &QueryTarget,
+    field_request: &FieldRequest,
+    field: &FieldId,
+    source: &dyn MetricsSource,
+    catalog: &FieldCatalog,
+) -> Processed {
+    if is_obligation_pnl_field(field) {
+        return read_obligation_pnl(target, field_request, field, source, catalog);
+    }
+    match precheck_field(target, field_request, field, catalog) {
+        Ok((contract, expected_unit)) => lookup_field(
+            target,
+            field_request,
+            field,
+            contract,
+            expected_unit,
+            source,
+        ),
+        Err(processed) => processed,
     }
 }
 
@@ -1061,7 +1244,8 @@ fn process_fact(
         );
         return Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::BadShape);
     }
     if !unit_matches_catalog(&fact.observation.unit, expected_unit) {
         let issue = field_issue(
@@ -1079,7 +1263,8 @@ fn process_fact(
         );
         return Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::WrongUnit);
     }
     if !currency_matches_unit(&fact.observation.unit, fact.basis.currency) {
         let issue = field_issue(
@@ -1097,7 +1282,8 @@ fn process_fact(
         );
         return Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::WrongUnit);
     }
     if fact.basis.currency != field_request.pricing.currency {
         let issue = field_issue(
@@ -1113,7 +1299,8 @@ fn process_fact(
         );
         return Processed::unavailable(issue)
             .with_stop(StopReason::Rejected)
-            .with_unexamined(unexamined_field(field, &field_request.key));
+            .with_unexamined(unexamined_field(field, &field_request.key))
+            .with_verdict(FieldVerdict::WrongUnit);
     }
 
     let pending_needed = contract.verification.status == "pending"

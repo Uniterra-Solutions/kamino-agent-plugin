@@ -200,7 +200,6 @@ fn report() -> PositionReport {
 fn all_tasks() -> Vec<TaskDescriptor> {
     vec![
         CollectKlendTask::descriptor(),
-        CollectMetricsTask::descriptor(),
         ReconcilePositionsTask::descriptor(),
         SealReportTask::descriptor(),
         ProjectOutputTask::descriptor(),
@@ -626,7 +625,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 33);
+    assert_eq!(seen.len(), 32);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));

@@ -24,7 +24,7 @@ uniclaviger_kernel::machine! {
             ReachUnsupported, ReachRefused, ReachTimeout, ReachBudget,
             ReachDuplicateCursor, ReachFailed
         }
-        open { Accepted, Requesting, LookingUp, Aggregating, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Requesting,
@@ -53,6 +53,106 @@ uniclaviger_kernel::machine! {
                 ReachBudget => StoppedByBudget,
                 ReachDuplicateCursor => StoppedDuplicateCursor,
                 ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                BeginRequest, KnownAnswer, PartialAnswer, UndeterminedAnswer,
+                UnavailableAnswer, Finalize, ReachComplete, ReachPartial,
+                ReachUnsupported, ReachRefused, ReachTimeout, ReachBudget,
+                ReachDuplicateCursor, ReachFailed
+            }
+            Requesting {
+                Accept, KnownAnswer, PartialAnswer, UndeterminedAnswer,
+                UnavailableAnswer, ReachComplete, ReachPartial, ReachUnsupported,
+                ReachRefused, ReachTimeout, ReachBudget, ReachDuplicateCursor,
+                ReachFailed
+            }
+            LookingUp {
+                Accept, ReachComplete, ReachPartial, ReachUnsupported,
+                ReachRefused, ReachTimeout, ReachBudget, ReachDuplicateCursor,
+                ReachFailed
+            }
+            Aggregating {
+                Accept, BeginRequest, KnownAnswer, PartialAnswer,
+                UndeterminedAnswer, UnavailableAnswer, ReachComplete,
+                ReachPartial, ReachUnsupported, ReachRefused, ReachTimeout,
+                ReachBudget, ReachDuplicateCursor, ReachFailed
+            }
+            Finalizing {
+                Accept, BeginRequest, KnownAnswer, PartialAnswer,
+                UndeterminedAnswer, UnavailableAnswer, Finalize
+            }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// Metrics ReadObligationPnl operation: request -> one GET -> field
+    /// interpretation -> terminal answer. Field, pricing and quality
+    /// judgement stay in this owner; every non-terminal cell is declared and
+    /// `open` is empty so illegal events keep returning `None`.
+    pub read_obligation_pnl_flow {
+        initial: Requested;
+        states { Requested, Fetching, Deciding, Finalizing }
+        terminal {
+            Fields, NotProvided, WrongUnit, UnknownPeriod, BadShape,
+            Refused, UnavailableTimeout, StoppedByBudget,
+            StoppedDuplicateCursor, Unsupported, Failed
+        }
+        events {
+            Get, SkipGet, LookupComplete, Decide, ReachFields,
+            ReachNotProvided, ReachWrongUnit, ReachUnknownPeriod,
+            ReachBadShape, ReachRefused, ReachTimeout, ReachBudget,
+            ReachDuplicateCursor, ReachUnsupported, ReachFailed
+        }
+        open {}
+        transitions {
+            Requested {
+                Get => Fetching,
+                SkipGet => Deciding,
+            }
+            Fetching {
+                LookupComplete => Deciding,
+            }
+            Deciding {
+                Decide => Finalizing,
+            }
+            Finalizing {
+                ReachFields => Fields,
+                ReachNotProvided => NotProvided,
+                ReachWrongUnit => WrongUnit,
+                ReachUnknownPeriod => UnknownPeriod,
+                ReachBadShape => BadShape,
+                ReachRefused => Refused,
+                ReachTimeout => UnavailableTimeout,
+                ReachBudget => StoppedByBudget,
+                ReachDuplicateCursor => StoppedDuplicateCursor,
+                ReachUnsupported => Unsupported,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Requested {
+                LookupComplete, Decide, ReachFields, ReachNotProvided,
+                ReachWrongUnit, ReachUnknownPeriod, ReachBadShape,
+                ReachRefused, ReachTimeout, ReachBudget, ReachDuplicateCursor,
+                ReachUnsupported, ReachFailed
+            }
+            Fetching {
+                Get, SkipGet, Decide, ReachFields, ReachNotProvided,
+                ReachWrongUnit, ReachUnknownPeriod, ReachBadShape,
+                ReachRefused, ReachTimeout, ReachBudget, ReachDuplicateCursor,
+                ReachUnsupported, ReachFailed
+            }
+            Deciding {
+                Get, SkipGet, LookupComplete, ReachFields, ReachNotProvided,
+                ReachWrongUnit, ReachUnknownPeriod, ReachBadShape,
+                ReachRefused, ReachTimeout, ReachBudget, ReachDuplicateCursor,
+                ReachUnsupported, ReachFailed
+            }
+            Finalizing {
+                Get, SkipGet, LookupComplete, Decide
             }
         }
     }

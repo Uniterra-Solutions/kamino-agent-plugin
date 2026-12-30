@@ -1398,12 +1398,8 @@ impl HostTasks for RacingTasks {
         self.inner.collect_klend(task, input)
     }
 
-    fn collect_metrics(
-        &mut self,
-        task: TaskDescriptor,
-        input: MetricsReadRequest,
-    ) -> ExternalEvidence {
-        self.inner.collect_metrics(task, input)
+    fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
+        self.inner.collect_metrics(input)
     }
 
     fn project_output(
@@ -2478,12 +2474,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.collect_klend(task, input)
     }
 
-    fn collect_metrics(
-        &mut self,
-        task: TaskDescriptor,
-        input: MetricsReadRequest,
-    ) -> ExternalEvidence {
-        self.inner.collect_metrics(task, input)
+    fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
+        self.inner.collect_metrics(input)
     }
 
     fn project_output(
