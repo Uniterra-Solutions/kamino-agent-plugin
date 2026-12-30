@@ -364,9 +364,9 @@ impl HostTasks for RealTaskRunner {
 
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
         // The Host wiring maps the component's neutral field-supplement
-        // requirement to this field-source read request; the ReadObligationPnl,
-        // ReadVaultPnl, ReadVaultMetrics and ReadLiquidityPnl operation machines
-        // and field/pricing/quality judgement stay in the metrics owner.
+        // requirement to this field-source read request; ReadObligationPnl,
+        // ReadVaultPnl, ReadVaultMetrics, ReadLiquidityPnl, ReadStrategyMetrics
+        // operation machines and field/pricing/quality judgement stay in the metrics owner.
         MetricsReadTask::new(self.metrics_source.as_ref(), &self.field_catalog)
             .run(input)
             .collection
