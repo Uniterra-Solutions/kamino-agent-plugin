@@ -17,8 +17,7 @@ use uniclaviger_data::signer::{SignatureScheme, SignerKeySlot};
 
 use crate::digest::{BridgeStepBinding, BridgeStepPreview, verify_record_payload};
 use crate::policy::{
-    BridgeExecutionAuthority, BridgeRequestMode, bridge_error, check_measured_fee,
-    contract_violation, validate_preview_time,
+    BridgeExecutionAuthority, BridgeRequestMode, bridge_error, contract_violation,
 };
 
 uniclaviger_kernel::machine! {
@@ -2837,4 +2836,83 @@ fn verify_preview_time(
         now,
         task.last_clock,
     )
+}
+
+
+/// Private inclusive measured-fee check owned by the bridge write-step task.
+fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), BridgeError> {
+    if measured.base_units() > fee_bound.base_units() {
+        return Err(bridge_error(
+            BridgeErrorCode::FeeExceeded,
+            BridgeStage::Execute,
+            false,
+            "re-quote and reconfirm because the measured fee exceeds the confirmed fee bound",
+        ));
+    }
+    Ok(())
+}
+
+/// Private fixed 300000 ms preview window check owned by the bridge write-step
+/// task. The exact TTL is accepted; clock regression and `now >= expires_at`
+/// are refused.
+fn validate_preview_time(
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+    now: Timestamp,
+    last_observed: Option<Timestamp>,
+) -> Result<(), BridgeError> {
+    if issued_at.as_millis() < 0 {
+        return Err(bridge_error(
+            BridgeErrorCode::PreviewUnavailable,
+            BridgeStage::Preview,
+            false,
+            "re-simulate with a positive issue timestamp",
+        ));
+    }
+    let expected = issued_at
+        .as_millis()
+        .checked_add(BRIDGE_PREVIEW_TTL_MILLIS)
+        .ok_or_else(|| {
+            bridge_error(
+                BridgeErrorCode::ConfirmationExpired,
+                BridgeStage::Confirm,
+                false,
+                "re-simulate because the preview expiry overflows",
+            )
+        })?;
+    if expires_at.as_millis() != expected {
+        return Err(bridge_error(
+            BridgeErrorCode::ConfirmationExpired,
+            BridgeStage::Confirm,
+            false,
+            "re-simulate because preview validity must be exactly 300000 ms",
+        ));
+    }
+    if let Some(last) = last_observed {
+        if now.as_millis() < last.as_millis() {
+            return Err(bridge_error(
+                BridgeErrorCode::ConfirmationExpired,
+                BridgeStage::Confirm,
+                false,
+                "clock moved backwards; reject the confirmation and re-simulate",
+            ));
+        }
+    }
+    if now.as_millis() < issued_at.as_millis() {
+        return Err(bridge_error(
+            BridgeErrorCode::ConfirmationExpired,
+            BridgeStage::Confirm,
+            false,
+            "clock is earlier than the preview issue time; re-simulate",
+        ));
+    }
+    if now.as_millis() >= expires_at.as_millis() {
+        return Err(bridge_error(
+            BridgeErrorCode::ConfirmationExpired,
+            BridgeStage::Confirm,
+            false,
+            "the 300000 ms preview window expired; re-simulate and reconfirm",
+        ));
+    }
+    Ok(())
 }

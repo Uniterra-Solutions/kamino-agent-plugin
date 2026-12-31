@@ -9,9 +9,9 @@
 //! supplied by the Host as discrete typed events.
 //!
 //! Only the public task machines, sessions, ListRoutes/CheckProtocolAmount/
-//! QuoteTransfer operations, digest/preview builder, policy gates and
+//! QuoteTransfer/PrepareTransfer operations, digest/preview builder and
 //! status/resume planner are exported. The raw canonical encoder, internal
-//! verification helpers and bare policy validation functions stay private:
+//! verification helpers and bare policy validation helpers stay private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_bridge_transfer::digest::canonical_payload;
@@ -22,7 +22,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_bridge_transfer::policy::validate_preview_time;
+//! use uniclaviger_component_bridge_transfer::policy::prepare_transfer_flow;
 //! ```
 //!
 //! ```compile_fail
@@ -43,13 +43,15 @@ pub mod task;
 
 pub use digest::{BridgeStepBinding, BridgeStepPreview};
 pub use policy::{
-    BridgeApprovalDecision, BridgeExecutionAuthority, BridgePolicyDecision, BridgePolicyEvent,
-    BridgePolicyOutcome, BridgePolicySession, BridgePrecheckRequest, BridgeRequestMode,
-    CheckProtocolAmountInput, CheckProtocolAmountOutcome, CheckProtocolAmountTask,
-    ListRoutesInput, ListRoutesOutcome, ListRoutesTask, QuoteTransferCosts,
-    QuoteTransferCostsRequest, QuoteTransferFailure, QuoteTransferInput,
-    QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, bridge_policy_flow,
-    check_protocol_amount_flow, list_routes_flow, quote_transfer_flow,
+    BridgeExecutionAuthority, BridgeRequestMode, CheckProtocolAmountInput,
+    CheckProtocolAmountOutcome, CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome,
+    ListRoutesTask, PrepareRecipientFact, PrepareTransferAllowanceFact,
+    PrepareTransferAllowanceRequest, PrepareTransferApproval, PrepareTransferOutcome,
+    PrepareTransferQuoteFact, PrepareTransferQuoteRequest, PrepareTransferRecipientInput,
+    PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts, QuoteTransferCostsRequest,
+    QuoteTransferFailure, QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep,
+    QuoteTransferTask, check_protocol_amount_flow, list_routes_flow, prepare_transfer_flow,
+    quote_transfer_flow,
 };
 pub use status::{
     BridgeAttestationSession, BridgeCandidateSelection, BridgeResumeAction, BridgeResumePlan,

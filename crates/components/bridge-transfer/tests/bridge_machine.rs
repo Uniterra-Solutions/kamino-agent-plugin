@@ -7,15 +7,16 @@ use std::fs;
 use std::path::Path;
 
 use uniclaviger_component_bridge_transfer::{
-    BridgeApprovalDecision, BridgeAttestationSession, BridgeCandidateSelection,
-    BridgeExecutionAuthority, BridgePolicyEvent, BridgePolicySession, BridgePrecheckRequest,
+    BridgeAttestationSession, BridgeCandidateSelection, BridgeExecutionAuthority,
     BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeStepBinding, BridgeStepPreview,
     BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, CheckProtocolAmountInput,
     CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome, ListRoutesTask,
-    QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput, QuoteTransferOutcome,
-    QuoteTransferStep, QuoteTransferTask, bridge_attestation_flow, bridge_policy_flow,
+    PrepareRecipientFact, PrepareTransferAllowanceFact, PrepareTransferApproval,
+    PrepareTransferQuoteFact, PrepareTransferRecipientInput, PrepareTransferStep,
+    PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
+    QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, bridge_attestation_flow,
     bridge_step_execution_flow, bridge_step_simulation_flow, check_protocol_amount_flow,
-    list_routes_flow, quote_transfer_flow,
+    list_routes_flow, prepare_transfer_flow, quote_transfer_flow,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -498,7 +499,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &list_routes_flow::SPEC,
         &check_protocol_amount_flow::SPEC,
         &quote_transfer_flow::SPEC,
-        &bridge_policy_flow::SPEC,
+        &prepare_transfer_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
         &bridge_attestation_flow::SPEC,
@@ -622,29 +623,52 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
 
     assert_eq!(
         bounded_walk(
-            bridge_policy_flow::Event::ALL,
-            bridge_policy_flow::State::Requested,
+            prepare_transfer_flow::Event::ALL,
+            prepare_transfer_flow::State::Requested,
             3,
             &|state, event| state.step(event),
         ),
-        bridge_policy_flow::Event::ALL.len().pow(3)
+        prepare_transfer_flow::Event::ALL.len().pow(3)
     );
     for terminal in [
-        bridge_policy_flow::State::Permitted,
-        bridge_policy_flow::State::Refused,
+        prepare_transfer_flow::State::Ready,
+        prepare_transfer_flow::State::ApprovalNeeded,
+        prepare_transfer_flow::State::Gaps,
+        prepare_transfer_flow::State::MissingRecipient,
+        prepare_transfer_flow::State::InvalidQuote,
     ] {
-        for event in bridge_policy_flow::Event::ALL {
+        for event in prepare_transfer_flow::Event::ALL {
             assert_eq!(terminal.step(*event), None);
         }
     }
     assert_eq!(
         reachable_count(
-            bridge_policy_flow::State::Requested,
-            bridge_policy_flow::State::ALL,
-            bridge_policy_flow::Event::ALL,
+            prepare_transfer_flow::State::Requested,
+            prepare_transfer_flow::State::ALL,
+            prepare_transfer_flow::Event::ALL,
             |state, event| state.step(event),
         ),
-        bridge_policy_flow::State::ALL.len()
+        prepare_transfer_flow::State::ALL.len()
+    );
+    assert_eq!(
+        prepare_transfer_flow::State::Requested
+            .step(prepare_transfer_flow::Event::RecipientAccepted),
+        None
+    );
+    assert_eq!(
+        prepare_transfer_flow::State::ResolvingRecipient
+            .step(prepare_transfer_flow::Event::QuoteAccepted),
+        None
+    );
+    assert_eq!(
+        prepare_transfer_flow::State::ResolvingQuote
+            .step(prepare_transfer_flow::Event::Finalize),
+        None
+    );
+    assert_eq!(
+        prepare_transfer_flow::State::ResolvingAllowance
+            .step(prepare_transfer_flow::Event::QuoteAccepted),
+        None
     );
 
     assert_eq!(
@@ -873,162 +897,439 @@ fn approved_for_test() -> [BridgeRoute; 4] {
 }
 
 #[test]
-fn policy_precheck_quote_fee_bound_and_mode_gates() {
+fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects() {
+    let task = PrepareTransferTask::new();
     let route = eth_to_sol();
-    let request = BridgePrecheckRequest::new(
-        route,
-        amount(),
-        BridgeMode::Standard,
-        payer(route),
-        recipient(route),
-        fee_bound(),
-    )
-    .unwrap();
-    let quote = BridgeQuote::new(
-        route,
-        amount(),
-        BridgeMode::Standard,
-        Fact::Known(UsdcFee::new(500_000).unwrap()),
-        fee_bound(),
-        UsdcAmount::new(amount().base_units() + fee_bound().base_units()).unwrap(),
-        UsdcAmount::new(amount().base_units() - fee_bound().base_units()).unwrap(),
-        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 1_000).unwrap()),
-        Fact::Known(NativeFee::new(route.destination(), NativeCurrency::Sol, 2_000).unwrap()),
-        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 3_000).unwrap()),
-        Fact::Known(SolanaRentEstimate::new(165, 2_039_280).unwrap()),
-        Timestamp::from_millis(TIME),
-    )
-    .unwrap();
-    assert!(
-        BridgePolicySession::new()
-            .decide(
-                &request,
-                &quote,
-                BridgeRequestMode::Simulate,
-                BridgeExecutionAuthority::Disabled,
-                BridgeApprovalDecision::Skipped,
+    let request_for = |route: BridgeRoute,
+                       recipient_fact: PrepareRecipientFact,
+                       fee_bound: UsdcFee|
+     -> PrepareTransferRecipientInput {
+        PrepareTransferRecipientInput {
+            route,
+            payer: payer(route),
+            recipient: recipient_fact,
+            amount: amount(),
+            mode: BridgeMode::Standard,
+            fee_bound,
+        }
+    };
+    let quote_for = |route: BridgeRoute,
+                     mode: BridgeMode,
+                     fee_bound: UsdcFee,
+                     protocol_fee: UsdcFee,
+                     costs_known: bool|
+     -> BridgeQuote {
+        let currency = |chain: BridgeChain| {
+            if chain.evm_chain_id().is_some() {
+                NativeCurrency::Eth
+            } else {
+                NativeCurrency::Sol
+            }
+        };
+        let source_fee = if costs_known {
+            Fact::Known(
+                NativeFee::new(route.source(), currency(route.source()), 1_000).unwrap(),
             )
-            .is_ok()
-    );
-
-    // Fee bound equality is accepted; one base unit over is refused.
-    let tighter_bound = UsdcFee::new(fee_bound().base_units() - 1).unwrap();
-    let tighter = BridgeQuote::new(
-        route,
-        amount(),
-        BridgeMode::Standard,
-        Fact::Known(UsdcFee::new(500_000).unwrap()),
-        tighter_bound,
-        UsdcAmount::new(amount().base_units() + tighter_bound.base_units()).unwrap(),
-        UsdcAmount::new(amount().base_units() - tighter_bound.base_units()).unwrap(),
-        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 1_000).unwrap()),
-        Fact::Known(NativeFee::new(route.destination(), NativeCurrency::Sol, 2_000).unwrap()),
-        Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 3_000).unwrap()),
-        Fact::Known(SolanaRentEstimate::new(165, 2_039_280).unwrap()),
-        Timestamp::from_millis(TIME),
-    )
-    .unwrap();
-    assert!(
-        BridgePolicySession::new()
-            .decide(
-                &request,
-                &tighter,
-                BridgeRequestMode::Simulate,
-                BridgeExecutionAuthority::Disabled,
-                BridgeApprovalDecision::Skipped,
+        } else {
+            Fact::Unknown(
+                UnknownReason::new(UnknownReasonCode::SourceUnavailable, "fee unavailable").unwrap(),
             )
-            .is_ok()
-    );
-    let too_high_request = BridgePrecheckRequest::new(
-        route,
-        amount(),
-        BridgeMode::Standard,
-        payer(route),
-        recipient(route),
-        UsdcFee::new(500_000).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        BridgePolicySession::new()
-            .decide(
-                &too_high_request,
-                &quote,
-                BridgeRequestMode::Simulate,
-                BridgeExecutionAuthority::Disabled,
-                BridgeApprovalDecision::Skipped,
+        };
+        let destination_fee = if costs_known {
+            Fact::Known(
+                NativeFee::new(route.destination(), currency(route.destination()), 2_000).unwrap(),
             )
-            .unwrap_err()
-            .code(),
-        BridgeErrorCode::FeeExceeded
-    );
-    assert_eq!(
-        BridgePrecheckRequest::new(
+        } else {
+            Fact::Unknown(
+                UnknownReason::new(UnknownReasonCode::MissingEvidence, "destination fee unavailable")
+                    .unwrap(),
+            )
+        };
+        let approve_cost = if costs_known {
+            Fact::Known(
+                NativeFee::new(route.source(), currency(route.source()), 3_000).unwrap(),
+            )
+        } else {
+            Fact::Unknown(
+                UnknownReason::new(UnknownReasonCode::NotApplicable, "no approval cost").unwrap(),
+            )
+        };
+        let rent = if costs_known {
+            Fact::Known(SolanaRentEstimate::new(165, 2_039_280).unwrap())
+        } else {
+            Fact::Unknown(
+                UnknownReason::new(UnknownReasonCode::MissingEvidence, "rent unavailable").unwrap(),
+            )
+        };
+        BridgeQuote::new(
             route,
             amount(),
-            BridgeMode::Standard,
-            payer(route),
-            recipient(route),
-            UsdcFee::new(amount().base_units()).unwrap(),
+            mode,
+            Fact::Known(protocol_fee),
+            fee_bound,
+            UsdcAmount::new(amount().base_units() + fee_bound.base_units()).unwrap(),
+            UsdcAmount::new(amount().base_units() - fee_bound.base_units()).unwrap(),
+            source_fee,
+            destination_fee,
+            approve_cost,
+            rent,
+            Timestamp::from_millis(TIME),
         )
-        .unwrap_err()
-        .code(),
+        .unwrap()
+    };
+    let protocol_fee = UsdcFee::new(500_000).unwrap();
+
+    // All-known EVM-source quote: allowance skipped answers Ready, and exact
+    // approval suggestion answers ApprovalNeeded with no approve effect.
+    let quote_request = match task.recipient(request_for(
+        route,
+        PrepareRecipientFact::Resolved(recipient(route)),
+        fee_bound(),
+    )) {
+        PrepareTransferStep::NeedsQuote(request) => request,
+        other => panic!("unexpected recipient step {other:?}"),
+    };
+    let all_known = quote_for(
+        route,
+        BridgeMode::Standard,
+        fee_bound(),
+        protocol_fee,
+        true,
+    );
+    let allowance_request = match task.quote(
+        quote_request.clone(),
+        PrepareTransferQuoteFact::Quoted(all_known.clone()),
+    ) {
+        PrepareTransferStep::NeedsAllowance(request) => request,
+        other => panic!("unexpected quote step {other:?}"),
+    };
+    let ready = task.allowance(allowance_request.clone(), PrepareTransferAllowanceFact::NotRequired);
+    assert_eq!(ready.terminal, prepare_transfer_flow::State::Ready);
+    assert_eq!(ready.approval, PrepareTransferApproval::NotRequired);
+    assert!(ready.gaps.is_empty());
+    assert!(ready.error.is_none());
+    assert_eq!(ready.quote.as_ref(), Some(&all_known));
+
+    let spender = evm(0x99);
+    let needed = task.allowance(
+        allowance_request,
+        PrepareTransferAllowanceFact::Required {
+            spender: spender.clone(),
+            amount: amount(),
+        },
+    );
+    assert_eq!(needed.terminal, prepare_transfer_flow::State::ApprovalNeeded);
+    assert_eq!(
+        needed.approval,
+        PrepareTransferApproval::Required {
+            spender: spender.clone(),
+            amount: amount()
+        }
+    );
+    assert!(needed.gaps.is_empty());
+    assert!(needed.error.is_none());
+
+    // Non-EVM source skips the allowance permit and answers Ready when the
+    // quote has no known gaps, or Gaps with the unknown fact preserved.
+    let sol_route = sol_to_eth();
+    let sol_quote_request = match task.recipient(request_for(
+        sol_route,
+        PrepareRecipientFact::Resolved(recipient(sol_route)),
+        fee_bound(),
+    )) {
+        PrepareTransferStep::NeedsQuote(request) => request,
+        other => panic!("unexpected Solana recipient step {other:?}"),
+    };
+    let sol_known = quote_for(
+        sol_route,
+        BridgeMode::Standard,
+        fee_bound(),
+        protocol_fee,
+        true,
+    );
+    let sol_ready = match task.quote(
+        sol_quote_request.clone(),
+        PrepareTransferQuoteFact::Quoted(sol_known),
+    ) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected Solana quote step {other:?}"),
+    };
+    assert_eq!(sol_ready.terminal, prepare_transfer_flow::State::Ready);
+    assert_eq!(sol_ready.approval, PrepareTransferApproval::NotApplicable);
+    assert!(sol_ready.gaps.is_empty());
+
+    let unknown_rent = quote_for(
+        sol_route,
+        BridgeMode::Standard,
+        fee_bound(),
+        protocol_fee,
+        false,
+    );
+    let gaps = match task.quote(
+        sol_quote_request,
+        PrepareTransferQuoteFact::Quoted(unknown_rent),
+    ) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected Solana gap step {other:?}"),
+    };
+    assert_eq!(gaps.terminal, prepare_transfer_flow::State::Gaps);
+    assert!(
+        gaps.gaps
+            .iter()
+            .any(|reason| reason.field() == "solanaRent" && reason.reason() == "rent unavailable")
+    );
+    assert!(
+        gaps.quote
+            .as_ref()
+            .expect("quote retained")
+            .solana_rent()
+            .known()
+            .is_none()
+    );
+    assert!(gaps.error.is_none());
+
+    // Unknown allowance is an explicit gap, never zero-filled as sufficient.
+    let unknown_allowance_request = match task.quote(
+        quote_request.clone(),
+        PrepareTransferQuoteFact::Quoted(all_known.clone()),
+    ) {
+        PrepareTransferStep::NeedsAllowance(request) => request,
+        other => panic!("unexpected EVM quote step {other:?}"),
+    };
+    let unknown_allowance = task.allowance(
+        unknown_allowance_request,
+        PrepareTransferAllowanceFact::Unknown(
+            UnknownReason::new(UnknownReasonCode::RateLimited, "allowance unavailable").unwrap(),
+        ),
+    );
+    assert_eq!(unknown_allowance.terminal, prepare_transfer_flow::State::Gaps);
+    assert!(matches!(
+        unknown_allowance.approval,
+        PrepareTransferApproval::Unknown(_)
+    ));
+    assert!(
+        unknown_allowance
+            .gaps
+            .iter()
+            .any(|reason| reason.field() == "allowance")
+    );
+
+    // Missing recipient/ATA refusal preserves the original error with no quote.
+    let missing_ata = bridge_error_for_test(
+        BridgeErrorCode::MissingAta,
+        BridgeStage::Precheck,
+        false,
+        "create the Solana native USDC token account before burning",
+    );
+    let missing = match task.recipient(request_for(
+        route,
+        PrepareRecipientFact::Unavailable(missing_ata),
+        fee_bound(),
+    )) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected missing recipient step {other:?}"),
+    };
+    assert_eq!(missing.terminal, prepare_transfer_flow::State::MissingRecipient);
+    assert_eq!(missing.error.unwrap().code(), BridgeErrorCode::MissingAta);
+    assert!(missing.quote.is_none());
+
+    let wrong_recipient_route = sol_to_eth();
+    let wrong_recipient = match task.recipient(PrepareTransferRecipientInput {
+        route: wrong_recipient_route,
+        payer: payer(wrong_recipient_route),
+        recipient: PrepareRecipientFact::Resolved(recipient(route)),
+        amount: amount(),
+        mode: BridgeMode::Standard,
+        fee_bound: fee_bound(),
+    }) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected wrong recipient step {other:?}"),
+    };
+    assert_eq!(
+        wrong_recipient.terminal,
+        prepare_transfer_flow::State::MissingRecipient
+    );
+    assert_eq!(
+        wrong_recipient.error.unwrap().code(),
+        BridgeErrorCode::WrongChain
+    );
+
+    // Fee bound equality with amount and wrong payer chain are refused with
+    // the original error codes; fee bound one base unit above the quote
+    // ceiling is refused with FeeExceeded.
+    let invalid_bound = match task.recipient(request_for(
+        route,
+        PrepareRecipientFact::Resolved(recipient(route)),
+        UsdcFee::new(amount().base_units()).unwrap(),
+    )) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected fee bound step {other:?}"),
+    };
+    assert_eq!(invalid_bound.terminal, prepare_transfer_flow::State::InvalidQuote);
+    assert_eq!(
+        invalid_bound.error.unwrap().code(),
         BridgeErrorCode::InvalidFeeBound
     );
-    let wrong_payer = BridgePrecheckRequest::new(
+
+    let wrong_payer = match task.recipient(PrepareTransferRecipientInput {
         route,
-        amount(),
-        BridgeMode::Standard,
-        ChainAccountAddress::evm(BridgeChain::ArbitrumOne, evm(0x11)).unwrap(),
-        recipient(route),
-        fee_bound(),
-    );
-    assert_eq!(wrong_payer.unwrap_err().code(), BridgeErrorCode::WrongChain);
-
-    let mut policy = BridgePolicySession::new();
-    let decision = policy
-        .decide(
-            &request,
-            &quote,
-            BridgeRequestMode::Simulate,
-            BridgeExecutionAuthority::Disabled,
-            BridgeApprovalDecision::Skipped,
-        )
-        .unwrap();
-    assert_eq!(decision.mode, BridgeRequestMode::Simulate);
-    assert_eq!(policy.state(), bridge_policy_flow::State::Permitted);
-    let outcome = policy.advance(BridgePolicyEvent::Permit);
-    assert!(!outcome.accepted);
-    assert_eq!(policy.contract_errors().len(), 1);
-
-    let mut execute = BridgePolicySession::new();
-    let digest = BridgeDigest::from_bytes([0xAB; 32]);
+        payer: ChainAccountAddress::evm(BridgeChain::ArbitrumOne, evm(0x11)).unwrap(),
+        recipient: PrepareRecipientFact::Resolved(recipient(route)),
+        amount: amount(),
+        mode: BridgeMode::Standard,
+        fee_bound: fee_bound(),
+    }) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected wrong payer step {other:?}"),
+    };
+    assert_eq!(wrong_payer.terminal, prepare_transfer_flow::State::InvalidQuote);
     assert_eq!(
-        execute
-            .decide(
-                &request,
-                &quote,
-                BridgeRequestMode::Execute(digest),
-                BridgeExecutionAuthority::Disabled,
-                BridgeApprovalDecision::Required,
-            )
-            .unwrap_err()
-            .code(),
-        BridgeErrorCode::ExecutionDisabled
+        wrong_payer.error.unwrap().code(),
+        BridgeErrorCode::WrongChain
     );
-    assert_eq!(execute.state(), bridge_policy_flow::State::Refused);
 
-    let mut authorized = BridgePolicySession::new();
-    let decision = authorized
-        .decide(
-            &request,
-            &quote,
-            BridgeRequestMode::Execute(digest),
-            BridgeExecutionAuthority::ExplicitlyAuthorized,
-            BridgeApprovalDecision::Required,
-        )
-        .unwrap();
-    assert_eq!(decision.approval, BridgeApprovalDecision::Required);
-    assert_eq!(authorized.state(), bridge_policy_flow::State::Permitted);
+    let tighter_bound = UsdcFee::new(fee_bound().base_units() - 1).unwrap();
+    let tighter = quote_for(
+        route,
+        BridgeMode::Standard,
+        tighter_bound,
+        protocol_fee,
+        true,
+    );
+    assert!(matches!(
+        task.quote(
+            quote_request.clone(),
+            PrepareTransferQuoteFact::Quoted(tighter)
+        ),
+        PrepareTransferStep::NeedsAllowance(_)
+    ));
+    let too_high_request = match task.recipient(request_for(
+        route,
+        PrepareRecipientFact::Resolved(recipient(route)),
+        UsdcFee::new(500_000).unwrap(),
+    )) {
+        PrepareTransferStep::NeedsQuote(request) => request,
+        other => panic!("unexpected tighter request step {other:?}"),
+    };
+    let too_high_quote = quote_for(
+        route,
+        BridgeMode::Standard,
+        fee_bound(),
+        protocol_fee,
+        true,
+    );
+    let refused_ceiling = match task.quote(
+        too_high_request,
+        PrepareTransferQuoteFact::Quoted(too_high_quote),
+    ) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected ceiling step {other:?}"),
+    };
+    assert_eq!(
+        refused_ceiling.terminal,
+        prepare_transfer_flow::State::InvalidQuote
+    );
+    assert_eq!(
+        refused_ceiling.error.unwrap().code(),
+        BridgeErrorCode::FeeExceeded
+    );
+
+    // Mismatched quote route/amount/mode and protocol fee above the fee bound
+    // are InvalidQuote; an unavailable quote preserves its original error.
+    let mismatched = quote_for(
+        sol_to_eth(),
+        BridgeMode::Standard,
+        fee_bound(),
+        protocol_fee,
+        true,
+    );
+    let mismatched_outcome = match task.quote(
+        quote_request.clone(),
+        PrepareTransferQuoteFact::Quoted(mismatched),
+    ) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected mismatched quote step {other:?}"),
+    };
+    assert_eq!(
+        mismatched_outcome.terminal,
+        prepare_transfer_flow::State::InvalidQuote
+    );
+    assert_eq!(
+        mismatched_outcome.error.unwrap().code(),
+        BridgeErrorCode::InvalidInput
+    );
+
+    let protocol_over = quote_for(
+        route,
+        BridgeMode::Standard,
+        UsdcFee::new(400_000).unwrap(),
+        protocol_fee,
+        true,
+    );
+    let over_outcome = match task.quote(
+        quote_request.clone(),
+        PrepareTransferQuoteFact::Quoted(protocol_over),
+    ) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected protocol fee step {other:?}"),
+    };
+    assert_eq!(
+        over_outcome.terminal,
+        prepare_transfer_flow::State::InvalidQuote
+    );
+    assert_eq!(over_outcome.error.unwrap().code(), BridgeErrorCode::FeeExceeded);
+
+    let quote_error = bridge_error_for_test(
+        BridgeErrorCode::FeeUnknown,
+        BridgeStage::Quote,
+        true,
+        "re-quote after fixing the fee",
+    );
+    let unavailable = match task.quote(
+        quote_request.clone(),
+        PrepareTransferQuoteFact::Unavailable(quote_error),
+    ) {
+        PrepareTransferStep::Complete(outcome) => outcome,
+        other => panic!("unexpected unavailable quote step {other:?}"),
+    };
+    assert_eq!(
+        unavailable.terminal,
+        prepare_transfer_flow::State::InvalidQuote
+    );
+    assert_eq!(unavailable.error.unwrap().code(), BridgeErrorCode::FeeUnknown);
+
+    // The quote still answers the exact request after every refusal and the
+    // operation never produces an approval effect or mutates inputs.
+    let final_outcome = match task.quote(
+        quote_request,
+        PrepareTransferQuoteFact::Quoted(all_known),
+    ) {
+        PrepareTransferStep::NeedsAllowance(request) => task.allowance(
+            request,
+            PrepareTransferAllowanceFact::Required {
+                spender: spender.clone(),
+                amount: amount(),
+            },
+        ),
+        other => panic!("unexpected final quote step {other:?}"),
+    };
+    assert_eq!(
+        final_outcome.terminal,
+        prepare_transfer_flow::State::ApprovalNeeded
+    );
+    assert_eq!(final_outcome.route, route);
+    assert_eq!(final_outcome.amount, amount());
+    assert_eq!(final_outcome.mode, BridgeMode::Standard);
+    assert_eq!(final_outcome.fee_bound, fee_bound());
+}
+
+fn bridge_error_for_test(
+    code: BridgeErrorCode,
+    stage: BridgeStage,
+    retryable: bool,
+    next_action: &'static str,
+) -> BridgeError {
+    BridgeError::new(code, stage, retryable, next_action).unwrap()
 }
 
 #[test]

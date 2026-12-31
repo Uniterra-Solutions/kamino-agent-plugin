@@ -198,6 +198,13 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "validate_quote(",
             "uniclaviger_component_bridge_transfer::validate_",
             "BridgeAttestationSession",
+            "BridgePolicySession",
+            "BridgePolicyEvent",
+            "BridgePolicyOutcome",
+            "BridgePolicyDecision",
+            "BridgePrecheckRequest",
+            "BridgeApprovalDecision",
+            "bridge_policy_flow",
             "uniclaviger_cctp::constants::",
             "uniclaviger_cctp::iris::",
             "uniclaviger_cctp::message::",
@@ -1684,6 +1691,24 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         }
     }
 
+    for (path, text) in sources(&format!("{component}/src")) {
+        for token in [
+            "BridgePolicySession",
+            "BridgePrecheckRequest",
+            "bridge_policy_flow",
+            "pub(crate) fn validate_quote",
+            "pub(crate) fn validate_fee_bound",
+            "pub(crate) fn check_measured_fee",
+            "pub(crate) fn validate_preview_time",
+        ] {
+            assert!(
+                !strip_comments(&text).contains(token),
+                "{} must not keep retired bridge policy token {token:?}",
+                path.display()
+            );
+        }
+    }
+
     for plugin in ["cctp", "evm", "solana-cctp"] {
         let crate_dir = format!("crates/plugins/{plugin}");
         let cargo = fs::read_to_string(root.join(&crate_dir).join("Cargo.toml")).unwrap();
@@ -1766,6 +1791,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("BridgeRecordTask::new("));
     assert!(host_bridge.contains("BridgePreviewTask::new("));
     assert!(host_bridge.contains("BridgeTransferTask::new("));
+    assert!(host_bridge.contains("PrepareTransferTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",

@@ -12,7 +12,7 @@ use uniclaviger_cctp::{
     IrisAttestationResultClass, IrisAttestationTask, IrisConfig,
 };
 use uniclaviger_component_bridge_transfer::{
-    BridgeExecutionAuthority, BridgePrecheckRequest, BridgeRequestMode, BridgeResumePlan,
+    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan,
     BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
 };
 use uniclaviger_data::bridge::*;
@@ -3323,23 +3323,6 @@ fn run_burn(
     fee_bound: UsdcFee,
 ) -> Result<BridgeReport, BridgeError> {
     let bridge_recipient = recipient_from_input(deps, route, &recipient)?;
-    let precheck = BridgePrecheckRequest::new(
-        route,
-        amount,
-        mode,
-        payer.clone(),
-        bridge_recipient.clone(),
-        fee_bound,
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Precheck,
-            false,
-            "fix the burn request fields",
-        )
-    })?;
-    let _ = precheck;
     let approve_state = match route.source() {
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let profile = EvmProfile::select(route.source())

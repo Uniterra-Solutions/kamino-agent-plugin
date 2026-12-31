@@ -12,11 +12,12 @@ use uniclaviger_cctp::{
     CctpUsdcAllowance, IrisAttestationRequest, IrisAttestationResultClass, IrisAttestationTask,
 };
 use uniclaviger_component_bridge_transfer::{
-    BridgeApprovalDecision, BridgeExecutionAuthority, BridgePolicySession, BridgePrecheckRequest,
-    BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeTransferTask,
-    CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome,
-    ListRoutesTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
-    QuoteTransferStep, QuoteTransferTask,
+    BridgeResumeAction, BridgeResumePlan, BridgeTransferTask, CheckProtocolAmountInput,
+    CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome, ListRoutesTask,
+    PrepareRecipientFact, PrepareTransferAllowanceFact, PrepareTransferApproval,
+    PrepareTransferOutcome, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
+    PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure,
+    QuoteTransferInput, QuoteTransferStep, QuoteTransferTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -849,108 +850,54 @@ fn quote_command_report(
     seal_report(parts)
 }
 
-fn prepare_command_report(
+fn prepare_outcome_error(outcome: PrepareTransferOutcome) -> Result<PrepareTransferOutcome, BridgeError> {
+    if let Some(error) = outcome.error.clone() {
+        return Err(error);
+    }
+    Ok(outcome)
+}
+
+fn prepare_report_from_outcome(
     parsed: &ParsedBridgeCommand,
-    deps: &BridgeDependencies<'_>,
+    outcome: PrepareTransferOutcome,
     now: Timestamp,
-    route: BridgeRoute,
-    payer: ChainAccountAddress,
-    recipient: ChainAccountAddress,
-    amount: UsdcAmount,
-    mode: BridgeMode,
-    fee_bound: UsdcFee,
 ) -> Result<BridgeReport, BridgeError> {
-    let bridge_recipient = recipient_from_input(deps, route, &recipient)?;
-    let precheck = BridgePrecheckRequest::new(
-        route,
-        amount,
-        mode,
-        payer.clone(),
-        bridge_recipient,
-        fee_bound,
-    )
-    .map_err(|error| {
-        BridgeError::new(
-            error.code(),
-            error.stage(),
-            error.retryable(),
-            error.next_action(),
+    let outcome = prepare_outcome_error(outcome)?;
+    let quote = outcome.quote.clone().ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the prepare input",
         )
-        .unwrap_or_else(|_| {
-            bridge_error(
-                BridgeErrorCode::InvalidInput,
-                BridgeStage::Precheck,
-                false,
-                "fix the prepare input",
-            )
-        })
     })?;
-    let quote = quote_for_request(deps, route, amount, mode, Some(fee_bound), now)?;
-    BridgePolicySession::new()
-        .decide(
-            &precheck,
-            &quote,
-            BridgeRequestMode::Simulate,
-            BridgeExecutionAuthority::Disabled,
-            BridgeApprovalDecision::Skipped,
-        )
-        .map_err(|_| {
-            bridge_error(
-                BridgeErrorCode::FeeExceeded,
-                BridgeStage::Quote,
-                false,
-                "provide a fee bound at or above the quoted protocol fee",
-            )
-        })?;
     let mut warnings =
         vec!["public RPC can see address and transaction intent before simulation".to_string()];
-    let next_step = match route.source() {
-        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
-            let profile = EvmProfile::select(route.source())
-                .map_err(|error| evm_error(error, BridgeStage::Precheck))?;
-            let spender = profile.token_messenger_v2();
-            let (task, _) = evm_task(deps, route.source())?;
-            let owner = match payer.address() {
-                ChainAddress::Evm(address) => address.clone(),
-                ChainAddress::Solana(_) => {
-                    return Err(bridge_error(
-                        BridgeErrorCode::WrongChain,
-                        BridgeStage::Precheck,
-                        false,
-                        "use an EVM payer address on the source chain",
-                    ));
-                }
-            };
-            let _ = evm_outcome(
-                retry_evm(deps, || task.verify_chain_id()),
-                BridgeStage::Precheck,
-            )?;
-            let decision = evm_outcome(
-                retry_evm(deps, || task.read_allowance(&owner, &spender)),
-                BridgeStage::Precheck,
-            )?;
-            let decision = uniclaviger_evm::classify_allowance(
-                profile,
-                owner,
-                spender,
-                amount,
-                decision.allowance(),
-            )
-            .map_err(|error| evm_error(error, BridgeStage::Precheck))?;
-            if decision.approval_required() {
+    let next_step = match outcome.route.source() {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => match outcome.approval {
+            PrepareTransferApproval::Required { .. } => {
                 warnings.push(
                     "approval required: current native USDC allowance is below the transfer amount"
                         .to_string(),
                 );
                 BridgeNextStep::Approve
-            } else {
+            }
+            PrepareTransferApproval::NotRequired => {
                 warnings.push(
                     "approval not required: allowance already covers the transfer amount"
                         .to_string(),
                 );
                 BridgeNextStep::Burn
             }
-        }
+            _ => {
+                return Err(bridge_error(
+                    BridgeErrorCode::QuoteUnavailable,
+                    BridgeStage::Precheck,
+                    true,
+                    "re-read the source allowance before preparing the transfer",
+                ));
+            }
+        },
         BridgeChain::SolanaMainnetBeta => {
             warnings.push(
                 "destination proof is not available before burn; destination receive is not simulated yet"
@@ -966,9 +913,9 @@ fn prepare_command_report(
         BridgeTransferStatus::ApproveNeeded,
         now,
     );
-    parts.route = Some(route);
-    parts.mode = Some(mode);
-    parts.amount = Some(amount);
+    parts.route = Some(outcome.route);
+    parts.mode = Some(outcome.mode);
+    parts.amount = Some(outcome.amount);
     parts.quote = Some(quote);
     parts.next_step = Some(next_step);
     if next_step == BridgeNextStep::Burn {
@@ -976,6 +923,120 @@ fn prepare_command_report(
     }
     parts.warnings = warnings;
     seal_report(parts)
+}
+
+fn prepare_command_report(
+    parsed: &ParsedBridgeCommand,
+    deps: &BridgeDependencies<'_>,
+    now: Timestamp,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    recipient: ChainAccountAddress,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+) -> Result<BridgeReport, BridgeError> {
+    let prepare = PrepareTransferTask::new();
+    let recipient_fact = match recipient_from_input(deps, route, &recipient) {
+        Ok(resolved) => PrepareRecipientFact::Resolved(resolved),
+        Err(error) => PrepareRecipientFact::Unavailable(error),
+    };
+    let quote_request = match prepare.recipient(PrepareTransferRecipientInput {
+        route,
+        payer: payer.clone(),
+        recipient: recipient_fact,
+        amount,
+        mode,
+        fee_bound,
+    }) {
+        PrepareTransferStep::NeedsQuote(request) => request,
+        PrepareTransferStep::Complete(outcome) => {
+            return Err(outcome.error.unwrap_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Precheck,
+                    false,
+                    "fix the prepare input",
+                )
+            }));
+        }
+        PrepareTransferStep::NeedsAllowance(_) => {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Precheck,
+                false,
+                "fix the prepare input",
+            ));
+        }
+    };
+    let quote_fact = match quote_for_request(deps, route, amount, mode, Some(fee_bound), now) {
+        Ok(quote) => PrepareTransferQuoteFact::Quoted(quote),
+        Err(error) => PrepareTransferQuoteFact::Unavailable(error),
+    };
+    let allowance_request = match prepare.quote(quote_request, quote_fact) {
+        PrepareTransferStep::NeedsAllowance(request) => request,
+        PrepareTransferStep::Complete(outcome) => {
+            if outcome.error.is_some() && outcome.quote.is_some() {
+                return Err(bridge_error(
+                    BridgeErrorCode::FeeExceeded,
+                    BridgeStage::Quote,
+                    false,
+                    "provide a fee bound at or above the quoted protocol fee",
+                ));
+            }
+            return prepare_report_from_outcome(parsed, outcome, now);
+        }
+        PrepareTransferStep::NeedsQuote(_) => {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Precheck,
+                false,
+                "fix the prepare input",
+            ));
+        }
+    };
+    let profile = EvmProfile::select(route.source())
+        .map_err(|error| evm_error(error, BridgeStage::Precheck))?;
+    let spender = profile.token_messenger_v2();
+    let (task, _) = evm_task(deps, route.source())?;
+    let owner = match payer.address() {
+        ChainAddress::Evm(address) => address.clone(),
+        ChainAddress::Solana(_) => {
+            return Err(bridge_error(
+                BridgeErrorCode::WrongChain,
+                BridgeStage::Precheck,
+                false,
+                "use an EVM payer address on the source chain",
+            ));
+        }
+    };
+    let _ = evm_outcome(
+        retry_evm(deps, || task.verify_chain_id()),
+        BridgeStage::Precheck,
+    )?;
+    let allowance_fact = match evm_outcome(
+        retry_evm(deps, || task.read_allowance(&owner, &spender)),
+        BridgeStage::Precheck,
+    ) {
+        Ok(observation) => match uniclaviger_evm::classify_allowance(
+            profile,
+            owner,
+            spender.clone(),
+            amount,
+            observation.allowance(),
+        ) {
+            Ok(decision) if decision.approval_required() => {
+                PrepareTransferAllowanceFact::Required { spender, amount }
+            }
+            Ok(_) => PrepareTransferAllowanceFact::NotRequired,
+            Err(error) => {
+                PrepareTransferAllowanceFact::Unavailable(evm_error(error, BridgeStage::Precheck))
+            }
+        },
+        Err(error) => PrepareTransferAllowanceFact::Unavailable(error),
+    };
+    let outcome = prepare.allowance(allowance_request, allowance_fact);
+    prepare_report_from_outcome(parsed, outcome, now)
 }
 
 // ---- durable record and source observation helpers ----
