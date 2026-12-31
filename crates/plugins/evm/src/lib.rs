@@ -62,8 +62,8 @@ mod usdc;
 use std::fmt;
 
 pub use allowance::{
-    AllowanceDecision, AllowanceObservation, ResidualAllowance, classify_allowance,
-    decode_allowance_result, report_residual_allowance,
+    AllowanceObservation, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
+    ResidualAllowance, decide_approval_flow, report_residual_allowance,
 };
 pub use calldata::{
     EvmCall, EvmU256, SELECTOR_ALLOWANCE, SELECTOR_APPROVE, SELECTOR_DEPOSIT_FOR_BURN,
@@ -86,7 +86,10 @@ pub use event::{
 pub use nonce_gas::{EvmFeeBound, EvmFeeQuote};
 pub use profile::{ContractRole, EvmProfile};
 pub use receipt::{EvmLog, EvmReceipt, ReceiptStatus, parse_receipt};
-pub use task::{EvmOutcome, EvmProgress, EvmResultClass, EvmTask, evm_rpc_flow};
+pub use task::{
+    EvmOutcome, EvmProgress, EvmResultClass, EvmTask, ReadAllowanceOutcome, ReadAllowanceTask,
+    evm_rpc_flow, read_allowance_flow,
+};
 pub use usdc::{verify_native_usdc_address, verify_native_usdc_asset, verify_native_usdc_token};
 
 /// Fixed EVM plugin error codes. No variant carries raw input, endpoint

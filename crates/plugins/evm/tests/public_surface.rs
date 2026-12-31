@@ -243,6 +243,7 @@ fn internal_helpers_stay_private_or_crate_visible_only() {
         .collect();
     for expected in [
         "allowance.rs:pub(crate) fn new(",
+        "allowance.rs:pub(crate) fn decode_allowance_result(",
         "calldata.rs:pub(crate) fn validate_call_parts(",
         "encode.rs:pub(crate) fn encode_hex_prefixed(",
         "encode.rs:pub(crate) fn parse_hex_quantity_u64(",
@@ -256,8 +257,8 @@ fn internal_helpers_stay_private_or_crate_visible_only() {
     }
     assert_eq!(
         crate_visible.len(),
-        6,
-        "only the six declared crate-visible helpers may exist: {crate_visible:?}"
+        7,
+        "only the seven declared crate-visible helpers may exist: {crate_visible:?}"
     );
 }
 
@@ -279,11 +280,12 @@ fn public_surface_exports_every_declared_contract_type() {
         "verify_native_usdc_address",
         "verify_native_usdc_asset",
         "verify_native_usdc_token",
-        "AllowanceDecision",
         "AllowanceObservation",
+        "DecideApprovalInput",
+        "DecideApprovalOutcome",
+        "DecideApprovalTask",
         "ResidualAllowance",
-        "classify_allowance",
-        "decode_allowance_result",
+        "decide_approval_flow",
         "report_residual_allowance",
         "EvmCall",
         "EvmU256",
@@ -323,9 +325,18 @@ fn public_surface_exports_every_declared_contract_type() {
         "EvmOutcome",
         "EvmProgress",
         "EvmResultClass",
+        "ReadAllowanceOutcome",
+        "ReadAllowanceTask",
         "evm_rpc_flow",
+        "read_allowance_flow",
     ] {
         assert!(lib.contains(required), "lib.rs must export {required}");
+    }
+    for removed in ["AllowanceDecision", "classify_allowance", "decode_allowance_result"] {
+        assert!(
+            !lib.contains(removed),
+            "lib.rs must not keep bare allowance export {removed}"
+        );
     }
     let endpoint =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/endpoint.rs"))

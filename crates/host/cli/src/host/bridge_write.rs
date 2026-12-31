@@ -29,9 +29,10 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 use uniclaviger_evm::{
-    EvmProfile, EvmResultClass, EvmTransaction, build_approve_call, build_deposit_for_burn_call,
-    build_receive_message_call, encode_signed_transaction, encode_unsigned_transaction,
-    extract_burn_message, signing_digest, transaction_hash,
+    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmProfile, EvmResultClass,
+    EvmTransaction, build_approve_call, build_deposit_for_burn_call, build_receive_message_call,
+    encode_signed_transaction, encode_unsigned_transaction, extract_burn_message, signing_digest,
+    transaction_hash,
 };
 use uniclaviger_solana_cctp::{
     BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
@@ -50,9 +51,9 @@ use uniclaviger_tx_submit::{
 use super::bridge_read::{
     MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata,
     effective_message_id, evm_task, fact_value, load_record_by_id, native_usdc_asset,
-    persist_record, read_evm_transaction_nonce, read_mint_account, read_solana_account,
-    read_solana_recipient, recipient_from_input, retry_evm, retry_solana, solana_rent_fact,
-    solana_tx_config,
+    persist_record, read_allowance_task, read_evm_transaction_nonce, read_mint_account,
+    read_solana_account, read_solana_recipient, recipient_from_input, retry_evm, retry_solana,
+    solana_rent_fact, solana_tx_config,
 };
 use super::{
     BridgeDependencies, ReportParts, RuntimeNow, bridge_error, bridge_evm_diagnostics,
@@ -3236,38 +3237,53 @@ fn run_approve(
                 ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Approve)),
             };
             let (mut revision, existing) = ensure_record(deps, initial, now)?;
-            let decision = evm_outcome(retry_evm(deps, || task.read_allowance(&owner, &spender)));
-            if let Ok(observation) = decision {
-                let classified = uniclaviger_evm::classify_allowance(
-                    profile,
-                    owner,
-                    spender.clone(),
-                    allowance,
-                    observation.allowance(),
-                )
-                .map_err(|error| evm_error(error, BridgeStage::Approve))?;
-                if !classified.approval_required() {
-                    let mut parts = parts_from_record(
-                        BridgeCommand::Approve,
-                        &existing,
-                        BridgeStepResult::Completed,
-                        SubmittedState::False,
-                        now,
-                    );
-                    parts.transfer_status = BridgeTransferStatus::ApproveSkipped;
-                    parts.next_step = Some(BridgeNextStep::Burn);
-                    parts.warnings = vec![
-                        "approval skipped: existing allowance covers the requested amount"
-                            .to_string(),
-                    ];
-                    parts.missing.push((
-                        "confirmationDigest",
-                        "approval skipped; no preview digest is issued",
-                    ));
-                    parts
-                        .missing
-                        .push(("expiresAt", "approval skipped; no preview expiry is issued"));
-                    return seal_report(parts);
+            let allowance_task = read_allowance_task(deps, source)?;
+            let decision = retry_evm(deps, || allowance_task.run(&owner, &spender));
+            if let Ok(observation) = decision.into_result() {
+                match DecideApprovalTask::new().run(DecideApprovalInput {
+                    source,
+                    owner: owner.clone(),
+                    spender: spender.clone(),
+                    required: allowance,
+                    current: observation.allowance(),
+                }) {
+                    DecideApprovalOutcome::Skip { .. } => {
+                        let mut parts = parts_from_record(
+                            BridgeCommand::Approve,
+                            &existing,
+                            BridgeStepResult::Completed,
+                            SubmittedState::False,
+                            now,
+                        );
+                        parts.transfer_status = BridgeTransferStatus::ApproveSkipped;
+                        parts.next_step = Some(BridgeNextStep::Burn);
+                        parts.warnings = vec![
+                            "approval skipped: existing allowance covers the requested amount"
+                                .to_string(),
+                        ];
+                        parts.missing.push((
+                            "confirmationDigest",
+                            "approval skipped; no preview digest is issued",
+                        ));
+                        parts.missing.push((
+                            "expiresAt",
+                            "approval skipped; no preview expiry is issued",
+                        ));
+                        return seal_report(parts);
+                    }
+                    DecideApprovalOutcome::ExactAmount { .. } => {}
+                    DecideApprovalOutcome::UnsupportedSource => {
+                        return Err(evm_error(
+                            uniclaviger_evm::EvmError::UnsupportedNetwork,
+                            BridgeStage::Approve,
+                        ));
+                    }
+                    DecideApprovalOutcome::WrongSpender => {
+                        return Err(evm_error(
+                            uniclaviger_evm::EvmError::SpenderNotAllowed,
+                            BridgeStage::Approve,
+                        ));
+                    }
                 }
             }
             let mut task = BridgeTransferTask::new(
@@ -3334,28 +3350,39 @@ fn run_burn(
                 ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Burn)),
             };
             let spender = profile.token_messenger_v2();
-            let observation =
-                evm_outcome(retry_evm(deps, || task.read_allowance(&owner, &spender)));
-            let decision = match observation {
-                Ok(observation) => uniclaviger_evm::classify_allowance(
-                    profile,
-                    owner,
-                    spender,
-                    amount,
-                    observation.allowance(),
-                )
-                .map_err(|error| evm_error(error, BridgeStage::Burn))?,
-                Err(error) => return Err(error),
-            };
-            if decision.approval_required() {
-                return Err(bridge_error(
-                    BridgeErrorCode::ApprovalRequired,
-                    BridgeStage::Burn,
-                    false,
-                    "execute the approve step for the exact spender and amount before burning",
-                ));
+            let allowance_task = read_allowance_task(deps, route.source())?;
+            let observation = retry_evm(deps, || allowance_task.run(&owner, &spender))
+                .into_result()
+                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+            match DecideApprovalTask::new().run(DecideApprovalInput {
+                source: route.source(),
+                owner,
+                spender,
+                required: amount,
+                current: observation.allowance(),
+            }) {
+                DecideApprovalOutcome::Skip { .. } => BridgeStepState::Skipped,
+                DecideApprovalOutcome::ExactAmount { .. } => {
+                    return Err(bridge_error(
+                        BridgeErrorCode::ApprovalRequired,
+                        BridgeStage::Burn,
+                        false,
+                        "execute the approve step for the exact spender and amount before burning",
+                    ));
+                }
+                DecideApprovalOutcome::UnsupportedSource => {
+                    return Err(evm_error(
+                        uniclaviger_evm::EvmError::UnsupportedNetwork,
+                        BridgeStage::Burn,
+                    ));
+                }
+                DecideApprovalOutcome::WrongSpender => {
+                    return Err(evm_error(
+                        uniclaviger_evm::EvmError::SpenderNotAllowed,
+                        BridgeStage::Burn,
+                    ));
+                }
             }
-            BridgeStepState::Skipped
         }
         BridgeChain::SolanaMainnetBeta => BridgeStepState::Skipped,
     };
