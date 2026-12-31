@@ -510,8 +510,7 @@ fn attribute_query_dataset(dataset: &Dataset) -> AttributedDataset {
         dataset.issues.clone(),
         dataset.conflicts.clone(),
     );
-    let mut observations = normalized.observations;
-    observations.sort_by_key(query_observation_sort_key);
+    let observations = merge_query_observations(normalized.observations);
     let mut conflicts = normalized.conflicts;
     conflicts.sort_by_key(query_conflict_sort_key);
     conflicts.dedup_by(|a, b| query_conflict_sort_key(a) == query_conflict_sort_key(b));
@@ -904,6 +903,26 @@ fn is_known_catalog_group(group: &str) -> bool {
     )
 }
 
+/// Merge same-value observations through the single merge operation and
+/// return them in the named query projection ordering. Observations are
+/// grouped by canonical key so equal line/field/value/unit observations from
+/// different keys never merge.
+fn merge_query_observations(observations: Vec<Observation>) -> Vec<Observation> {
+    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+    for observation in observations {
+        by_key
+            .entry(observation.key.clone())
+            .or_default()
+            .push(observation);
+    }
+    let mut merged = Vec::new();
+    for (_, key_observations) in by_key {
+        merged.extend(merge_record_observations(key_observations));
+    }
+    merged.sort_by_key(query_observation_sort_key);
+    merged
+}
+
 /// Query projection ordering for observations. This named query order is
 /// distinct from the full reconciliation JSON ordering; it preserves the
 /// original report observation ordering.
@@ -1100,13 +1119,12 @@ fn values_conflict(first: &Observation, second: &Observation) -> bool {
     first.value != second.value || first.unit != second.unit
 }
 
-/// Merge equal observations and detect genuine conflicts for one record's
-/// observations under a canonical key.
-fn canonicalize_record_observations(
-    key: &PositionKey,
-    observations: Vec<Observation>,
-    catalog: &FieldCatalog,
-) -> (Vec<Observation>, Vec<ConflictingObservation>) {
+/// Single private same-value merge and deduplication operation shared by the
+/// query attribution projection and the full reconciliation pipeline. It
+/// groups one record's observations by line/field and collapses equal
+/// value/unit observations into one carrying every contributing source
+/// deterministically; different values stay separate for conflict handling.
+fn merge_record_observations(observations: Vec<Observation>) -> Vec<Observation> {
     let mut by_line_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
         BTreeMap::new();
     for observation in observations {
@@ -1116,8 +1134,7 @@ fn canonicalize_record_observations(
             .push(observation);
     }
     let mut canonical = Vec::new();
-    let mut conflicts = Vec::new();
-    for ((_, field), group) in by_line_field {
+    for (_, group) in by_line_field {
         let mut partitions: Vec<Vec<Observation>> = Vec::new();
         for observation in group {
             if let Some(partition) = partitions.iter_mut().find(|partition| {
@@ -1133,31 +1150,46 @@ fn canonicalize_record_observations(
             .map(merge_equal_observations)
             .collect();
         merged.sort_by_key(observation_sort_key);
-        if !field_is_pending(catalog, &field) {
-            for i in 0..merged.len() {
-                for j in (i + 1)..merged.len() {
-                    if values_conflict(&merged[i], &merged[j]) {
-                        conflicts.push(canonical_conflict(ConflictingObservation {
-                            key: key.clone(),
-                            field: field.clone(),
-                            first: merged[i].clone(),
-                            second: merged[j].clone(),
-                            reason: format!(
-                                "sources {}:{} and {}:{} disagree for the same key and line/field",
-                                origin_label(merged[i].source.origin),
-                                merged[i].source.locator,
-                                origin_label(merged[j].source.origin),
-                                merged[j].source.locator
-                            ),
-                        }));
-                    }
-                }
-            }
-        }
         canonical.extend(merged);
     }
     canonical.sort_by_key(observation_sort_key);
-    (canonical, conflicts)
+    canonical
+}
+
+/// Detect genuine conflicts between distinct merged observations of one
+/// record. Conflict decision ownership remains with the reconciliation
+/// operation; query sealing consumes the same merged observations this stage
+/// produces.
+fn detect_record_conflicts(
+    key: &PositionKey,
+    observations: &[Observation],
+    catalog: &FieldCatalog,
+) -> Vec<ConflictingObservation> {
+    let mut conflicts = Vec::new();
+    for (i, first) in observations.iter().enumerate() {
+        for second in &observations[i + 1..] {
+            if first.line != second.line || first.field != second.field {
+                continue;
+            }
+            if field_is_pending(catalog, &first.field) || !values_conflict(first, second) {
+                continue;
+            }
+            conflicts.push(canonical_conflict(ConflictingObservation {
+                key: key.clone(),
+                field: first.field.clone(),
+                first: first.clone(),
+                second: second.clone(),
+                reason: format!(
+                    "sources {}:{} and {}:{} disagree for the same key and line/field",
+                    origin_label(first.source.origin),
+                    first.source.locator,
+                    origin_label(second.source.origin),
+                    second.source.locator
+                ),
+            }));
+        }
+    }
+    conflicts
 }
 
 fn canonical_conflict(mut conflict: ConflictingObservation) -> ConflictingObservation {

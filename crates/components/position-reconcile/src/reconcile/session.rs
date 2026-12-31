@@ -309,8 +309,8 @@ impl ReconcileSession {
         }
 
         for (key, record_observations) in grouped {
-            let (canonical, conflicts) =
-                canonicalize_record_observations(&key, record_observations, &self.field_catalog);
+            let canonical = merge_record_observations(record_observations);
+            let conflicts = detect_record_conflicts(&key, &canonical, &self.field_catalog);
             detected_conflicts.extend(conflicts);
             by_key.insert(key, canonical);
         }

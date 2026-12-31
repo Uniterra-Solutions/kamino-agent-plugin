@@ -1604,41 +1604,83 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
     .expect("read reconcile session");
     for required in [
         "fn normalize_dataset_keys(",
+        "fn merge_query_observations(",
+        "fn merge_record_observations(",
+        "fn detect_record_conflicts(",
+        "fn merge_equal_observations(",
+        "fn source_sort_key(",
+        "fn observation_meta_sort_key(",
         "fn query_observation_sort_key(",
         "fn query_conflict_sort_key(",
-        "observations.sort_by_key(query_observation_sort_key);",
+        "merged.sort_by_key(query_observation_sort_key);",
         "conflicts.sort_by_key(query_conflict_sort_key);",
     ] {
         assert!(
             reconcile_mod.contains(required),
-            "position-reconcile query projection must own key normalization: {required}"
+            "position-reconcile query projection must own key normalization and same-value merge: {required}"
         );
     }
-    assert!(
-        reconcile_session.contains("normalize_dataset_keys("),
-        "full reconciliation must share the single key-normalization operation"
-    );
+    for required in [
+        "normalize_dataset_keys(",
+        "merge_record_observations(",
+        "detect_record_conflicts(",
+    ] {
+        assert!(
+            reconcile_session.contains(required),
+            "full reconciliation must share the single key-normalization and same-value merge operations: {required}"
+        );
+    }
+    for required in ["let observations = merge_query_observations(normalized.observations);"] {
+        assert!(
+            reconcile_mod.contains(required),
+            "query attribution projection must consume the single reconcile same-value merge operation: {required}"
+        );
+    }
     let seal_source =
         fs::read_to_string(root.join("crates/components/positions-query/src/query/seal.rs"))
             .expect("read query seal");
-    for forbidden in ["canonical_conflict(", "fn canonical_conflict("] {
+    for forbidden in [
+        "canonical_conflict(",
+        "fn canonical_conflict(",
+        "fn canonicalize_record_observations(",
+        "fn merge_equal_observations(",
+        "fn merge_record_observations(",
+        "fn merge_query_observations(",
+        "fn source_sort_key(",
+        "fn observation_meta_sort_key(",
+        "by_line_field",
+        "partitions",
+    ] {
         assert!(
             !seal_source.contains(forbidden),
-            "seal must not duplicate input conflict key normalization: {forbidden}"
+            "seal must not duplicate reconcile key normalization or same-value merge: {forbidden}"
+        );
+    }
+    for forbidden in [
+        "observations.sort_by_key(observation_sort_key);",
+        "attributed_observations.sort_by_key(observation_sort_key);",
+        "sort_by_key(query_observation_sort_key)",
+    ] {
+        assert!(
+            !seal_source.contains(forbidden),
+            "seal must not re-sort reconcile-ordered observations: {forbidden}"
+        );
+    }
+    for pending_owner in [
+        "I11d pending owner:",
+        "I11e pending owner:",
+        "I12 pending owner:",
+    ] {
+        assert!(
+            seal_source.contains(pending_owner),
+            "seal must document pending owners for later slices: {pending_owner}"
         );
     }
     assert!(
-        !seal_source
-            .lines()
-            .any(|line| line.trim() == "observations.sort_by_key(observation_sort_key);"),
-        "seal must not re-sort already normalized input observations in build_positions"
+        !seal_source.contains("I11b pending owner:")
+            && !seal_source.contains("I11c pending owner:"),
+        "seal must not keep resolved I11b/I11c pending-owner markers"
     );
-    for pending_owner in ["I11b pending owner:"] {
-        assert!(
-            seal_source.contains(pending_owner),
-            "seal must document pending key-normalization owners for later slices"
-        );
-    }
 }
 
 #[test]

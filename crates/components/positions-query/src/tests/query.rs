@@ -132,13 +132,15 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
         }
         conflict
     };
-    let observations = candidate_observations
-        .into_iter()
-        .map(|mut observation| {
-            observation.key = canonical_key(&observation.key);
-            observation
-        })
-        .collect();
+    let observations = fixture_merge_query_observations(
+        candidate_observations
+            .into_iter()
+            .map(|mut observation| {
+                observation.key = canonical_key(&observation.key);
+                observation
+            })
+            .collect(),
+    );
     let issues = dataset.issues.iter().map(rekey_issue).collect();
     let conflicts = dataset
         .conflicts
@@ -159,6 +161,135 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
         slot_range: dataset.slot_range,
         observed_at: dataset.observed_at,
     }
+}
+
+fn fixture_source_origin_key(origin: SourceOrigin) -> &'static str {
+    match origin {
+        SourceOrigin::PortfolioApi => "portfolio_api",
+        SourceOrigin::KlendProgram => "klend_program",
+        SourceOrigin::MetricsApi => "metrics_api",
+        SourceOrigin::LocalSettings => "local_settings",
+        SourceOrigin::HostClock => "host_clock",
+        SourceOrigin::EvidenceReduction => "evidence_reduction",
+        SourceOrigin::Contract => "contract",
+    }
+}
+
+fn fixture_merge_equal_observations(mut observations: Vec<Observation>) -> Observation {
+    let mut sources: Vec<SourceRef> = Vec::new();
+    for observation in &observations {
+        sources.push(observation.source.clone());
+        sources.extend(observation.corroborating_sources.iter().cloned());
+    }
+    sources.sort_by_key(|source| {
+        (
+            fixture_source_origin_key(source.origin).to_string(),
+            source.locator.clone(),
+        )
+    });
+    sources.dedup();
+    observations.sort_by_key(|observation| {
+        format!(
+            "{}|{}|{}|{}|{}",
+            fixture_source_origin_key(observation.source.origin),
+            observation.source.locator,
+            observation.observed_at.as_millis(),
+            observation
+                .data_time
+                .map(Timestamp::as_millis)
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            observation
+                .slot
+                .map(|slot| slot.get().to_string())
+                .unwrap_or_default()
+        )
+    });
+    let mut merged = observations
+        .into_iter()
+        .next()
+        .expect("fixture merge requires at least one observation");
+    if let Some((primary, rest)) = sources.split_first() {
+        merged.source = primary.clone();
+        merged.corroborating_sources = rest.to_vec();
+    } else {
+        merged.corroborating_sources = Vec::new();
+    }
+    merged
+}
+
+fn fixture_merge_record_observations(observations: Vec<Observation>) -> Vec<Observation> {
+    let mut by_line_field: BTreeMap<(Option<AssetLine>, FieldId), Vec<Observation>> =
+        BTreeMap::new();
+    for observation in observations {
+        by_line_field
+            .entry((observation.line.clone(), observation.field.clone()))
+            .or_default()
+            .push(observation);
+    }
+    let mut canonical = Vec::new();
+    for (_, group) in by_line_field {
+        let mut partitions: Vec<Vec<Observation>> = Vec::new();
+        for observation in group {
+            if let Some(partition) = partitions.iter_mut().find(|partition| {
+                partition[0].value == observation.value && partition[0].unit == observation.unit
+            }) {
+                partition.push(observation);
+            } else {
+                partitions.push(vec![observation]);
+            }
+        }
+        let mut merged: Vec<Observation> = partitions
+            .into_iter()
+            .map(fixture_merge_equal_observations)
+            .collect();
+        merged.sort_by_key(|observation| serde_json::to_string(observation).unwrap_or_default());
+        canonical.extend(merged);
+    }
+    canonical.sort_by_key(|observation| serde_json::to_string(observation).unwrap_or_default());
+    canonical
+}
+
+fn fixture_query_observation_sort_key(
+    observation: &Observation,
+) -> (String, String, String, String, String, i64) {
+    (
+        observation.field.0.clone(),
+        observation
+            .line
+            .as_ref()
+            .map(|line| line.direction.as_str().to_string())
+            .unwrap_or_default(),
+        observation
+            .line
+            .as_ref()
+            .map(|line| line.mint.0.clone())
+            .unwrap_or_default(),
+        observation
+            .line
+            .as_ref()
+            .and_then(|line| line.reserve.as_ref())
+            .map(|reserve| reserve.0.clone())
+            .unwrap_or_default(),
+        observation.source.locator.clone(),
+        observation.observed_at.as_millis(),
+    )
+}
+
+fn fixture_merge_query_observations(observations: Vec<Observation>) -> Vec<Observation> {
+    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+    for observation in observations {
+        by_key
+            .entry(observation.key.clone())
+            .or_default()
+            .push(observation);
+    }
+    let mut merged = Vec::new();
+    for (_, key_observations) in by_key {
+        merged.extend(fixture_merge_record_observations(key_observations));
+    }
+    merged.sort_by_key(fixture_query_observation_sort_key);
+    merged
 }
 
 fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {

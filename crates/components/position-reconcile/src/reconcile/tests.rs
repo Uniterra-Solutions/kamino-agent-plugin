@@ -2545,6 +2545,112 @@ fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_iss
     assert_eq!(attributed.conflicts[0].reason, "sources disagree");
 }
 
+#[test]
+fn query_projection_merges_equal_observations_with_stable_sources_and_order() {
+    let wallet_a = address(WALLET_A);
+    let target = target_for(&wallet_a, Network::MainnetBeta);
+    let key = obligation_key(&wallet_a, EquityKind::Lending, "market-1", "obligation-1");
+    let line_a = asset_line(
+        Direction::Deposit,
+        "reserve-a",
+        "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+    );
+    let line_b = asset_line(
+        Direction::Deposit,
+        "reserve-b",
+        "2Yp9s1Anx9zSri2UZCFDPDCKvXHbB5WgP2oxgrc6dZXf",
+    );
+    let portfolio = observation(
+        key.clone(),
+        Some(line_a.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:a",
+        100,
+    );
+    let klend = observation(
+        key.clone(),
+        Some(line_a.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:a",
+        100,
+    );
+    let different_line = observation(
+        key.clone(),
+        Some(line_b),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:b",
+        100,
+    );
+    let different_value = observation(
+        key.clone(),
+        Some(line_a),
+        "borrowing.deposit_quantity",
+        "11",
+        Unit::TokenAmount(9),
+        SourceOrigin::MetricsApi,
+        "metrics:c",
+        100,
+    );
+
+    let mut dataset = empty_dataset(target);
+    dataset.observations = vec![
+        portfolio.clone(),
+        different_line.clone(),
+        klend.clone(),
+        different_value.clone(),
+    ];
+    let attributed = super::attribute_query_dataset(&dataset);
+    assert_eq!(
+        attributed.observations.len(),
+        3,
+        "equal observations merge; different line/value stay separate"
+    );
+    let merged = attributed
+        .observations
+        .iter()
+        .find(|observation| observation.source.origin == SourceOrigin::KlendProgram)
+        .expect("merged observation keeps deterministic primary source");
+    assert_eq!(merged.source.locator, "klend:a");
+    assert_eq!(merged.corroborating_sources.len(), 1);
+    assert_eq!(
+        merged.corroborating_sources[0].origin,
+        SourceOrigin::PortfolioApi
+    );
+    assert_eq!(merged.corroborating_sources[0].locator, "portfolio:a");
+    assert!(
+        !merged.corroborating_sources.contains(&merged.source),
+        "primary source is excluded from corroborating_sources"
+    );
+    let sort_keys: Vec<_> = attributed
+        .observations
+        .iter()
+        .map(helper_query_observation_sort_key)
+        .collect();
+    let mut sorted = sort_keys.clone();
+    sorted.sort();
+    assert_eq!(
+        sort_keys, sorted,
+        "merge result keeps the named query observation ordering"
+    );
+
+    let mut reversed = dataset;
+    reversed.observations.reverse();
+    assert_eq!(
+        super::attribute_query_dataset(&reversed),
+        attributed,
+        "same-value merge is independent of input order"
+    );
+}
+
 fn helper_query_observation_sort_key(
     observation: &Observation,
 ) -> (String, String, String, String, String, i64) {
