@@ -7,10 +7,11 @@ use uniclaviger_data::shapes::Network;
 use uniclaviger_data::write::*;
 
 uniclaviger_kernel::machine! {
-    /// Authorization/confirmation task: draft -> previewed -> confirmed, or an
-    /// explicit refusal/cancellation/needs-preview terminal. Non-stage events
-    /// keep the current state so the session can record a contract error.
-    pub write_intent_flow {
+    /// Independent historical authorization/confirmation input machine. This
+    /// is a non-executable transition table kept for historical validation
+    /// assertions only; the public v1 confirmation task and its TTY path were
+    /// deleted. Non-stage events keep the original historical step result.
+    pub(crate) historical_write_intent_flow {
         initial: Draft;
         states { Draft, Previewed, Confirmed }
         terminal { Refused, Failed, Cancelled, NeedsPreview }

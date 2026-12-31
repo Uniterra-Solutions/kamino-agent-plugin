@@ -73,10 +73,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "position_task.rs: pub fn claim_result(",
         "position_task.rs: pub fn check_limits(",
         "position_task.rs: pub fn validate_measured_limits(", 
-        "write_task.rs: pub use crate::intent::write_intent_flow;",
         "write_task.rs: pub use crate::execute::write_execution_flow;",
-        "write_task.rs: pub enum ConfirmationEvent {",
-        "write_task.rs: pub struct ConfirmationTask {",
         "write_task.rs: pub enum ExecutionEvent {",
         "write_task.rs: pub struct ExecutionOutcome {",
         "write_task.rs: pub struct ExecutionTask {",
@@ -93,6 +90,12 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub mod digest;",
         "pub mod intent;",
         "pub mod execute;",
+        "pub use crate::intent::write_intent_flow;",
+        "pub historical_write_intent_flow {",
+        "pub enum ConfirmationEvent",
+        "pub struct ConfirmationTask",
+        "pub enum WriteConfirmation",
+        "pub struct WriteConfirmation",
         "pub mod position_digest;",
         "pub mod position_policy;",
         "pub mod position_execution;",
@@ -126,6 +129,21 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
             );
         }
     }
+
+    // The deleted v1 TTY confirmation path stays non-public and test-only as
+    // a private historical input machine/rule; only legacy ExecutionTask
+    // remains public until its own slice.
+    let write_task_source =
+        fs::read_to_string(root.join("src/write_task.rs")).expect("read write_task.rs");
+    let intent_source =
+        fs::read_to_string(root.join("src/intent.rs")).expect("read intent.rs");
+    assert!(write_task_source.contains("#[cfg(test)]\npub(crate) mod historical {"));
+    assert!(write_task_source.contains("pub(crate) enum HistoricalConfirmationEvent"));
+    assert!(write_task_source.contains("pub(crate) struct HistoricalConfirmationInput"));
+    assert!(write_task_source.contains("pub use crate::execute::write_execution_flow;"));
+    assert!(!write_task_source.contains("pub use crate::intent::"));
+    assert!(intent_source.contains("pub(crate) historical_write_intent_flow {"));
+    assert!(!intent_source.contains("pub write_intent_flow {"));
 
     // The execution-authorization window judgement (fixed 300000 ms TTL,
     // now >= expiresAt expired, now < issuedAt clock regression) lives only in

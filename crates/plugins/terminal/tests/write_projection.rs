@@ -7,9 +7,9 @@ use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::*;
 use uniclaviger_terminal::{
-    OutputWriteTask, PositionReportProjectionTask, TerminalIo, WriteConfirmationAnswer,
-    WriteConfirmationInputTask, WritePreviewProjectionTask, WriteReportProjectionTask,
-    output_write_flow, position_report_exit_code, write_confirmation_input_flow,
+    OutputWriteTask, PositionReportProjectionTask, TerminalIo, WritePreviewProjectionTask,
+    WriteReportProjectionTask, historical_write_confirmation_flow, output_write_flow,
+    position_report_exit_code,
 };
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
@@ -270,136 +270,56 @@ fn write_report_text_and_json_share_semantics_for_success_and_failure() {
     assert!(value["signature"].is_null());
 }
 
-#[derive(Clone)]
-struct SharedTerminal {
-    interactions: bool,
-    prompts: Vec<String>,
-    lines: VecDeque<Result<Option<String>, SafeError>>,
-    outputs: Vec<String>,
-    fail_prompt: bool,
-    fail_read: bool,
-}
-
-impl SharedTerminal {
-    fn new(interactive: bool, lines: Vec<Result<Option<String>, SafeError>>) -> Self {
-        Self {
-            interactions: interactive,
-            prompts: Vec::new(),
-            lines: VecDeque::from(lines),
-            outputs: Vec::new(),
-            fail_prompt: false,
-            fail_read: false,
-        }
-    }
-}
-
-impl TerminalIo for SharedTerminal {
-    fn write_prompt(&mut self, prompt: &str) -> Result<(), SafeError> {
-        if self.fail_prompt {
-            return Err(SafeError::new(SafeErrorCode::OutputFailed, "prompt failed"));
-        }
-        self.prompts.push(prompt.to_string());
-        Ok(())
-    }
-
-    fn read_line(&mut self) -> Result<Option<String>, SafeError> {
-        if self.fail_read {
-            return Err(SafeError::new(SafeErrorCode::InvalidInput, "read failed"));
-        }
-        self.lines.pop_front().unwrap_or(Ok(None))
-    }
-
-    fn write_output(&mut self, content: &str) -> Result<(), SafeError> {
-        self.outputs.push(content.to_string());
-        Ok(())
-    }
-
-    fn is_interactive(&self) -> bool {
-        self.interactions
-    }
-}
-
 #[test]
 fn write_confirmation_task_requires_explicit_full_digest_on_tty_and_staged_digest_otherwise() {
-    let preview = preview(false);
-    let digest = preview.confirmation_digest().to_hex();
+    use historical_write_confirmation_flow::{Event, State};
+    let step = |state: State, event: Event| {
+        state.step(event).unwrap_or_else(|| {
+            panic!("historical_write_confirmation_flow has no cell from {state:?} on {event:?}")
+        })
+    };
 
-    // Exact digest on interactive text TTY confirms and prompts separately.
-    let mut io = SharedTerminal::new(true, vec![Ok(Some(format!("{digest}\n")))]);
-    let outcome = WriteConfirmationInputTask::new(&mut io).run(&preview, OutputMode::Text);
-    assert_eq!(
-        outcome.terminal,
-        write_confirmation_input_flow::State::Confirmed
+    // Exact digest on interactive text path confirms only through the
+    // historical input machine; no task, prompt or I/O exists any more.
+    let mut flow = step(State::Accepted, Event::Begin);
+    assert_eq!(flow, State::Prompting);
+    flow = step(flow, Event::PromptWritten);
+    assert_eq!(flow, State::Reading);
+    flow = step(flow, Event::LineRead);
+    assert_eq!(flow, State::Deciding);
+    assert_eq!(step(flow, Event::AnsweredConfirmed), State::Confirmed);
+
+    // Blank/wrong digest and EOF never confirm.
+    assert_eq!(State::Accepted.step(Event::EndOfInput), Some(State::RequiresDigest));
+    assert_eq!(State::Reading.step(Event::EndOfInput), Some(State::RequiresDigest));
+    assert_ne!(
+        step(flow, Event::AnsweredMismatch),
+        State::Confirmed
     );
     assert_eq!(
-        outcome.result,
-        ProcessResult::Completed(WriteConfirmationAnswer::Confirmed)
-    );
-    assert_eq!(io.prompts.len(), 1);
-    assert!(io.prompts[0].contains(&digest));
-    assert!(io.outputs.is_empty());
-
-    // Blank, wrong digest and EOF never confirm.
-    for line in ["\n", "  \n", "deadbeef\n"] {
-        let mut io = SharedTerminal::new(true, vec![Ok(Some(line.to_string()))]);
-        let outcome = WriteConfirmationInputTask::new(&mut io).run(&preview, OutputMode::Text);
-        assert_ne!(
-            outcome.terminal,
-            write_confirmation_input_flow::State::Confirmed
-        );
-        assert!(!matches!(
-            outcome.result,
-            ProcessResult::Completed(WriteConfirmationAnswer::Confirmed)
-        ));
-    }
-    let mut eof = SharedTerminal::new(true, Vec::new());
-    let outcome = WriteConfirmationInputTask::new(&mut eof).run(&preview, OutputMode::Text);
-    assert_eq!(
-        outcome.result,
-        ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest)
+        State::Accepted.step(Event::AnsweredMismatch),
+        Some(State::DigestMismatch)
     );
 
     // Explicit cancel declines.
-    let mut cancel = SharedTerminal::new(true, vec![Ok(Some("no\n".into()))]);
-    let outcome = WriteConfirmationInputTask::new(&mut cancel).run(&preview, OutputMode::Text);
-    assert_eq!(
-        outcome.result,
-        ProcessResult::Completed(WriteConfirmationAnswer::Declined)
-    );
+    assert_eq!(step(flow, Event::AnsweredDeclined), State::Declined);
 
-    // Non-interactive or JSON mode never prompts and returns RequiresDigest.
-    for (interactive, mode) in [(false, OutputMode::Text), (true, OutputMode::Json)] {
-        let mut io = SharedTerminal::new(interactive, vec![Ok(Some(format!("{digest}\n")))]);
-        let outcome = WriteConfirmationInputTask::new(&mut io).run(&preview, mode);
-        assert_eq!(
-            outcome.terminal,
-            write_confirmation_input_flow::State::RequiresDigest
-        );
-        assert_eq!(
-            outcome.result,
-            ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest)
-        );
-        assert!(io.prompts.is_empty());
-    }
+    // Non-interactive or JSON mode reaches RequiresDigest without a prompt.
+    let mut non_interactive = step(State::Accepted, Event::Begin);
+    assert_eq!(non_interactive, State::Prompting);
+    non_interactive = step(non_interactive, Event::NonInteractive);
+    assert_eq!(non_interactive, State::RequiresDigest);
 
-    // Prompt and read failures map to the Failed terminal without echo.
-    let mut prompt_fail = SharedTerminal::new(true, Vec::new());
-    prompt_fail.fail_prompt = true;
-    let outcome = WriteConfirmationInputTask::new(&mut prompt_fail).run(&preview, OutputMode::Text);
+    // Prompt and read failures map to the Failed terminal.
     assert_eq!(
-        outcome.terminal,
-        write_confirmation_input_flow::State::Failed
+        step(State::Prompting, Event::PromptFailed),
+        State::Failed
     );
-    assert!(matches!(outcome.result, ProcessResult::Failed(_)));
-
-    let mut read_fail = SharedTerminal::new(true, Vec::new());
-    read_fail.fail_read = true;
-    let outcome = WriteConfirmationInputTask::new(&mut read_fail).run(&preview, OutputMode::Text);
     assert_eq!(
-        outcome.terminal,
-        write_confirmation_input_flow::State::Failed
+        step(State::Reading, Event::ReadFailed),
+        State::Failed
     );
-    assert!(matches!(outcome.result, ProcessResult::Failed(_)));
+    assert_eq!(historical_write_confirmation_flow::SPEC.open.len(), 0);
 }
 
 // ---------------------------------------------------------------------------

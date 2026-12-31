@@ -82,10 +82,9 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     // Declared task state machines.
     "pub address_input_flow {",
     "pub confirm_rebind_flow {",
-    "pub enum WriteConfirmationAnswer {",
+    "pub historical_write_confirmation_flow {",
     "pub output_projection_flow {",
     "pub output_write_flow {",
-    "pub write_confirmation_input_flow {",
     // Declared outcome/result-class types and their public answer fields.
     "pub struct AddressInputOutcome<T> {",
     "pub struct ConfirmRebindOutcome {",
@@ -95,17 +94,13 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub terminal: confirm_rebind_flow::State,",
     "pub terminal: output_projection_flow::State,",
     "pub terminal: output_write_flow::State,",
-    "pub terminal: write_confirmation_input_flow::State,",
     "pub result: ProcessResult<T>,",
-    "pub result: ProcessResult<WriteConfirmationAnswer>,",
     "pub result: ProcessResult<uniclaviger_data::contracts::ConfirmationOutcome>,",
     "pub result: ProcessResult<RenderedOutput>,",
     "pub result: ProcessResult<()>,",
     // Declared task handles and terminal I/O port.
     "pub trait TerminalIo {",
     "pub struct StdioTerminal;",
-    "pub struct WriteConfirmationInputOutcome {",
-    "pub struct WriteConfirmationInputTask<'a> {",
     "pub struct WritePreviewProjectionTask;",
     "pub struct WriteReportProjectionTask;",
     "pub struct AddressInputTask<'a> {",
@@ -113,7 +108,6 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
-    "pub fn run(&mut self, preview: &Preview, mode: OutputMode) -> WriteConfirmationInputOutcome {",
     "pub fn run(&mut self) -> AddressInputOutcome<AddressCandidate> {",
     "pub struct ConfirmRebindTask<'a> {",
     "pub fn run(&mut self, confirmation: &RebindConfirmation) -> ConfirmRebindOutcome {",
@@ -130,12 +124,10 @@ const ALLOWED_CRATE_VISIBLE_DECLARATIONS: &[&str] = &[
     "pub(crate) fn new(",
     "pub(crate) fn new(terminal: address_input_flow::State, result: ProcessResult<T>) -> Self {",
     "pub(crate) fn new(terminal: output_write_flow::State, result: ProcessResult<()>) -> Self {",
-    "pub(crate) fn new_write(",
     "pub(crate) fn advance_confirm_rebind(",
     "pub(crate) fn advance_address(",
     "pub(crate) fn advance_projection(",
     "pub(crate) fn advance_write(",
-    "pub(crate) fn advance_write_confirmation(",
 ];
 
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
