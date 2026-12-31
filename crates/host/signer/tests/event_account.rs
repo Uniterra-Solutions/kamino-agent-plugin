@@ -21,9 +21,10 @@ use uniclaviger_host_signer::{
     AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
     GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
     GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
-    SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, StatusInput,
-    StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
-    allocate_event_flow, lock_flow, signer_unlock_flow,
+    SignEventInput, SignEventOutcome, SignEventTask, SignMessageV2Input, SignMessageV2Outcome,
+    SignMessageV2Task, SignerEngine, StatusInput, StatusOutcome, StatusTarget, StatusTask,
+    UnlockInput, UnlockOutcome, UnlockTask, allocate_event_flow, lock_flow, sign_event_flow,
+    signer_unlock_flow,
 };
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
@@ -135,6 +136,25 @@ fn allocate(
     }
 }
 
+fn sign_event(
+    engine: &mut SignerEngine,
+    request: &SignerSignEventAccountRequest,
+    now_ms: u64,
+) -> SignerResponseV2 {
+    match SignEventTask::new().sign(
+        engine,
+        SignEventInput {
+            channel: SignChannel::SignSocket,
+            frame_version: SIGNER_PROTOCOL_VERSION_V2,
+            request: request.clone(),
+            now_ms,
+        },
+    ) {
+        SignEventOutcome::Signed(signed) => SignerResponseV2::EventAccountSigned(signed),
+        SignEventOutcome::Rejected(error) => SignerResponseV2::Error(error),
+    }
+}
+
 fn sign_request(
     allocation: &uniclaviger_data::signer::SignerEventAccountAllocation,
     request_id: &str,
@@ -215,6 +235,65 @@ fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
         allocate_event_flow::State::Allocated.step(allocate_event_flow::Event::Start),
         None
     );
+    assert_eq!(
+        uniclaviger_kernel::validate_machine(&sign_event_flow::SPEC),
+        Ok(())
+    );
+    assert!(sign_event_flow::SPEC.open.is_empty());
+    assert_eq!(
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::Start),
+        Some(sign_event_flow::State::Validating)
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested
+            .step(sign_event_flow::Event::InvalidChannel),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested
+            .step(sign_event_flow::Event::InvalidVersion),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Validating
+            .step(sign_event_flow::Event::Validated),
+        Some(sign_event_flow::State::Authorizing)
+    );
+    assert_eq!(
+        sign_event_flow::State::Validating
+            .step(sign_event_flow::Event::Rejected),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Authorizing
+            .step(sign_event_flow::Event::Authorized),
+        Some(sign_event_flow::State::Signing)
+    );
+    assert_eq!(
+        sign_event_flow::State::Authorizing
+            .step(sign_event_flow::Event::Rejected),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Signed),
+        Some(sign_event_flow::State::Signed)
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Rejected),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::Validated),
+        None
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Start),
+        None
+    );
+    assert_eq!(
+        sign_event_flow::State::Signed.step(sign_event_flow::Event::Start),
+        None
+    );
 }
 
 #[test]
@@ -245,7 +324,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
 
     let message = b"complete frozen burn transaction message bytes";
     let request = sign_request(&allocation, "req-event-1", "bridge-event-1", message);
-    let signed = match engine.sign_event_account(&request, 2_000) {
+    let signed = match sign_event(&mut engine, &request, 2_000) {
         SignerResponseV2::EventAccountSigned(signed) => signed,
         other => panic!("unexpected event sign response {other:?}"),
     };
@@ -254,7 +333,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
 
     // Single use: the key is wiped immediately after signing delivery.
     assert_eq!(
-        engine.sign_event_account(&request, 2_100),
+        sign_event(&mut engine, &request, 2_100),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     assert!(legacy_locked(&engine));
@@ -267,7 +346,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
     let second = allocate(&mut engine, "bridge-event-2", 3_000);
     let wrong_transfer = sign_request(&second, "req-wrong-transfer", "bridge-event-other", message);
     assert_eq!(
-        engine.sign_event_account(&wrong_transfer, 3_100),
+        sign_event(&mut engine, &wrong_transfer, 3_100),
         SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch)
     );
     let wrong_key = SignerSignEventAccountRequest::new(
@@ -284,7 +363,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
     )
     .unwrap();
     assert_eq!(
-        engine.sign_event_account(&wrong_key, 3_200),
+        sign_event(&mut engine, &wrong_key, 3_200),
         SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch)
     );
     let wrong_digest = SignerSignEventAccountRequest::new(
@@ -301,7 +380,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
     )
     .unwrap();
     assert_eq!(
-        engine.sign_event_account(&wrong_digest, 3_300),
+        sign_event(&mut engine, &wrong_digest, 3_300),
         SignerResponseV2::Error(SignerProtocolError::InvalidRequest)
     );
     let forged_handle = SignerSignEventAccountRequest::new(
@@ -318,13 +397,13 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
     )
     .unwrap();
     assert_eq!(
-        engine.sign_event_account(&forged_handle, 3_400),
+        sign_event(&mut engine, &forged_handle, 3_400),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     // The failed attempts did not consume or corrupt the still-active handle.
     let good = sign_request(&second, "req-good", "bridge-event-2", message);
     assert!(matches!(
-        engine.sign_event_account(&good, 3_500),
+        sign_event(&mut engine, &good, 3_500),
         SignerResponseV2::EventAccountSigned(_)
     ));
 
@@ -387,7 +466,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     let message = b"frozen burn bytes for unlock separation";
     let request = sign_request(&allocation, "req-sep-1", "bridge-event-sep-1", message);
     assert!(matches!(
-        engine.sign_event_account(&request, 10),
+        sign_event(&mut engine, &request, 10),
         SignerResponseV2::EventAccountSigned(_)
     ));
     assert!(legacy_locked(&engine));
@@ -428,13 +507,13 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     // The previously used event handle remains unavailable; only an explicit
     // new allocation creates a fresh independent capability.
     assert_eq!(
-        engine.sign_event_account(&request, 50),
+        sign_event(&mut engine, &request, 50),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     let fresh = allocate(&mut engine, "bridge-event-sep-2", 60);
     let fresh_request = sign_request(&fresh, "req-sep-2", "bridge-event-sep-2", message);
     assert!(matches!(
-        engine.sign_event_account(&fresh_request, 70),
+        sign_event(&mut engine, &fresh_request, 70),
         SignerResponseV2::EventAccountSigned(_)
     ));
     // Event signing leaves main-slot successful-sign time untouched.
@@ -466,7 +545,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     let third = allocate(&mut engine, "bridge-event-sep-3", 100);
     let third_request = sign_request(&third, "req-sep-3", "bridge-event-sep-3", message);
     assert!(matches!(
-        engine.sign_event_account(&third_request, 110),
+        sign_event(&mut engine, &third_request, 110),
         SignerResponseV2::EventAccountSigned(_)
     ));
     assert!(legacy_locked(&engine));
@@ -500,7 +579,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     }
     let request = sign_request(&first, "req-retire-1", "bridge-event-retire-1", message);
     assert_eq!(
-        engine.sign_event_account(&request, 150),
+        sign_event(&mut engine, &request, 150),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     assert!(engine.audit_events().iter().any(|event| {
@@ -532,7 +611,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     let second = allocate(&mut engine, "bridge-event-retire-2", 1_000);
     let second_request = sign_request(&second, "req-retire-2", "bridge-event-retire-2", message);
     let signed: SignerEventAccountSignature =
-        match engine.sign_event_account(&second_request, 1_100) {
+        match sign_event(&mut engine, &second_request, 1_100) {
             SignerResponseV2::EventAccountSigned(signed) => signed,
             other => panic!("unexpected sign {other:?}"),
         };
@@ -552,7 +631,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
         SignerResponseV2::EventAccountRetired(_)
     ));
     assert_eq!(
-        engine.sign_event_account(&second_request, 1_300),
+        sign_event(&mut engine, &second_request, 1_300),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
 
@@ -562,7 +641,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     engine.tick(2_000 + 299_999);
     engine.tick(2_000 + 300_000);
     assert_eq!(
-        engine.sign_event_account(&third_request, 2_300_001),
+        sign_event(&mut engine, &third_request, 2_300_001),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     assert!(engine.audit_events().iter().any(|event| {
@@ -607,7 +686,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
             && event.detail().contains("result=process_end")
     }));
     assert_eq!(
-        engine.sign_event_account(&fourth_request, 3_600),
+        sign_event(&mut engine, &fourth_request, 3_600),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
 
@@ -627,14 +706,14 @@ fn event_capability_expiry_boundary_is_monotonic_elapsed_ttl() {
     let before = allocate(&mut engine, "bridge-event-299999", 1_000);
     let before_request = sign_request(&before, "req-before", "bridge-event-299999", message);
     assert!(matches!(
-        engine.sign_event_account(&before_request, 1_000 + 299_999),
+        sign_event(&mut engine, &before_request, 1_000 + 299_999),
         SignerResponseV2::EventAccountSigned(_)
     ));
 
     let at = allocate(&mut engine, "bridge-event-300000", 1_000);
     let at_request = sign_request(&at, "req-at", "bridge-event-300000", message);
     assert_eq!(
-        engine.sign_event_account(&at_request, 1_000 + 300_000),
+        sign_event(&mut engine, &at_request, 1_000 + 300_000),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     assert!(engine.audit_events().iter().any(|event| {
@@ -670,7 +749,7 @@ fn event_account_handle_is_runtime_issued_and_restart_is_fail_closed() {
     let mut restarted = SignerEngine::new(cfg, 0).unwrap();
     let old_request = sign_request(&first_allocation, "req-old", "bridge-handle-1", b"old");
     assert_eq!(
-        restarted.sign_event_account(&old_request, 10),
+        sign_event(&mut restarted, &old_request, 10),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
     let fresh = allocate(&mut restarted, "bridge-handle-3", 0);
@@ -678,7 +757,7 @@ fn event_account_handle_is_runtime_issued_and_restart_is_fail_closed() {
     assert_ne!(fresh.handle().as_str(), second_handle.as_str());
     let fresh_request = sign_request(&fresh, "req-fresh", "bridge-handle-3", b"fresh");
     assert!(matches!(
-        restarted.sign_event_account(&fresh_request, 10),
+        sign_event(&mut restarted, &fresh_request, 10),
         SignerResponseV2::EventAccountSigned(_)
     ));
 }
@@ -751,4 +830,9 @@ fn signer_runtime_owns_single_event_account_handle_issuer() {
     );
     assert!(engine.contains("engine.event_accounts.contains_key(candidate)"));
     assert!(!engine.contains("pub fn allocate_event_account("));
+    assert!(!engine.contains("pub fn sign_event_account("));
+    assert!(engine.contains("pub sign_event_flow {"));
+    assert!(engine.contains("pub struct SignEventTask;"));
+    assert!(engine.contains("AuthorizeEventUseTask::new().authorize_event_use("));
+    assert!(engine.contains("OpenSslSignEventTask::new().sign("));
 }

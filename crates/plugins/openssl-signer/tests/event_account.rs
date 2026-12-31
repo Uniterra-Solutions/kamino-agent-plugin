@@ -6,8 +6,8 @@ use uniclaviger_data::write::{MAX_TRANSACTION_BYTES, WriteErrorCode};
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{
     EphemeralEventKey, GenerateEventKeyOutcome, GenerateEventKeyTask, GenerateHandleOutcome,
-    GenerateHandleTask, generate_event_key_flow, generate_handle_flow, sign_event_account_message,
-    verify_message,
+    GenerateHandleTask, SignEventOutcome, SignEventTask, generate_event_key_flow,
+    generate_handle_flow, sign_event_flow, verify_message,
 };
 
 fn generate_event_key() -> (EphemeralEventKey, uniclaviger_data::write::SignerPublicKey) {
@@ -22,6 +22,7 @@ fn ephemeral_event_key_generation_is_unique_memory_only_and_signs_exact_bytes() 
     for (name, spec) in [
         ("generate_event_key_flow", &generate_event_key_flow::SPEC),
         ("generate_handle_flow", &generate_handle_flow::SPEC),
+        ("sign_event_flow", &sign_event_flow::SPEC),
     ] {
         assert_eq!(validate_machine(spec), Ok(()), "{name} invalid");
         assert!(spec.open.is_empty(), "{name} uses open states");
@@ -69,6 +70,26 @@ fn ephemeral_event_key_generation_is_unique_memory_only_and_signs_exact_bytes() 
         generate_handle_flow::State::Generating.step(generate_handle_flow::Event::Start),
         None
     );
+    assert_eq!(
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::Start),
+        Some(sign_event_flow::State::Signing)
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Signed),
+        Some(sign_event_flow::State::Signed)
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Rejected),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::Signed),
+        None
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Start),
+        None
+    );
 
     let (first, first_public) = generate_event_key();
     let (second, second_public) = generate_event_key();
@@ -76,15 +97,24 @@ fn ephemeral_event_key_generation_is_unique_memory_only_and_signs_exact_bytes() 
     assert!(first_public.bytes().iter().any(|byte| *byte != 0));
 
     let message = b"complete frozen Solana burn transaction message bytes";
-    let signature = sign_event_account_message(&first, message).unwrap();
+    let signature = match SignEventTask::new().sign(&first, message) {
+        SignEventOutcome::Signed(signature) => signature,
+        other => panic!("unexpected sign event outcome {other:?}"),
+    };
     assert_eq!(signature.bytes().len(), 64);
     verify_message(&first_public, message, &signature).unwrap();
     assert_eq!(
         verify_message(&first_public, b"other message", &signature),
         Err(WriteErrorCode::SignerDenied)
     );
-    assert!(sign_event_account_message(&first, &[]).is_err());
-    assert!(sign_event_account_message(&first, &vec![1u8; MAX_TRANSACTION_BYTES + 1]).is_err());
+    assert!(matches!(
+        SignEventTask::new().sign(&first, &[]),
+        SignEventOutcome::Rejected(_)
+    ));
+    assert!(matches!(
+        SignEventTask::new().sign(&first, &vec![1u8; MAX_TRANSACTION_BYTES + 1]),
+        SignEventOutcome::Rejected(_)
+    ));
 
     drop(first);
     drop(second);

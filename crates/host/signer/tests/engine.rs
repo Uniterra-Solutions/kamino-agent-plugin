@@ -21,7 +21,8 @@ use uniclaviger_host_signer::{
     SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
     allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, serve_flow,
-    sign_message_v1_flow, sign_message_v2_flow, signer_unlock_flow, status_flow, unlock_flow,
+    sign_event_flow, sign_message_v1_flow, sign_message_v2_flow, signer_unlock_flow, status_flow,
+    unlock_flow,
 };
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
@@ -369,6 +370,7 @@ fn unlock_machine_declares_every_cell() {
         ("sign_message_v1_flow", &sign_message_v1_flow::SPEC),
         ("sign_message_v2_flow", &sign_message_v2_flow::SPEC),
         ("allocate_event_flow", &allocate_event_flow::SPEC),
+        ("sign_event_flow", &sign_event_flow::SPEC),
     ] {
         assert_eq!(validate_machine(spec), Ok(()), "{name} invalid");
         assert!(spec.open.is_empty(), "{name} uses open states");
@@ -419,6 +421,48 @@ fn unlock_machine_declares_every_cell() {
     );
     assert_eq!(
         allocate_event_flow::State::Registering.step(allocate_event_flow::Event::Start),
+        None
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::Start),
+        Some(sign_event_flow::State::Validating)
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested
+            .step(sign_event_flow::Event::InvalidChannel),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested
+            .step(sign_event_flow::Event::InvalidVersion),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Validating
+            .step(sign_event_flow::Event::Validated),
+        Some(sign_event_flow::State::Authorizing)
+    );
+    assert_eq!(
+        sign_event_flow::State::Validating
+            .step(sign_event_flow::Event::Rejected),
+        Some(sign_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        sign_event_flow::State::Authorizing
+            .step(sign_event_flow::Event::Authorized),
+        Some(sign_event_flow::State::Signing)
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Signed),
+        Some(sign_event_flow::State::Signed)
+    );
+    assert_eq!(
+        sign_event_flow::State::Signing
+            .step(sign_event_flow::Event::Authorized),
+        None
+    );
+    assert_eq!(
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::Validated),
         None
     );
     assert_eq!(
@@ -1418,6 +1462,8 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(server.contains("GetIdentityV2Task::new().get_identity("));
     assert!(server.contains("SignMessageV1Task::new().sign("));
     assert!(server.contains("SignMessageV2Task::new().sign("));
+    assert!(server.contains("SignEventTask::new().sign("));
+    assert!(!server.contains("engine.sign_event_account("));
     assert!(!server.contains("engine.identity()"));
     assert!(!server.contains("engine.sign("));
     assert!(!server.contains("engine.slot_identity("));
@@ -1453,6 +1499,11 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(engine.contains("pub get_identity_v2_flow {"));
     assert!(engine.contains("pub sign_message_v1_flow {"));
     assert!(engine.contains("pub sign_message_v2_flow {"));
+    assert!(engine.contains("pub sign_event_flow {"));
+    assert!(engine.contains("pub struct SignEventTask;"));
+    assert!(engine.contains("AuthorizeEventUseTask::new().authorize_event_use("));
+    assert!(engine.contains("OpenSslSignEventTask::new().sign("));
+    assert!(!engine.contains("pub fn sign_event_account("));
     assert!(engine.contains("pub struct GetIdentityV1Task;"));
     assert!(engine.contains("pub struct GetIdentityV2Task;"));
     assert!(engine.contains("pub struct SignMessageV1Task;"));
@@ -1489,6 +1540,7 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(!openssl_lib.contains("pub fn unlock_evm_key("));
     assert!(!openssl_lib.contains("pub fn sign_message("));
     assert!(!openssl_lib.contains("pub fn sign_evm_digest("));
+    assert!(!openssl_lib.contains("pub fn sign_event_account_message("));
     let openssl_task = std::fs::read_to_string(openssl_src.join("task.rs")).unwrap();
     assert!(openssl_task.contains("pub unlock_primary_flow {"));
     assert!(openssl_task.contains("pub unlock_secondary_flow {"));
@@ -1500,6 +1552,8 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(openssl_task.contains("pub struct SignMessageTask;"));
     assert!(openssl_task.contains("pub sign_digest_flow {"));
     assert!(openssl_task.contains("pub struct SignDigestTask;"));
+    assert!(openssl_task.contains("pub sign_event_flow {"));
+    assert!(openssl_task.contains("pub struct SignEventTask;"));
     assert!(!openssl_task.contains("unlock_key_task"));
     assert!(!openssl_task.contains("unlock_evm_key_task"));
     let openssl_key_store = std::fs::read_to_string(openssl_src.join("key_store.rs")).unwrap();

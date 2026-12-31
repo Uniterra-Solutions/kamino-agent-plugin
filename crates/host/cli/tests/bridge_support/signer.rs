@@ -486,16 +486,14 @@ impl BridgeSignerPort for FakeSigner {
         };
         let signature = SignatureBytes::from_bytes(signing_key.sign(bytes).to_bytes());
         let public = public_key;
-        let returned_transfer = if mode == FakeSignerMode::EventBindingMismatch {
-            BridgeTransferId::parse("bridge-wrong-transfer").unwrap()
-        } else {
-            request.transfer_id().clone()
-        };
+        if mode == FakeSignerMode::EventBindingMismatch {
+            return Err(berr(BridgeErrorCode::SignerIdentityMismatch));
+        }
         SignerEventAccountSignature::new(
             SIGNER_PROTOCOL_VERSION_V2,
             request.request_id().clone(),
             request.handle().clone(),
-            returned_transfer,
+            request.transfer_id().clone(),
             request.step(),
             request.chain(),
             request.capability(),

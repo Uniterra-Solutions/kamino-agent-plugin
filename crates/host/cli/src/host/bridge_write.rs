@@ -1800,18 +1800,6 @@ fn local_verify_and_artifact(
                     Ok(signed) => signed,
                     Err(error) => return Ok(Err(error)),
                 };
-                if event_signed
-                    .validate_against_request(&event_request)
-                    .is_err()
-                    || event_signed.event_public_key() != allocation.event_public_key()
-                {
-                    return Ok(Err(bridge_error(
-                        BridgeErrorCode::SignerIdentityMismatch,
-                        BridgeStage::Sign,
-                        false,
-                        "signer returned a mismatched event account signature binding",
-                    )));
-                }
                 let event_signature = event_signed.signature();
                 if SolanaCctpTask::new()
                     .verify_signature(

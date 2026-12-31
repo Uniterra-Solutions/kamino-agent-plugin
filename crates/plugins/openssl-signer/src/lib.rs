@@ -57,8 +57,9 @@
 //! use uniclaviger_openssl_signer::sign_evm_digest;
 //! ```
 //!
-//! Event-key generation and handle issuance are closed provider operations;
-//! the old bare helpers and public key-object methods are withdrawn:
+//! Event-key generation, handle issuance and ephemeral event signing are
+//! closed provider operations; the old bare helpers, event signing function
+//! and public key-object methods are withdrawn:
 //!
 //! ```compile_fail
 //! use uniclaviger_openssl_signer::generate_event_account_key;
@@ -66,6 +67,10 @@
 //!
 //! ```compile_fail
 //! use uniclaviger_openssl_signer::random_event_account_handle;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::sign_event_account_message;
 //! ```
 //!
 //! ```compile_fail
@@ -90,11 +95,11 @@ pub use task::{
     DestroyKeyInput, DestroyKeyOutcome, DestroyKeyTask, GenerateEventKeyOutcome,
     GenerateEventKeyTask, GenerateHandleOutcome, GenerateHandleTask, HardenOutcome, HardenTask,
     InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER, OpenSslCapabilities, ProbeInput,
-    ProbeOutcome, ProbeTask, SignDigestOutcome, SignDigestTask, SignMessageOutcome,
-    SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome,
-    UnlockSecondaryTask, destroy_key_flow, generate_event_key_flow, generate_handle_flow,
-    harden_flow, inspect_key_flow, probe_flow, sign_digest_flow, sign_message_flow,
-    unlock_primary_flow, unlock_secondary_flow,
+    ProbeOutcome, ProbeTask, SignDigestOutcome, SignDigestTask, SignEventOutcome,
+    SignEventTask, SignMessageOutcome, SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask,
+    UnlockSecondaryOutcome, UnlockSecondaryTask, destroy_key_flow, generate_event_key_flow,
+    generate_handle_flow, harden_flow, inspect_key_flow, probe_flow, sign_digest_flow,
+    sign_event_flow, sign_message_flow, unlock_primary_flow, unlock_secondary_flow,
 };
 
 /// Verify one Ed25519 signature over the complete message bytes.
@@ -125,11 +130,3 @@ pub fn verify_evm_digest(
     task::verify_evm_digest_task(public_key, address, digest, signature)
 }
 
-/// Sign one complete unsigned Solana transaction message with the ephemeral
-/// event-account key.
-pub fn sign_event_account_message(
-    key: &EphemeralEventKey,
-    message: &[u8],
-) -> Result<SignatureBytes, WriteErrorCode> {
-    task::sign_ephemeral_event_message_task(key, message)
-}

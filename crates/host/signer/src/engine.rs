@@ -18,8 +18,10 @@ use sha2::{Digest, Sha256};
 use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
 use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_component_write_transaction::{
-    AuthorizeSignatureInput, AuthorizeSignatureOutcome, AuthorizeSignatureTask, MatchIdentityInput,
-    MatchIdentityOutcome, MatchIdentityTask,
+    AuthorizeEventUseInput, AuthorizeEventUseOutcome, AuthorizeEventUseTask,
+    AuthorizeSignatureInput, AuthorizeSignatureOutcome, AuthorizeSignatureTask,
+    EventAccountPublicBinding, EventAccountUseState, MatchIdentityInput, MatchIdentityOutcome,
+    MatchIdentityTask,
 };
 use uniclaviger_data::signer::{
     EvmAddress, EvmPublicKey, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS, SIGNER_PROTOCOL_VERSION,
@@ -39,9 +41,10 @@ use uniclaviger_kernel::machine;
 use uniclaviger_openssl_signer::{
     DestroyKeyInput, DestroyKeyTask, EphemeralEventKey, GenerateEventKeyOutcome,
     GenerateEventKeyTask, InspectKeyTask, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes,
-    ProbeInput, ProbeTask, SignDigestOutcome, SignDigestTask, SignMessageOutcome, SignMessageTask,
+    ProbeInput, ProbeTask, SignDigestOutcome, SignDigestTask, SignEventOutcome as OpenSslSignEventOutcome,
+    SignEventTask as OpenSslSignEventTask, SignMessageOutcome, SignMessageTask,
     UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask,
-    UnlockedEvmKey, UnlockedKey, sign_event_account_message, verify_message,
+    UnlockedEvmKey, UnlockedKey, verify_message,
 };
 
 use crate::host_internal::RuntimeHandles;
@@ -2220,6 +2223,344 @@ impl AllocateEventTask {
     }
 }
 
+machine! {
+    /// SignEvent operation: validate the sign channel, v2 frame/request
+    /// version, exact message digest, handle existence, complete public
+    /// binding, lifecycle state, expiry and one-time bound digest through the
+    /// pure `AuthorizeEventUse` operation, then make exactly one provider
+    /// signing call, verify locally, wipe the key and audit. It never changes
+    /// or authorizes any unlockable key slot. Every other cell is an explicit
+    /// reject returning `None`.
+    pub sign_event_flow {
+        initial: Requested;
+        states { Requested, Validating, Authorizing, Signing }
+        terminal { Signed, Rejected }
+        events {
+            Start, InvalidChannel, InvalidVersion, Validated, Rejected, Authorized, Signed
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Validating,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+            }
+            Validating {
+                Validated => Authorizing,
+                Rejected => Rejected,
+            }
+            Authorizing {
+                Authorized => Signing,
+                Rejected => Rejected,
+            }
+            Signing {
+                Signed => Signed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Rejected, Validated, Authorized, Signed }
+            Validating { Start, InvalidChannel, InvalidVersion, Authorized, Signed }
+            Authorizing { Start, InvalidChannel, InvalidVersion, Validated, Signed }
+            Signing { Start, InvalidChannel, InvalidVersion, Validated, Authorized }
+        }
+    }
+}
+
+/// Input to the single `SignEvent` operation.
+#[derive(Debug, Clone)]
+pub struct SignEventInput {
+    pub channel: SignChannel,
+    pub frame_version: u16,
+    pub request: SignerSignEventAccountRequest,
+    pub now_ms: u64,
+}
+
+/// Typed answer of the single `SignEvent` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignEventOutcome {
+    Signed(SignerEventAccountSignature),
+    Rejected(SignerProtocolError),
+}
+
+impl SignEventOutcome {
+    pub fn terminal_state(&self) -> sign_event_flow::State {
+        match self {
+            Self::Signed(_) => sign_event_flow::State::Signed,
+            Self::Rejected(_) => sign_event_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public `SignEvent` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SignEventTask;
+
+impl SignEventTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn sign(&self, engine: &mut SignerEngine, input: SignEventInput) -> SignEventOutcome {
+        let SignEventInput {
+            channel,
+            frame_version,
+            request,
+            now_ms,
+        } = input;
+        let mut state = sign_event_flow::State::Requested;
+        if channel != SignChannel::SignSocket {
+            let terminal = state
+                .step(sign_event_flow::Event::InvalidChannel)
+                .expect("sign_event_flow declares InvalidChannel");
+            debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+            return SignEventOutcome::Rejected(SignerProtocolError::InvalidRequest);
+        }
+        if frame_version != SIGNER_PROTOCOL_VERSION_V2 {
+            let terminal = state
+                .step(sign_event_flow::Event::InvalidVersion)
+                .expect("sign_event_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+            return SignEventOutcome::Rejected(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            );
+        }
+        state = state
+            .step(sign_event_flow::Event::Start)
+            .expect("sign_event_flow accepts Start from Requested");
+        let fail = |engine: &mut SignerEngine, result: &str, digest: Option<MessageDigest>| {
+            engine.audit.push(AuditEvent::new_event_account(
+                now_ms,
+                "event_account_sign",
+                event_account_audit_detail(
+                    request.transfer_id(),
+                    request.step(),
+                    Some(request.event_public_key()),
+                    digest,
+                    result,
+                ),
+            ));
+        };
+        engine.tick(now_ms);
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            fail(engine, "unsupported_protocol_version", None);
+            let terminal = state
+                .step(sign_event_flow::Event::Rejected)
+                .expect("sign_event_flow declares Rejected");
+            debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+            return SignEventOutcome::Rejected(SignerProtocolError::UnsupportedProtocolVersion);
+        }
+        let computed = Sha256::digest(request.message_bytes());
+        let mut expected_digest = [0u8; 32];
+        expected_digest.copy_from_slice(&computed);
+        if expected_digest != request.message_digest().bytes() {
+            fail(engine, "digest_mismatch", Some(request.message_digest()));
+            let terminal = state
+                .step(sign_event_flow::Event::Rejected)
+                .expect("sign_event_flow declares Rejected");
+            debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+            return SignEventOutcome::Rejected(SignerProtocolError::InvalidRequest);
+        }
+        let Some(entry) = engine.event_accounts.get(request.handle()) else {
+            fail(engine, "unavailable", Some(request.message_digest()));
+            let terminal = state
+                .step(sign_event_flow::Event::Rejected)
+                .expect("sign_event_flow declares Rejected");
+            debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+            return SignEventOutcome::Rejected(SignerProtocolError::EventAccountUnavailable);
+        };
+        let expected_binding = EventAccountPublicBinding {
+            handle: request.handle().clone(),
+            transfer_id: entry.transfer_id.clone(),
+            step: entry.step,
+            chain: entry.chain,
+            capability: entry.capability,
+            public_key: entry.public_key.clone(),
+            expires_at_ms: entry.expires_at_ms,
+        };
+        let offered_binding = EventAccountPublicBinding {
+            handle: request.handle().clone(),
+            transfer_id: request.transfer_id().clone(),
+            step: request.step(),
+            chain: request.chain(),
+            capability: request.capability(),
+            public_key: request.event_public_key().clone(),
+            expires_at_ms: entry.expires_at_ms,
+        };
+        let use_state = match entry.state {
+            EventAccountState::Active => EventAccountUseState::Active,
+            EventAccountState::Signed => EventAccountUseState::Signed,
+            EventAccountState::Retired => EventAccountUseState::Retired,
+            EventAccountState::Expired => EventAccountUseState::Expired,
+        };
+        let bound_digest = if entry.state == EventAccountState::Active
+            && !elapsed_deadline_reached(now_ms, entry.expires_at_ms)
+        {
+            entry.bound_digest
+        } else {
+            None
+        };
+        let entry_state = entry.state;
+        let public_key = entry.public_key.clone();
+        let expires_at_ms = entry.expires_at_ms;
+        let authorization = AuthorizeEventUseTask::new().authorize_event_use(
+            &AuthorizeEventUseInput {
+                expected: expected_binding,
+                offered: offered_binding,
+                state: use_state,
+                bound_digest,
+                request_digest: request.message_digest(),
+                now_ms,
+            },
+        );
+        match authorization {
+            AuthorizeEventUseOutcome::PermittedOnce => {}
+            AuthorizeEventUseOutcome::WrongPurpose
+            | AuthorizeEventUseOutcome::WrongIdentity
+            | AuthorizeEventUseOutcome::SlotMismatch => {
+                fail(engine, "binding_mismatch", Some(request.message_digest()));
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                return SignEventOutcome::Rejected(
+                    SignerProtocolError::EventAccountBindingMismatch,
+                );
+            }
+            AuthorizeEventUseOutcome::WrongDigest => {
+                fail(
+                    engine,
+                    "digest_binding_mismatch",
+                    Some(request.message_digest()),
+                );
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                return SignEventOutcome::Rejected(
+                    SignerProtocolError::EventAccountBindingMismatch,
+                );
+            }
+            AuthorizeEventUseOutcome::Consumed => {
+                let result = match entry_state {
+                    EventAccountState::Signed => "already_used",
+                    EventAccountState::Retired => "retired",
+                    _ => "already_used",
+                };
+                fail(engine, result, Some(request.message_digest()));
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                return SignEventOutcome::Rejected(SignerProtocolError::EventAccountUnavailable);
+            }
+            AuthorizeEventUseOutcome::Expired => {
+                fail(engine, "expired", Some(request.message_digest()));
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                return SignEventOutcome::Rejected(SignerProtocolError::EventAccountUnavailable);
+            }
+        }
+        state = state
+            .step(sign_event_flow::Event::Validated)
+            .expect("sign_event_flow accepts Validated from Validating");
+        let signature_result = {
+            let entry = engine
+                .event_accounts
+                .get_mut(request.handle())
+                .expect("event account entry exists");
+            entry.bound_digest = Some(request.message_digest());
+            match entry.key.as_ref() {
+                Some(key) => match OpenSslSignEventTask::new().sign(key, request.message_bytes()) {
+                    OpenSslSignEventOutcome::Signed(signature) => Ok(signature),
+                    OpenSslSignEventOutcome::Rejected(_) => Err("sign_failed"),
+                },
+                None => Err("unavailable"),
+            }
+        };
+        let signature = match signature_result {
+            Ok(signature) => signature,
+            Err(result) => {
+                fail(engine, result, Some(request.message_digest()));
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                return SignEventOutcome::Rejected(SignerProtocolError::EventAccountUnavailable);
+            }
+        };
+        if verify_message(&public_key, request.message_bytes(), &signature).is_err() {
+            fail(engine, "local_verify_failed", Some(request.message_digest()));
+            let terminal = state
+                .step(sign_event_flow::Event::Rejected)
+                .expect("sign_event_flow declares Rejected");
+            debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+            return SignEventOutcome::Rejected(SignerProtocolError::EventAccountUnavailable);
+        }
+        state = state
+            .step(sign_event_flow::Event::Authorized)
+            .expect("sign_event_flow accepts Authorized from Authorizing");
+        if let Some(entry) = engine.event_accounts.get_mut(request.handle()) {
+            entry.state = EventAccountState::Signed;
+            if let Some(key) = entry.key.take() {
+                drop(key);
+            }
+        }
+        engine.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_sign",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                Some(request.message_digest()),
+                "signed",
+            ),
+        ));
+        engine.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_wipe",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                Some(request.message_digest()),
+                "wiped_after_sign",
+            ),
+        ));
+        match SignerEventAccountSignature::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            request.request_id().clone(),
+            request.handle().clone(),
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public_key,
+            request.message_digest(),
+            signature,
+            expires_at_ms,
+        ) {
+            Ok(signed) => {
+                let terminal = state
+                    .step(sign_event_flow::Event::Signed)
+                    .expect("sign_event_flow declares Signed");
+                debug_assert_eq!(terminal, sign_event_flow::State::Signed);
+                SignEventOutcome::Signed(signed)
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                SignEventOutcome::Rejected(error)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventAccountState {
     Active,
@@ -2624,154 +2965,6 @@ impl SignerEngine {
                     runtime.idle_deadline_ms = Some(deadline);
                 }
             }
-        }
-    }
-
-    /// Sign exactly one frozen burn transaction with the bound ephemeral event
-    /// account capability. The capability is single-use: the key is wiped
-    /// immediately after signing, and any wrong binding, digest, retired,
-    /// expired or already-used handle fails closed with no fallback.
-    pub fn sign_event_account(
-        &mut self,
-        request: &SignerSignEventAccountRequest,
-        now_ms: u64,
-    ) -> SignerResponseV2 {
-        self.tick(now_ms);
-        let fail = |engine: &mut SignerEngine, result: &str, digest: Option<MessageDigest>| {
-            engine.audit.push(AuditEvent::new_event_account(
-                now_ms,
-                "event_account_sign",
-                event_account_audit_detail(
-                    request.transfer_id(),
-                    request.step(),
-                    Some(request.event_public_key()),
-                    digest,
-                    result,
-                ),
-            ));
-        };
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            fail(self, "unsupported_protocol_version", None);
-            return SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        let computed = Sha256::digest(request.message_bytes());
-        let mut expected_digest = [0u8; 32];
-        expected_digest.copy_from_slice(&computed);
-        if expected_digest != request.message_digest().bytes() {
-            fail(self, "digest_mismatch", Some(request.message_digest()));
-            return SignerResponseV2::Error(SignerProtocolError::InvalidRequest);
-        }
-        let Some(entry) = self.event_accounts.get(request.handle()) else {
-            fail(self, "unavailable", Some(request.message_digest()));
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-        };
-        if entry.transfer_id != *request.transfer_id()
-            || entry.step != request.step()
-            || entry.chain != request.chain()
-            || entry.capability != request.capability()
-            || entry.public_key != *request.event_public_key()
-        {
-            let entry_public = entry.public_key.clone();
-            fail(self, "binding_mismatch", Some(request.message_digest()));
-            let _ = entry_public;
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch);
-        }
-        match entry.state {
-            EventAccountState::Active => {}
-            EventAccountState::Signed => {
-                fail(self, "already_used", Some(request.message_digest()));
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            }
-            EventAccountState::Retired => {
-                fail(self, "retired", Some(request.message_digest()));
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            }
-            EventAccountState::Expired => {
-                fail(self, "expired", Some(request.message_digest()));
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            }
-        }
-        if elapsed_deadline_reached(now_ms, entry.expires_at_ms) {
-            fail(self, "expired", Some(request.message_digest()));
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-        }
-        if let Some(bound) = entry.bound_digest
-            && bound != request.message_digest()
-        {
-            fail(
-                self,
-                "digest_binding_mismatch",
-                Some(request.message_digest()),
-            );
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch);
-        }
-        let public_key = entry.public_key.clone();
-        let expires_at_ms = entry.expires_at_ms;
-        let signature = {
-            let entry = self
-                .event_accounts
-                .get_mut(request.handle())
-                .expect("event account entry exists");
-            entry.bound_digest = Some(request.message_digest());
-            let Some(key) = entry.key.as_ref() else {
-                fail(self, "unavailable", Some(request.message_digest()));
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            };
-            match sign_event_account_message(key, request.message_bytes()) {
-                Ok(signature) => signature,
-                Err(_) => {
-                    fail(self, "sign_failed", Some(request.message_digest()));
-                    return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-                }
-            }
-        };
-        if verify_message(&public_key, request.message_bytes(), &signature).is_err() {
-            fail(self, "local_verify_failed", Some(request.message_digest()));
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-        }
-        if let Some(entry) = self.event_accounts.get_mut(request.handle()) {
-            entry.state = EventAccountState::Signed;
-            if let Some(key) = entry.key.take() {
-                drop(key);
-            }
-        }
-        self.audit.push(AuditEvent::new_event_account(
-            now_ms,
-            "event_account_sign",
-            event_account_audit_detail(
-                request.transfer_id(),
-                request.step(),
-                Some(&public_key),
-                Some(request.message_digest()),
-                "signed",
-            ),
-        ));
-        self.audit.push(AuditEvent::new_event_account(
-            now_ms,
-            "event_account_wipe",
-            event_account_audit_detail(
-                request.transfer_id(),
-                request.step(),
-                Some(&public_key),
-                Some(request.message_digest()),
-                "wiped_after_sign",
-            ),
-        ));
-        match SignerEventAccountSignature::new(
-            SIGNER_PROTOCOL_VERSION_V2,
-            request.request_id().clone(),
-            request.handle().clone(),
-            request.transfer_id().clone(),
-            request.step(),
-            request.chain(),
-            request.capability(),
-            public_key,
-            request.message_digest(),
-            signature,
-            expires_at_ms,
-        ) {
-            Ok(signed) => SignerResponseV2::EventAccountSigned(signed),
-            Err(error) => SignerResponseV2::Error(error),
         }
     }
 
