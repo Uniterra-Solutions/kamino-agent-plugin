@@ -21,6 +21,7 @@ use uniclaviger_data::position::PositionAction;
 use uniclaviger_data::shapes::AccountId;
 use uniclaviger_data::write::{AccountMetaPlan, WriteErrorCode};
 
+use crate::collateral::position_farm::{ContractFailure, FarmConfig, farm_sync_enabled};
 pub(crate) use crate::layout::farm_layout::FarmSide;
 use crate::layout::farm_layout::{derive_user_state as derive_farm_user_state, farms_program_key};
 
@@ -117,9 +118,12 @@ pub(crate) fn derive_v2_farm_metas(
     klend_program: &Pubkey,
     sensitive: &[Pubkey],
 ) -> Result<V2FarmMetas, FarmMetaError> {
-    if debt_farm.is_some() {
-        return Err(FarmMetaError::TargetDebtFarmUnsupported);
-    }
+    let config = FarmConfig::from_presence(collateral_farm.is_some(), debt_farm.is_some());
+    let sync_enabled =
+        farm_sync_enabled(action, true, config).map_err(|failure| match failure {
+            ContractFailure::TargetDebtFarmUnsupported => FarmMetaError::TargetDebtFarmUnsupported,
+            _ => FarmMetaError::InvalidFarmState,
+        })?;
     let side = FarmSide::for_action(action);
     let farms_program = farms_program_key();
     let aliases_sensitive = |key: &Pubkey| {
@@ -129,6 +133,9 @@ pub(crate) fn derive_v2_farm_metas(
             || *key == *obligation
             || sensitive.iter().any(|entry| entry == key)
     };
+    if !sync_enabled {
+        return Ok(V2FarmMetas::placeholder(klend_program));
+    }
     match side {
         FarmSide::Collateral => match collateral_farm {
             None => Ok(V2FarmMetas::placeholder(klend_program)),

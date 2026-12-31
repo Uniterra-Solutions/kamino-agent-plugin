@@ -26,6 +26,7 @@ use uniclaviger_data::position::{
 use uniclaviger_data::shapes::{AccountId, ExactDecimal, Slot};
 use uniclaviger_data::write::{InstructionKind, SimulationOutcome, WriteErrorCode};
 
+use crate::collateral::position_farm::{FarmConfig, farm_sync_enabled};
 use crate::collateral::{
     ATA_ACCOUNT_BYTES, ATA_PROGRAM_BYTES, KLEND_PROGRAM_BYTES, derive_ata as derive_ata_key,
     validated_token_program_text,
@@ -852,13 +853,13 @@ fn build_simulation_evidence_inner(
         }
         Ok(())
     };
-    if target_reserve.farm_debt.is_some() {
-        return Err(contract_error());
-    }
-    let farm_side = match plan.action() {
-        PositionAction::Deposit(_) | PositionAction::Withdraw(_) => FarmSide::Collateral,
-        PositionAction::Repay(_) | PositionAction::Borrow(_) => FarmSide::Debt,
-    };
+    let farm_config = FarmConfig::from_presence(
+        target_reserve.farm_collateral.is_some(),
+        target_reserve.farm_debt.is_some(),
+    );
+    let farm_sync =
+        farm_sync_enabled(plan.action(), true, farm_config).map_err(|_| contract_error())?;
+    let farm_side = FarmSide::for_action(plan.action());
     let market_key = parse_pubkey(plan.market().as_str())?;
     let obligation_key = parse_pubkey(obligation_address.as_str())?;
     let wallet_key = parse_pubkey(plan.wallet().as_str())?;
@@ -872,7 +873,11 @@ fn build_simulation_evidence_inner(
             if main.kind() != expected_kind || main_metas.len() != 17 {
                 return Err(contract_error());
             }
-            if let Some(farm_text) = target_reserve.farm_collateral.as_deref() {
+            if farm_sync {
+                let farm_text = target_reserve
+                    .farm_collateral
+                    .as_deref()
+                    .ok_or_else(contract_error)?;
                 let farm_key = parse_pubkey(farm_text)?;
                 let (user_key, _) = derive_user_state(&farms_program, &farm_key, &obligation_key);
                 let farm_address = AccountId::new(farm_key.to_string());
