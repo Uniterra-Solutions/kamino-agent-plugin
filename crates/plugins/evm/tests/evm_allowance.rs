@@ -4,10 +4,10 @@ use serde_json::Value;
 use std::cell::RefCell;
 use uniclaviger_data::bridge::{BridgeChain, EvmAddress, UsdcAmount};
 use uniclaviger_evm::{
-    EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass,
-    EvmRpcTransport, EvmTask, EvmTransportError, EvmU256, SELECTOR_ALLOWANCE, SELECTOR_APPROVE,
-    build_allowance_call, build_approve_call, classify_allowance, decode_allowance_result,
-    report_residual_allowance, resolve_endpoint, verify_native_usdc_token,
+    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmError, EvmHttpRequest,
+    EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTransportError,
+    EvmU256, ReadAllowanceTask, SELECTOR_ALLOWANCE, SELECTOR_APPROVE, build_allowance_call,
+    build_approve_call, report_residual_allowance, resolve_endpoint, verify_native_usdc_token,
 };
 
 struct FakeTransport {
@@ -88,14 +88,23 @@ fn allowance_call_targets_native_usdc_and_designated_spender_only() {
 
 #[test]
 fn decode_allowance_result_requires_exact_32_byte_word() {
+    let eth = EvmProfile::ethereum_mainnet();
+    let spender = spender(eth);
+    let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
+    let valid = FakeTransport::ok(Value::String(hex_word_u64(100_000_000)));
+    let outcome = ReadAllowanceTask::new(&valid, eth, endpoint.clone())
+        .unwrap()
+        .run(&owner(), &spender);
     assert_eq!(
-        decode_allowance_result(&hex_word_u64(100_000_000)).unwrap(),
+        outcome.result.unwrap().allowance(),
         EvmU256::from_u64(100_000_000)
     );
+    let max = FakeTransport::ok(Value::String(max_word()));
+    let outcome = ReadAllowanceTask::new(&max, eth, endpoint.clone())
+        .unwrap()
+        .run(&owner(), &spender);
     assert_eq!(
-        decode_allowance_result(&max_word())
-            .unwrap()
-            .to_decimal_string(),
+        outcome.result.unwrap().allowance().to_decimal_string(),
         "115792089237316195423570985008687907853269984665640564039457584007913129639935"
     );
     for invalid in [
@@ -107,9 +116,13 @@ fn decode_allowance_result_requires_exact_32_byte_word() {
         &format!("0x{}", "00".repeat(33)),
         &format!("{}", "00".repeat(32)),
     ] {
+        let transport = FakeTransport::ok(Value::String(invalid.to_string()));
+        let outcome = ReadAllowanceTask::new(&transport, eth, endpoint.clone())
+            .unwrap()
+            .run(&owner(), &spender);
         assert_eq!(
-            decode_allowance_result(invalid),
-            Err(EvmError::InvalidAllowance),
+            outcome.error,
+            Some(EvmError::InvalidAllowance),
             "invalid allowance word {invalid:?} must reject"
         );
     }
@@ -121,7 +134,16 @@ fn sufficient_allowance_skips_approve_and_shortfall_approves_only_required_amoun
     let spender = spender(eth);
     let required = UsdcAmount::new(100_000_000).unwrap();
 
-    let zero = classify_allowance(eth, owner(), spender.clone(), required, EvmU256::ZERO).unwrap();
+    let decide = |spender: EvmAddress, required: UsdcAmount, current: EvmU256| {
+        DecideApprovalTask::new().run(DecideApprovalInput {
+            source: BridgeChain::EthereumMainnet,
+            owner: owner(),
+            spender,
+            required,
+            current,
+        })
+    };
+    let zero = decide(spender.clone(), required, EvmU256::ZERO);
     assert!(zero.approval_required());
     assert_eq!(zero.required(), EvmU256::from_u64(100_000_000));
     assert_eq!(zero.observation().chain(), BridgeChain::EthereumMainnet);
@@ -140,54 +162,50 @@ fn sufficient_allowance_skips_approve_and_shortfall_approves_only_required_amoun
     assert_ne!(approve.data()[36..68], [0xff; 32]);
 
     let one_less = UsdcAmount::new(99_999_999).unwrap();
-    let short = classify_allowance(
-        eth,
-        owner(),
+    let short = decide(
         spender.clone(),
         one_less,
         EvmU256::from_u64(100_000_000),
-    )
-    .unwrap();
+    );
     assert!(!short.approval_required());
     assert!(short.approve_call().is_none());
     assert_eq!(short.required(), EvmU256::from_u64(99_999_999));
 
-    let exact = classify_allowance(
-        eth,
-        owner(),
+    let exact = decide(
         spender.clone(),
         required,
         EvmU256::from_u64(100_000_000),
-    )
-    .unwrap();
+    );
     assert!(!exact.approval_required());
 
-    let more = classify_allowance(
-        eth,
-        owner(),
+    let more = decide(
         spender.clone(),
         required,
         EvmU256::from_u64(500_000_000),
-    )
-    .unwrap();
+    );
     assert!(!more.approval_required());
 
-    let infinite_existing = classify_allowance(
-        eth,
-        owner(),
+    let infinite_existing = decide(
         spender.clone(),
         required,
         EvmU256::from_be_bytes([0xff; 32]),
-    )
-    .unwrap();
+    );
     assert!(!infinite_existing.approval_required());
     assert!(infinite_existing.approve_call().is_none());
 
     let wrong_spender = EvmAddress::parse("0x3333333333333333333333333333333333333333").unwrap();
     assert_eq!(
-        classify_allowance(eth, owner(), wrong_spender, required, EvmU256::ZERO),
-        Err(EvmError::SpenderNotAllowed)
+        decide(wrong_spender, required, EvmU256::ZERO),
+        DecideApprovalOutcome::WrongSpender
     );
+    let unsupported = DecideApprovalTask::new().run(DecideApprovalInput {
+        source: BridgeChain::SolanaMainnetBeta,
+        owner: owner(),
+        spender: spender.clone(),
+        required,
+        current: EvmU256::ZERO,
+    });
+    assert_eq!(unsupported, DecideApprovalOutcome::UnsupportedSource);
 }
 
 #[test]
@@ -284,13 +302,13 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
     let eth = EvmProfile::ethereum_mainnet();
     let spender = spender(eth);
     let transport = FakeTransport::ok(Value::String(hex_word_u64(42_000_000)));
-    let task = EvmTask::new(
+    let task = ReadAllowanceTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
-    let outcome = task.read_allowance(&owner(), &spender);
+    let outcome = task.run(&owner(), &spender);
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::Decoded);
@@ -320,14 +338,14 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
     assert_eq!(body["params"][1], "latest");
 
     let transport = FakeTransport::ok(Value::String(hex_word_u64(1)));
-    let task = EvmTask::new(
+    let task = ReadAllowanceTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
     let wrong = EvmAddress::parse("0x6666666666666666666666666666666666666666").unwrap();
-    let outcome = task.read_allowance(&owner(), &wrong);
+    let outcome = task.run(&owner(), &wrong);
     assert_eq!(outcome.error, Some(EvmError::SpenderNotAllowed));
     assert_eq!(outcome.result_class, EvmResultClass::Refused);
     assert_eq!(outcome.progress, EvmProgress::Accepted);
@@ -338,13 +356,13 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
         status: 429,
         body: String::new(),
     }));
-    let task = EvmTask::new(
+    let task = ReadAllowanceTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
-    let outcome = task.read_allowance(&owner(), &spender);
+    let outcome = task.run(&owner(), &spender);
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.result_class, EvmResultClass::RateLimited);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);

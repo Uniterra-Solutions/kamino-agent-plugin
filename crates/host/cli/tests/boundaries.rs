@@ -1792,6 +1792,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("BridgePreviewTask::new("));
     assert!(host_bridge.contains("BridgeTransferTask::new("));
     assert!(host_bridge.contains("PrepareTransferTask::new("));
+    assert!(host_bridge.contains("DecideApprovalTask::new("));
+    assert!(host_bridge.contains("ReadAllowanceTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1799,6 +1801,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "write_bridge_record_direct",
         "bridge_transfers/v1/",
         "bridge_previews/v1/",
+        "classify_allowance",
+        "decode_allowance_result",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

@@ -23,7 +23,11 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
-use uniclaviger_evm::{EvmOutcome, EvmProfile, EvmTask, ReceiptStatus, extract_burn_message};
+use uniclaviger_evm::{
+    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmOutcome, EvmProfile,
+    EvmResultClass, EvmTask, ReadAllowanceOutcome, ReadAllowanceTask, ReceiptStatus,
+    extract_burn_message,
+};
 use uniclaviger_rpc::{
     ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadTransactionError,
     ReadTransactionRequest, ReadTransactionResultClass, ReadTransactionTask,
@@ -72,6 +76,22 @@ pub(crate) fn solana_tx_config(
     })
 }
 
+fn evm_transport<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<&'a dyn uniclaviger_evm::EvmRpcTransport, BridgeError> {
+    match chain {
+        BridgeChain::EthereumMainnet => Ok(deps.ethereum_transport),
+        BridgeChain::ArbitrumOne => Ok(deps.arbitrum_transport),
+        BridgeChain::SolanaMainnetBeta => Err(bridge_error(
+            BridgeErrorCode::UnsupportedRoute,
+            BridgeStage::Resolve,
+            false,
+            "select an approved EVM profile",
+        )),
+    }
+}
+
 pub(crate) fn evm_task<'a>(
     deps: &'a BridgeDependencies<'_>,
     chain: BridgeChain,
@@ -79,21 +99,22 @@ pub(crate) fn evm_task<'a>(
     let profile =
         EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
     let endpoint = deps.endpoints.evm(chain)?.clone();
-    let transport: &'a dyn uniclaviger_evm::EvmRpcTransport = match chain {
-        BridgeChain::EthereumMainnet => deps.ethereum_transport,
-        BridgeChain::ArbitrumOne => deps.arbitrum_transport,
-        BridgeChain::SolanaMainnetBeta => {
-            return Err(bridge_error(
-                BridgeErrorCode::UnsupportedRoute,
-                BridgeStage::Resolve,
-                false,
-                "select an approved EVM profile",
-            ));
-        }
-    };
+    let transport = evm_transport(deps, chain)?;
     let task = EvmTask::new(transport, profile, endpoint)
         .map_err(|error| evm_error(error, BridgeStage::Resolve))?;
     Ok((task, profile))
+}
+
+pub(crate) fn read_allowance_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<ReadAllowanceTask<'a>, BridgeError> {
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport = evm_transport(deps, chain)?;
+    ReadAllowanceTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))
 }
 
 fn evm_outcome<T>(outcome: EvmOutcome<T>, stage: BridgeStage) -> Result<T, BridgeError> {
@@ -102,14 +123,30 @@ fn evm_outcome<T>(outcome: EvmOutcome<T>, stage: BridgeStage) -> Result<T, Bridg
         .map_err(|error| evm_error(error, stage))
 }
 
-pub(crate) fn retry_evm<T>(
+pub(crate) trait EvmRetryClass {
+    fn evm_result_class(&self) -> EvmResultClass;
+}
+
+impl<T> EvmRetryClass for EvmOutcome<T> {
+    fn evm_result_class(&self) -> EvmResultClass {
+        self.result_class
+    }
+}
+
+impl EvmRetryClass for ReadAllowanceOutcome {
+    fn evm_result_class(&self) -> EvmResultClass {
+        self.result_class
+    }
+}
+
+pub(crate) fn retry_evm<O: EvmRetryClass>(
     deps: &BridgeDependencies<'_>,
-    mut call: impl FnMut() -> EvmOutcome<T>,
-) -> EvmOutcome<T> {
+    mut call: impl FnMut() -> O,
+) -> O {
     let mut attempt = 0usize;
     loop {
         let outcome = call();
-        if !retry_evm_outcome(outcome.result_class).retries()
+        if !retry_evm_outcome(outcome.evm_result_class()).retries()
             || attempt + 1 >= deps.config.retry_policy.max_attempts()
         {
             return outcome;
@@ -1014,24 +1051,34 @@ fn prepare_command_report(
         retry_evm(deps, || task.verify_chain_id()),
         BridgeStage::Precheck,
     )?;
-    let allowance_fact = match evm_outcome(
-        retry_evm(deps, || task.read_allowance(&owner, &spender)),
-        BridgeStage::Precheck,
-    ) {
-        Ok(observation) => match uniclaviger_evm::classify_allowance(
-            profile,
-            owner,
-            spender.clone(),
-            amount,
-            observation.allowance(),
-        ) {
-            Ok(decision) if decision.approval_required() => {
+    let allowance_task = read_allowance_task(deps, route.source())?;
+    let allowance_fact = match retry_evm(deps, || allowance_task.run(&owner, &spender))
+        .into_result()
+        .map_err(|error| evm_error(error, BridgeStage::Precheck))
+    {
+        Ok(observation) => match DecideApprovalTask::new().run(DecideApprovalInput {
+            source: route.source(),
+            owner: owner.clone(),
+            spender: spender.clone(),
+            required: amount,
+            current: observation.allowance(),
+        }) {
+            DecideApprovalOutcome::Skip { .. } => PrepareTransferAllowanceFact::NotRequired,
+            DecideApprovalOutcome::ExactAmount { spender, amount, .. } => {
                 PrepareTransferAllowanceFact::Required { spender, amount }
             }
-            Ok(_) => PrepareTransferAllowanceFact::NotRequired,
-            Err(error) => {
-                PrepareTransferAllowanceFact::Unavailable(evm_error(error, BridgeStage::Precheck))
-            }
+            DecideApprovalOutcome::UnsupportedSource => PrepareTransferAllowanceFact::Unavailable(
+                evm_error(
+                    uniclaviger_evm::EvmError::UnsupportedNetwork,
+                    BridgeStage::Precheck,
+                ),
+            ),
+            DecideApprovalOutcome::WrongSpender => PrepareTransferAllowanceFact::Unavailable(
+                evm_error(
+                    uniclaviger_evm::EvmError::SpenderNotAllowed,
+                    BridgeStage::Precheck,
+                ),
+            ),
         },
         Err(error) => PrepareTransferAllowanceFact::Unavailable(error),
     };

@@ -177,6 +177,117 @@ machine! {
     }
 }
 
+machine! {
+    /// ReadAllowance operation: one profile-bound `eth_call` allowance read
+    /// with the designated CCTP spender. Local validation happens before any
+    /// dispatch; transport, HTTP, JSON-RPC, decode and result-class failures
+    /// terminate with the existing typed classification. Every other cell is
+    /// an explicit reject returning `None` with no self-loop.
+    pub read_allowance_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Allowance, WrongNetwork, RateLimited, Unavailable, Refused, Malformed, Failed }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid,
+            Dispatch, Refuse, TransportTimeout, TransportFailed, TransportReset,
+            Receive, HttpRateLimited, HttpServerFailed, HttpRefused,
+            DecodeOk, DecodeFailed, ChainMismatch,
+            ReachAllowance, ReachWrongNetwork, ReachRateLimited,
+            ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Dispatching,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachAllowance => Allowance,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachUnavailable => Unavailable,
+                ReachRefused => Refused,
+                ReachMalformed => Malformed,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachAllowance, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachAllowance,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Dispatching {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch, ReachAllowance, ReachWrongNetwork, ReachRateLimited,
+                ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachAllowance, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachAllowance,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk,
+                DecodeFailed, ChainMismatch
+            }
+        }
+    }
+}
+
 /// Terminal result classes for one profile-bound EVM RPC call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EvmResultClass {
@@ -443,6 +554,126 @@ fn clone_failure_outcome<T, U>(outcome: &EvmOutcome<T>) -> EvmOutcome<U> {
     }
 }
 
+/// Outcome of one ReadAllowance operation. Success carries the observation;
+/// failure carries the original typed error detail; both keep the exact
+/// result class, chain and progress for the Host retry table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadAllowanceOutcome {
+    pub terminal: read_allowance_flow::State,
+    pub result_class: EvmResultClass,
+    pub chain: BridgeChain,
+    pub progress: EvmProgress,
+    pub result: Option<AllowanceObservation>,
+    pub error: Option<EvmError>,
+    pub error_detail: Option<EvmErrorDetail>,
+}
+
+impl ReadAllowanceOutcome {
+    pub fn terminal_state(&self) -> read_allowance_flow::State {
+        self.terminal
+    }
+
+    pub fn into_result(self) -> Result<AllowanceObservation, EvmError> {
+        match (self.result, self.error) {
+            (Some(result), _) => Ok(result),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(EvmError::MalformedResponse),
+        }
+    }
+}
+
+fn read_allowance_step(
+    state: read_allowance_flow::State,
+    event: read_allowance_flow::Event,
+) -> read_allowance_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!("read_allowance_flow has no cell from {state:?} on {event:?}")
+    })
+}
+
+fn read_allowance_validation_event(error: EvmError) -> read_allowance_flow::Event {
+    match error {
+        EvmError::UnsupportedNetwork => read_allowance_flow::Event::Unsupported,
+        EvmError::ProfileMismatch => read_allowance_flow::Event::ProfileInvalid,
+        EvmError::EndpointRejected => read_allowance_flow::Event::EndpointInvalid,
+        EvmError::EndpointProfileMismatch | EvmError::EndpointSourceNotAllowed => {
+            read_allowance_flow::Event::EndpointProfileInvalid
+        }
+        _ => read_allowance_flow::Event::RequestInvalid,
+    }
+}
+
+fn read_allowance_http_status(
+    response: &EvmHttpResponse,
+) -> Option<(read_allowance_flow::Event, EvmResultClass, EvmError)> {
+    match response.status {
+        200..=299 => None,
+        429 => Some((
+            read_allowance_flow::Event::HttpRateLimited,
+            EvmResultClass::RateLimited,
+            EvmError::RateLimited,
+        )),
+        500..=599 => Some((
+            read_allowance_flow::Event::HttpServerFailed,
+            EvmResultClass::ServerError,
+            EvmError::ServerError,
+        )),
+        status => Some((
+            read_allowance_flow::Event::HttpRefused,
+            EvmResultClass::HttpRejected,
+            EvmError::HttpRejected { status },
+        )),
+    }
+}
+
+fn read_allowance_reach(
+    class: EvmResultClass,
+) -> (read_allowance_flow::Event, read_allowance_flow::State) {
+    use read_allowance_flow::{Event, State};
+    match class {
+        EvmResultClass::Complete => (Event::ReachAllowance, State::Allowance),
+        EvmResultClass::UnsupportedNetwork
+        | EvmResultClass::ProfileMismatch
+        | EvmResultClass::WrongNetwork => (Event::ReachWrongNetwork, State::WrongNetwork),
+        EvmResultClass::RateLimited => (Event::ReachRateLimited, State::RateLimited),
+        EvmResultClass::ServerError
+        | EvmResultClass::TimedOut
+        | EvmResultClass::ConnectionFailed
+        | EvmResultClass::ConnectionReset => (Event::ReachUnavailable, State::Unavailable),
+        EvmResultClass::InvalidRequest
+        | EvmResultClass::EndpointRejected
+        | EvmResultClass::EndpointProfileMismatch
+        | EvmResultClass::HttpRejected
+        | EvmResultClass::JsonRpcError
+        | EvmResultClass::Refused => (Event::ReachRefused, State::Refused),
+        EvmResultClass::MalformedResponse => (Event::ReachMalformed, State::Malformed),
+        EvmResultClass::Failed => (Event::ReachFailed, State::Failed),
+    }
+}
+
+fn finish_read_allowance(
+    finalizing: read_allowance_flow::State,
+    class: EvmResultClass,
+    chain: BridgeChain,
+    progress: EvmProgress,
+    result: Option<AllowanceObservation>,
+    error: Option<EvmError>,
+    error_detail: Option<EvmErrorDetail>,
+) -> ReadAllowanceOutcome {
+    let (reach, expected) = read_allowance_reach(class);
+    let terminal = read_allowance_step(finalizing, reach);
+    debug_assert_eq!(terminal, expected);
+    ReadAllowanceOutcome {
+        terminal,
+        result_class: class,
+        chain,
+        progress,
+        result,
+        error,
+        error_detail,
+    }
+}
+
 const MAX_ERROR_DETAIL_CHARS: usize = 512;
 
 fn bounded_error_text(text: &str) -> Option<String> {
@@ -491,6 +722,197 @@ fn encode_request(method: &str, params: Value) -> String {
         "params": params,
     })
     .to_string()
+}
+
+/// The single public ReadAllowance operation handle: one closed machine
+/// performs one `eth_call` allowance exchange over the profile-bound endpoint.
+pub struct ReadAllowanceTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> ReadAllowanceTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Read and decode the native USDC allowance for the designated spender.
+    pub fn run(
+        &self,
+        owner: &EvmAddress,
+        spender: &EvmAddress,
+    ) -> ReadAllowanceOutcome {
+        let profile = self.profile;
+        let chain = profile.chain();
+        let mut state = read_allowance_step(
+            read_allowance_flow::State::Accepted,
+            read_allowance_flow::Event::Accept,
+        );
+        let call = match build_allowance_call(profile, owner, spender) {
+            Ok(call) => call,
+            Err(error) => {
+                state = read_allowance_step(state, read_allowance_validation_event(error));
+                let class = class_for_error(error);
+                return finish_read_allowance(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Accepted,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = read_allowance_step(state, read_allowance_flow::Event::RequestValid);
+        let params = json!([
+            {
+                "to": call.to().as_str(),
+                "data": encode_hex_prefixed(call.data()),
+            },
+            "latest",
+        ]);
+        let request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request("eth_call", params),
+        };
+        let response = match self.transport.post(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (event, class, mapped) = match error {
+                    EvmTransportError::Timeout => (
+                        read_allowance_flow::Event::TransportTimeout,
+                        EvmResultClass::TimedOut,
+                        EvmError::TimedOut,
+                    ),
+                    EvmTransportError::ConnectionFailed => (
+                        read_allowance_flow::Event::TransportFailed,
+                        EvmResultClass::ConnectionFailed,
+                        EvmError::ConnectionFailed,
+                    ),
+                    EvmTransportError::ConnectionReset => (
+                        read_allowance_flow::Event::TransportReset,
+                        EvmResultClass::ConnectionReset,
+                        EvmError::ConnectionReset,
+                    ),
+                };
+                state = read_allowance_step(state, event);
+                return finish_read_allowance(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = read_allowance_step(state, read_allowance_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = read_allowance_http_status(&response) {
+            state = read_allowance_step(state, event);
+            let detail = EvmErrorDetail {
+                rpc_code: None,
+                http_status: Some(response.status),
+                message: bounded_error_text(&response.body),
+                data: None,
+            };
+            return finish_read_allowance(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(detail),
+            );
+        }
+        state = read_allowance_step(state, read_allowance_flow::Event::Receive);
+        let root: Value = match serde_json::from_str(&response.body) {
+            Ok(root) => root,
+            Err(_) => {
+                state = read_allowance_step(state, read_allowance_flow::Event::DecodeFailed);
+                return finish_read_allowance(
+                    state,
+                    EvmResultClass::MalformedResponse,
+                    chain,
+                    progress,
+                    None,
+                    Some(EvmError::MalformedResponse),
+                    Some(EvmErrorDetail {
+                        message: Some("RPC response is not valid JSON".to_string()),
+                        ..EvmErrorDetail::default()
+                    }),
+                );
+            }
+        };
+        let result = match extract_jsonrpc_result_detailed(&root) {
+            Ok(result) => result,
+            Err((error, detail)) => {
+                state = read_allowance_step(state, read_allowance_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_allowance(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let observation = match result.as_str().ok_or(EvmError::MalformedResponse).and_then(
+            |text| {
+                let allowance = decode_allowance_result(text)?;
+                AllowanceObservation::new(profile, owner.clone(), spender.clone(), allowance)
+            },
+        ) {
+            Ok(observation) => observation,
+            Err(error) => {
+                state = read_allowance_step(state, read_allowance_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_allowance(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = read_allowance_step(state, read_allowance_flow::Event::DecodeOk);
+        finish_read_allowance(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            EvmProgress::Decoded,
+            Some(observation),
+            None,
+            None,
+        )
+    }
 }
 
 /// One profile-bound EVM RPC task over an injected transport. Construction
@@ -654,39 +1076,6 @@ impl<'a> EvmTask<'a> {
                 }
             },
             |gas| Ok(gas),
-            EvmProgress::Decoded,
-        )
-    }
-
-    /// Read and decode the native USDC allowance for the designated spender.
-    pub fn read_allowance(
-        &self,
-        owner: &EvmAddress,
-        spender: &EvmAddress,
-    ) -> EvmOutcome<AllowanceObservation> {
-        let profile = self.profile;
-        let owner_request = owner.clone();
-        let spender_request = spender.clone();
-        let owner_parse = owner.clone();
-        let spender_parse = spender.clone();
-        self.run_call(
-            move || {
-                let call = build_allowance_call(profile, &owner_request, &spender_request)?;
-                let params = json!([
-                    {
-                        "to": call.to().as_str(),
-                        "data": encode_hex_prefixed(call.data()),
-                    },
-                    "latest",
-                ]);
-                Ok(("eth_call", params))
-            },
-            move |result| {
-                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                let allowance = decode_allowance_result(text)?;
-                AllowanceObservation::new(profile, owner_parse, spender_parse, allowance)
-            },
-            |observation| Ok(observation),
             EvmProgress::Decoded,
         )
     }
