@@ -1541,7 +1541,7 @@ fn t30_exclusive_authority_counts_do_not_grow() {
     // Every new T30 task is explicitly ReadOnly.
     for task in [
         "ReadPositionSnapshotTask",
-        "DescribePositionOraclesTask",
+        "DescribePricesTask",
         "DecodeScopePricesTask",
         "PositionPlannerTask",
     ] {

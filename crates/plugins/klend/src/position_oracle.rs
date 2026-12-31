@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeFailureReason, OracleDecodeInput, OracleFacts, OracleFeedView,
-    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, OracleWork, SCOPE_ORACLE_OWNER,
+    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, PriceDemand, SCOPE_ORACLE_OWNER,
     SCOPE_PRICE_ENTRY_BYTES, SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_DISCRIMINATOR,
     SCOPE_PRICES_HEADER_BYTES,
 };
@@ -112,13 +112,15 @@ fn selection_observations(
     }
 }
 
-/// Describe the oracle work for one bound request and B snapshot. Pyth-only
-/// closures return `NoExternalDecode`; any Scope role builds one complete
-/// decode input over unique feed views and the union of requested indices.
-pub(crate) fn describe_oracles(
+/// Describe the price demand for one bound request and B snapshot inside the
+/// KLend DescribePrices operation. Pyth-only snapshots return
+/// `NoExternalDecode`; any single-segment Scope role builds one complete
+/// decode input for batch B over unique feed views and the union of requested
+/// spot/TWAP indices.
+pub(crate) fn describe_prices(
     request: &PositionRequest,
     snapshot: &PositionSnapshot,
-) -> Result<OracleWork, PositionError> {
+) -> Result<PriceDemand, PositionError> {
     let wallet = validate_request_snapshot_identity(request, snapshot)?;
     let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
     let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
@@ -136,7 +138,7 @@ pub(crate) fn describe_oracles(
     )?;
     let scope_roles = selection_scope_roles(&selection);
     if scope_roles.is_empty() {
-        return Ok(OracleWork::NoExternalDecode);
+        return Ok(PriceDemand::NoExternalDecode);
     }
     let mut feeds: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
     for role in &scope_roles {
@@ -180,7 +182,7 @@ pub(crate) fn describe_oracles(
     }
     let input = OracleDecodeInput::new(snapshot.chain().network(), snapshot.batch().slot(), views)
         .map_err(|_| PositionError::UnsupportedConfiguration)?;
-    Ok(OracleWork::DecodeScopePrices(input))
+    Ok(PriceDemand::DecodeScopePrices(input))
 }
 
 fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {

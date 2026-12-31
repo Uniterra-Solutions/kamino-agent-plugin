@@ -196,6 +196,22 @@ impl ScriptedPlanner {
 }
 
 impl PositionPlannerPort for ScriptedPlanner {
+    fn describe_prices(
+        &mut self,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
+        scripted_describe_prices(task, request, snapshot)
+    }
+
+    fn decode_scope_prices(
+        &mut self,
+        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        input: uniclaviger_data::oracle::OracleDecodeInput,
+    ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
+        scripted_decode_scope_prices(task, input)
+    }
     fn plan_position_input(
         &mut self,
         task: uniclaviger_component_task_contract::contracts::TaskDescriptor,

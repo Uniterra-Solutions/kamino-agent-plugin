@@ -50,7 +50,7 @@ use solana_pubkey::Pubkey;
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::oracle::{
     OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleFacts,
-    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, OracleWork,
+    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, PriceDemand,
 };
 use uniclaviger_data::position::{
     AccountDemand, ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot,
@@ -1956,10 +1956,10 @@ fn t33_explicit_read_describe_and_plan_scope_round_is_simulation_only() {
             .any(|address| { address.as_str() == feed.as_str() })
     );
 
-    let work = position_oracle::describe_oracles(&req, &snapshot).unwrap();
+    let work = position_oracle::describe_prices(&req, &snapshot).unwrap();
     let decode_input = match work {
-        OracleWork::DecodeScopePrices(input) => input,
-        OracleWork::NoExternalDecode => panic!("scope reserve must request decode"),
+        PriceDemand::DecodeScopePrices(input) => input,
+        PriceDemand::NoExternalDecode => panic!("scope reserve must request decode"),
     };
     assert_eq!(decode_input.network(), Network::MainnetBeta);
     assert_eq!(decode_input.batch_slot(), slot);
@@ -2140,10 +2140,10 @@ fn t33_create_new_scope_batch_rescan_plan_is_simulation_only() {
     assert_eq!(snapshot.selection_review_slot(), Some(t));
     assert_eq!(snapshot.batch().min_context_slot(), slot);
 
-    let work = position_oracle::describe_oracles(&req, &snapshot).unwrap();
+    let work = position_oracle::describe_prices(&req, &snapshot).unwrap();
     let decode_input = match work {
-        OracleWork::DecodeScopePrices(input) => input,
-        OracleWork::NoExternalDecode => panic!("create Scope target must request decode"),
+        PriceDemand::DecodeScopePrices(input) => input,
+        PriceDemand::NoExternalDecode => panic!("create Scope target must request decode"),
     };
     assert_eq!(decode_input.feeds().len(), 1);
     assert_eq!(
@@ -2721,7 +2721,7 @@ fn t33_scope_config_rejects_all_zero_all_max_holes_multi_mix_and_switchboard() {
     let check_error =
         |label: &str, accounts: &BTreeMap<String, ChainAccount>, executable: &BTreeSet<String>| {
             let snapshot = build_scope_direct_snapshot(accounts, executable, &spec, &target);
-            let result = position_oracle::describe_oracles(&req, &snapshot);
+            let result = position_oracle::describe_prices(&req, &snapshot);
             match result {
                 Err(error) => assert_eq!(error.code(), "UnsupportedConfiguration", "{label}"),
                 Ok(_) => panic!("{label}: expected UnsupportedConfiguration"),
@@ -2735,8 +2735,8 @@ fn t33_scope_config_rejects_all_zero_all_max_holes_multi_mix_and_switchboard() {
     let executable = add_strict_accounts(&mut base, &common, &vectors, slot, clock_time);
     let snapshot = build_scope_direct_snapshot(&base, &executable, &spec, &target);
     assert!(matches!(
-        position_oracle::describe_oracles(&req, &snapshot),
-        Ok(OracleWork::DecodeScopePrices(_))
+        position_oracle::describe_prices(&req, &snapshot),
+        Ok(PriceDemand::DecodeScopePrices(_))
     ));
 
     let chain_offset = vectors.get("scopePriceChainOffset").as_u64() as usize;
@@ -3062,9 +3062,9 @@ fn t33_shared_feed_non_target_failure_and_target_outside_obligation() {
     );
     let executable = add_strict_accounts(&mut accounts, &common, &vectors, slot, clock_time);
     let snapshot = build_scope_direct_snapshot(&accounts, &executable, &spec, &target);
-    let decode_input = match position_oracle::describe_oracles(&req, &snapshot).unwrap() {
-        OracleWork::DecodeScopePrices(input) => input,
-        OracleWork::NoExternalDecode => panic!("shared Scope feed must request decode"),
+    let decode_input = match position_oracle::describe_prices(&req, &snapshot).unwrap() {
+        PriceDemand::DecodeScopePrices(input) => input,
+        PriceDemand::NoExternalDecode => panic!("shared Scope feed must request decode"),
     };
     assert_eq!(decode_input.feeds().len(), 1);
     assert_eq!(
@@ -3180,8 +3180,8 @@ fn t33_pyth_only_snapshot_keeps_no_external_decode_and_execute_allowed() {
         PositionAction::deposit(1_000).unwrap(),
     );
     assert_eq!(
-        position_oracle::describe_oracles(&req, &snapshot).unwrap(),
-        OracleWork::NoExternalDecode
+        position_oracle::describe_prices(&req, &snapshot).unwrap(),
+        PriceDemand::NoExternalDecode
     );
     let planned = require_planned(
         plan_scope_case(

@@ -230,6 +230,22 @@ impl ScriptedPlanner {
 }
 
 impl PositionPlannerPort for ScriptedPlanner {
+    fn describe_prices(
+        &mut self,
+        task: TaskDescriptor,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
+        scripted_describe_prices(task, request, snapshot)
+    }
+
+    fn decode_scope_prices(
+        &mut self,
+        task: TaskDescriptor,
+        input: uniclaviger_data::oracle::OracleDecodeInput,
+    ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
+        scripted_decode_scope_prices(task, input)
+    }
     fn plan_position_input(
         &mut self,
         task: TaskDescriptor,
@@ -587,7 +603,7 @@ fn planner_failure_stops_before_tx_transport_or_store() {
         outcome.task_order,
         vec![
             TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePositionOracles,
+            TaskKind::DescribePrices,
             TaskKind::PlanPosition,
             TaskKind::ProjectPositionOutput,
         ]
@@ -628,7 +644,7 @@ fn mismatched_plan_action_fails_through_the_decision_machine_with_zero_tx_calls(
         outcome.task_order,
         vec![
             TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePositionOracles,
+            TaskKind::DescribePrices,
             TaskKind::PlanPosition,
             TaskKind::ProjectPositionOutput,
         ]
@@ -678,7 +694,7 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
         outcome.task_order,
         vec![
             TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePositionOracles,
+            TaskKind::DescribePrices,
             TaskKind::PlanPosition,
             TaskKind::CompilePositionPlan,
             TaskKind::QuotePositionFee,
@@ -772,7 +788,7 @@ fn read_path_never_activates_position_tasks() {
     assert_eq!(clock.reads(), 1, "one logical Host event reads now once");
     let forbidden = [
         TaskKind::ReadPositionSnapshot,
-        TaskKind::DescribePositionOracles,
+        TaskKind::DescribePrices,
         TaskKind::PlanPosition,
         TaskKind::CompilePositionPlan,
         TaskKind::SimulatePositionTransaction,
@@ -922,7 +938,7 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
         vec![
             TaskKind::ReadBinding,
             TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePositionOracles,
+            TaskKind::DescribePrices,
             TaskKind::PlanPosition,
             TaskKind::CompilePositionPlan,
             TaskKind::QuotePositionFee,

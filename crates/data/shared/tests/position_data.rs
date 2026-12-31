@@ -3861,13 +3861,13 @@ fn t30_planning_input_and_planned_position_require_oracle_evidence_and_usage() {
         serde_json::to_value(&decoded).unwrap(),
         serde_json::to_value(&failed).unwrap(),
         serde_json::to_value(&decoded_answer).unwrap(),
-        serde_json::to_value(OracleWork::NoExternalDecode).unwrap(),
+        serde_json::to_value(PriceDemand::NoExternalDecode).unwrap(),
     ] {
         let text = serde_json::to_string(&value).unwrap();
         assert!(serde_json::from_str::<PositionPlanningInput>(&text).is_err());
         assert!(serde_json::from_str::<OraclePlanEvidence>(&text).is_err());
         assert!(serde_json::from_str::<OracleDecodeAnswer>(&text).is_err());
-        assert!(serde_json::from_str::<OracleWork>(&text).is_err());
+        assert!(serde_json::from_str::<PriceDemand>(&text).is_err());
     }
     let mut missing_oracle = serde_json::to_value(&no_external).unwrap();
     missing_oracle.as_object_mut().unwrap().remove("oracle");

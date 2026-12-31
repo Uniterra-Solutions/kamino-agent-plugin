@@ -103,8 +103,8 @@ data! {
         /// Host task-order kind for the forwarded single final-batch read
         /// event inside the KLend ReadSnapshot operation; no shared descriptor.
         ReadPositionBatch,
-        /// Describes whether a snapshot needs external oracle decoding.
-        DescribePositionOracles,
+        /// Answers the price demand for a snapshot through KLend DescribePrices.
+        DescribePrices,
         /// Decodes one round of Scope prices without network, clock or KLend rules.
         DecodeScopePrices,
         /// Plans one v2 position action from a request and verified snapshot.
@@ -328,12 +328,12 @@ impl TaskContract for ReadPositionSnapshotTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Describes whether a snapshot needs an external oracle decode round.
-pub struct DescribePositionOraclesTask;
-impl TaskContract for DescribePositionOraclesTask {
+/// Answers the single price demand for one bound request and snapshot.
+pub struct DescribePricesTask;
+impl TaskContract for DescribePricesTask {
     type Input = (PositionRequest, PositionSnapshot);
-    type Output = PositionTaskResult<OracleWork>;
-    const KIND: TaskKind = TaskKind::DescribePositionOracles;
+    type Output = PositionTaskResult<PriceDemand>;
+    const KIND: TaskKind = TaskKind::DescribePrices;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 

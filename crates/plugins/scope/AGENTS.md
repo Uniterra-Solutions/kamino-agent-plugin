@@ -5,7 +5,7 @@
 ## Entries and contracts
 
 - Public contract: `DecodeScopePricesTask`, `scope_decode_flow` (`machine!` in `src/task.rs`, states Accepted→CheckingFeed→DecodingEntry→Sealing→Decoded/InvalidRequest/Incomplete/WrongFeed/UnsupportedFormat/MissingPrice/InvalidData; I13a closes `open` with explicit reject cells and keeps `None` for every illegal event); private `decode.rs`/`layout.rs` implement `run_decode`, exact coverage, and entry reads.
-- Only the single-segment spot/TWAP shapes verified by this repository are supported; multi-segment, Switchboard, mixed sources on the same reserve, or unverified feeds always fail closed. Price freshness comes only from the Clock in the same final batch B.
+- Only the single-segment spot/TWAP shapes verified by this repository are supported; multi-segment, Switchboard, mixed sources on the same reserve, or unverified feeds always fail closed. Price freshness comes only from the Clock in the same final batch B. I13b keeps Scope as the sole price decoder: it decodes only the specified batch B feed views and requested spot/TWAP indices, and every original rejection branch stays unchanged while KLend `DescribePricesTask` owns the price demand.
 - The scanner does not expand this repository's `machine!`; tables list observable branches of `run_decode` and layout decoding (feed identity, length, discriminator, missing entry, invalid value/timestamp, coverage mismatch).
 
 <!-- study:begin -->

@@ -99,7 +99,7 @@ pub use position::PositionPlannerTask;
 pub use read::KlendTask;
 pub use rpc::{AccountReadQuery, AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 
-use uniclaviger_data::oracle::OracleWork;
+use uniclaviger_data::oracle::PriceDemand;
 use uniclaviger_data::position::{
     ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionBatchInput, PositionPlan,
     PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
@@ -212,18 +212,26 @@ fn map_snapshot_step(step: crate::collateral::snapshot::SnapshotReadStep) -> Rea
     }
 }
 
-impl PositionPlannerTask {
-    /// Describe whether the bound request and B snapshot need an external
-    /// Scope decode round, returning `NoExternalDecode` or one complete
-    /// `DecodeScopePrices(OracleDecodeInput)`.
-    pub fn describe_position_oracles(
+/// Public KLend DescribePrices operation: it answers the price demand for one
+/// bound request and final batch B snapshot, returning either
+/// `PriceDemand::NoExternalDecode` or one complete
+/// `PriceDemand::DecodeScopePrices(OracleDecodeInput)`. All single-segment
+/// spot/TWAP demand and reserve feed roles stay private in this plugin.
+pub struct DescribePricesTask;
+
+impl DescribePricesTask {
+    /// Answer the single price demand for the bound request and batch B
+    /// snapshot. No external I/O, clock, retry or persistence is performed.
+    pub fn describe_prices(
         &self,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
-    ) -> PositionTaskResult<OracleWork> {
-        PositionTaskResult::from_result(crate::position_oracle::describe_oracles(request, snapshot))
+    ) -> PositionTaskResult<PriceDemand> {
+        PositionTaskResult::from_result(crate::position_oracle::describe_prices(request, snapshot))
     }
+}
 
+impl PositionPlannerTask {
     /// Plan with explicit oracle evidence and return the plan plus its strict
     /// per-round usage ceiling. Scope pricing is `SimulationOnly` except for
     /// the single reviewed KLend market/reserve execution allowlist.

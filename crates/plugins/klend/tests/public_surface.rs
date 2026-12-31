@@ -148,13 +148,14 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             "lib.rs",
             "pub fn minimum_slot(&self) -> Slot {",
         ),
-        ("lib.rs", "pub fn describe_position_oracles("),
         ("lib.rs", "pub fn plan_position("),
+        ("lib.rs", "pub fn describe_prices("),
         ("lib.rs", "pub fn plan_position_input("),
         ("lib.rs", "pub enum ReadSnapshotStep {"),
         ("lib.rs", "pub fn accept_batch("),
         ("lib.rs", "pub fn new() -> Self {"),
         ("lib.rs", "pub fn start("),
+        ("lib.rs", "pub struct DescribePricesTask;"),
         ("lib.rs", "pub struct ReadSnapshotTask {"),
         (
             "lib.rs",
@@ -338,14 +339,15 @@ fn all_four_position_actions_are_registered_and_never_return_unsupported_operati
 
 #[test]
 fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
-    use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+    use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, PriceDemand};
     use uniclaviger_data::position::{
         ObservedBatch, PlannedPosition, PositionBatchInput, PositionPlanUsage,
         PositionPlanningInput, PositionReadInput, PositionSnapshot, PositionTaskResult,
     };
     use uniclaviger_data::shapes::{AccountId, Timestamp};
     use uniclaviger_klend::{
-        KlendAccountSource, PositionPlannerTask, ReadSnapshotStep, ReadSnapshotTask,
+        DescribePricesTask, KlendAccountSource, PositionPlannerTask, ReadSnapshotStep,
+        ReadSnapshotTask,
     };
 
     let _: fn(
@@ -361,10 +363,10 @@ fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
         PositionTaskResult<ObservedBatch>,
     ) -> ReadSnapshotStep = ReadSnapshotTask::accept_batch;
     let _: fn(
-        &PositionPlannerTask,
+        &DescribePricesTask,
         &uniclaviger_data::position::PositionRequest,
         &PositionSnapshot,
-    ) -> PositionTaskResult<OracleWork> = PositionPlannerTask::describe_position_oracles;
+    ) -> PositionTaskResult<PriceDemand> = DescribePricesTask::describe_prices;
     let _: fn(&PositionPlannerTask, PositionPlanningInput) -> PositionTaskResult<PlannedPosition> =
         PositionPlannerTask::plan_position_input;
     // The forwarded batch event retains the frozen batch input/answer shapes.

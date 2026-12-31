@@ -45,7 +45,7 @@ fn legacy_tasks() -> Vec<TaskDescriptor> {
         CheckSignatureStatusTask::descriptor(),
         ProjectWriteOutputTask::descriptor(),
         ReadPositionSnapshotTask::descriptor(),
-        DescribePositionOraclesTask::descriptor(),
+        DescribePricesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         CompilePositionPlanTask::descriptor(),
