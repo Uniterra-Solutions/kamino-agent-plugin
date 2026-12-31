@@ -493,6 +493,14 @@ fn configured_public_identity(
     }
 }
 
+fn unsupported_provider_error(provider: SignerProvider) -> WriteErrorCode {
+    if provider == SignerProvider::Hardware {
+        WriteErrorCode::HardwareSignerUnavailable
+    } else {
+        WriteErrorCode::SignerProviderUnsupported
+    }
+}
+
 /// Single monotonic elapsed deadline calculation for the Signer Host.
 fn elapsed_deadline(now_ms: u64, duration_ms: u64) -> u64 {
     now_ms.saturating_add(duration_ms)
@@ -990,6 +998,118 @@ impl LockTask {
     }
 }
 
+machine! {
+    /// Status operation: answer only public identity and locked/unlocked
+    /// status for the selected slot without reading keys, decrypting or
+    /// signing. Legacy v1 selects the default single Solana slot; v2 carries an
+    /// explicit slot. A missing slot or unsupported provider stops. Every other
+    /// cell is an explicit reject returning `None`.
+    pub status_flow {
+        initial: Requested;
+        states { Requested, Resolving }
+        terminal { Status, Unavailable, Rejected }
+        events { Start, ProviderUnsupported, Resolved, SlotUnavailable }
+        open {}
+        transitions {
+            Requested {
+                Start => Resolving,
+                ProviderUnsupported => Rejected,
+            }
+            Resolving {
+                Resolved => Status,
+                SlotUnavailable => Unavailable,
+            }
+        }
+        reject {
+            Requested { Resolved, SlotUnavailable }
+            Resolving { Start, ProviderUnsupported }
+        }
+    }
+}
+
+/// Target of the single `Status` operation: legacy v1 defaults to the single
+/// Solana slot; v2 names one explicit slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTarget {
+    Legacy,
+    Slot(SignerKeySlot),
+}
+
+/// Input to the single `Status` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusInput {
+    pub target: StatusTarget,
+}
+
+/// Typed answer of the single `Status` operation: public identity and state,
+/// or a named refusal. It never carries key material or a signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusOutcome {
+    Status(SignerSlotIdentity),
+    Unavailable,
+    Rejected(WriteErrorCode),
+}
+
+impl StatusOutcome {
+    pub fn terminal_state(&self) -> status_flow::State {
+        match self {
+            Self::Status(_) => status_flow::State::Status,
+            Self::Unavailable => status_flow::State::Unavailable,
+            Self::Rejected(_) => status_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public `Status` operation handle. It borrows the engine
+/// immutably so status can neither sign nor mutate unlocked key state.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StatusTask;
+
+impl StatusTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn status(&self, engine: &SignerEngine, input: StatusInput) -> StatusOutcome {
+        let slot = match input.target {
+            StatusTarget::Legacy => SignerKeySlot::SolanaEd25519,
+            StatusTarget::Slot(slot) => slot,
+        };
+        let mut state = status_flow::State::Requested;
+        let provider = if engine.config.provider != SignerProvider::OpenSsl {
+            engine.config.provider
+        } else {
+            engine.capabilities().provider()
+        };
+        if provider != SignerProvider::OpenSsl {
+            let terminal = state
+                .step(status_flow::Event::ProviderUnsupported)
+                .expect("status_flow declares ProviderUnsupported");
+            debug_assert_eq!(terminal, status_flow::State::Rejected);
+            return StatusOutcome::Rejected(unsupported_provider_error(provider));
+        }
+        state = state
+            .step(status_flow::Event::Start)
+            .expect("status_flow accepts Start from Requested");
+        match engine.slot_identity(slot) {
+            Ok(identity) => {
+                let terminal = state
+                    .step(status_flow::Event::Resolved)
+                    .expect("status_flow declares Resolved");
+                debug_assert_eq!(terminal, status_flow::State::Status);
+                StatusOutcome::Status(identity)
+            }
+            Err(_) => {
+                let terminal = state
+                    .step(status_flow::Event::SlotUnavailable)
+                    .expect("status_flow declares SlotUnavailable");
+                debug_assert_eq!(terminal, status_flow::State::Unavailable);
+                StatusOutcome::Unavailable
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventAccountState {
     Active,
@@ -1104,10 +1224,6 @@ impl SignerEngine {
         self.solana.state
     }
 
-    pub fn is_locked(&self) -> bool {
-        self.solana.is_locked()
-    }
-
     pub fn unlocked_at_ms(&self) -> Option<u64> {
         self.solana.unlocked_at_ms
     }
@@ -1135,7 +1251,7 @@ impl SignerEngine {
         }
     }
 
-    pub fn slot_state(&self, slot: SignerKeySlot) -> Option<signer_unlock_flow::State> {
+    fn slot_state(&self, slot: SignerKeySlot) -> Option<signer_unlock_flow::State> {
         match slot {
             SignerKeySlot::SolanaEd25519 => Some(self.solana.state),
             SignerKeySlot::EvmEcdsa => self.evm.as_ref().map(|runtime| runtime.state),
@@ -1257,17 +1373,10 @@ impl SignerEngine {
         &self,
         slot: SignerKeySlot,
     ) -> Result<SignerSlotIdentity, SignerProtocolError> {
-        let state = match slot {
-            SignerKeySlot::SolanaEd25519 => signer_state(self.solana.state),
-            SignerKeySlot::EvmEcdsa => {
-                let runtime = self
-                    .evm
-                    .as_ref()
-                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
-                signer_state(runtime.state)
-            }
-        };
-        configured_public_identity(&self.config, slot, state)
+        let state = self
+            .slot_state(slot)
+            .ok_or(SignerProtocolError::UnsupportedCapability)?;
+        configured_public_identity(&self.config, slot, signer_state(state))
     }
 
     pub fn identity_for_request(
@@ -1438,11 +1547,7 @@ impl SignerEngine {
             return SignerResponse::Error(WriteErrorCode::SignerLocked);
         }
         if self.config.provider != SignerProvider::OpenSsl {
-            let code = if self.config.provider == SignerProvider::Hardware {
-                WriteErrorCode::HardwareSignerUnavailable
-            } else {
-                WriteErrorCode::SignerProviderUnsupported
-            };
+            let code = unsupported_provider_error(self.config.provider);
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
