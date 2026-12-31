@@ -37,7 +37,8 @@ use crate::engine::{
     AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
     GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
     GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
-    SignEventInput, SignEventOutcome, SignEventTask, SignMessageV1Input, SignMessageV1Outcome,
+    RetireEventInput, RetireEventOutcome, RetireEventTask, SignEventInput, SignEventOutcome,
+    SignEventTask, SignMessageV1Input, SignMessageV1Outcome,
     SignMessageV1Task, SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine,
     SignerHostConfig, StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput,
     UnlockOutcome, UnlockTask,
@@ -355,7 +356,24 @@ fn handle_sign_connection_v2(
                 }
             }
             SignerRequestV2::RetireEventAccount(request) => {
-                engine.retire_event_account(&request, now_ms)
+                match RetireEventTask::new().retire(
+                    engine,
+                    RetireEventInput::Request {
+                        channel: SignChannel::SignSocket,
+                        frame_version: SIGN_FRAME_VERSION_V2,
+                        request,
+                        now_ms,
+                    },
+                ) {
+                    RetireEventOutcome::Retired(retired) => {
+                        SignerResponseV2::EventAccountRetired(retired)
+                    }
+                    RetireEventOutcome::Rejected(error) => SignerResponseV2::Error(error),
+                    RetireEventOutcome::Expired | RetireEventOutcome::ServiceEnded => {
+                        debug_assert!(false, "retire request must answer Retired or Rejected");
+                        SignerResponseV2::Error(SignerProtocolError::InvalidRequest)
+                    }
+                }
             }
         },
         DecodeRequestV2Outcome::BadVersion => {

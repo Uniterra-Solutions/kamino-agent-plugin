@@ -26,12 +26,13 @@ pub use engine::{
     GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask,
     MAX_COOLDOWN_SECS, MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS,
     MAX_SOCKET_TIMEOUT_SECS, MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES,
-    MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS, SignChannel, SignEventInput,
-    SignEventOutcome, SignEventTask, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
+    MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS, RetireEventInput, RetireEventOutcome,
+    RetireEventTask, SignChannel, SignEventInput, SignEventOutcome, SignEventTask,
+    SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
     SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
-    allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, sign_event_flow,
-    sign_message_v1_flow, sign_message_v2_flow, status_flow, unlock_flow,
+    allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, retire_event_flow,
+    sign_event_flow, sign_message_v1_flow, sign_message_v2_flow, status_flow, unlock_flow,
 };
 pub use server::{
     CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, LockCommandOutcome,

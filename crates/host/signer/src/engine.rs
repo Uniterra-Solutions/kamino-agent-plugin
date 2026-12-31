@@ -30,7 +30,7 @@ use uniclaviger_data::signer::{
     SignerChain, SignerEventAccountAllocation, SignerEventAccountCapability,
     SignerEventAccountHandle, SignerEventAccountRetirement, SignerEventAccountSignature,
     SignerGetIdentityRequestV2, SignerIdentity, SignerIdentityV2, SignerKeySlot,
-    SignerProtocolError, SignerProvider, SignerResponseV2,
+    SignerProtocolError, SignerProvider,
     SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSignature,
     SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
@@ -988,7 +988,10 @@ impl LockTask {
                         evm_was_unlocked,
                     );
                 }
-                engine.wipe_event_accounts_for_process_end(now_ms);
+                let _ = RetireEventTask::new().retire(
+                    engine,
+                    RetireEventInput::ServiceEnd { now_ms },
+                );
             }
         }
         let terminal = state
@@ -2561,6 +2564,363 @@ impl SignEventTask {
     }
 }
 
+machine! {
+    /// RetireEvent operation: explicit protocol retirement, fixed-TTL expiry
+    /// cleanup and service-end wipe of controlled event-account capabilities.
+    /// Each remaining in-memory key is wiped under the original ordering and
+    /// later signing with the same handle is refused. Every other cell is an
+    /// explicit reject returning `None`.
+    pub retire_event_flow {
+        initial: Requested;
+        states { Requested, Validating, Retiring, Expiring, Sweeping }
+        terminal { Retired, Expired, ServiceEnded, Rejected }
+        events {
+            Start, Expire, ServiceEnd, InvalidChannel, InvalidVersion,
+            InvalidProtocolVersion, Missing, BindingMismatch, EntryExpired,
+            AlreadyRetired, Validated, Retired, Cleaned, Rejected
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Validating,
+                Expire => Expiring,
+                ServiceEnd => Sweeping,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+            }
+            Validating {
+                InvalidProtocolVersion => Rejected,
+                Missing => Rejected,
+                BindingMismatch => Rejected,
+                EntryExpired => Rejected,
+                AlreadyRetired => Retired,
+                Validated => Retiring,
+                Rejected => Rejected,
+            }
+            Retiring {
+                Retired => Retired,
+                Rejected => Rejected,
+            }
+            Expiring {
+                Cleaned => Expired,
+            }
+            Sweeping {
+                Cleaned => ServiceEnded,
+            }
+        }
+        reject {
+            Requested {
+                InvalidProtocolVersion, Missing, BindingMismatch, EntryExpired,
+                AlreadyRetired, Validated, Retired, Cleaned, Rejected,
+            }
+            Validating {
+                Start, Expire, ServiceEnd, InvalidChannel, InvalidVersion,
+                Retired, Cleaned,
+            }
+            Retiring {
+                Start, Expire, ServiceEnd, InvalidChannel, InvalidVersion,
+                InvalidProtocolVersion, Missing, BindingMismatch, EntryExpired,
+                AlreadyRetired, Validated, Cleaned,
+            }
+            Expiring {
+                Start, Expire, ServiceEnd, InvalidChannel, InvalidVersion,
+                InvalidProtocolVersion, Missing, BindingMismatch, EntryExpired,
+                AlreadyRetired, Validated, Retired, Rejected,
+            }
+            Sweeping {
+                Start, Expire, ServiceEnd, InvalidChannel, InvalidVersion,
+                InvalidProtocolVersion, Missing, BindingMismatch, EntryExpired,
+                AlreadyRetired, Validated, Retired, Rejected,
+            }
+        }
+    }
+}
+
+/// Input to the single `RetireEvent` operation: explicit protocol retirement,
+/// fixed 300000 ms expiry cleanup or service-end cleanup.
+#[derive(Debug, Clone)]
+pub enum RetireEventInput {
+    Request {
+        channel: SignChannel,
+        frame_version: u16,
+        request: SignerRetireEventAccountRequest,
+        now_ms: u64,
+    },
+    Expire {
+        now_ms: u64,
+    },
+    ServiceEnd {
+        now_ms: u64,
+    },
+}
+
+/// Typed answer of the single `RetireEvent` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetireEventOutcome {
+    Retired(SignerEventAccountRetirement),
+    Expired,
+    ServiceEnded,
+    Rejected(SignerProtocolError),
+}
+
+impl RetireEventOutcome {
+    pub fn terminal_state(&self) -> retire_event_flow::State {
+        match self {
+            Self::Retired(_) => retire_event_flow::State::Retired,
+            Self::Expired => retire_event_flow::State::Expired,
+            Self::ServiceEnded => retire_event_flow::State::ServiceEnded,
+            Self::Rejected(_) => retire_event_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public `RetireEvent` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RetireEventTask;
+
+impl RetireEventTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn retire(
+        &self,
+        engine: &mut SignerEngine,
+        input: RetireEventInput,
+    ) -> RetireEventOutcome {
+        let mut state = retire_event_flow::State::Requested;
+        match input {
+            RetireEventInput::Expire { now_ms } => {
+                state = state
+                    .step(retire_event_flow::Event::Expire)
+                    .expect("retire_event_flow accepts Expire from Requested");
+                let mut audits = Vec::new();
+                for entry in engine.event_accounts.values_mut() {
+                    if matches!(
+                        entry.state,
+                        EventAccountState::Active | EventAccountState::Signed
+                    ) && elapsed_deadline_reached(now_ms, entry.expires_at_ms)
+                    {
+                        let had_key = entry.key.take().is_some();
+                        entry.state = EventAccountState::Expired;
+                        if had_key {
+                            audits.push(AuditEvent::new_event_account(
+                                now_ms,
+                                "event_account_wipe",
+                                event_account_audit_detail(
+                                    &entry.transfer_id,
+                                    entry.step,
+                                    Some(&entry.public_key),
+                                    entry.bound_digest,
+                                    "expired",
+                                ),
+                            ));
+                        }
+                    }
+                }
+                engine.audit.extend(audits);
+                let terminal = state
+                    .step(retire_event_flow::Event::Cleaned)
+                    .expect("retire_event_flow declares Cleaned from Expiring");
+                debug_assert_eq!(terminal, retire_event_flow::State::Expired);
+                RetireEventOutcome::Expired
+            }
+            RetireEventInput::ServiceEnd { now_ms } => {
+                state = state
+                    .step(retire_event_flow::Event::ServiceEnd)
+                    .expect("retire_event_flow accepts ServiceEnd from Requested");
+                let mut audits = Vec::new();
+                for entry in engine.event_accounts.values_mut() {
+                    if let Some(key) = entry.key.take() {
+                        drop(key);
+                        if entry.state == EventAccountState::Active {
+                            entry.state = EventAccountState::Expired;
+                        }
+                        audits.push(AuditEvent::new_event_account(
+                            now_ms,
+                            "event_account_wipe",
+                            event_account_audit_detail(
+                                &entry.transfer_id,
+                                entry.step,
+                                Some(&entry.public_key),
+                                entry.bound_digest,
+                                "process_end",
+                            ),
+                        ));
+                    }
+                }
+                engine.audit.extend(audits);
+                let terminal = state
+                    .step(retire_event_flow::Event::Cleaned)
+                    .expect("retire_event_flow declares Cleaned from Sweeping");
+                debug_assert_eq!(terminal, retire_event_flow::State::ServiceEnded);
+                RetireEventOutcome::ServiceEnded
+            }
+            RetireEventInput::Request {
+                channel,
+                frame_version,
+                request,
+                now_ms,
+            } => {
+                if channel != SignChannel::SignSocket {
+                    let terminal = state
+                        .step(retire_event_flow::Event::InvalidChannel)
+                        .expect("retire_event_flow declares InvalidChannel");
+                    debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                    return RetireEventOutcome::Rejected(SignerProtocolError::InvalidRequest);
+                }
+                if frame_version != SIGNER_PROTOCOL_VERSION_V2 {
+                    let terminal = state
+                        .step(retire_event_flow::Event::InvalidVersion)
+                        .expect("retire_event_flow declares InvalidVersion");
+                    debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                    return RetireEventOutcome::Rejected(
+                        SignerProtocolError::UnsupportedProtocolVersion,
+                    );
+                }
+                state = state
+                    .step(retire_event_flow::Event::Start)
+                    .expect("retire_event_flow accepts Start from Requested");
+                engine.tick(now_ms);
+                let fail = |engine: &mut SignerEngine, result: &str| {
+                    engine.audit.push(AuditEvent::new_event_account(
+                        now_ms,
+                        "event_account_retire",
+                        event_account_audit_detail(
+                            request.transfer_id(),
+                            request.step(),
+                            Some(request.event_public_key()),
+                            None,
+                            result,
+                        ),
+                    ));
+                };
+                if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+                    fail(engine, "unsupported_protocol_version");
+                    let terminal = state
+                        .step(retire_event_flow::Event::InvalidProtocolVersion)
+                        .expect("retire_event_flow declares InvalidProtocolVersion");
+                    debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                    return RetireEventOutcome::Rejected(
+                        SignerProtocolError::UnsupportedProtocolVersion,
+                    );
+                }
+                let Some(entry) = engine.event_accounts.get(request.handle()) else {
+                    fail(engine, "unavailable");
+                    let terminal = state
+                        .step(retire_event_flow::Event::Missing)
+                        .expect("retire_event_flow declares Missing");
+                    debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                    return RetireEventOutcome::Rejected(
+                        SignerProtocolError::EventAccountUnavailable,
+                    );
+                };
+                if entry.transfer_id != *request.transfer_id()
+                    || entry.step != request.step()
+                    || entry.chain != request.chain()
+                    || entry.capability != request.capability()
+                    || entry.public_key != *request.event_public_key()
+                {
+                    fail(engine, "binding_mismatch");
+                    let terminal = state
+                        .step(retire_event_flow::Event::BindingMismatch)
+                        .expect("retire_event_flow declares BindingMismatch");
+                    debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                    return RetireEventOutcome::Rejected(
+                        SignerProtocolError::EventAccountBindingMismatch,
+                    );
+                }
+                let entry_state = entry.state;
+                let public_key = entry.public_key.clone();
+                let bound_digest = entry.bound_digest;
+                let already_retired = match entry_state {
+                    EventAccountState::Expired => {
+                        fail(engine, "expired");
+                        let terminal = state
+                            .step(retire_event_flow::Event::EntryExpired)
+                            .expect("retire_event_flow declares EntryExpired");
+                        debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                        return RetireEventOutcome::Rejected(
+                            SignerProtocolError::EventAccountUnavailable,
+                        );
+                    }
+                    EventAccountState::Retired => true,
+                    EventAccountState::Active | EventAccountState::Signed => {
+                        state = state
+                            .step(retire_event_flow::Event::Validated)
+                            .expect("retire_event_flow declares Validated");
+                        let key = engine
+                            .event_accounts
+                            .get_mut(request.handle())
+                            .and_then(|entry| {
+                                entry.state = EventAccountState::Retired;
+                                entry.key.take()
+                            });
+                        if let Some(key) = key {
+                            drop(key);
+                            engine.audit.push(AuditEvent::new_event_account(
+                                now_ms,
+                                "event_account_wipe",
+                                event_account_audit_detail(
+                                    request.transfer_id(),
+                                    request.step(),
+                                    Some(&public_key),
+                                    bound_digest,
+                                    "wiped_on_retire",
+                                ),
+                            ));
+                        }
+                        false
+                    }
+                };
+                engine.audit.push(AuditEvent::new_event_account(
+                    now_ms,
+                    "event_account_retire",
+                    event_account_audit_detail(
+                        request.transfer_id(),
+                        request.step(),
+                        Some(&public_key),
+                        bound_digest,
+                        "retired",
+                    ),
+                ));
+                match SignerEventAccountRetirement::new(
+                    SIGNER_PROTOCOL_VERSION_V2,
+                    request.handle().clone(),
+                    request.transfer_id().clone(),
+                    request.step(),
+                    request.chain(),
+                    request.capability(),
+                    public_key,
+                    true,
+                ) {
+                    Ok(retired) => {
+                        if already_retired {
+                            let terminal = state
+                                .step(retire_event_flow::Event::AlreadyRetired)
+                                .expect("retire_event_flow declares AlreadyRetired");
+                            debug_assert_eq!(terminal, retire_event_flow::State::Retired);
+                        } else {
+                            let terminal = state
+                                .step(retire_event_flow::Event::Retired)
+                                .expect("retire_event_flow declares Retired");
+                            debug_assert_eq!(terminal, retire_event_flow::State::Retired);
+                        }
+                        RetireEventOutcome::Retired(retired)
+                    }
+                    Err(error) => {
+                        let terminal = state
+                            .step(retire_event_flow::Event::Rejected)
+                            .expect("retire_event_flow declares Rejected");
+                        debug_assert_eq!(terminal, retire_event_flow::State::Rejected);
+                        RetireEventOutcome::Rejected(error)
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventAccountState {
     Active,
@@ -2824,30 +3184,6 @@ impl SignerEngine {
         configured_public_identity(&self.config, slot, signer_state(state))
     }
 
-    fn wipe_event_accounts_for_process_end(&mut self, now_ms: u64) {
-        let mut audits = Vec::new();
-        for entry in self.event_accounts.values_mut() {
-            if let Some(key) = entry.key.take() {
-                drop(key);
-                if entry.state == EventAccountState::Active {
-                    entry.state = EventAccountState::Expired;
-                }
-                audits.push(AuditEvent::new_event_account(
-                    now_ms,
-                    "event_account_wipe",
-                    event_account_audit_detail(
-                        &entry.transfer_id,
-                        entry.step,
-                        Some(&entry.public_key),
-                        entry.bound_digest,
-                        "process_end",
-                    ),
-                ));
-            }
-        }
-        self.audit.extend(audits);
-    }
-
     /// External timer and key-file watcher tick. Each slot is ticked
     /// independently. Returns true if this tick locked any unlocked cache.
     pub fn tick(&mut self, now_ms: u64) -> bool {
@@ -2883,36 +3219,11 @@ impl SignerEngine {
             );
             locked = true;
         }
-        self.tick_event_accounts(now_ms);
+        let _ = RetireEventTask::new().retire(
+            self,
+            RetireEventInput::Expire { now_ms },
+        );
         locked
-    }
-
-    fn tick_event_accounts(&mut self, now_ms: u64) {
-        let mut audits = Vec::new();
-        for entry in self.event_accounts.values_mut() {
-            if matches!(
-                entry.state,
-                EventAccountState::Active | EventAccountState::Signed
-            ) && elapsed_deadline_reached(now_ms, entry.expires_at_ms)
-            {
-                let had_key = entry.key.take().is_some();
-                entry.state = EventAccountState::Expired;
-                if had_key {
-                    audits.push(AuditEvent::new_event_account(
-                        now_ms,
-                        "event_account_wipe",
-                        event_account_audit_detail(
-                            &entry.transfer_id,
-                            entry.step,
-                            Some(&entry.public_key),
-                            entry.bound_digest,
-                            "expired",
-                        ),
-                    ));
-                }
-            }
-        }
-        self.audit.extend(audits);
     }
 
     fn audit_sign_failed(
@@ -2965,105 +3276,6 @@ impl SignerEngine {
                     runtime.idle_deadline_ms = Some(deadline);
                 }
             }
-        }
-    }
-
-    /// Retire one controlled event-account capability. Any remaining in-memory
-    /// key is wiped and later signing with the same handle is refused.
-    pub fn retire_event_account(
-        &mut self,
-        request: &SignerRetireEventAccountRequest,
-        now_ms: u64,
-    ) -> SignerResponseV2 {
-        self.tick(now_ms);
-        let fail = |engine: &mut SignerEngine, result: &str| {
-            engine.audit.push(AuditEvent::new_event_account(
-                now_ms,
-                "event_account_retire",
-                event_account_audit_detail(
-                    request.transfer_id(),
-                    request.step(),
-                    Some(request.event_public_key()),
-                    None,
-                    result,
-                ),
-            ));
-        };
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            fail(self, "unsupported_protocol_version");
-            return SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        let Some(entry) = self.event_accounts.get(request.handle()) else {
-            fail(self, "unavailable");
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-        };
-        if entry.transfer_id != *request.transfer_id()
-            || entry.step != request.step()
-            || entry.chain != request.chain()
-            || entry.capability != request.capability()
-            || entry.public_key != *request.event_public_key()
-        {
-            fail(self, "binding_mismatch");
-            return SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch);
-        }
-        let state = entry.state;
-        let public_key = entry.public_key.clone();
-        let bound_digest = entry.bound_digest;
-        match state {
-            EventAccountState::Expired => {
-                fail(self, "expired");
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            }
-            EventAccountState::Retired => {
-                // Idempotent retirement of the same bound capability.
-            }
-            EventAccountState::Active | EventAccountState::Signed => {
-                let key = self
-                    .event_accounts
-                    .get_mut(request.handle())
-                    .and_then(|entry| {
-                        entry.state = EventAccountState::Retired;
-                        entry.key.take()
-                    });
-                if let Some(key) = key {
-                    drop(key);
-                    self.audit.push(AuditEvent::new_event_account(
-                        now_ms,
-                        "event_account_wipe",
-                        event_account_audit_detail(
-                            request.transfer_id(),
-                            request.step(),
-                            Some(&public_key),
-                            bound_digest,
-                            "wiped_on_retire",
-                        ),
-                    ));
-                }
-            }
-        }
-        self.audit.push(AuditEvent::new_event_account(
-            now_ms,
-            "event_account_retire",
-            event_account_audit_detail(
-                request.transfer_id(),
-                request.step(),
-                Some(&public_key),
-                bound_digest,
-                "retired",
-            ),
-        ));
-        match SignerEventAccountRetirement::new(
-            SIGNER_PROTOCOL_VERSION_V2,
-            request.handle().clone(),
-            request.transfer_id().clone(),
-            request.step(),
-            request.chain(),
-            request.capability(),
-            public_key,
-            true,
-        ) {
-            Ok(retired) => SignerResponseV2::EventAccountRetired(retired),
-            Err(error) => SignerResponseV2::Error(error),
         }
     }
 }

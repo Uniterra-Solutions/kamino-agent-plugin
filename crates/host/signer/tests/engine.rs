@@ -20,9 +20,9 @@ use uniclaviger_host_signer::{
     LockTask, SignChannel, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
     SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
-    allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, serve_flow,
-    sign_event_flow, sign_message_v1_flow, sign_message_v2_flow, signer_unlock_flow, status_flow,
-    unlock_flow,
+    allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, retire_event_flow,
+    serve_flow, sign_event_flow, sign_message_v1_flow, sign_message_v2_flow, signer_unlock_flow,
+    status_flow, unlock_flow,
 };
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
@@ -371,6 +371,7 @@ fn unlock_machine_declares_every_cell() {
         ("sign_message_v2_flow", &sign_message_v2_flow::SPEC),
         ("allocate_event_flow", &allocate_event_flow::SPEC),
         ("sign_event_flow", &sign_event_flow::SPEC),
+        ("retire_event_flow", &retire_event_flow::SPEC),
     ] {
         assert_eq!(validate_machine(spec), Ok(()), "{name} invalid");
         assert!(spec.open.is_empty(), "{name} uses open states");
@@ -463,6 +464,49 @@ fn unlock_machine_declares_every_cell() {
     );
     assert_eq!(
         sign_event_flow::State::Requested.step(sign_event_flow::Event::Validated),
+        None
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::Start),
+        Some(retire_event_flow::State::Validating)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::Expire),
+        Some(retire_event_flow::State::Expiring)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::ServiceEnd),
+        Some(retire_event_flow::State::Sweeping)
+    );
+    assert_eq!(
+        retire_event_flow::State::Validating
+            .step(retire_event_flow::Event::Validated),
+        Some(retire_event_flow::State::Retiring)
+    );
+    assert_eq!(
+        retire_event_flow::State::Validating
+            .step(retire_event_flow::Event::AlreadyRetired),
+        Some(retire_event_flow::State::Retired)
+    );
+    assert_eq!(
+        retire_event_flow::State::Retiring.step(retire_event_flow::Event::Retired),
+        Some(retire_event_flow::State::Retired)
+    );
+    assert_eq!(
+        retire_event_flow::State::Expiring.step(retire_event_flow::Event::Cleaned),
+        Some(retire_event_flow::State::Expired)
+    );
+    assert_eq!(
+        retire_event_flow::State::Sweeping.step(retire_event_flow::Event::Cleaned),
+        Some(retire_event_flow::State::ServiceEnded)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested
+            .step(retire_event_flow::Event::Validated),
+        None
+    );
+    assert_eq!(
+        retire_event_flow::State::Retired.step(retire_event_flow::Event::Start),
         None
     );
     assert_eq!(
@@ -1463,7 +1507,9 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(server.contains("SignMessageV1Task::new().sign("));
     assert!(server.contains("SignMessageV2Task::new().sign("));
     assert!(server.contains("SignEventTask::new().sign("));
+    assert!(server.contains("RetireEventTask::new().retire("));
     assert!(!server.contains("engine.sign_event_account("));
+    assert!(!server.contains("engine.retire_event_account("));
     assert!(!server.contains("engine.identity()"));
     assert!(!server.contains("engine.sign("));
     assert!(!server.contains("engine.slot_identity("));
@@ -1504,6 +1550,12 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(engine.contains("AuthorizeEventUseTask::new().authorize_event_use("));
     assert!(engine.contains("OpenSslSignEventTask::new().sign("));
     assert!(!engine.contains("pub fn sign_event_account("));
+    assert!(engine.contains("pub retire_event_flow {"));
+    assert!(engine.contains("pub struct RetireEventTask;"));
+    assert!(engine.contains("RetireEventTask::new().retire("));
+    assert!(!engine.contains("pub fn retire_event_account("));
+    assert!(!engine.contains("fn tick_event_accounts"));
+    assert!(!engine.contains("fn wipe_event_accounts_for_process_end"));
     assert!(engine.contains("pub struct GetIdentityV1Task;"));
     assert!(engine.contains("pub struct GetIdentityV2Task;"));
     assert!(engine.contains("pub struct SignMessageV1Task;"));

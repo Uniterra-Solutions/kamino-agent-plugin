@@ -622,7 +622,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "allocate_event_account_handle",
         "SignEventTask",
         "sign_event_flow",
-        "retire_event_account",
+        "RetireEventTask",
+        "retire_event_flow",
         "EventAccount",
         "event_account_wipe",
     ] {
@@ -646,6 +647,9 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "sign_evm_digest(",
         "pub fn allocate_event_account(",
         "pub fn sign_event_account(",
+        "pub fn retire_event_account(",
+        "fn tick_event_accounts",
+        "fn wipe_event_accounts_for_process_end",
     ] {
         assert!(
             !signer_engine.contains(removed),
@@ -676,6 +680,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     for required in [
         "AllocateEventTask::new().allocate(",
         "SignEventTask::new().sign(",
+        "RetireEventTask::new().retire(",
         "GetIdentityV1Task::new().get_identity(",
         "GetIdentityV2Task::new().get_identity(",
         "SignMessageV1Task::new().sign(",
@@ -689,12 +694,14 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     for required in [
         "pub allocate_event_flow {",
         "pub sign_event_flow {",
+        "pub retire_event_flow {",
         "pub get_identity_v1_flow {",
         "pub get_identity_v2_flow {",
         "pub sign_message_v1_flow {",
         "pub sign_message_v2_flow {",
         "pub struct AllocateEventTask;",
         "pub struct SignEventTask;",
+        "pub struct RetireEventTask;",
         "pub struct GetIdentityV1Task;",
         "pub struct GetIdentityV2Task;",
         "pub struct SignMessageV1Task;",
@@ -758,6 +765,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     for required in [
         "allocate_event_account_flow {",
         "sign_event_account_flow {",
+        "retire_event_account_flow {",
         "get_identity_v1_flow {",
         "sign_message_v1_flow {",
         "get_identity_v2_flow {",
