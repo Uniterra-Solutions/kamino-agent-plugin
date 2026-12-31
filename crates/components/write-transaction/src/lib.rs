@@ -6,10 +6,11 @@
 //! holds key material. Slots, timers, retries and polling are injected as
 //! discrete events by the Host outside the state tables.
 //!
-//! Only the public task machines, their sessions and declared event/outcome
-//! types are exposed; the deleted v1 confirmation task survives only as a
-//! crate-private test-only historical input machine/rule, and digest
-//! construction, validation and helpers stay private:
+//! Only the v2 position task machines, their sessions and declared
+//! event/outcome types are exposed; the deleted v1 confirmation and execution
+//! tasks survive only as crate-private test-only non-executable historical
+//! input machines/rules, and digest construction, validation and helpers stay
+//! private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_write_transaction::digest::compute_confirmation_digest;
@@ -61,11 +62,20 @@
 //!     last_error: None,
 //! };
 //! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_write_transaction::write_task::ExecutionTask;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_write_transaction::write_execution_flow;
+//! ```
 
 use uniclaviger_component_task_contract as _;
 
 #[cfg(test)]
 mod digest;
+#[cfg(test)]
 mod execute;
 #[cfg(test)]
 mod intent;
@@ -79,8 +89,8 @@ mod tests;
 /// Host-facing v2 position decision task machines and sessions.
 pub mod position_task;
 
-/// Host-facing write task machines and sessions.
-pub mod write_task;
+#[cfg(test)]
+mod write_task;
 
 pub use position_task::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
@@ -92,7 +102,4 @@ pub use position_task::{
     WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent, assess_plan_flow,
     borrow_flow, deposit_collateral_flow, position_confirmation_flow, position_execution_flow,
     repay_flow, withdraw_collateral_flow,
-};
-pub use write_task::{
-    ExecutionEvent, ExecutionOutcome, ExecutionTask, write_execution_flow,
 };

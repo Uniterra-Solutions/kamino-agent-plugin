@@ -5,7 +5,7 @@
 //! Raw input is never echoed in a prompt, an error or an output stream.
 
 use std::fmt;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::str::FromStr;
 
 use uniclaviger_data::contracts::{
@@ -386,12 +386,6 @@ pub trait TerminalIo {
     fn write_prompt(&mut self, prompt: &str) -> Result<(), SafeError>;
     fn read_line(&mut self) -> Result<Option<String>, SafeError>;
     fn write_output(&mut self, content: &str) -> Result<(), SafeError>;
-    /// Whether explicit interactive prompt confirmation is available. Test
-    /// doubles default to non-interactive and therefore require the staged
-    /// `--confirm-digest` input.
-    fn is_interactive(&self) -> bool {
-        false
-    }
 }
 
 /// Standard terminal adapter: prompts on stderr, report output on stdout.
@@ -436,9 +430,6 @@ impl TerminalIo for StdioTerminal {
             .map_err(|_| SafeError::new(SafeErrorCode::OutputFailed, OUTPUT_WRITE_FAILED))
     }
 
-    fn is_interactive(&self) -> bool {
-        io::stdin().is_terminal() && io::stderr().is_terminal()
-    }
 }
 
 /// Remove only a trailing line ending supplied by the terminal; spaces are

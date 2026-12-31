@@ -1,13 +1,18 @@
-//! Transaction execution task machine and pure policy helpers.
+//! Historical write execution input machine and pure policy helpers.
 //!
-//! The machine accepts discrete events only: time, retries, polling and
-//! backoff stay in the Host outside this table. Non-stage events keep the
-//! current state so the session records a contract error; after a signature is
-//! received there is no cell that returns to simulating or awaiting signature.
+//! This is a non-executable, crate-private test-only historical input table
+//! kept for the original single-signature/no-re-sign and terminal-lock
+//! validation assertions. The public legacy `ExecutionTask`/`write_execution_flow`
+//! execution path was deleted; only the current v2 position task machines are
+//! executable. The machine accepts discrete events only: time, retries,
+//! polling and backoff stay in the Host outside this table. Non-stage events
+//! keep the current state so the session records a contract error; after a
+//! signature is received there is no cell that returns to simulating or
+//! awaiting signature.
 
 uniclaviger_kernel::machine! {
-    /// Execution task: compile -> simulate -> sign -> submit -> confirm.
-    pub write_execution_flow {
+    /// Independent historical execution input machine: compile -> simulate -> sign -> submit -> confirm; non-executable validation only.
+    pub(crate) historical_write_execution_flow {
         initial: Ready;
         states {
             Ready, Simulating, AwaitingSignature, Signed, Submitted,
@@ -167,17 +172,17 @@ uniclaviger_kernel::machine! {
 /// than an out-of-stage no-op. Used by the session to distinguish accepted
 /// duplicate-submission status refresh from contract violations.
 pub(crate) fn valid_self_transition(
-    state: write_execution_flow::State,
-    event: write_execution_flow::Event,
+    state: historical_write_execution_flow::State,
+    event: historical_write_execution_flow::Event,
 ) -> bool {
     matches!(
         (state, event),
         (
-            write_execution_flow::State::Submitted,
-            write_execution_flow::Event::DuplicateAccepted
+            historical_write_execution_flow::State::Submitted,
+            historical_write_execution_flow::Event::DuplicateAccepted
         ) | (
-            write_execution_flow::State::SubmittedUnknown,
-            write_execution_flow::Event::StatusAbsent
+            historical_write_execution_flow::State::SubmittedUnknown,
+            historical_write_execution_flow::Event::StatusAbsent
         )
     )
 }

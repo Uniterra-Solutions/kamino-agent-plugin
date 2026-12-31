@@ -24,10 +24,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         .map(str::trim)
         .filter(|line| line.starts_with("pub mod "))
         .collect();
-    assert_eq!(
-        public_modules,
-        vec!["pub mod position_task;", "pub mod write_task;"]
-    );
+    assert_eq!(public_modules, vec!["pub mod position_task;"]);
 
     // Every public item in src must be one of the frozen task/session items.
     let mut files = Vec::new();
@@ -54,8 +51,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     public_lines.sort();
     for required in [
         "lib.rs: pub mod position_task;",
-        "lib.rs: pub mod write_task;",
-        "lib.rs: pub use write_task::{",
         "position_task.rs: pub use crate::position_policy::{",
         "position_task.rs: pub use crate::position_execution::{PositionExecutionAuthority, position_execution_flow};",
         "position_task.rs: pub position_confirmation_flow {",
@@ -73,10 +68,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "position_task.rs: pub fn claim_result(",
         "position_task.rs: pub fn check_limits(",
         "position_task.rs: pub fn validate_measured_limits(", 
-        "write_task.rs: pub use crate::execute::write_execution_flow;",
-        "write_task.rs: pub enum ExecutionEvent {",
-        "write_task.rs: pub struct ExecutionOutcome {",
-        "write_task.rs: pub struct ExecutionTask {",
     ] {
         assert!(
             public_lines.iter().any(|line| line
@@ -90,7 +81,14 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub mod digest;",
         "pub mod intent;",
         "pub mod execute;",
+        "pub mod write_task;",
+        "pub use write_task::",
         "pub use crate::intent::write_intent_flow;",
+        "pub use crate::execute::write_execution_flow;",
+        "pub write_execution_flow {",
+        "pub enum ExecutionEvent",
+        "pub struct ExecutionOutcome",
+        "pub struct ExecutionTask",
         "pub historical_write_intent_flow {",
         "pub enum ConfirmationEvent",
         "pub struct ConfirmationTask",
@@ -130,18 +128,30 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         }
     }
 
-    // The deleted v1 TTY confirmation path stays non-public and test-only as
-    // a private historical input machine/rule; only legacy ExecutionTask
-    // remains public until its own slice.
+    // The deleted v1 confirmation and execution paths stay non-public and
+    // test-only as private historical input machines/rules.
+    let lib_source = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
     let write_task_source =
         fs::read_to_string(root.join("src/write_task.rs")).expect("read write_task.rs");
+    let execute_source =
+        fs::read_to_string(root.join("src/execute.rs")).expect("read execute.rs");
     let intent_source =
         fs::read_to_string(root.join("src/intent.rs")).expect("read intent.rs");
+    assert!(lib_source.contains("#[cfg(test)]\nmod write_task;"));
+    assert!(lib_source.contains("#[cfg(test)]\nmod execute;"));
+    assert!(!lib_source.contains("pub mod write_task"));
+    assert!(!lib_source.contains("pub use write_task"));
     assert!(write_task_source.contains("#[cfg(test)]\npub(crate) mod historical {"));
     assert!(write_task_source.contains("pub(crate) enum HistoricalConfirmationEvent"));
     assert!(write_task_source.contains("pub(crate) struct HistoricalConfirmationInput"));
-    assert!(write_task_source.contains("pub use crate::execute::write_execution_flow;"));
+    assert!(write_task_source.contains("pub(crate) enum HistoricalExecutionEvent"));
+    assert!(write_task_source.contains("pub(crate) struct HistoricalExecutionInput"));
+    assert!(!write_task_source.contains("pub use crate::execute::"));
     assert!(!write_task_source.contains("pub use crate::intent::"));
+    assert!(!write_task_source.contains("pub struct ExecutionTask"));
+    assert!(!write_task_source.contains("pub enum ExecutionEvent"));
+    assert!(execute_source.contains("pub(crate) historical_write_execution_flow {"));
+    assert!(!execute_source.contains("pub write_execution_flow {"));
     assert!(intent_source.contains("pub(crate) historical_write_intent_flow {"));
     assert!(!intent_source.contains("pub write_intent_flow {"));
 
