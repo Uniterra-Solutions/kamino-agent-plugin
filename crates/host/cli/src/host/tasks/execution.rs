@@ -29,8 +29,9 @@ use uniclaviger_signer_client::{
 };
 use uniclaviger_solana_tx::{TransactionError, VerifyFrozenInput, VerifyFrozenTask};
 use uniclaviger_store::{
-    LoadPositionPreviewOutcome, LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore,
-    PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
+    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, LoadPositionPreviewOutcome,
+    LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore, PreviewOutcome,
+    PreviewSignatureStage, PreviewStoreTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
@@ -127,14 +128,6 @@ fn map_load_record_error(reason: LoadPositionPreviewReason) -> PositionError {
         | LoadPositionPreviewReason::Insecure
         | LoadPositionPreviewReason::Unreadable => PositionError::PreviewUnavailable,
     }
-}
-
-fn map_claim_error(error: SafeError) -> PositionError {
-    let text = error.message.to_ascii_lowercase();
-    if text.contains("expired") || text.contains("backwards") || text.contains("clock") {
-        return raw(WriteErrorCode::ConfirmationExpired);
-    }
-    PositionError::PreviewConsumed
 }
 
 fn map_store_mutation_error(error: SafeError) -> PositionError {
@@ -277,15 +270,16 @@ pub(super) fn claim_preview(
     if task != PreviewStoreContract::descriptor() {
         return Err(contract());
     }
-    match PreviewStoreTask::new(store).claim(digest, expected_revision, now) {
-        ProcessResult::Completed(record) => {
+    match ClaimPositionPreviewTask::new(store).claim(digest, expected_revision, now) {
+        ClaimPositionPreviewOutcome::Claimed(record) => {
             state.adopt_record(record.clone(), now);
             Ok(record)
         }
-        ProcessResult::Refused(error) => Err(map_claim_error(error)),
-        ProcessResult::Unavailable(error) | ProcessResult::Failed(error) => {
-            Err(map_claim_error(error))
+        ClaimPositionPreviewOutcome::ExpiredAtClaim(_) => {
+            Err(raw(WriteErrorCode::ConfirmationExpired))
         }
+        ClaimPositionPreviewOutcome::RevisionConflict(_)
+        | ClaimPositionPreviewOutcome::IllegalTransition(_) => Err(PositionError::PreviewConsumed),
     }
 }
 

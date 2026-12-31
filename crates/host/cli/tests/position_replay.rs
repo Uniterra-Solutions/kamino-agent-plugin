@@ -70,8 +70,8 @@ use uniclaviger_rpc::{
 };
 use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
 use uniclaviger_store::{
-    CreatePositionPreviewTask, LoadPositionPreviewTask, LocalStore,
-    PreviewStoreTask as StorePreviewTask, StoreTaskOutcome,
+    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, CreatePositionPreviewTask,
+    LoadPositionPreviewTask, LocalStore, StoreTaskOutcome, claim_position_preview_flow,
 };
 use uniclaviger_tx_submit::SendOutcome;
 
@@ -1082,7 +1082,16 @@ fn two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sen
     ));
     assert!(stored.revision().get() > Revision::INITIAL.get());
     // Duplicate claim after the race is refused.
-    match StorePreviewTask::new(&root.store()).claim(digest, stored.revision(), now) {
+    let duplicate = ClaimPositionPreviewTask::new(&root.store()).claim(
+        digest,
+        stored.revision(),
+        now,
+    );
+    assert_eq!(
+        duplicate.terminal_state(),
+        claim_position_preview_flow::State::IllegalTransition
+    );
+    match duplicate.process_result() {
         ProcessResult::Refused(_) | ProcessResult::Unavailable(_) | ProcessResult::Failed(_) => {}
         ProcessResult::Completed(_) => panic!("duplicate claim must not succeed"),
     }
@@ -1110,7 +1119,7 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
         ProcessResult::Completed(_)
     ));
     let store = root.store();
-    let task = StorePreviewTask::new(&store);
+    let claim_task = ClaimPositionPreviewTask::new(&store);
     let mut state_a = execution::PositionExecutionState::new();
     let mut state_b = execution::PositionExecutionState::new();
     let first = execution::claim_preview(
@@ -1131,10 +1140,16 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
         &mut state_b,
     );
     assert!(second.is_err());
+    let duplicate = claim_task.claim(digest, Revision::INITIAL, now);
+    assert_eq!(
+        duplicate.terminal_state(),
+        claim_position_preview_flow::State::RevisionConflict
+    );
     assert!(matches!(
-        task.claim(digest, Revision::INITIAL, now),
-        ProcessResult::Refused(_)
+        &duplicate,
+        ClaimPositionPreviewOutcome::RevisionConflict(_)
     ));
+    assert!(matches!(duplicate.process_result(), ProcessResult::Refused(_)));
 }
 
 struct CaptureBatchTransport {

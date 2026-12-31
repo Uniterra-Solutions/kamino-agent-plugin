@@ -19,9 +19,10 @@ use uniclaviger_data::shapes::{
 };
 use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
 use uniclaviger_store::{
-    CreatePositionPreviewTask, LoadPositionPreviewOutcome, LoadPositionPreviewReason,
-    LoadPositionPreviewTask, LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
-    StoreWriteTask, create_position_preview_flow, load_position_preview_flow,
+    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, CreatePositionPreviewTask,
+    LoadPositionPreviewOutcome, LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore,
+    PreviewOutcome, PreviewSignatureStage, PreviewStoreTask, StoreWriteTask,
+    claim_position_preview_flow, create_position_preview_flow, load_position_preview_flow,
 };
 
 const ISSUED: i64 = 1_000;
@@ -131,6 +132,15 @@ fn preview_load(
     LoadPositionPreviewTask::new(store)
         .load(digest, now)
         .process_result()
+}
+
+fn preview_claim(
+    store: &LocalStore,
+    digest: ConfirmationDigest,
+    expected_revision: Revision,
+    now: Timestamp,
+) -> ClaimPositionPreviewOutcome {
+    ClaimPositionPreviewTask::new(store).claim(digest, expected_revision, now)
 }
 
 #[test]
@@ -358,7 +368,7 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
 fn preview_claim_cas_conflict_expiry_and_claimed_restart_never_reclaim() {
     let temp = TempDir::new("claim");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
+    let claim = ClaimPositionPreviewTask::new(&store);
     let d = digest(0x31);
     let available = record(d, "nonce-claim", Revision::INITIAL);
     assert_eq!(
@@ -369,23 +379,33 @@ fn preview_claim_cas_conflict_expiry_and_claimed_restart_never_reclaim() {
     let original = fs::read(&file).unwrap();
 
     // Stale expected revision, backwards clock and expiry boundary are refused.
-    assert_refused(
-        task.claim(d, Revision(1), now(NOW)),
-        SafeErrorCode::WriteConflict,
+    let stale = claim.claim(d, Revision(1), now(NOW));
+    assert_eq!(
+        stale.terminal_state(),
+        claim_position_preview_flow::State::RevisionConflict
     );
-    assert_refused(
-        task.claim(d, Revision::INITIAL, now(ISSUED - 1)),
-        SafeErrorCode::ContractViolation,
+    assert_refused(stale.process_result(), SafeErrorCode::WriteConflict);
+    let backwards = claim.claim(d, Revision::INITIAL, now(ISSUED - 1));
+    assert_eq!(
+        backwards.terminal_state(),
+        claim_position_preview_flow::State::ExpiredAtClaim
     );
-    assert_refused(
-        task.claim(d, Revision::INITIAL, now(EXPIRES)),
-        SafeErrorCode::ContractViolation,
+    assert_refused(backwards.process_result(), SafeErrorCode::ContractViolation);
+    let expired = claim.claim(d, Revision::INITIAL, now(EXPIRES));
+    assert_eq!(
+        expired.terminal_state(),
+        claim_position_preview_flow::State::ExpiredAtClaim
     );
+    assert_refused(expired.process_result(), SafeErrorCode::ContractViolation);
     assert_eq!(fs::read(&file).unwrap(), original);
 
     // One CAS claim succeeds and advances revision 0 -> 1.
-    let claimed = task.claim(d, Revision::INITIAL, now(NOW));
-    let claimed_record = match claimed {
+    let claimed = claim.claim(d, Revision::INITIAL, now(NOW));
+    assert_eq!(
+        claimed.terminal_state(),
+        claim_position_preview_flow::State::Claimed
+    );
+    let claimed_record = match claimed.process_result() {
         ProcessResult::Completed(record) => record,
         other => panic!("expected claimed record, got {other:?}"),
     };
@@ -397,17 +417,24 @@ fn preview_claim_cas_conflict_expiry_and_claimed_restart_never_reclaim() {
 
     // Reopening never frees the claim: both a fresh claim and a stale CAS fail.
     let reopened = LocalStore::new(&temp.path);
-    let reopened_task = PreviewStoreTask::new(&reopened);
+    let reopened_claim = ClaimPositionPreviewTask::new(&reopened);
     assert_eq!(
         preview_load(&reopened, d, now(NOW + 100)),
         ProcessResult::Completed(claimed_record.clone())
     );
     let after_claim = fs::read(&file).unwrap();
-    assert_not_completed(reopened_task.claim(d, Revision(1), now(NOW + 100)));
-    assert_refused(
-        reopened_task.claim(d, Revision::INITIAL, now(NOW + 100)),
-        SafeErrorCode::WriteConflict,
+    let repeated = reopened_claim.claim(d, Revision(1), now(NOW + 100));
+    assert_eq!(
+        repeated.terminal_state(),
+        claim_position_preview_flow::State::IllegalTransition
     );
+    assert_not_completed(repeated.process_result());
+    let stale = reopened_claim.claim(d, Revision::INITIAL, now(NOW + 100));
+    assert_eq!(
+        stale.terminal_state(),
+        claim_position_preview_flow::State::RevisionConflict
+    );
+    assert_refused(stale.process_result(), SafeErrorCode::WriteConflict);
     assert_eq!(fs::read(&file).unwrap(), after_claim);
 }
 
@@ -435,7 +462,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     ));
     assert_not_completed(task.outcome(d, Revision::INITIAL, PreviewOutcome::Unknown, now(NOW)));
 
-    let claimed = match task.claim(d, Revision::INITIAL, now(NOW)) {
+    let claimed = match preview_claim(&store, d, Revision::INITIAL, now(NOW)).process_result() {
         ProcessResult::Completed(record) => record,
         other => panic!("claim failed: {other:?}"),
     };
@@ -585,7 +612,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ProcessResult::Completed(failed_record)
     );
     assert!(matches!(
-        task.claim(failed_digest, Revision::INITIAL, now(NOW)),
+        preview_claim(&store, failed_digest, Revision::INITIAL, now(NOW)).process_result(),
         ProcessResult::Completed(_)
     ));
     let failed = match task.outcome(
@@ -610,7 +637,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ProcessResult::Completed(unknown_record)
     );
     assert!(matches!(
-        task.claim(unknown_digest, Revision::INITIAL, now(NOW)),
+        preview_claim(&store, unknown_digest, Revision::INITIAL, now(NOW)).process_result(),
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
@@ -701,7 +728,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(claimed_record)
     );
     assert!(matches!(
-        task.claim(claimed_digest, Revision::INITIAL, now(NOW)),
+        preview_claim(&store, claimed_digest, Revision::INITIAL, now(NOW)).process_result(),
         ProcessResult::Completed(_)
     ));
     assert_refused(
@@ -719,7 +746,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
     );
     let sig = SignatureBytes::from_bytes([0x77; 64]);
     assert!(matches!(
-        task.claim(unknown_digest, Revision::INITIAL, now(NOW)),
+        preview_claim(&store, unknown_digest, Revision::INITIAL, now(NOW)).process_result(),
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
@@ -766,7 +793,6 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
 fn preview_run_matches_tuple_contract_and_rejects_tampered_immutable_fields() {
     let temp = TempDir::new("run");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
     let creator = CreatePositionPreviewTask::new(&store);
     let d = digest(0x61);
     let available = record(d, "nonce-run", Revision::INITIAL);
@@ -777,7 +803,7 @@ fn preview_run_matches_tuple_contract_and_rejects_tampered_immutable_fields() {
         create_position_preview_flow::State::Created
     );
     assert_eq!(created.process_result(), ProcessResult::Completed(available.clone()));
-    let claimed = match task.claim(d, Revision::INITIAL, now(NOW + 100)) {
+    let claimed = match preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result() {
         ProcessResult::Completed(record) => record,
         other => panic!("claim failed: {other:?}"),
     };
@@ -845,7 +871,6 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
     // An insecure directory is refused and leaves the existing record intact.
     let temp = TempDir::new("blocked-write");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
     let d = digest(0x72);
     let available = record(d, "nonce-blocked-write", Revision::INITIAL);
     assert_eq!(
@@ -855,13 +880,13 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
     let file = record_path(&temp.path, d);
     let before = fs::read(&file).unwrap();
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o500)).unwrap();
-    assert_not_completed(task.claim(d, Revision::INITIAL, now(NOW + 100)));
+    assert_not_completed(preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result());
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read(&file).unwrap(), before);
 
     // Restored private directory allows the claim to proceed normally.
     assert!(matches!(
-        task.claim(d, Revision::INITIAL, now(NOW + 100)),
+        preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result(),
         ProcessResult::Completed(record)
             if record.revision() == Revision(1)
     ));
@@ -871,7 +896,6 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
 fn preview_temp_collision_failure_never_reports_success_or_overwrites() {
     let temp = TempDir::new("temp-collision");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
     let d = digest(0x76);
     let available = record(d, "nonce-temp-collision", Revision::INITIAL);
     assert_eq!(
@@ -900,7 +924,12 @@ fn preview_temp_collision_failure_never_reports_success_or_overwrites() {
         }
     }
     assert!(!occupied.is_empty());
-    match task.claim(d, Revision::INITIAL, now(NOW + 100)) {
+    let failed = preview_claim(&store, d, Revision::INITIAL, now(NOW + 100));
+    assert_eq!(
+        failed.terminal_state(),
+        claim_position_preview_flow::State::IllegalTransition
+    );
+    match failed.process_result() {
         ProcessResult::Failed(error) => {
             assert_eq!(error.code, SafeErrorCode::WriteNotSubmitted)
         }
@@ -913,7 +942,7 @@ fn preview_temp_collision_failure_never_reports_success_or_overwrites() {
 
     // Once temporary creation can proceed again, the same CAS succeeds.
     assert!(matches!(
-        task.claim(d, Revision::INITIAL, now(NOW + 100)),
+        preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result(),
         ProcessResult::Completed(record)
             if record.revision() == Revision(1)
     ));
@@ -929,7 +958,6 @@ fn cross_process_claim_child() {
     let go = std::env::var("UNICLAVIGER_PREVIEW_RACE_CHILD_GO").unwrap();
     let digest = ConfirmationDigest::parse_hex(&digest_text).unwrap();
     let store = LocalStore::new(root);
-    let task = PreviewStoreTask::new(&store);
     fs::write(&ready, b"ready").unwrap();
     let mut started = false;
     for _ in 0..2_000 {
@@ -940,8 +968,8 @@ fn cross_process_claim_child() {
         thread::sleep(Duration::from_millis(2));
     }
     assert!(started, "race start barrier was not released");
-    match task.claim(digest, Revision::INITIAL, now(NOW)) {
-        ProcessResult::Completed(record) => {
+    match preview_claim(&store, digest, Revision::INITIAL, now(NOW)) {
+        ClaimPositionPreviewOutcome::Claimed(record) => {
             assert_eq!(record.revision(), Revision(1));
         }
         other => panic!("claim did not win: {other:?}"),
@@ -1006,8 +1034,10 @@ fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
     };
     assert_eq!(stored.revision(), Revision(1));
     assert!(matches!(stored.state(), PreviewState::Claimed { .. }));
-    assert_refused(
-        PreviewStoreTask::new(&reopened).claim(d, Revision(1), now(NOW + 100)),
-        SafeErrorCode::ContractViolation,
+    let repeated = preview_claim(&reopened, d, Revision(1), now(NOW + 100));
+    assert_eq!(
+        repeated.terminal_state(),
+        claim_position_preview_flow::State::IllegalTransition
     );
+    assert_refused(repeated.process_result(), SafeErrorCode::ContractViolation);
 }

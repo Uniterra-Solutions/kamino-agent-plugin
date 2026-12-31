@@ -368,27 +368,106 @@ fn existing_preview_namespace(store: &LocalStore) -> Result<Option<PathBuf>, Fil
     Ok(Some(version_root))
 }
 
-/// Host-exclusive preview record task: claim, record a verified signature
-/// progress state and record the terminal outcome.
-pub struct PreviewStoreTask<'a> {
+uniclaviger_kernel::machine! {
+    /// ClaimPositionPreview operation machine: CompareClaim -> Claimed /
+    /// ExpiredAtClaim / RevisionConflict / IllegalTransition. One locked
+    /// compare-claim CAS transitions an available record to claimed at the
+    /// Host-injected time; only one cross-process caller can win. Every event
+    /// maps to a declared terminal and there are no open states.
+    pub claim_position_preview_flow {
+        initial: CompareClaim;
+        states { CompareClaim }
+        terminal { Claimed, ExpiredAtClaim, RevisionConflict, IllegalTransition }
+        events { Claimed, ExpiredAtClaim, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            CompareClaim {
+                Claimed => Claimed,
+                ExpiredAtClaim => ExpiredAtClaim,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single ClaimPositionPreview operation. `Claimed`
+/// carries the stored record; `ExpiredAtClaim`, `RevisionConflict` and
+/// `IllegalTransition` carry the unchanged safe error classification for the
+/// expiry/clock window, the revision CAS conflict and the remaining lock-in
+/// conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimPositionPreviewOutcome {
+    Claimed(PreviewRecord),
+    ExpiredAtClaim(SafeError),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl ClaimPositionPreviewOutcome {
+    pub fn terminal_state(&self) -> claim_position_preview_flow::State {
+        match self {
+            Self::Claimed(_) => claim_position_preview_flow::State::Claimed,
+            Self::ExpiredAtClaim(_) => claim_position_preview_flow::State::ExpiredAtClaim,
+            Self::RevisionConflict(_) => claim_position_preview_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => claim_position_preview_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<PreviewRecord> {
+        match self {
+            Self::Claimed(record) => ProcessResult::Completed(record.clone()),
+            Self::ExpiredAtClaim(error) | Self::RevisionConflict(error) => {
+                ProcessResult::Refused(error.clone())
+            }
+            Self::IllegalTransition(error) => classify_error(error.clone()),
+        }
+    }
+}
+
+/// The single ClaimPositionPreview operation entry. The Host injects the
+/// expected revision and timestamp; the store alone decides claimed, expiry at
+/// claim, revision conflict and illegal-transition outcomes under one
+/// cross-process lock and CAS.
+pub struct ClaimPositionPreviewTask<'a> {
     store: &'a LocalStore,
 }
 
-impl<'a> PreviewStoreTask<'a> {
+impl<'a> ClaimPositionPreviewTask<'a> {
     pub fn new(store: &'a LocalStore) -> Self {
         Self { store }
     }
 
-    /// CAS-transition an available record to claimed at the Host-injected
-    /// time. Only one cross-process caller can succeed; the lock is held while
-    /// the expiry and revision are rechecked.
+    /// Execute one ClaimPositionPreview operation through its declared state
+    /// machine.
     pub fn claim(
         &self,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         now: Timestamp,
-    ) -> ProcessResult<PreviewRecord> {
-        self.apply_proposed(digest, expected_revision, now, |current| {
+    ) -> ClaimPositionPreviewOutcome {
+        use claim_position_preview_flow::{Event, State};
+        let outcome = self.claim_outcome(digest, expected_revision, now);
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Claimed => Event::Claimed,
+            State::ExpiredAtClaim => Event::ExpiredAtClaim,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareClaim => unreachable!("claim operation must terminate"),
+        };
+        let reached = State::CompareClaim.step(event).expect("declared claim cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn claim_outcome(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> ClaimPositionPreviewOutcome {
+        let applied = apply_proposed_result(self.store, digest, expected_revision, now, |current| {
             let Some(current) = current else {
                 return Err(SafeError::new(
                     SafeErrorCode::SettingUnreadable,
@@ -406,7 +485,39 @@ impl<'a> PreviewStoreTask<'a> {
                 PreviewState::Claimed { claimed_at: now },
             )
             .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
-        })
+        });
+        match applied {
+            Ok(claimed) => ClaimPositionPreviewOutcome::Claimed(claimed),
+            Err(ApplyError::Change(fault)) => match fault {
+                ChangeFault::Expired | ChangeFault::Backwards | ChangeFault::ClockOrder => {
+                    ClaimPositionPreviewOutcome::ExpiredAtClaim(fault.error())
+                }
+                ChangeFault::Conflict => {
+                    ClaimPositionPreviewOutcome::RevisionConflict(fault.error())
+                }
+                fault => ClaimPositionPreviewOutcome::IllegalTransition(fault.error()),
+            },
+            Err(ApplyError::Process(ProcessResult::Completed(_))) => {
+                unreachable!("process failure cannot be completed")
+            }
+            Err(ApplyError::Process(
+                ProcessResult::Refused(error)
+                | ProcessResult::Unavailable(error)
+                | ProcessResult::Failed(error),
+            )) => ClaimPositionPreviewOutcome::IllegalTransition(error),
+        }
+    }
+}
+
+/// Host-exclusive preview record task: record a verified signature progress
+/// state and record the terminal outcome.
+pub struct PreviewStoreTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> PreviewStoreTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
     }
 
     /// CAS-record a verified signature progress state. A signature is first
@@ -528,6 +639,7 @@ impl<'a> PreviewStoreTask<'a> {
 
 }
 
+#[derive(Clone, Copy)]
 enum ChangeFault {
     InvalidRecord,
     Conflict,
