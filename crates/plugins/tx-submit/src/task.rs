@@ -9,10 +9,12 @@
 
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::Slot;
-use uniclaviger_data::write::SimulationOutcome;
+use uniclaviger_data::write::{SimulationOutcome, UnsignedMessage};
 use uniclaviger_kernel::machine;
 
-use crate::{Blockhash, SolanaRpcTransport, TxSubmitConfig, TxSubmitError};
+use crate::{
+    Blockhash, FeeQuote, RentExemption, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
+};
 
 machine! {
     /// One mainnet RPC call: accepted -> dispatch -> receive -> decode ->
@@ -247,6 +249,293 @@ impl<'a> ReadBlockhashTask<'a> {
     /// Execute one ReadBlockhash operation through its declared state machine.
     pub fn run(&self, request: &ReadBlockhashRequest) -> ReadBlockhashOutcome {
         crate::rpc::read_blockhash(self.transport, self.config, request.min_context_slot)
+    }
+}
+
+machine! {
+    /// QuoteFee operation: one mainnet getFeeForMessage exchange for the exact
+    /// v0 message with an explicit optional context floor and optional lamport
+    /// bound. A response context below the floor is ContextTooOld; every other
+    /// refusal or chain failure is PreflightRejected with the unchanged typed
+    /// result classification. Every other cell is an explicit reject returning
+    /// `None`.
+    pub quote_fee_flow {
+        initial: Accepted;
+        states { Accepted, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Fee, ContextTooOld, PreflightRejected }
+        events {
+            Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+            DecodeFailed, DecodeContextTooOld, HttpRateLimited,
+            HttpServerFailed, HttpRefused, TransportTimeout, TransportFailed,
+            TransportReset, ReachFee, ReachContextTooOld, ReachPreflightRejected
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Dispatching,
+                RejectUnsupported => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                DecodeContextTooOld => Finalizing,
+            }
+            Finalizing {
+                ReachFee => Fee,
+                ReachContextTooOld => ContextTooOld,
+                ReachPreflightRejected => PreflightRejected,
+            }
+        }
+        reject {
+            Accepted {
+                Refuse, Dispatch, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, HttpRateLimited, HttpServerFailed,
+                HttpRefused, TransportTimeout, TransportFailed, TransportReset,
+                ReachFee, ReachContextTooOld, ReachPreflightRejected
+            }
+            Dispatching {
+                Accept, RejectUnsupported, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, HttpRateLimited, HttpServerFailed,
+                HttpRefused, ReachFee, ReachContextTooOld, ReachPreflightRejected
+            }
+            Receiving {
+                Accept, RejectUnsupported, Refuse, Dispatch, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, TransportTimeout,
+                TransportFailed, TransportReset, ReachFee, ReachContextTooOld,
+                ReachPreflightRejected
+            }
+            Decoding {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused,
+                TransportTimeout, TransportFailed, TransportReset, ReachFee,
+                ReachContextTooOld, ReachPreflightRejected
+            }
+            Finalizing {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, HttpRateLimited,
+                HttpServerFailed, HttpRefused, TransportTimeout,
+                TransportFailed, TransportReset
+            }
+        }
+    }
+}
+
+machine! {
+    /// QuoteRent operation: one mainnet getMinimumBalanceForRentExemption
+    /// exchange for one account byte size with an optional context floor and
+    /// optional lamport bound. A response carrying a context below the floor is
+    /// ContextTooOld; every other refusal or chain failure is PreflightRejected
+    /// with the unchanged typed classification. Every other cell is an explicit
+    /// reject returning `None`.
+    pub quote_rent_flow {
+        initial: Accepted;
+        states { Accepted, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Rent, ContextTooOld, PreflightRejected }
+        events {
+            Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+            DecodeFailed, DecodeContextTooOld, HttpRateLimited,
+            HttpServerFailed, HttpRefused, TransportTimeout, TransportFailed,
+            TransportReset, ReachRent, ReachContextTooOld, ReachPreflightRejected
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Dispatching,
+                RejectUnsupported => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                DecodeContextTooOld => Finalizing,
+            }
+            Finalizing {
+                ReachRent => Rent,
+                ReachContextTooOld => ContextTooOld,
+                ReachPreflightRejected => PreflightRejected,
+            }
+        }
+        reject {
+            Accepted {
+                Refuse, Dispatch, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, HttpRateLimited, HttpServerFailed,
+                HttpRefused, TransportTimeout, TransportFailed, TransportReset,
+                ReachRent, ReachContextTooOld, ReachPreflightRejected
+            }
+            Dispatching {
+                Accept, RejectUnsupported, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, HttpRateLimited, HttpServerFailed,
+                HttpRefused, ReachRent, ReachContextTooOld, ReachPreflightRejected
+            }
+            Receiving {
+                Accept, RejectUnsupported, Refuse, Dispatch, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, TransportTimeout,
+                TransportFailed, TransportReset, ReachRent, ReachContextTooOld,
+                ReachPreflightRejected
+            }
+            Decoding {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused,
+                TransportTimeout, TransportFailed, TransportReset, ReachRent,
+                ReachContextTooOld, ReachPreflightRejected
+            }
+            Finalizing {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, HttpRateLimited,
+                HttpServerFailed, HttpRefused, TransportTimeout,
+                TransportFailed, TransportReset
+            }
+        }
+    }
+}
+
+/// Input to one QuoteFee operation: the exact v0 message, optional minimum
+/// context floor (`None` keeps the legacy request free of `minContextSlot`,
+/// `Some(0)` is refused locally) and optional lamport bound. The position
+/// request constructor applies the unchanged 5,000 lamport ceiling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteFeeRequest {
+    pub message: UnsignedMessage,
+    pub min_context_slot: Option<Slot>,
+    pub max_lamports: Option<u64>,
+}
+
+/// Outcome of one QuoteFee operation. The terminal state answers `Fee`,
+/// `ContextTooOld` or `PreflightRejected`; `result_class` and `error` retain
+/// the unchanged typed classification for the Host retry table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteFeeOutcome {
+    pub terminal: quote_fee_flow::State,
+    pub result_class: TxSubmitResultClass,
+    pub fee: Option<FeeQuote>,
+    pub error: Option<TxSubmitError>,
+}
+
+impl QuoteFeeOutcome {
+    pub fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+
+    pub fn into_result(self) -> Result<FeeQuote, TxSubmitError> {
+        match (self.fee, self.error) {
+            (Some(fee), _) => Ok(fee),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TxSubmitError::MalformedResponse),
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<FeeQuote> {
+        match (self.fee, self.error) {
+            (Some(fee), _) => ProcessResult::Completed(fee),
+            (None, Some(error)) => error.into_process_result(),
+            (None, None) => TxSubmitError::MalformedResponse.into_process_result(),
+        }
+    }
+}
+
+/// The single public QuoteFee operation handle: one closed machine performs
+/// one `getFeeForMessage` exchange and answers `Fee`, `ContextTooOld` or
+/// `PreflightRejected`.
+pub struct QuoteFeeTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+}
+
+impl<'a> QuoteFeeTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self { transport, config }
+    }
+
+    /// Execute one QuoteFee operation through its declared state machine.
+    pub fn run(&self, request: &QuoteFeeRequest) -> QuoteFeeOutcome {
+        crate::rpc::quote_fee(self.transport, self.config, request)
+    }
+}
+
+/// Input to one QuoteRent operation: the requested account byte size, optional
+/// minimum context floor and optional lamport bound. The position request
+/// constructor applies the unchanged 10,000,000 lamport ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QuoteRentRequest {
+    pub bytes: u32,
+    pub min_context_slot: Option<Slot>,
+    pub max_lamports: Option<u64>,
+}
+
+/// Outcome of one QuoteRent operation. The terminal state answers `Rent`,
+/// `ContextTooOld` or `PreflightRejected`; `result_class` and `error` retain
+/// the unchanged typed classification for the Host retry table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteRentOutcome {
+    pub terminal: quote_rent_flow::State,
+    pub result_class: TxSubmitResultClass,
+    pub rent: Option<RentExemption>,
+    pub error: Option<TxSubmitError>,
+}
+
+impl QuoteRentOutcome {
+    pub fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+
+    pub fn into_result(self) -> Result<RentExemption, TxSubmitError> {
+        match (self.rent, self.error) {
+            (Some(rent), _) => Ok(rent),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TxSubmitError::MalformedResponse),
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<RentExemption> {
+        match (self.rent, self.error) {
+            (Some(rent), _) => ProcessResult::Completed(rent),
+            (None, Some(error)) => error.into_process_result(),
+            (None, None) => TxSubmitError::MalformedResponse.into_process_result(),
+        }
+    }
+}
+
+/// The single public QuoteRent operation handle: one closed machine performs
+/// one `getMinimumBalanceForRentExemption` exchange and answers `Rent`,
+/// `ContextTooOld` or `PreflightRejected`.
+pub struct QuoteRentTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+}
+
+impl<'a> QuoteRentTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self { transport, config }
+    }
+
+    /// Execute one QuoteRent operation through its declared state machine.
+    pub fn run(&self, request: &QuoteRentRequest) -> QuoteRentOutcome {
+        crate::rpc::quote_rent(self.transport, self.config, request)
     }
 }
 

@@ -216,8 +216,6 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         SimulatePositionTransactionTask::descriptor(),
-        QuotePositionFeeTask::descriptor(),
-        QuotePositionRentTask::descriptor(),
         ReadPositionBlockHeightTask::descriptor(),
         PreviewStoreTask::descriptor(),
         ConfirmPositionIntentTask::descriptor(),
@@ -618,7 +616,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 25);
+    assert_eq!(seen.len(), 23);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));
@@ -642,8 +640,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
         (UnsignedMessage, Slot),
         PositionTaskResult<SimulationReceipt>,
     >();
-    assert_io::<QuotePositionFeeTask, UnsignedMessage, ProcessResult<u64>>();
-    assert_io::<QuotePositionRentTask, u64, ProcessResult<u64>>();
     assert_io::<ReadPositionBlockHeightTask, Scope, ProcessResult<u64>>();
     assert_io::<PreviewStoreTask, (PreviewRecord, Revision, Timestamp), ProcessResult<PreviewRecord>>(
     );
@@ -743,8 +739,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         SimulatePositionTransactionTask::descriptor(),
-        QuotePositionFeeTask::descriptor(),
-        QuotePositionRentTask::descriptor(),
         ReadPositionBlockHeightTask::descriptor(),
         ConfirmPositionIntentTask::descriptor(),
         PrepareSignRequestTask::descriptor(),

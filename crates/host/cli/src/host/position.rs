@@ -10,9 +10,9 @@
 
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, DecodeScopePricesTask, DescribePricesTask,
-    PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask, QuotePositionFeeTask,
-    QuotePositionRentTask, ReadPositionBlockHeightTask, ReadPositionSnapshotTask,
-    SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
+    PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask, ReadPositionBlockHeightTask,
+    ReadPositionSnapshotTask, SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract,
+    TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
@@ -37,8 +37,8 @@ use uniclaviger_solana_tx::{CompilePositionInput, CompilePositionTask};
 use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
 use uniclaviger_terminal::PositionReportProjectionTask;
 use uniclaviger_tx_submit::{
-    PositionRpcTask, ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SolanaRpcTransport,
-    TxSubmitError,
+    PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
+    ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SolanaRpcTransport,
 };
 
 use super::machine::host_position_flow;
@@ -728,10 +728,14 @@ impl<'a> HostPositionSession<'a> {
             }
         };
 
-        run.record(QuotePositionFeeTask::descriptor().kind);
+        run.record(TaskKind::QuotePositionFee);
         run.enter("position-fee");
-        let rpc = PositionRpcTask::new(self.transports.tx_transport(), &config);
-        let fee = rpc.quote_position_fee_at(&message, minimum_slot);
+        let fee = QuoteFeeTask::new(self.transports.tx_transport(), &config)
+            .run(&QuoteFeeRequest::position(
+                message.clone(),
+                Some(minimum_slot),
+            ))
+            .into_position_result();
         run.leave();
         let fee_lamports = match fee {
             PositionTaskResult::Completed(fee) => fee,
@@ -740,15 +744,16 @@ impl<'a> HostPositionSession<'a> {
 
         let mut measured_rent: u64 = 0;
         for estimate in plan.rent() {
-            run.record(QuotePositionRentTask::descriptor().kind);
+            run.record(TaskKind::QuotePositionRent);
             run.enter("position-rent");
-            let rpc = PositionRpcTask::new(self.transports.tx_transport(), &config);
-            let quote = rpc.quote_position_rent(estimate.bytes()).into_result();
+            let quote = QuoteRentTask::new(self.transports.tx_transport(), &config)
+                .run(&QuoteRentRequest::position(estimate.bytes()))
+                .into_position_result();
             run.leave();
             let lamports = match quote {
-                Ok(lamports) => lamports,
-                Err(error) => {
-                    return task.pre_simulation_failed(PositionFailure::new(map_tx_error(error)));
+                PositionTaskResult::Completed(lamports) => lamports,
+                PositionTaskResult::Failed(failure) => {
+                    return task.pre_simulation_failed(failure);
                 }
             };
             measured_rent = match measured_rent.checked_add(lamports) {
@@ -967,20 +972,6 @@ fn map_safe_error(error: &SafeError) -> PositionError {
 
 fn failure_from_safe_error(error: &SafeError) -> PositionFailure {
     PositionFailure::new(map_safe_error(error))
-}
-
-fn map_tx_error(error: TxSubmitError) -> PositionError {
-    match error {
-        TxSubmitError::FeeUnavailable => PositionError::FeeUnavailable,
-        TxSubmitError::FeeExceeded => PositionError::FeeExceeded,
-        TxSubmitError::RentExceeded => PositionError::Write {
-            code: WriteErrorCode::BoundsExceeded,
-        },
-        TxSubmitError::UnsupportedNetwork => PositionError::UnsupportedConfiguration,
-        other => PositionError::Write {
-            code: other.write_error_code(),
-        },
-    }
 }
 
 fn contract_error() -> PositionError {

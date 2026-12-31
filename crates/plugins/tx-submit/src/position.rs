@@ -15,10 +15,13 @@ use uniclaviger_data::shapes::{Network, Slot, WalletAddress};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 
 use crate::rpc;
-use crate::task::{ReadBlockhashOutcome, TxSubmitOutcome};
+use crate::task::{
+    QuoteFeeOutcome, QuoteFeeRequest, QuoteRentOutcome, QuoteRentRequest, ReadBlockhashOutcome,
+    TxSubmitOutcome,
+};
 use crate::{
-    Blockhash, FeeQuote, RentExemption, SendOutcome, SignatureStatus, SignatureStatuses,
-    SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask, WalletBalance,
+    Blockhash, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport, TxSubmitConfig,
+    TxSubmitError, TxSubmitTask, WalletBalance,
 };
 
 const MAX_RESENDS: u8 = 2;
@@ -83,6 +86,70 @@ impl ReadBlockhashOutcome {
         }
     }
 }
+impl QuoteFeeRequest {
+    /// Generic fee quote request: no lamport bound (bridge/raw quote path).
+    pub fn new(message: UnsignedMessage, min_context_slot: Option<Slot>) -> Self {
+        Self {
+            message,
+            min_context_slot,
+            max_lamports: None,
+        }
+    }
+
+    /// Position fee quote request carrying the unchanged 5,000 lamport bound.
+    pub fn position(message: UnsignedMessage, min_context_slot: Option<Slot>) -> Self {
+        Self {
+            message,
+            min_context_slot,
+            max_lamports: Some(MAX_NETWORK_FEE_LAMPORTS),
+        }
+    }
+}
+
+impl QuoteRentRequest {
+    /// Generic rent quote request: no lamport bound (bridge/raw quote path).
+    pub fn new(bytes: u32) -> Self {
+        Self {
+            bytes,
+            min_context_slot: None,
+            max_lamports: None,
+        }
+    }
+
+    /// Position rent quote request carrying the unchanged 10,000,000 lamport
+    /// bound.
+    pub fn position(bytes: u32) -> Self {
+        Self {
+            bytes,
+            min_context_slot: None,
+            max_lamports: Some(MAX_RENT_LAMPORTS),
+        }
+    }
+}
+
+impl QuoteFeeOutcome {
+    /// Convert one typed QuoteFee answer into the position-shaped result using
+    /// the operation's own unchanged error classification. Host callers never
+    /// re-map or guess fee errors.
+    pub fn into_position_result(self) -> PositionTaskResult<u64> {
+        match self.into_result() {
+            Ok(quote) => PositionTaskResult::Completed(quote.lamports),
+            Err(error) => PositionTaskResult::Failed(position_failure(error)),
+        }
+    }
+}
+
+impl QuoteRentOutcome {
+    /// Convert one typed QuoteRent answer into the position-shaped result using
+    /// the operation's own unchanged error classification. Host callers never
+    /// re-map or guess rent errors.
+    pub fn into_position_result(self) -> PositionTaskResult<u64> {
+        match self.into_result() {
+            Ok(rent) => PositionTaskResult::Completed(rent.lamports),
+            Err(error) => PositionTaskResult::Failed(position_failure(error)),
+        }
+    }
+}
 
 struct FrozenSubmission {
     signed: SignedTransaction,
@@ -140,108 +207,6 @@ impl<'a> PositionRpcTask<'a> {
 
     pub fn get_balance(&self, wallet: &WalletAddress) -> TxSubmitOutcome<WalletBalance> {
         TxSubmitTask::new(self.transport, self.config).get_balance(wallet)
-    }
-
-    pub fn get_minimum_balance_for_rent_exemption(
-        &self,
-        bytes: u32,
-    ) -> TxSubmitOutcome<RentExemption> {
-        TxSubmitTask::new(self.transport, self.config).get_minimum_balance_for_rent_exemption(bytes)
-    }
-
-    /// Query and bound one rent-exemption quote before any signing decision.
-    pub fn quote_position_rent(&self, bytes: u32) -> TxSubmitOutcome<u64> {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                if bytes == 0 {
-                    return Err(TxSubmitError::InvalidRequest);
-                }
-                Ok((
-                    "getMinimumBalanceForRentExemption",
-                    rpc::rent_exemption_params(bytes, commitment),
-                ))
-            },
-            move |root| {
-                let quote = rpc::parse_rent_exemption(root, bytes)?;
-                if quote.lamports == 0 {
-                    return Err(TxSubmitError::MalformedResponse);
-                }
-                if quote.lamports > MAX_RENT_LAMPORTS {
-                    return Err(TxSubmitError::RentExceeded);
-                }
-                Ok(quote.lamports)
-            },
-        )
-    }
-
-    /// Query the network fee for the exact same v0 message (never the
-    /// one-signature simulation envelope) and enforce the lamport bound.
-    pub fn quote_position_fee(&self, message: &UnsignedMessage) -> TxSubmitOutcome<u64> {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "getFeeForMessage",
-                    rpc::fee_for_message_params(message, commitment),
-                ))
-            },
-            move |root| {
-                let quote: FeeQuote = rpc::parse_fee_for_message(root)?;
-                if quote.lamports > MAX_NETWORK_FEE_LAMPORTS {
-                    return Err(TxSubmitError::FeeExceeded);
-                }
-                Ok(quote.lamports)
-            },
-        )
-    }
-
-    /// Quote the network fee for the exact v0 message with an explicit minimum
-    /// context slot and reject any response whose context predates the floor.
-    pub fn quote_position_fee_at(
-        &self,
-        message: &UnsignedMessage,
-        min_context_slot: Slot,
-    ) -> PositionTaskResult<u64> {
-        if min_context_slot.get() == 0 {
-            return PositionTaskResult::Failed(position_failure(TxSubmitError::InvalidRequest));
-        }
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        let outcome = rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "getFeeForMessage",
-                    rpc::fee_for_message_params_with_floor(
-                        message,
-                        commitment,
-                        Some(min_context_slot),
-                    ),
-                ))
-            },
-            move |root| {
-                let quote: FeeQuote = rpc::parse_fee_for_message(root)?;
-                if quote.context_slot.get() < min_context_slot.get() {
-                    return Err(TxSubmitError::MalformedResponse);
-                }
-                if quote.lamports > MAX_NETWORK_FEE_LAMPORTS {
-                    return Err(TxSubmitError::FeeExceeded);
-                }
-                Ok(quote.lamports)
-            },
-        );
-        position_outcome(outcome)
     }
 
     pub fn get_block_height(&self) -> TxSubmitOutcome<u64> {

@@ -79,8 +79,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub struct DecodeScopePricesTask;",
         "pub struct PositionPlannerTask;",
         "pub struct SimulatePositionTransactionTask;",
-        "pub struct QuotePositionFeeTask;",
-        "pub struct QuotePositionRentTask;",
         "pub struct ReadPositionBlockHeightTask;",
         "pub struct PreviewStoreTask;",
         "pub struct ConfirmPositionIntentTask;",

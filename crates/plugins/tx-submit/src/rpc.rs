@@ -17,7 +17,8 @@ use uniclaviger_data::write::{
 };
 
 use crate::task::{
-    ReadBlockhashOutcome, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    QuoteFeeOutcome, QuoteFeeRequest, QuoteRentOutcome, QuoteRentRequest, ReadBlockhashOutcome,
+    SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, quote_fee_flow, quote_rent_flow,
     read_blockhash_flow, tx_submit_flow,
 };
 use crate::{
@@ -42,6 +43,24 @@ fn read_blockhash_step(
     state
         .step(event)
         .unwrap_or_else(|| panic!("read_blockhash_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn quote_fee_step(
+    state: quote_fee_flow::State,
+    event: quote_fee_flow::Event,
+) -> quote_fee_flow::State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("quote_fee_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn quote_rent_step(
+    state: quote_rent_flow::State,
+    event: quote_rent_flow::Event,
+) -> quote_rent_flow::State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("quote_rent_flow has no cell from {state:?} on {event:?}"))
 }
 
 fn reach_event(class: TxSubmitResultClass) -> tx_submit_flow::Event {
@@ -235,6 +254,283 @@ pub(crate) fn read_blockhash(
             }
             state = read_blockhash_step(state, read_blockhash_flow::Event::DecodeOk);
             finish_read_blockhash_blockhash(state, blockhash)
+        }
+    }
+}
+
+fn finish_quote_fee_fee(finalizing: quote_fee_flow::State, fee: FeeQuote) -> QuoteFeeOutcome {
+    let terminal = quote_fee_step(finalizing, quote_fee_flow::Event::ReachFee);
+    debug_assert_eq!(terminal, quote_fee_flow::State::Fee);
+    QuoteFeeOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Complete,
+        fee: Some(fee),
+        error: None,
+    }
+}
+
+fn finish_quote_fee_context_too_old(finalizing: quote_fee_flow::State) -> QuoteFeeOutcome {
+    let terminal = quote_fee_step(finalizing, quote_fee_flow::Event::ReachContextTooOld);
+    debug_assert_eq!(terminal, quote_fee_flow::State::ContextTooOld);
+    QuoteFeeOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Malformed,
+        fee: None,
+        error: Some(TxSubmitError::MalformedResponse),
+    }
+}
+
+fn finish_quote_fee_preflight(
+    finalizing: quote_fee_flow::State,
+    error: TxSubmitError,
+) -> QuoteFeeOutcome {
+    let terminal = quote_fee_step(finalizing, quote_fee_flow::Event::ReachPreflightRejected);
+    debug_assert_eq!(terminal, quote_fee_flow::State::PreflightRejected);
+    QuoteFeeOutcome {
+        terminal,
+        result_class: class_for_error(error),
+        fee: None,
+        error: Some(error),
+    }
+}
+
+fn finish_quote_rent_rent(
+    finalizing: quote_rent_flow::State,
+    rent: RentExemption,
+) -> QuoteRentOutcome {
+    let terminal = quote_rent_step(finalizing, quote_rent_flow::Event::ReachRent);
+    debug_assert_eq!(terminal, quote_rent_flow::State::Rent);
+    QuoteRentOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Complete,
+        rent: Some(rent),
+        error: None,
+    }
+}
+
+fn finish_quote_rent_context_too_old(finalizing: quote_rent_flow::State) -> QuoteRentOutcome {
+    let terminal = quote_rent_step(finalizing, quote_rent_flow::Event::ReachContextTooOld);
+    debug_assert_eq!(terminal, quote_rent_flow::State::ContextTooOld);
+    QuoteRentOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Malformed,
+        rent: None,
+        error: Some(TxSubmitError::MalformedResponse),
+    }
+}
+
+fn finish_quote_rent_preflight(
+    finalizing: quote_rent_flow::State,
+    error: TxSubmitError,
+) -> QuoteRentOutcome {
+    let terminal = quote_rent_step(finalizing, quote_rent_flow::Event::ReachPreflightRejected);
+    debug_assert_eq!(terminal, quote_rent_flow::State::PreflightRejected);
+    QuoteRentOutcome {
+        terminal,
+        result_class: class_for_error(error),
+        rent: None,
+        error: Some(error),
+    }
+}
+
+fn quote_fee_http_failure(
+    response: &RpcHttpResponse,
+) -> Option<(quote_fee_flow::Event, TxSubmitError)> {
+    Some(match classify_http_failure(response.status)? {
+        HttpFailure::RateLimited => (
+            quote_fee_flow::Event::HttpRateLimited,
+            TxSubmitError::RateLimited,
+        ),
+        HttpFailure::ServerError => (
+            quote_fee_flow::Event::HttpServerFailed,
+            TxSubmitError::ServerError,
+        ),
+        HttpFailure::Refused(status) => (
+            quote_fee_flow::Event::HttpRefused,
+            TxSubmitError::HttpRejected { status },
+        ),
+    })
+}
+
+fn quote_rent_http_failure(
+    response: &RpcHttpResponse,
+) -> Option<(quote_rent_flow::Event, TxSubmitError)> {
+    Some(match classify_http_failure(response.status)? {
+        HttpFailure::RateLimited => (
+            quote_rent_flow::Event::HttpRateLimited,
+            TxSubmitError::RateLimited,
+        ),
+        HttpFailure::ServerError => (
+            quote_rent_flow::Event::HttpServerFailed,
+            TxSubmitError::ServerError,
+        ),
+        HttpFailure::Refused(status) => (
+            quote_rent_flow::Event::HttpRefused,
+            TxSubmitError::HttpRejected { status },
+        ),
+    })
+}
+
+/// Execute the single QuoteFee operation through its declared state machine:
+/// one mainnet-only `getFeeForMessage` exchange for the exact v0 message with
+/// an explicit optional context floor and optional lamport bound.
+pub(crate) fn quote_fee(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    request: &QuoteFeeRequest,
+) -> QuoteFeeOutcome {
+    let mut state = quote_fee_flow::State::Accepted;
+    if config.network() != Network::MainnetBeta {
+        state = quote_fee_step(state, quote_fee_flow::Event::RejectUnsupported);
+        return finish_quote_fee_preflight(state, TxSubmitError::UnsupportedNetwork);
+    }
+    state = quote_fee_step(state, quote_fee_flow::Event::Accept);
+    if matches!(request.min_context_slot, Some(slot) if slot.get() == 0) {
+        state = quote_fee_step(state, quote_fee_flow::Event::Refuse);
+        return finish_quote_fee_preflight(state, TxSubmitError::InvalidRequest);
+    }
+    let body = encode_request(
+        "getFeeForMessage",
+        fee_for_message_params(
+            &request.message,
+            config.commitment(),
+            request.min_context_slot,
+        ),
+    );
+    let http_request = RpcHttpRequest {
+        url: config.rpc_url().to_string(),
+        body,
+    };
+    match transport.post(&http_request) {
+        Err(RpcTransportError::Timeout) => {
+            state = quote_fee_step(state, quote_fee_flow::Event::TransportTimeout);
+            finish_quote_fee_preflight(state, TxSubmitError::Timeout)
+        }
+        Err(RpcTransportError::ConnectionFailed) => {
+            state = quote_fee_step(state, quote_fee_flow::Event::TransportFailed);
+            finish_quote_fee_preflight(state, TxSubmitError::ConnectionFailed)
+        }
+        Err(RpcTransportError::ConnectionReset) => {
+            state = quote_fee_step(state, quote_fee_flow::Event::TransportReset);
+            finish_quote_fee_preflight(state, TxSubmitError::ConnectionReset)
+        }
+        Ok(response) => {
+            state = quote_fee_step(state, quote_fee_flow::Event::Dispatch);
+            if let Some((event, error)) = quote_fee_http_failure(&response) {
+                state = quote_fee_step(state, event);
+                return finish_quote_fee_preflight(state, error);
+            }
+            state = quote_fee_step(state, quote_fee_flow::Event::Receive);
+            let root: Value = match serde_json::from_str(&response.body) {
+                Ok(root) => root,
+                Err(_) => {
+                    state = quote_fee_step(state, quote_fee_flow::Event::DecodeFailed);
+                    return finish_quote_fee_preflight(state, TxSubmitError::MalformedResponse);
+                }
+            };
+            let quote = match parse_fee_for_message(&root) {
+                Ok(quote) => quote,
+                Err(error) => {
+                    state = quote_fee_step(state, quote_fee_flow::Event::DecodeFailed);
+                    return finish_quote_fee_preflight(state, error);
+                }
+            };
+            if let Some(floor) = request.min_context_slot
+                && quote.context_slot.get() < floor.get()
+            {
+                state = quote_fee_step(state, quote_fee_flow::Event::DecodeContextTooOld);
+                return finish_quote_fee_context_too_old(state);
+            }
+            if let Some(max_lamports) = request.max_lamports
+                && quote.lamports > max_lamports
+            {
+                state = quote_fee_step(state, quote_fee_flow::Event::DecodeFailed);
+                return finish_quote_fee_preflight(state, TxSubmitError::FeeExceeded);
+            }
+            state = quote_fee_step(state, quote_fee_flow::Event::DecodeOk);
+            finish_quote_fee_fee(state, quote)
+        }
+    }
+}
+
+/// Execute the single QuoteRent operation through its declared state machine:
+/// one mainnet-only `getMinimumBalanceForRentExemption` exchange for one
+/// account byte size with an optional context floor and optional lamport bound.
+pub(crate) fn quote_rent(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    request: &QuoteRentRequest,
+) -> QuoteRentOutcome {
+    let mut state = quote_rent_flow::State::Accepted;
+    if config.network() != Network::MainnetBeta {
+        state = quote_rent_step(state, quote_rent_flow::Event::RejectUnsupported);
+        return finish_quote_rent_preflight(state, TxSubmitError::UnsupportedNetwork);
+    }
+    state = quote_rent_step(state, quote_rent_flow::Event::Accept);
+    if request.bytes == 0 || matches!(request.min_context_slot, Some(slot) if slot.get() == 0) {
+        state = quote_rent_step(state, quote_rent_flow::Event::Refuse);
+        return finish_quote_rent_preflight(state, TxSubmitError::InvalidRequest);
+    }
+    let body = encode_request(
+        "getMinimumBalanceForRentExemption",
+        rent_exemption_params(request.bytes, config.commitment(), request.min_context_slot),
+    );
+    let http_request = RpcHttpRequest {
+        url: config.rpc_url().to_string(),
+        body,
+    };
+    match transport.post(&http_request) {
+        Err(RpcTransportError::Timeout) => {
+            state = quote_rent_step(state, quote_rent_flow::Event::TransportTimeout);
+            finish_quote_rent_preflight(state, TxSubmitError::Timeout)
+        }
+        Err(RpcTransportError::ConnectionFailed) => {
+            state = quote_rent_step(state, quote_rent_flow::Event::TransportFailed);
+            finish_quote_rent_preflight(state, TxSubmitError::ConnectionFailed)
+        }
+        Err(RpcTransportError::ConnectionReset) => {
+            state = quote_rent_step(state, quote_rent_flow::Event::TransportReset);
+            finish_quote_rent_preflight(state, TxSubmitError::ConnectionReset)
+        }
+        Ok(response) => {
+            state = quote_rent_step(state, quote_rent_flow::Event::Dispatch);
+            if let Some((event, error)) = quote_rent_http_failure(&response) {
+                state = quote_rent_step(state, event);
+                return finish_quote_rent_preflight(state, error);
+            }
+            state = quote_rent_step(state, quote_rent_flow::Event::Receive);
+            let root: Value = match serde_json::from_str(&response.body) {
+                Ok(root) => root,
+                Err(_) => {
+                    state = quote_rent_step(state, quote_rent_flow::Event::DecodeFailed);
+                    return finish_quote_rent_preflight(state, TxSubmitError::MalformedResponse);
+                }
+            };
+            let (rent, context_slot) = match parse_rent_exemption_quote(&root, request.bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    state = quote_rent_step(state, quote_rent_flow::Event::DecodeFailed);
+                    return finish_quote_rent_preflight(state, error);
+                }
+            };
+            if let (Some(floor), Some(observed)) = (request.min_context_slot, context_slot)
+                && observed.get() < floor.get()
+            {
+                state = quote_rent_step(state, quote_rent_flow::Event::DecodeContextTooOld);
+                return finish_quote_rent_context_too_old(state);
+            }
+            if rent.lamports == 0 {
+                state = quote_rent_step(state, quote_rent_flow::Event::DecodeFailed);
+                return finish_quote_rent_preflight(state, TxSubmitError::MalformedResponse);
+            }
+            if let Some(max_lamports) = request.max_lamports
+                && rent.lamports > max_lamports
+            {
+                state = quote_rent_step(state, quote_rent_flow::Event::DecodeFailed);
+                return finish_quote_rent_preflight(state, TxSubmitError::RentExceeded);
+            }
+            state = quote_rent_step(state, quote_rent_flow::Event::DecodeOk);
+            finish_quote_rent_rent(state, rent)
         }
     }
 }
@@ -625,15 +921,19 @@ pub(crate) fn block_height_params(commitment: Commitment) -> Value {
     json!([{ "commitment": commitment.as_str() }])
 }
 
-pub(crate) fn rent_exemption_params(bytes: u32, commitment: Commitment) -> Value {
-    json!([bytes, { "commitment": commitment.as_str() }])
+pub(crate) fn rent_exemption_params(
+    bytes: u32,
+    commitment: Commitment,
+    min_context_slot: Option<Slot>,
+) -> Value {
+    let mut config = json!({ "commitment": commitment.as_str() });
+    if let Some(floor) = min_context_slot {
+        config["minContextSlot"] = json!(floor.get());
+    }
+    json!([bytes, config])
 }
 
-pub(crate) fn fee_for_message_params(message: &UnsignedMessage, commitment: Commitment) -> Value {
-    fee_for_message_params_with_floor(message, commitment, None)
-}
-
-pub(crate) fn fee_for_message_params_with_floor(
+pub(crate) fn fee_for_message_params(
     message: &UnsignedMessage,
     commitment: Commitment,
     min_context_slot: Option<Slot>,
@@ -1069,14 +1369,20 @@ pub(crate) fn parse_block_height(root: &Value) -> Result<u64, TxSubmitError> {
         .ok_or(TxSubmitError::MalformedResponse)
 }
 
-pub(crate) fn parse_rent_exemption(
+pub(crate) fn parse_rent_exemption_quote(
     root: &Value,
     bytes: u32,
-) -> Result<RentExemption, TxSubmitError> {
-    let lamports = get_result(root)?
-        .as_u64()
+) -> Result<(RentExemption, Option<Slot>), TxSubmitError> {
+    let result = get_result(root)?;
+    if let Some(lamports) = result.as_u64() {
+        return Ok((RentExemption { bytes, lamports }, None));
+    }
+    let lamports = result
+        .get("value")
+        .and_then(Value::as_u64)
         .ok_or(TxSubmitError::MalformedResponse)?;
-    Ok(RentExemption { bytes, lamports })
+    let context_slot = context_slot(result)?;
+    Ok((RentExemption { bytes, lamports }, Some(context_slot)))
 }
 
 pub(crate) fn parse_fee_for_message(root: &Value) -> Result<FeeQuote, TxSubmitError> {
