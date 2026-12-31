@@ -13,7 +13,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use serde_json::{Value, json};
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::position::{
     AccountDemand, MAX_ACCOUNT_DATA_BYTES, ObservedBatch, PositionBatchInput, PositionError,
@@ -21,10 +20,12 @@ use uniclaviger_data::position::{
 };
 use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
 
-use crate::task::{PositionReadResultClass, ScanAccountsResultClass, position_read_flow};
+use crate::task::{
+    CheckNetworkResultClass, PositionReadResultClass, ScanAccountsResultClass, position_read_flow,
+};
 use crate::{
-    ReadBatchError, ReadBatchRequest, ReadBatchResultClass, ReadBatchTask, RpcHttpRequest,
-    RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount, ScanAccountsError,
+    CheckNetworkError, CheckNetworkRequest, CheckNetworkTask, ReadBatchError, ReadBatchRequest,
+    ReadBatchResultClass, ReadBatchTask, RpcTransport, ScanAccount, ScanAccountsError,
     ScanAccountsRequest, ScanAccountsTask,
 };
 
@@ -32,8 +33,6 @@ const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const OBLIGATION_DISCRIMINATOR: [u8; 8] = [168, 206, 141, 106, 88, 76, 172, 167];
 const MARKET_OFFSET: u64 = 32;
 const OWNER_OFFSET: u64 = 64;
-const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
-const RPC_ID: u64 = 1;
 const MAX_SCAN_PAGES: u32 = 256;
 
 /// Fixed rejection classes for the position read task. None carries raw RPC
@@ -312,25 +311,28 @@ impl<'a> PositionReadTask<'a> {
             );
         }
 
-        let genesis = match self.read_genesis_hash(request.endpoint().as_str()) {
-            Ok(genesis) => genesis,
-            Err(failure) => {
-                state = step(state, position_read_flow::Event::NetworkStopped);
-                return finish(state, failure_outcome_from(failure, None));
+        let network = CheckNetworkTask::new(self.transport).run(&CheckNetworkRequest {
+            url: request.endpoint().as_str().to_string(),
+        });
+        if network.result_class != CheckNetworkResultClass::Complete {
+            if network.error == Some(CheckNetworkError::NetworkMismatch) {
+                state = step(state, position_read_flow::Event::NetworkRejected);
+                return finish(
+                    state,
+                    failure_outcome(
+                        PositionReadResultClass::Unsupported,
+                        PositionReadError::NetworkMismatch,
+                        None,
+                        network.genesis_hash,
+                    ),
+                );
             }
-        };
-        if genesis.as_str() != MAINNET_GENESIS_HASH {
-            state = step(state, position_read_flow::Event::NetworkRejected);
-            return finish(
-                state,
-                failure_outcome(
-                    PositionReadResultClass::Unsupported,
-                    PositionReadError::NetworkMismatch,
-                    None,
-                    Some(genesis),
-                ),
-            );
+            state = step(state, position_read_flow::Event::NetworkStopped);
+            return finish(state, failure_outcome_from(network_failure(&network), None));
         }
+        let genesis = network
+            .genesis_hash
+            .expect("complete CheckNetwork outcome carries a genesis hash");
         state = step(state, position_read_flow::Event::NetworkVerified);
 
         let scan = match self.scan(request) {
@@ -372,23 +374,6 @@ impl<'a> PositionReadTask<'a> {
             error: None,
         };
         finish(state, outcome)
-    }
-
-    fn read_genesis_hash(&self, endpoint: &str) -> Result<AccountId, CallFailure> {
-        let reply = self.call(endpoint, "getGenesisHash", json!([]))?;
-        let raw = reply.result.as_str().ok_or_else(|| {
-            CallFailure::new(
-                PositionReadResultClass::Failed,
-                PositionReadError::GenesisHashInvalid,
-            )
-        })?;
-        let wallet = WalletAddress::parse(raw).map_err(|_| {
-            CallFailure::new(
-                PositionReadResultClass::Failed,
-                PositionReadError::GenesisHashInvalid,
-            )
-        })?;
-        Ok(AccountId::new(wallet.as_str()))
     }
 
     fn scan(&self, request: &PositionReadRequest) -> Result<ScanResult, CallFailure> {
@@ -634,58 +619,11 @@ impl<'a> PositionReadTask<'a> {
             )),
         }
     }
-
-    fn call(&self, endpoint: &str, method: &str, params: Value) -> Result<RpcReply, CallFailure> {
-        call_rpc(self.transport, endpoint, method, params)
-    }
-}
-
-fn call_rpc(
-    transport: &dyn RpcTransport,
-    endpoint: &str,
-    method: &str,
-    params: Value,
-) -> Result<RpcReply, CallFailure> {
-    let body = serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": RPC_ID,
-        "method": method,
-        "params": params,
-    }))
-    .map_err(|_| {
-        CallFailure::new(
-            PositionReadResultClass::Failed,
-            PositionReadError::MalformedResponse,
-        )
-    })?;
-    let response = match transport.post(&RpcHttpRequest {
-        url: endpoint.to_string(),
-        body,
-    }) {
-        Ok(response) => response,
-        Err(RpcTransportError::Timeout) => {
-            return Err(CallFailure::new(
-                PositionReadResultClass::UnavailableTimeout,
-                PositionReadError::TransportTimeout,
-            ));
-        }
-        Err(RpcTransportError::ConnectionFailed) => {
-            return Err(CallFailure::new(
-                PositionReadResultClass::Failed,
-                PositionReadError::TransportFailed,
-            ));
-        }
-    };
-    classify_response(&response)
 }
 
 struct ScanResult {
     accounts: Vec<ScanAccount>,
     evidence: ScanEvidence,
-}
-
-struct RpcReply {
-    result: Value,
 }
 
 struct CallFailure {
@@ -744,162 +682,34 @@ fn position_error_for(class: PositionReadResultClass, error: PositionReadError) 
     }
 }
 
-fn malformed() -> CallFailure {
-    CallFailure::new(
-        PositionReadResultClass::Failed,
-        PositionReadError::MalformedResponse,
-    )
-}
-
-fn classify_response(response: &RpcHttpResponse) -> Result<RpcReply, CallFailure> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        return Err(match status {
-            300..=399 => CallFailure::new(
-                PositionReadResultClass::Refused,
-                PositionReadError::Redirected,
-            ),
-            429 => CallFailure::new(
-                PositionReadResultClass::StoppedByBudget,
-                PositionReadError::RateLimited,
-            ),
-            408 | 504 => CallFailure::new(
-                PositionReadResultClass::UnavailableTimeout,
-                PositionReadError::TransportTimeout,
-            ),
-            400..=499 => CallFailure::new(
-                PositionReadResultClass::Refused,
-                PositionReadError::HttpRejected,
-            ),
-            500..=599 => CallFailure::new(
-                PositionReadResultClass::Failed,
-                PositionReadError::ServerFailed,
-            ),
-            _ => CallFailure::new(
-                PositionReadResultClass::Failed,
-                PositionReadError::ServerFailed,
-            ),
-        });
-    }
-    let value: Value = serde_json::from_str(&response.body).map_err(|_| malformed())?;
-    let object = value.as_object().ok_or_else(malformed)?;
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-        || object.get("id").and_then(Value::as_u64) != Some(RPC_ID)
-    {
-        return Err(malformed());
-    }
-    let error = object.get("error").filter(|value| !value.is_null());
-    let result = object.get("result");
-    if let Some(error) = error {
-        if result.is_some_and(|result| !result.is_null()) {
-            return Err(malformed());
-        }
-        let error_object = error.as_object().ok_or_else(malformed)?;
-        let code = error_object
-            .get("code")
-            .and_then(Value::as_i64)
-            .ok_or_else(malformed)?;
-        let message = error_object
-            .get("message")
-            .and_then(Value::as_str)
-            .ok_or_else(malformed)?;
-        return Err(classify_rpc_error(code, message));
-    }
-    let result = result.cloned().ok_or_else(malformed)?;
-    if result.is_null() {
-        return Err(malformed());
-    }
-    Ok(RpcReply { result })
-}
-
-fn classify_rpc_error(code: i64, message: &str) -> CallFailure {
-    let lower = message.to_ascii_lowercase();
-    if code == -32601 {
-        return CallFailure::new(
-            PositionReadResultClass::Unsupported,
-            PositionReadError::UnsupportedMethod,
-        );
-    }
-    if code == -32600 || code == -32602 {
-        return CallFailure::new(
-            PositionReadResultClass::Refused,
-            PositionReadError::JsonRpcRejected,
-        );
-    }
-    if code == -32005 || code == -32007 {
-        return CallFailure::new(
-            PositionReadResultClass::StoppedByBudget,
-            PositionReadError::RateLimited,
-        );
-    }
-    if lower.contains("pagination interrupted") || lower.contains("interrupted") {
-        return CallFailure::new(
-            PositionReadResultClass::Failed,
-            PositionReadError::PaginationInterrupted,
-        );
-    }
-    if lower.contains("timeout") || lower.contains("timed out") || lower.contains("time out") {
-        return CallFailure::new(
-            PositionReadResultClass::UnavailableTimeout,
-            PositionReadError::TransportTimeout,
-        );
-    }
-    if lower.contains("truncated")
-        || lower.contains("max results")
-        || lower.contains("maximum results")
-        || lower.contains("result limit")
-    {
-        return CallFailure::new(
-            PositionReadResultClass::StoppedByBudget,
-            PositionReadError::PageLimitReached,
-        );
-    }
-    if lower.contains("rate limit")
-        || lower.contains("too many request")
-        || lower.contains("limit exceeded")
-        || lower.contains("request limit")
-    {
-        return CallFailure::new(
-            PositionReadResultClass::StoppedByBudget,
-            PositionReadError::RateLimited,
-        );
-    }
-    if lower.contains("method not found")
-        || lower.contains("unsupported method")
-        || lower.contains("method is not supported")
-        || lower.contains("unsupported")
-    {
-        return CallFailure::new(
-            PositionReadResultClass::Unsupported,
-            PositionReadError::UnsupportedMethod,
-        );
-    }
-    if lower.contains("filter")
-        && (lower.contains("not supported")
-            || lower.contains("invalid")
-            || lower.contains("rejected"))
-    {
-        return CallFailure::new(
-            PositionReadResultClass::Refused,
-            PositionReadError::JsonRpcRejected,
-        );
-    }
-    if lower.contains("invalid param")
-        || lower.contains("invalid request")
-        || lower.contains("unsupported encoding")
-        || lower.contains("rejected")
-        || lower.contains("forbidden")
-        || lower.contains("denied")
-    {
-        return CallFailure::new(
-            PositionReadResultClass::Refused,
-            PositionReadError::JsonRpcRejected,
-        );
-    }
-    CallFailure::new(
-        PositionReadResultClass::Failed,
-        PositionReadError::ServerFailed,
-    )
+fn network_failure(outcome: &crate::CheckNetworkOutcome) -> CallFailure {
+    let class = match outcome.result_class {
+        CheckNetworkResultClass::Complete => PositionReadResultClass::Complete,
+        CheckNetworkResultClass::UnavailableTimeout => PositionReadResultClass::UnavailableTimeout,
+        CheckNetworkResultClass::Refused => PositionReadResultClass::Refused,
+        CheckNetworkResultClass::StoppedByBudget => PositionReadResultClass::StoppedByBudget,
+        CheckNetworkResultClass::Failed => PositionReadResultClass::Failed,
+        CheckNetworkResultClass::Unsupported => PositionReadResultClass::Unsupported,
+    };
+    let error = match outcome.error {
+        Some(CheckNetworkError::InvalidEndpoint) => PositionReadError::InvalidRpcUrl,
+        Some(CheckNetworkError::WrongNetwork) => PositionReadError::UnsupportedNetwork,
+        Some(CheckNetworkError::InvalidRequest) => PositionReadError::InvalidRequest,
+        Some(CheckNetworkError::Redirected) => PositionReadError::Redirected,
+        Some(CheckNetworkError::TransportTimeout) => PositionReadError::TransportTimeout,
+        Some(CheckNetworkError::TransportFailed) => PositionReadError::TransportFailed,
+        Some(CheckNetworkError::HttpRejected) => PositionReadError::HttpRejected,
+        Some(CheckNetworkError::JsonRpcRejected) => PositionReadError::JsonRpcRejected,
+        Some(CheckNetworkError::UnsupportedMethod) => PositionReadError::UnsupportedMethod,
+        Some(CheckNetworkError::RateLimited) => PositionReadError::RateLimited,
+        Some(CheckNetworkError::ServerFailed) => PositionReadError::ServerFailed,
+        Some(CheckNetworkError::PaginationInterrupted) => PositionReadError::PaginationInterrupted,
+        Some(CheckNetworkError::Truncated) => PositionReadError::PageLimitReached,
+        Some(CheckNetworkError::GenesisHashInvalid) => PositionReadError::GenesisHashInvalid,
+        Some(CheckNetworkError::NetworkMismatch) => PositionReadError::NetworkMismatch,
+        Some(CheckNetworkError::MalformedResponse) | None => PositionReadError::MalformedResponse,
+    };
+    CallFailure::new(class, error)
 }
 
 fn scan_error_from_outcome(outcome: &crate::ScanAccountsOutcome) -> PositionReadError {

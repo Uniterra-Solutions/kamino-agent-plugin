@@ -1,4 +1,5 @@
-//! ReadAccount and ScanAccounts task handles plus private JSON-RPC 2.0 wire implementation.
+//! ReadAccount, ScanAccounts, CheckNetwork and ReadTransaction task handles
+//! plus private JSON-RPC 2.0 wire implementation.
 //!
 //! This module encodes JSON-RPC 2.0 POST requests, classifies transport, HTTP
 //! and JSON-RPC failures as pure functions, decodes Solana account data and
@@ -26,17 +27,20 @@ use uniclaviger_data::position::{
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 
 use crate::task::{
-    ReadAccountResultClass, ReadBatchResultClass, ScanAccountsResultClass, read_account_flow,
-    read_batch_flow, scan_accounts_flow,
+    CheckNetworkResultClass, ReadAccountResultClass, ReadBatchResultClass,
+    ReadTransactionResultClass, ScanAccountsResultClass, check_network_flow, read_account_flow,
+    read_batch_flow, read_transaction_flow, scan_accounts_flow,
 };
 use crate::{
-    ReadAccountError, ReadAccountRequest, ReadBatchError, ReadBatchRequest, RpcHttpRequest,
-    RpcTransport, RpcTransportError, ScanAccount, ScanAccountsError, ScanAccountsRequest,
-    decode_base64, encode_base64,
+    CheckNetworkError, CheckNetworkRequest, ReadAccountError, ReadAccountRequest, ReadBatchError,
+    ReadBatchRequest, ReadTransaction, ReadTransactionError, ReadTransactionInstruction,
+    ReadTransactionRequest, RpcHttpRequest, RpcTransport, RpcTransportError, ScanAccount,
+    ScanAccountsError, ScanAccountsRequest, decode_base64, encode_base64,
 };
 
 const RPC_ID: u64 = 1;
 const MAX_BATCH_ACCOUNTS: usize = 100;
+const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const TRUNCATED_KEYS: &[&str] = &[
     "truncated",
     "isTruncated",
@@ -570,6 +574,603 @@ impl<'a> ScanAccountsTask<'a> {
                 )
             }
         }
+    }
+}
+
+/// One CheckNetwork outcome: verified mainnet genesis hash or typed failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckNetworkOutcome {
+    pub terminal: check_network_flow::State,
+    pub result_class: CheckNetworkResultClass,
+    pub genesis_hash: Option<AccountId>,
+    pub stop_reason: Option<StopReason>,
+    pub error: Option<CheckNetworkError>,
+}
+
+/// CheckNetwork task wrapper over an injected transport. One invocation
+/// performs one `getGenesisHash` exchange, verifies mainnet and returns the
+/// observed genesis hash or typed result classification.
+pub struct CheckNetworkTask<'a> {
+    transport: &'a dyn RpcTransport,
+}
+
+impl<'a> CheckNetworkTask<'a> {
+    pub fn new(transport: &'a dyn RpcTransport) -> Self {
+        Self { transport }
+    }
+
+    /// Run one CheckNetwork operation through its declared state machine.
+    pub fn run(&self, request: &CheckNetworkRequest) -> CheckNetworkOutcome {
+        let mut state = check_network_step(
+            check_network_flow::State::Accepted,
+            check_network_flow::Event::Accept,
+        );
+        let body = match encode_check_network_request(request) {
+            Ok(body) => body,
+            Err(error) => {
+                state = check_network_step(state, check_network_flow::Event::Send);
+                let unsupported = matches!(
+                    error,
+                    CheckNetworkError::WrongNetwork | CheckNetworkError::UnsupportedMethod
+                );
+                state = check_network_step(
+                    state,
+                    if unsupported {
+                        check_network_flow::Event::UnsupportedQuery
+                    } else {
+                        check_network_flow::Event::HttpRefused
+                    },
+                );
+                return check_network_failure(state, error);
+            }
+        };
+        match self.transport.post(&RpcHttpRequest {
+            url: request.url.clone(),
+            body,
+        }) {
+            Err(RpcTransportError::Timeout) => {
+                state = check_network_step(state, check_network_flow::Event::TransportTimedOut);
+                state = check_network_step(state, check_network_flow::Event::Receive);
+                check_network_failure(state, CheckNetworkError::TransportTimeout)
+            }
+            Err(RpcTransportError::ConnectionFailed) => {
+                state = check_network_step(state, check_network_flow::Event::TransportFailed);
+                state = check_network_step(state, check_network_flow::Event::Receive);
+                check_network_failure(state, CheckNetworkError::TransportFailed)
+            }
+            Ok(response) => {
+                state = check_network_step(state, check_network_flow::Event::Send);
+                if let Some(error) = classify_scan_http_status(response.status) {
+                    state = check_network_step(state, check_network_flow::Event::HttpRefused);
+                    return check_network_failure(state, check_network_error_from_scan(error));
+                }
+                state = check_network_step(state, check_network_flow::Event::Receive);
+                let parsed = match parse_rpc_response_detailed(&response.body, RPC_ID) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return check_network_failure(state, check_network_error_from_scan(error));
+                    }
+                };
+                let genesis_hash = match decode_genesis_hash(&parsed.result) {
+                    Ok(genesis_hash) => genesis_hash,
+                    Err(error) => return check_network_failure(state, error),
+                };
+                if genesis_hash.as_str() != MAINNET_GENESIS_HASH {
+                    let outcome = CheckNetworkOutcome {
+                        terminal: check_network_flow::State::Finalizing,
+                        result_class: CheckNetworkResultClass::Unsupported,
+                        genesis_hash: Some(genesis_hash),
+                        stop_reason: Some(StopReason::Unsupported),
+                        error: Some(CheckNetworkError::NetworkMismatch),
+                    };
+                    return check_network_finish(state, outcome);
+                }
+                let outcome = CheckNetworkOutcome {
+                    terminal: check_network_flow::State::Finalizing,
+                    result_class: CheckNetworkResultClass::Complete,
+                    genesis_hash: Some(genesis_hash),
+                    stop_reason: None,
+                    error: None,
+                };
+                check_network_finish(state, outcome)
+            }
+        }
+    }
+}
+
+/// One ReadTransaction outcome: decoded transaction content, explicit absent
+/// transaction, or typed failure classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadTransactionOutcome {
+    pub terminal: read_transaction_flow::State,
+    pub result_class: ReadTransactionResultClass,
+    pub transaction: Option<ReadTransaction>,
+    pub stop_reason: Option<StopReason>,
+    pub error: Option<ReadTransactionError>,
+}
+
+/// ReadTransaction task wrapper over an injected transport. One invocation
+/// performs one `getTransaction` exchange and decodes the transaction result;
+/// it never constructs, signs, sends or retries a transaction.
+pub struct ReadTransactionTask<'a> {
+    transport: &'a dyn RpcTransport,
+}
+
+impl<'a> ReadTransactionTask<'a> {
+    pub fn new(transport: &'a dyn RpcTransport) -> Self {
+        Self { transport }
+    }
+
+    /// Run one ReadTransaction operation through its declared state machine.
+    pub fn run(&self, request: &ReadTransactionRequest) -> ReadTransactionOutcome {
+        let mut state = read_transaction_step(
+            read_transaction_flow::State::Accepted,
+            read_transaction_flow::Event::Accept,
+        );
+        let body = match encode_read_transaction_request(request) {
+            Ok(body) => body,
+            Err(error) => {
+                state = read_transaction_step(state, read_transaction_flow::Event::Send);
+                let unsupported = matches!(
+                    error,
+                    ReadTransactionError::WrongNetwork | ReadTransactionError::UnsupportedMethod
+                );
+                state = read_transaction_step(
+                    state,
+                    if unsupported {
+                        read_transaction_flow::Event::UnsupportedQuery
+                    } else {
+                        read_transaction_flow::Event::HttpRefused
+                    },
+                );
+                return read_transaction_failure(state, error);
+            }
+        };
+        match self.transport.post(&RpcHttpRequest {
+            url: request.url.clone(),
+            body,
+        }) {
+            Err(RpcTransportError::Timeout) => {
+                state =
+                    read_transaction_step(state, read_transaction_flow::Event::TransportTimedOut);
+                state = read_transaction_step(state, read_transaction_flow::Event::Receive);
+                read_transaction_failure(state, ReadTransactionError::TransportTimeout)
+            }
+            Err(RpcTransportError::ConnectionFailed) => {
+                state = read_transaction_step(state, read_transaction_flow::Event::TransportFailed);
+                state = read_transaction_step(state, read_transaction_flow::Event::Receive);
+                read_transaction_failure(state, ReadTransactionError::TransportFailed)
+            }
+            Ok(response) => {
+                state = read_transaction_step(state, read_transaction_flow::Event::Send);
+                if let Some(error) = classify_scan_http_status(response.status) {
+                    state = read_transaction_step(state, read_transaction_flow::Event::HttpRefused);
+                    return read_transaction_failure(
+                        state,
+                        read_transaction_error_from_scan(error),
+                    );
+                }
+                state = read_transaction_step(state, read_transaction_flow::Event::Receive);
+                let parsed = match parse_transaction_result(&response.body) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return read_transaction_failure(
+                            state,
+                            read_transaction_error_from_scan(error),
+                        );
+                    }
+                };
+                let Some(result) = parsed else {
+                    let outcome = ReadTransactionOutcome {
+                        terminal: read_transaction_flow::State::Finalizing,
+                        result_class: ReadTransactionResultClass::Complete,
+                        transaction: None,
+                        stop_reason: None,
+                        error: None,
+                    };
+                    return read_transaction_finish(state, outcome);
+                };
+                let transaction = match decode_read_transaction(&result) {
+                    Ok(transaction) => transaction,
+                    Err(error) => return read_transaction_failure(state, error),
+                };
+                let outcome = ReadTransactionOutcome {
+                    terminal: read_transaction_flow::State::Finalizing,
+                    result_class: ReadTransactionResultClass::Complete,
+                    transaction: Some(transaction),
+                    stop_reason: None,
+                    error: None,
+                };
+                read_transaction_finish(state, outcome)
+            }
+        }
+    }
+}
+
+fn check_network_step(
+    state: check_network_flow::State,
+    event: check_network_flow::Event,
+) -> check_network_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "check_network_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+fn read_transaction_step(
+    state: read_transaction_flow::State,
+    event: read_transaction_flow::Event,
+) -> read_transaction_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "read_transaction_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+fn check_network_finish(
+    state: check_network_flow::State,
+    mut outcome: CheckNetworkOutcome,
+) -> CheckNetworkOutcome {
+    let class = outcome.result_class;
+    let decoding_event = match class {
+        CheckNetworkResultClass::Complete => check_network_flow::Event::Decode,
+        CheckNetworkResultClass::StoppedByBudget => check_network_flow::Event::BudgetExhausted,
+        CheckNetworkResultClass::UnavailableTimeout
+        | CheckNetworkResultClass::Refused
+        | CheckNetworkResultClass::Failed
+        | CheckNetworkResultClass::Unsupported => check_network_flow::Event::DecodeFailed,
+    };
+    let reach_event = match class {
+        CheckNetworkResultClass::Complete => check_network_flow::Event::ReachComplete,
+        CheckNetworkResultClass::UnavailableTimeout => check_network_flow::Event::ReachTimeout,
+        CheckNetworkResultClass::Refused => check_network_flow::Event::ReachRefused,
+        CheckNetworkResultClass::StoppedByBudget => check_network_flow::Event::ReachBudget,
+        CheckNetworkResultClass::Failed => check_network_flow::Event::ReachFailed,
+        CheckNetworkResultClass::Unsupported => check_network_flow::Event::ReachUnsupported,
+    };
+    let finalizing = check_network_step(check_network_step(state, decoding_event), reach_event);
+    debug_assert_eq!(finalizing, class.terminal_state());
+    outcome.terminal = finalizing;
+    outcome
+}
+
+fn check_network_failure(
+    state: check_network_flow::State,
+    error: CheckNetworkError,
+) -> CheckNetworkOutcome {
+    let class = check_network_class_for_error(error);
+    let outcome = CheckNetworkOutcome {
+        terminal: check_network_flow::State::Finalizing,
+        result_class: class,
+        genesis_hash: None,
+        stop_reason: Some(check_network_stop_reason(class, error)),
+        error: Some(error),
+    };
+    check_network_finish(state, outcome)
+}
+
+fn read_transaction_finish(
+    state: read_transaction_flow::State,
+    mut outcome: ReadTransactionOutcome,
+) -> ReadTransactionOutcome {
+    let class = outcome.result_class;
+    let decoding_event = match class {
+        ReadTransactionResultClass::Complete => read_transaction_flow::Event::Decode,
+        ReadTransactionResultClass::StoppedByBudget => {
+            read_transaction_flow::Event::BudgetExhausted
+        }
+        ReadTransactionResultClass::UnavailableTimeout
+        | ReadTransactionResultClass::Refused
+        | ReadTransactionResultClass::Failed
+        | ReadTransactionResultClass::Unsupported => read_transaction_flow::Event::DecodeFailed,
+    };
+    let reach_event = match class {
+        ReadTransactionResultClass::Complete => read_transaction_flow::Event::ReachComplete,
+        ReadTransactionResultClass::UnavailableTimeout => {
+            read_transaction_flow::Event::ReachTimeout
+        }
+        ReadTransactionResultClass::Refused => read_transaction_flow::Event::ReachRefused,
+        ReadTransactionResultClass::StoppedByBudget => read_transaction_flow::Event::ReachBudget,
+        ReadTransactionResultClass::Failed => read_transaction_flow::Event::ReachFailed,
+        ReadTransactionResultClass::Unsupported => read_transaction_flow::Event::ReachUnsupported,
+    };
+    let finalizing =
+        read_transaction_step(read_transaction_step(state, decoding_event), reach_event);
+    debug_assert_eq!(finalizing, class.terminal_state());
+    outcome.terminal = finalizing;
+    outcome
+}
+
+fn read_transaction_failure(
+    state: read_transaction_flow::State,
+    error: ReadTransactionError,
+) -> ReadTransactionOutcome {
+    let class = read_transaction_class_for_error(error);
+    let outcome = ReadTransactionOutcome {
+        terminal: read_transaction_flow::State::Finalizing,
+        result_class: class,
+        transaction: None,
+        stop_reason: Some(read_transaction_stop_reason(class, error)),
+        error: Some(error),
+    };
+    read_transaction_finish(state, outcome)
+}
+
+fn encode_check_network_request(
+    request: &CheckNetworkRequest,
+) -> Result<String, CheckNetworkError> {
+    validate_url_detailed(&request.url).map_err(check_network_error_from_scan)?;
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": RPC_ID,
+        "method": "getGenesisHash",
+        "params": [],
+    });
+    serde_json::to_string(&body).map_err(|_| CheckNetworkError::MalformedResponse)
+}
+
+fn encode_read_transaction_request(
+    request: &ReadTransactionRequest,
+) -> Result<String, ReadTransactionError> {
+    validate_url_detailed(&request.url).map_err(read_transaction_error_from_scan)?;
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": RPC_ID,
+        "method": "getTransaction",
+        "params": [
+            request.signature.to_base58(),
+            {"encoding": "json", "maxSupportedTransactionVersion": 0}
+        ],
+    });
+    serde_json::to_string(&body).map_err(|_| ReadTransactionError::MalformedResponse)
+}
+
+fn decode_genesis_hash(result: &Value) -> Result<AccountId, CheckNetworkError> {
+    let text = result
+        .as_str()
+        .ok_or(CheckNetworkError::GenesisHashInvalid)?;
+    let wallet = WalletAddress::parse(text).map_err(|_| CheckNetworkError::GenesisHashInvalid)?;
+    Ok(AccountId::new(wallet.as_str()))
+}
+
+fn parse_transaction_result(body: &str) -> Result<Option<Value>, ScanAccountsError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|_| ScanAccountsError::MalformedResponse)?;
+    let object = value
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || object.get("id").and_then(Value::as_u64) != Some(RPC_ID)
+    {
+        return Err(ScanAccountsError::MalformedResponse);
+    }
+    let error = object.get("error").filter(|value| !value.is_null());
+    if let Some(error) = error {
+        let error_object = error
+            .as_object()
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let code = error_object
+            .get("code")
+            .and_then(Value::as_i64)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let message = error_object
+            .get("message")
+            .and_then(Value::as_str)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        return Err(classify_jsonrpc_error_detailed(code, message));
+    }
+    match object.get("result") {
+        None | Some(Value::Null) => Ok(None),
+        Some(result) => Ok(Some(result.clone())),
+    }
+}
+
+fn decode_read_transaction(value: &Value) -> Result<ReadTransaction, ReadTransactionError> {
+    let slot = value.get("slot").and_then(Value::as_u64).map(Slot);
+    let meta = value
+        .get("meta")
+        .ok_or(ReadTransactionError::MetadataUnavailable)?;
+    if meta.get("err").is_some_and(|error| !error.is_null()) {
+        return Ok(ReadTransaction {
+            slot,
+            failed: true,
+            account_keys: Vec::new(),
+            instructions: Vec::new(),
+        });
+    }
+    let message = value
+        .get("transaction")
+        .and_then(|transaction| transaction.get("message"))
+        .ok_or(ReadTransactionError::MessageUnavailable)?;
+    let account_keys = message
+        .get("accountKeys")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.as_str().map(str::to_string).or_else(|| {
+                        item.get("pubkey")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut instructions = Vec::new();
+    for instruction in message
+        .get("instructions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(program_id_index) = instruction.get("programIdIndex").and_then(Value::as_u64)
+        else {
+            continue;
+        };
+        let Some(accounts) = instruction.get("accounts").and_then(Value::as_array) else {
+            continue;
+        };
+        instructions.push(ReadTransactionInstruction {
+            program_id_index,
+            accounts: accounts.iter().map(Value::as_u64).collect(),
+        });
+    }
+    Ok(ReadTransaction {
+        slot,
+        failed: false,
+        account_keys,
+        instructions,
+    })
+}
+
+fn check_network_error_from_scan(error: ScanAccountsError) -> CheckNetworkError {
+    match error {
+        ScanAccountsError::InvalidEndpoint => CheckNetworkError::InvalidEndpoint,
+        ScanAccountsError::WrongNetwork => CheckNetworkError::WrongNetwork,
+        ScanAccountsError::InvalidRequest => CheckNetworkError::InvalidRequest,
+        ScanAccountsError::Redirected => CheckNetworkError::Redirected,
+        ScanAccountsError::TransportTimeout => CheckNetworkError::TransportTimeout,
+        ScanAccountsError::TransportFailed => CheckNetworkError::TransportFailed,
+        ScanAccountsError::HttpRejected => CheckNetworkError::HttpRejected,
+        ScanAccountsError::JsonRpcRejected => CheckNetworkError::JsonRpcRejected,
+        ScanAccountsError::UnsupportedMethod => CheckNetworkError::UnsupportedMethod,
+        ScanAccountsError::RateLimited => CheckNetworkError::RateLimited,
+        ScanAccountsError::ServerFailed => CheckNetworkError::ServerFailed,
+        ScanAccountsError::PaginationInterrupted => CheckNetworkError::PaginationInterrupted,
+        ScanAccountsError::Truncated => CheckNetworkError::Truncated,
+        ScanAccountsError::DuplicateCursor
+        | ScanAccountsError::SlotMissing
+        | ScanAccountsError::SlotBelowFloor
+        | ScanAccountsError::MalformedResponse => CheckNetworkError::MalformedResponse,
+    }
+}
+
+fn read_transaction_error_from_scan(error: ScanAccountsError) -> ReadTransactionError {
+    match error {
+        ScanAccountsError::InvalidEndpoint => ReadTransactionError::InvalidEndpoint,
+        ScanAccountsError::WrongNetwork => ReadTransactionError::WrongNetwork,
+        ScanAccountsError::InvalidRequest => ReadTransactionError::InvalidRequest,
+        ScanAccountsError::Redirected => ReadTransactionError::Redirected,
+        ScanAccountsError::TransportTimeout => ReadTransactionError::TransportTimeout,
+        ScanAccountsError::TransportFailed => ReadTransactionError::TransportFailed,
+        ScanAccountsError::HttpRejected => ReadTransactionError::HttpRejected,
+        ScanAccountsError::JsonRpcRejected => ReadTransactionError::JsonRpcRejected,
+        ScanAccountsError::UnsupportedMethod => ReadTransactionError::UnsupportedMethod,
+        ScanAccountsError::RateLimited => ReadTransactionError::RateLimited,
+        ScanAccountsError::ServerFailed => ReadTransactionError::ServerFailed,
+        ScanAccountsError::PaginationInterrupted => ReadTransactionError::PaginationInterrupted,
+        ScanAccountsError::Truncated => ReadTransactionError::Truncated,
+        ScanAccountsError::DuplicateCursor
+        | ScanAccountsError::SlotMissing
+        | ScanAccountsError::SlotBelowFloor
+        | ScanAccountsError::MalformedResponse => ReadTransactionError::MalformedResponse,
+    }
+}
+
+fn check_network_class_for_error(error: CheckNetworkError) -> CheckNetworkResultClass {
+    match error {
+        CheckNetworkError::InvalidEndpoint
+        | CheckNetworkError::InvalidRequest
+        | CheckNetworkError::Redirected
+        | CheckNetworkError::HttpRejected
+        | CheckNetworkError::JsonRpcRejected => CheckNetworkResultClass::Refused,
+        CheckNetworkError::WrongNetwork
+        | CheckNetworkError::UnsupportedMethod
+        | CheckNetworkError::NetworkMismatch => CheckNetworkResultClass::Unsupported,
+        CheckNetworkError::TransportTimeout => CheckNetworkResultClass::UnavailableTimeout,
+        CheckNetworkError::RateLimited | CheckNetworkError::Truncated => {
+            CheckNetworkResultClass::StoppedByBudget
+        }
+        CheckNetworkError::TransportFailed
+        | CheckNetworkError::ServerFailed
+        | CheckNetworkError::PaginationInterrupted
+        | CheckNetworkError::GenesisHashInvalid
+        | CheckNetworkError::MalformedResponse => CheckNetworkResultClass::Failed,
+    }
+}
+
+fn read_transaction_class_for_error(error: ReadTransactionError) -> ReadTransactionResultClass {
+    match error {
+        ReadTransactionError::InvalidEndpoint
+        | ReadTransactionError::InvalidRequest
+        | ReadTransactionError::Redirected
+        | ReadTransactionError::HttpRejected
+        | ReadTransactionError::JsonRpcRejected => ReadTransactionResultClass::Refused,
+        ReadTransactionError::WrongNetwork | ReadTransactionError::UnsupportedMethod => {
+            ReadTransactionResultClass::Unsupported
+        }
+        ReadTransactionError::TransportTimeout => ReadTransactionResultClass::UnavailableTimeout,
+        ReadTransactionError::RateLimited | ReadTransactionError::Truncated => {
+            ReadTransactionResultClass::StoppedByBudget
+        }
+        ReadTransactionError::TransportFailed
+        | ReadTransactionError::ServerFailed
+        | ReadTransactionError::PaginationInterrupted
+        | ReadTransactionError::MetadataUnavailable
+        | ReadTransactionError::MessageUnavailable
+        | ReadTransactionError::MalformedResponse => ReadTransactionResultClass::Failed,
+    }
+}
+
+fn check_network_stop_reason(
+    class: CheckNetworkResultClass,
+    error: CheckNetworkError,
+) -> StopReason {
+    match error {
+        CheckNetworkError::TransportTimeout => StopReason::Timeout,
+        CheckNetworkError::RateLimited | CheckNetworkError::Truncated => StopReason::LimitReached,
+        CheckNetworkError::PaginationInterrupted => StopReason::PaginationInterrupted,
+        CheckNetworkError::InvalidEndpoint
+        | CheckNetworkError::Redirected
+        | CheckNetworkError::HttpRejected
+        | CheckNetworkError::JsonRpcRejected => StopReason::Rejected,
+        CheckNetworkError::WrongNetwork
+        | CheckNetworkError::UnsupportedMethod
+        | CheckNetworkError::NetworkMismatch => StopReason::Unsupported,
+        _ => match class {
+            CheckNetworkResultClass::UnavailableTimeout => StopReason::Timeout,
+            CheckNetworkResultClass::StoppedByBudget => StopReason::LimitReached,
+            CheckNetworkResultClass::Refused => StopReason::Rejected,
+            CheckNetworkResultClass::Unsupported => StopReason::Unsupported,
+            CheckNetworkResultClass::Complete | CheckNetworkResultClass::Failed => {
+                StopReason::SourceFailed
+            }
+        },
+    }
+}
+
+fn read_transaction_stop_reason(
+    class: ReadTransactionResultClass,
+    error: ReadTransactionError,
+) -> StopReason {
+    match error {
+        ReadTransactionError::TransportTimeout => StopReason::Timeout,
+        ReadTransactionError::RateLimited | ReadTransactionError::Truncated => {
+            StopReason::LimitReached
+        }
+        ReadTransactionError::PaginationInterrupted => StopReason::PaginationInterrupted,
+        ReadTransactionError::InvalidEndpoint
+        | ReadTransactionError::Redirected
+        | ReadTransactionError::HttpRejected
+        | ReadTransactionError::JsonRpcRejected => StopReason::Rejected,
+        ReadTransactionError::WrongNetwork | ReadTransactionError::UnsupportedMethod => {
+            StopReason::Unsupported
+        }
+        _ => match class {
+            ReadTransactionResultClass::UnavailableTimeout => StopReason::Timeout,
+            ReadTransactionResultClass::StoppedByBudget => StopReason::LimitReached,
+            ReadTransactionResultClass::Refused => StopReason::Rejected,
+            ReadTransactionResultClass::Unsupported => StopReason::Unsupported,
+            ReadTransactionResultClass::Complete | ReadTransactionResultClass::Failed => {
+                StopReason::SourceFailed
+            }
+        },
     }
 }
 

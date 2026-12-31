@@ -8,13 +8,14 @@
 //! ScanAccounts, ReadAccount and ReadBatch responses are mapped back to the
 //! KLend account-source declarations by value, preserving context slot, cursor,
 //! result class, account/absence evidence and stop reason; the Host forwards
-//! each scan and account read event explicitly.
+//! each scan and account read event explicitly. Network identity is answered
+//! by the rpc CheckNetwork task and mapped by the Host retry table; the Host
+//! performs no raw JSON-RPC decoding or error guessing.
 
 use std::error::Error as StdError;
 use std::io;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::position::{
     ObservedBatch, PositionBatchInput, PositionError, PositionTaskResult,
@@ -24,12 +25,13 @@ use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
 };
 use uniclaviger_rpc::{
-    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
-    PositionReadResultClass, PositionReadTask, ReadAccountError, ReadAccountOutcome,
-    ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadBatchError, ReadBatchOutcome,
-    ReadBatchRequest, ReadBatchResultClass, ReadBatchTask, RpcHttpRequest, RpcHttpResponse,
-    RpcTransport, RpcTransportError, ScanAccount, ScanAccountsOutcome, ScanAccountsRequest,
-    ScanAccountsResultClass, ScanAccountsTask,
+    CheckNetworkError, CheckNetworkOutcome, CheckNetworkRequest, CheckNetworkResultClass,
+    CheckNetworkTask, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
+    PositionReadRequest, PositionReadResultClass, PositionReadTask, ReadAccountError,
+    ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadAccountTask,
+    ReadBatchError, ReadBatchOutcome, ReadBatchRequest, ReadBatchResultClass, ReadBatchTask,
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
+    ScanAccountsOutcome, ScanAccountsRequest, ScanAccountsResultClass, ScanAccountsTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
@@ -395,10 +397,32 @@ fn retry_position_result(
     }
 }
 
-fn retry_raw_rpc(attempt: &RawRpcAttempt) -> HostRpcRetry {
-    match attempt {
-        RawRpcAttempt::Retryable => HostRpcRetry::RetrySameEndpoint,
-        RawRpcAttempt::Result(_) | RawRpcAttempt::Failed => HostRpcRetry::Stop,
+/// Host retry table for CheckNetwork outcomes. Only plausibly transient
+/// failures are retried; complete, refused, unsupported and malformed answers
+/// stop immediately.
+fn retry_check_network(outcome: &CheckNetworkOutcome) -> HostRpcRetry {
+    match outcome.result_class {
+        CheckNetworkResultClass::Complete
+        | CheckNetworkResultClass::Refused
+        | CheckNetworkResultClass::Unsupported => HostRpcRetry::Stop,
+        CheckNetworkResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
+        CheckNetworkResultClass::StoppedByBudget => {
+            if matches!(outcome.error, Some(CheckNetworkError::RateLimited)) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+        CheckNetworkResultClass::Failed => {
+            if matches!(
+                outcome.error,
+                Some(CheckNetworkError::TransportFailed | CheckNetworkError::ServerFailed)
+            ) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
     }
 }
 
@@ -622,16 +646,6 @@ fn map_read_account_response(outcome: ReadAccountOutcome) -> AccountResponse {
     }
 }
 
-const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
-
-/// Typed classification of one raw Host RPC read attempt. The Host retry
-/// table decides whether `Retryable` is re-dispatched on the same endpoint.
-enum RawRpcAttempt {
-    Result(Value),
-    Retryable,
-    Failed,
-}
-
 /// Host-owned position read adapter bound to one immutable endpoint.
 ///
 /// Every retry re-dispatches the same request to the same endpoint with the
@@ -685,81 +699,27 @@ impl HostPositionReader {
         .map_err(|_| PositionError::UnsupportedConfiguration)
     }
 
-    fn raw_rpc_attempt(&self, body: &str) -> RawRpcAttempt {
-        match self.transport.post(&RpcHttpRequest {
+    pub(super) fn genesis_hash(&self) -> Result<AccountId, PositionError> {
+        let request = CheckNetworkRequest {
             url: self.endpoint.as_str().to_string(),
-            body: body.to_string(),
-        }) {
-            Ok(response) if (200..300).contains(&response.status) => {
-                let Ok(value) = serde_json::from_str::<Value>(&response.body) else {
-                    return RawRpcAttempt::Failed;
-                };
-                if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-                    || value.get("id").and_then(Value::as_u64) != Some(1)
-                {
-                    return RawRpcAttempt::Failed;
-                }
-                match value.get("error") {
-                    Some(error) => {
-                        if error.get("code").and_then(Value::as_i64) == Some(-32005) {
-                            RawRpcAttempt::Retryable
-                        } else {
-                            RawRpcAttempt::Failed
-                        }
-                    }
-                    None => match value.get("result") {
-                        Some(result) => RawRpcAttempt::Result(result.clone()),
-                        None => RawRpcAttempt::Failed,
-                    },
-                }
-            }
-            Ok(response) => {
-                if response.status == 429
-                    || response.status == 408
-                    || response.status == 504
-                    || (500..600).contains(&response.status)
-                {
-                    RawRpcAttempt::Retryable
-                } else {
-                    RawRpcAttempt::Failed
-                }
-            }
-            Err(RpcTransportError::Timeout) | Err(RpcTransportError::ConnectionFailed) => {
-                RawRpcAttempt::Retryable
-            }
-        }
-    }
-
-    fn raw_rpc_result(&self, method: &str, params: Value) -> Result<Value, PositionError> {
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params,
-        })
-        .to_string();
-        let (attempt, _attempts) = schedule_retry(
+        };
+        let (outcome, _attempts) = schedule_retry(
             self.retry_policy,
             self.sleeper.as_ref(),
-            || self.raw_rpc_attempt(&body),
-            retry_raw_rpc,
+            || CheckNetworkTask::new(self.transport.as_ref()).run(&request),
+            retry_check_network,
         );
-        match attempt {
-            RawRpcAttempt::Result(result) => Ok(result),
-            RawRpcAttempt::Retryable | RawRpcAttempt::Failed => {
-                Err(PositionError::SnapshotIncomplete)
+        match outcome.result_class {
+            CheckNetworkResultClass::Complete => outcome
+                .genesis_hash
+                .ok_or(PositionError::SnapshotIncomplete),
+            CheckNetworkResultClass::Unsupported
+                if matches!(outcome.error, Some(CheckNetworkError::NetworkMismatch)) =>
+            {
+                Err(PositionError::UnsupportedConfiguration)
             }
+            _ => Err(PositionError::SnapshotIncomplete),
         }
-    }
-
-    pub(super) fn genesis_hash(&self) -> Result<AccountId, PositionError> {
-        let result = self.raw_rpc_result("getGenesisHash", json!([]))?;
-        let text = result.as_str().ok_or(PositionError::SnapshotIncomplete)?;
-        let address = AccountId::new(text.to_string());
-        if address.as_str() != MAINNET_GENESIS_HASH {
-            return Err(PositionError::UnsupportedConfiguration);
-        }
-        Ok(address)
     }
 
     pub(super) fn account_source(&self) -> HostPositionAccountSource<'_> {

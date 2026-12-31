@@ -524,3 +524,233 @@ impl PositionReadResultClass {
         }
     }
 }
+
+uniclaviger_kernel::machine! {
+    /// CheckNetwork operation: one getGenesisHash exchange and mainnet
+    /// genesis verification -> terminal. No waiting or scheduling state lives
+    /// here.
+    pub check_network_flow {
+        initial: Accepted;
+        states { Accepted, Sending, Receiving, Decoding, Finalizing }
+        terminal {
+            Complete, UnavailableTimeout, Refused, StoppedByBudget,
+            Failed, Unsupported
+        }
+        events {
+            Accept, Send, Receive, Decode, TransportTimedOut, TransportFailed,
+            HttpRefused, BudgetExhausted, DecodeFailed, UnsupportedQuery,
+            ReachComplete, ReachTimeout, ReachRefused, ReachBudget,
+            ReachFailed, ReachUnsupported
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Sending,
+            }
+            Sending {
+                Send => Receiving,
+                TransportTimedOut => Receiving,
+                TransportFailed => Receiving,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRefused => Decoding,
+                UnsupportedQuery => Decoding,
+            }
+            Decoding {
+                Decode => Finalizing,
+                DecodeFailed => Finalizing,
+                BudgetExhausted => Finalizing,
+            }
+            Finalizing {
+                ReachComplete => Complete,
+                ReachTimeout => UnavailableTimeout,
+                ReachRefused => Refused,
+                ReachBudget => StoppedByBudget,
+                ReachFailed => Failed,
+                ReachUnsupported => Unsupported,
+            }
+        }
+        reject {
+            Accepted {
+                Send, Receive, Decode, TransportTimedOut, TransportFailed,
+                HttpRefused, BudgetExhausted, DecodeFailed, UnsupportedQuery,
+                ReachComplete, ReachTimeout, ReachRefused, ReachBudget,
+                ReachFailed, ReachUnsupported
+            }
+            Sending {
+                Accept, Receive, Decode, HttpRefused, BudgetExhausted,
+                DecodeFailed, UnsupportedQuery, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachFailed, ReachUnsupported
+            }
+            Receiving {
+                Accept, Send, Decode, TransportTimedOut, TransportFailed,
+                BudgetExhausted, DecodeFailed, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachFailed, ReachUnsupported
+            }
+            Decoding {
+                Accept, Send, Receive, TransportTimedOut, TransportFailed,
+                HttpRefused, UnsupportedQuery, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachFailed, ReachUnsupported
+            }
+            Finalizing {
+                Accept, Send, Receive, Decode, TransportTimedOut, TransportFailed,
+                HttpRefused, BudgetExhausted, DecodeFailed, UnsupportedQuery
+            }
+        }
+    }
+}
+
+uniclaviger_kernel::data! {
+    /// Terminal result classes exposed by the CheckNetwork operation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CheckNetworkResultClass {
+        Complete,
+        UnavailableTimeout,
+        Refused,
+        StoppedByBudget,
+        Failed,
+        Unsupported,
+    }
+}
+
+impl CheckNetworkResultClass {
+    pub fn terminal_state(self) -> check_network_flow::State {
+        match self {
+            Self::Complete => check_network_flow::State::Complete,
+            Self::UnavailableTimeout => check_network_flow::State::UnavailableTimeout,
+            Self::Refused => check_network_flow::State::Refused,
+            Self::StoppedByBudget => check_network_flow::State::StoppedByBudget,
+            Self::Failed => check_network_flow::State::Failed,
+            Self::Unsupported => check_network_flow::State::Unsupported,
+        }
+    }
+
+    pub fn from_terminal(state: check_network_flow::State) -> Option<Self> {
+        match state {
+            check_network_flow::State::Complete => Some(Self::Complete),
+            check_network_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
+            check_network_flow::State::Refused => Some(Self::Refused),
+            check_network_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
+            check_network_flow::State::Failed => Some(Self::Failed),
+            check_network_flow::State::Unsupported => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// ReadTransaction operation: one getTransaction exchange -> decode the
+    /// transaction result -> terminal. It never constructs, signs or submits
+    /// a transaction and contains no waiting or scheduling state.
+    pub read_transaction_flow {
+        initial: Accepted;
+        states { Accepted, Sending, Receiving, Decoding, Finalizing }
+        terminal {
+            Complete, UnavailableTimeout, Refused, StoppedByBudget,
+            Failed, Unsupported
+        }
+        events {
+            Accept, Send, Receive, Decode, TransportTimedOut, TransportFailed,
+            HttpRefused, BudgetExhausted, DecodeFailed, UnsupportedQuery,
+            ReachComplete, ReachTimeout, ReachRefused, ReachBudget,
+            ReachFailed, ReachUnsupported
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Sending,
+            }
+            Sending {
+                Send => Receiving,
+                TransportTimedOut => Receiving,
+                TransportFailed => Receiving,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRefused => Decoding,
+                UnsupportedQuery => Decoding,
+            }
+            Decoding {
+                Decode => Finalizing,
+                DecodeFailed => Finalizing,
+                BudgetExhausted => Finalizing,
+            }
+            Finalizing {
+                ReachComplete => Complete,
+                ReachTimeout => UnavailableTimeout,
+                ReachRefused => Refused,
+                ReachBudget => StoppedByBudget,
+                ReachFailed => Failed,
+                ReachUnsupported => Unsupported,
+            }
+        }
+        reject {
+            Accepted {
+                Send, Receive, Decode, TransportTimedOut, TransportFailed,
+                HttpRefused, BudgetExhausted, DecodeFailed, UnsupportedQuery,
+                ReachComplete, ReachTimeout, ReachRefused, ReachBudget,
+                ReachFailed, ReachUnsupported
+            }
+            Sending {
+                Accept, Receive, Decode, HttpRefused, BudgetExhausted,
+                DecodeFailed, UnsupportedQuery, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachFailed, ReachUnsupported
+            }
+            Receiving {
+                Accept, Send, Decode, TransportTimedOut, TransportFailed,
+                BudgetExhausted, DecodeFailed, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachFailed, ReachUnsupported
+            }
+            Decoding {
+                Accept, Send, Receive, TransportTimedOut, TransportFailed,
+                HttpRefused, UnsupportedQuery, ReachComplete, ReachTimeout,
+                ReachRefused, ReachBudget, ReachFailed, ReachUnsupported
+            }
+            Finalizing {
+                Accept, Send, Receive, Decode, TransportTimedOut, TransportFailed,
+                HttpRefused, BudgetExhausted, DecodeFailed, UnsupportedQuery
+            }
+        }
+    }
+}
+
+uniclaviger_kernel::data! {
+    /// Terminal result classes exposed by the ReadTransaction operation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReadTransactionResultClass {
+        Complete,
+        UnavailableTimeout,
+        Refused,
+        StoppedByBudget,
+        Failed,
+        Unsupported,
+    }
+}
+
+impl ReadTransactionResultClass {
+    pub fn terminal_state(self) -> read_transaction_flow::State {
+        match self {
+            Self::Complete => read_transaction_flow::State::Complete,
+            Self::UnavailableTimeout => read_transaction_flow::State::UnavailableTimeout,
+            Self::Refused => read_transaction_flow::State::Refused,
+            Self::StoppedByBudget => read_transaction_flow::State::StoppedByBudget,
+            Self::Failed => read_transaction_flow::State::Failed,
+            Self::Unsupported => read_transaction_flow::State::Unsupported,
+        }
+    }
+
+    pub fn from_terminal(state: read_transaction_flow::State) -> Option<Self> {
+        match state {
+            read_transaction_flow::State::Complete => Some(Self::Complete),
+            read_transaction_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
+            read_transaction_flow::State::Refused => Some(Self::Refused),
+            read_transaction_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
+            read_transaction_flow::State::Failed => Some(Self::Failed),
+            read_transaction_flow::State::Unsupported => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+}

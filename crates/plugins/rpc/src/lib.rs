@@ -1,7 +1,8 @@
 //! JSON-RPC read plugin boundary declarations.
 //!
-//! The plugin owns the ReadAccount, ReadBatch and ScanAccounts operation
-//! machines, the position read machine, their task handles and the declared
+//! The plugin owns the ReadAccount, ReadBatch, ScanAccounts, CheckNetwork
+//! and ReadTransaction operation machines, the position read machine, their
+//! task handles and the declared
 //! request, answer, transport and result-class types. Timeout, retry and
 //! backoff scheduling stay in the Host outside every task machine.
 //!
@@ -66,10 +67,12 @@ pub mod task;
 use serde::{Deserialize, Serialize};
 use uniclaviger_data::position::PositionBatchInput;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, Slot};
+use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_kernel::data;
 
 pub use exchange::{
-    ReadAccountOutcome, ReadAccountTask, ReadBatchOutcome, ReadBatchTask, ScanAccountsOutcome,
+    CheckNetworkOutcome, CheckNetworkTask, ReadAccountOutcome, ReadAccountTask, ReadBatchOutcome,
+    ReadBatchTask, ReadTransactionOutcome, ReadTransactionTask, ScanAccountsOutcome,
     ScanAccountsTask,
 };
 pub use position_read::{
@@ -77,8 +80,9 @@ pub use position_read::{
     PositionReadRequest, PositionReadTask,
 };
 pub use task::{
-    PositionReadResultClass, ReadAccountResultClass, ReadBatchResultClass, ScanAccountsResultClass,
-    position_read_flow, read_account_flow, read_batch_flow, scan_accounts_flow,
+    CheckNetworkResultClass, PositionReadResultClass, ReadAccountResultClass, ReadBatchResultClass,
+    ReadTransactionResultClass, ScanAccountsResultClass, check_network_flow, position_read_flow,
+    read_account_flow, read_batch_flow, read_transaction_flow, scan_accounts_flow,
 };
 
 data! {
@@ -107,6 +111,39 @@ data! {
         pub url: String,
         pub input: PositionBatchInput,
     }
+}
+
+data! {
+    /// Input to one CheckNetwork operation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CheckNetworkRequest {
+        pub url: String,
+    }
+}
+
+data! {
+    /// Input to one ReadTransaction operation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ReadTransactionRequest {
+        pub url: String,
+        pub signature: SignatureBytes,
+    }
+}
+
+/// One instruction position decoded from a transaction message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadTransactionInstruction {
+    pub program_id_index: u64,
+    pub accounts: Vec<Option<u64>>,
+}
+
+/// One transaction observation decoded by the ReadTransaction operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadTransaction {
+    pub slot: Option<Slot>,
+    pub failed: bool,
+    pub account_keys: Vec<String>,
+    pub instructions: Vec<ReadTransactionInstruction>,
 }
 
 /// One decoded account returned by an account scan page.
@@ -198,6 +235,48 @@ pub enum ScanAccountsError {
     DuplicateCursor,
     SlotMissing,
     SlotBelowFloor,
+    MalformedResponse,
+}
+
+/// Typed network-check failure classification owned by CheckNetwork.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckNetworkError {
+    InvalidEndpoint,
+    WrongNetwork,
+    InvalidRequest,
+    Redirected,
+    TransportTimeout,
+    TransportFailed,
+    HttpRejected,
+    JsonRpcRejected,
+    UnsupportedMethod,
+    RateLimited,
+    ServerFailed,
+    PaginationInterrupted,
+    Truncated,
+    GenesisHashInvalid,
+    NetworkMismatch,
+    MalformedResponse,
+}
+
+/// Typed transaction-read failure classification owned by ReadTransaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadTransactionError {
+    InvalidEndpoint,
+    WrongNetwork,
+    InvalidRequest,
+    Redirected,
+    TransportTimeout,
+    TransportFailed,
+    HttpRejected,
+    JsonRpcRejected,
+    UnsupportedMethod,
+    RateLimited,
+    ServerFailed,
+    PaginationInterrupted,
+    Truncated,
+    MetadataUnavailable,
+    MessageUnavailable,
     MalformedResponse,
 }
 

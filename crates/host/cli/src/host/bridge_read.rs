@@ -19,7 +19,10 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
 use uniclaviger_evm::{EvmOutcome, EvmProfile, EvmTask, ReceiptStatus, extract_burn_message};
-use uniclaviger_rpc::{ReadAccountRequest, ReadAccountResultClass, ReadAccountTask};
+use uniclaviger_rpc::{
+    ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadTransactionError,
+    ReadTransactionRequest, ReadTransactionResultClass, ReadTransactionTask,
+};
 use uniclaviger_solana_cctp::{ObservedSolanaAccount, SolanaCctpTask, SolanaFeeQuote};
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
@@ -1070,129 +1073,59 @@ pub(crate) fn solana_transaction_candidates(
     deps: &BridgeDependencies<'_>,
     signature: &uniclaviger_data::write::SignatureBytes,
 ) -> Result<Vec<(MessageId, Vec<u8>)>, BridgeError> {
-    let request = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "getTransaction",
-        "params": [
-            signature.to_base58(),
-            {"encoding": "json", "maxSupportedTransactionVersion": 0}
-        ]
-    })
-    .to_string();
-    let response = deps
-        .solana_transport
-        .post(&uniclaviger_tx_submit::RpcHttpRequest {
+    let outcome =
+        ReadTransactionTask::new(deps.solana_read_transport).run(&ReadTransactionRequest {
             url: deps.solana_rpc_url.clone(),
-            body: request,
-        })
-        .map_err(|_| {
-            bridge_error(
+            signature: *signature,
+        });
+    if outcome.result_class != ReadTransactionResultClass::Complete {
+        return Err(match outcome.error {
+            Some(ReadTransactionError::MetadataUnavailable) => bridge_error(
                 BridgeErrorCode::SourceUnavailable,
                 BridgeStage::Status,
                 true,
-                "re-read the source transaction from the same Solana endpoint",
-            )
-        })?;
-    if !(200..300).contains(&response.status) {
-        return Err(bridge_error(
-            BridgeErrorCode::SourceUnavailable,
-            BridgeStage::Status,
-            true,
-            "re-read the source transaction from the same Solana endpoint",
-        ));
-    }
-    let root: serde_json::Value = serde_json::from_str(&response.body).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::SourceUnavailable,
-            BridgeStage::Status,
-            true,
-            "re-read the source transaction from the same Solana endpoint",
-        )
-    })?;
-    if root.get("error").is_some_and(|value| !value.is_null()) {
-        return Err(bridge_error(
-            BridgeErrorCode::SourceUnavailable,
-            BridgeStage::Status,
-            true,
-            "re-read the source transaction from the same Solana endpoint",
-        ));
-    }
-    let result = root
-        .get("result")
-        .filter(|value| !value.is_null())
-        .ok_or_else(|| {
-            bridge_error(
-                BridgeErrorCode::NoMatchingTransfer,
-                BridgeStage::Status,
-                false,
-                "source transaction is not available on the Solana endpoint",
-            )
-        })?;
-    let meta = result.get("meta").ok_or_else(|| {
-        bridge_error(
-            BridgeErrorCode::SourceUnavailable,
-            BridgeStage::Status,
-            true,
-            "source transaction metadata is unavailable",
-        )
-    })?;
-    if meta.get("err").is_some_and(|value| !value.is_null()) {
-        return Ok(Vec::new());
-    }
-    let message = result
-        .get("transaction")
-        .and_then(|tx| tx.get("message"))
-        .ok_or_else(|| {
-            bridge_error(
+                "source transaction metadata is unavailable",
+            ),
+            Some(ReadTransactionError::MessageUnavailable) => bridge_error(
                 BridgeErrorCode::NoMatchingTransfer,
                 BridgeStage::Status,
                 false,
                 "source transaction message is unavailable",
-            )
-        })?;
-    let keys: Vec<String> = message
-        .get("accountKeys")
-        .and_then(|value| value.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    item.as_str().map(str::to_string).or_else(|| {
-                        item.get("pubkey")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+            ),
+            _ => bridge_error(
+                BridgeErrorCode::SourceUnavailable,
+                BridgeStage::Status,
+                true,
+                "re-read the source transaction from the same Solana endpoint",
+            ),
+        });
+    }
+    let Some(transaction) = outcome.transaction else {
+        return Err(bridge_error(
+            BridgeErrorCode::NoMatchingTransfer,
+            BridgeStage::Status,
+            false,
+            "source transaction is not available on the Solana endpoint",
+        ));
+    };
+    if transaction.failed {
+        return Ok(Vec::new());
+    }
     let mut candidates = Vec::new();
-    for instruction in message
-        .get("instructions")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let Some(program_index) = instruction.get("programIdIndex").and_then(|v| v.as_u64()) else {
-            continue;
-        };
-        let Some(program_id) = keys.get(program_index as usize) else {
+    for instruction in &transaction.instructions {
+        let Some(program_id) = transaction
+            .account_keys
+            .get(instruction.program_id_index as usize)
+        else {
             continue;
         };
         if program_id != TOKEN_MESSENGER_PROGRAM {
             continue;
         }
-        let Some(accounts) = instruction
-            .get("accounts")
-            .and_then(|value| value.as_array())
-        else {
+        let Some(event_index) = instruction.accounts.get(11).and_then(|index| *index) else {
             continue;
         };
-        let Some(event_index) = accounts.get(11).and_then(|value| value.as_u64()) else {
-            continue;
-        };
-        let Some(event_address) = keys.get(event_index as usize) else {
+        let Some(event_address) = transaction.account_keys.get(event_index as usize) else {
             continue;
         };
         let Ok(event_wallet) = WalletAddress::parse(event_address) else {
