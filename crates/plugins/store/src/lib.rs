@@ -157,7 +157,10 @@ use setting::{encode_binding_config, read_binding_setting};
 /// Store read/write task state machines and result classes.
 pub mod task;
 
-pub use bridge::BridgeRecordTask;
+pub use bridge::{
+    BridgeRecordTask, SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal,
+    SupersedeStepPreviewTask, supersede_step_preview_flow,
+};
 pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
 pub use preview::{
     ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, ClosePositionPreviewOutcome,

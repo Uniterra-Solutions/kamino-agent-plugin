@@ -22,7 +22,8 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    LocalStore, StoreWriteTask,
+    LocalStore, StoreWriteTask, SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal,
+    SupersedeStepPreviewTask,
 };
 
 const ISSUED: i64 = 1_000_000;
@@ -1797,10 +1798,11 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
     let store = temp.store();
     let task = BridgeRecordTask::new(&store);
     let preview_task = BridgePreviewTask::new(&store);
+    let supersede_task = SupersedeStepPreviewTask::new(&store);
     let id = transfer_id("transfer-pointer");
     let route = eth_to_sol();
     let amount = UsdcAmount::new(100_000_000).unwrap();
-    for byte in [0x01u8, 0x02, 0x03] {
+    for byte in [0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06] {
         let preview = preview_record(
             digest(byte),
             id.as_str(),
@@ -1813,7 +1815,6 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
             ProcessResult::Completed(preview)
         );
     }
-    let preview_one_bytes = fs::read(preview_path(&temp.path, digest(0x01))).unwrap();
     let record_with = |burn_state: BridgeStepState,
                        status: BridgeTransferStatus,
                        burn_digest: BridgeDigest,
@@ -1871,8 +1872,12 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
         NOW,
     );
     assert!(matches!(
-        task.run(simulated, Revision::INITIAL, now(NOW)),
+        task.run(simulated.clone(), Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(_)
+    ));
+    assert!(matches!(
+        supersede_task.compare(&simulated, BridgeWriteStep::Burn, now(NOW)),
+        SupersedeStepPreviewOutcome::Replaceable
     ));
     // Re-simulation pointer replacement requires the expected record revision,
     // a matching new immutable preview, the old pointer in history and the
@@ -1885,43 +1890,95 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
         Revision(2),
         NOW + 10,
     );
-    // Wrong expected revision conflicts and leaves both record and previews.
+    // Wrong expected revision conflicts and leaves the record and old preview
+    // unchanged; the freshly stored new preview is compensated as superseded.
     let record_before = fs::read(record_path(&temp.path, id.as_str())).unwrap();
-    assert_refused_record(
-        task.run(resimulated.clone(), Revision::INITIAL, now(NOW + 10)),
-        SafeErrorCode::WriteConflict,
+    let wrong_revision = record_with(
+        BridgeStepState::Simulated,
+        BridgeTransferStatus::BurnSimulated,
+        digest(0x04),
+        vec![BridgePreviewReference::new(digest(0x01), Revision::INITIAL)],
+        Revision(2),
+        NOW + 10,
     );
+    let outcome = supersede_task.commit(
+        wrong_revision,
+        Revision::INITIAL,
+        Revision(2),
+        BridgeWriteStep::Burn,
+        now(NOW + 10),
+    );
+    assert!(matches!(
+        outcome,
+        SupersedeStepPreviewOutcome::RevisionConflict(_)
+    ));
+    assert_refused_record(outcome.process_result(), SafeErrorCode::WriteConflict);
     assert_eq!(
         fs::read(record_path(&temp.path, id.as_str())).unwrap(),
         record_before
     );
-    // Missing record_revision token or history is rejected fail-closed.
+    assert!(matches!(
+        preview_task.load(digest(0x04), now(NOW + 10)),
+        ProcessResult::Completed(record) if matches!(record.state(), BridgePreviewState::Superseded { .. })
+    ));
+    // Missing record_revision token or history is rejected fail-closed; the
+    // new preview is compensated on each record CAS failure.
     let missing_token = record_with(
         BridgeStepState::Simulated,
         BridgeTransferStatus::BurnSimulated,
-        digest(0x02),
+        digest(0x05),
         vec![BridgePreviewReference::new(digest(0x01), Revision::INITIAL)],
         Revision::INITIAL,
         NOW + 10,
     );
-    assert_refused_record(
-        task.run(missing_token, Revision(1), now(NOW + 10)),
-        SafeErrorCode::ContractViolation,
+    let outcome = supersede_task.commit(
+        missing_token,
+        Revision(1),
+        Revision::INITIAL,
+        BridgeWriteStep::Burn,
+        now(NOW + 10),
     );
+    assert!(matches!(
+        outcome,
+        SupersedeStepPreviewOutcome::PointerMismatch(_)
+    ));
+    assert_refused_record(outcome.process_result(), SafeErrorCode::ContractViolation);
     let missing_history = record_with(
         BridgeStepState::Simulated,
         BridgeTransferStatus::BurnSimulated,
-        digest(0x02),
+        digest(0x06),
         Vec::new(),
         Revision(2),
         NOW + 10,
     );
-    assert_refused_record(
-        task.run(missing_history, Revision(1), now(NOW + 10)),
-        SafeErrorCode::ContractViolation,
+    let outcome = supersede_task.commit(
+        missing_history,
+        Revision(1),
+        Revision(2),
+        BridgeWriteStep::Burn,
+        now(NOW + 10),
+    );
+    assert!(matches!(
+        outcome,
+        SupersedeStepPreviewOutcome::PointerMismatch(_)
+    ));
+    assert_refused_record(outcome.process_result(), SafeErrorCode::ContractViolation);
+    for byte in [0x05u8, 0x06] {
+        assert!(matches!(
+            preview_task.load(digest(byte), now(NOW + 10)),
+            ProcessResult::Completed(record)
+                if matches!(record.state(), BridgePreviewState::Superseded { .. })
+        ));
+    }
+    let outcome = supersede_task.commit(
+        resimulated.clone(),
+        Revision(1),
+        Revision(2),
+        BridgeWriteStep::Burn,
+        now(NOW + 10),
     );
     assert_eq!(
-        task.run(resimulated, Revision(1), now(NOW + 10)),
+        outcome.process_result(),
         ProcessResult::Completed(record_with(
             BridgeStepState::Simulated,
             BridgeTransferStatus::BurnSimulated,
@@ -1939,15 +1996,23 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
     assert_eq!(loaded.burn().preview_history().len(), 1);
     assert_eq!(loaded.burn().preview_history()[0].digest(), digest(0x01));
     assert_eq!(loaded.burn().record_revision(), Revision(2));
-    // The pointer record task never rewrites the old preview bytes or state.
-    assert_eq!(
-        fs::read(preview_path(&temp.path, digest(0x01))).unwrap(),
-        preview_one_bytes
-    );
+    // The pointer CAS never rewrites the old preview content; only its
+    // lifecycle state moves to immutable superseded history.
+    let old_preview = match preview_task.load(digest(0x01), now(NOW + 10)) {
+        ProcessResult::Completed(record) => record,
+        other => panic!("old preview load failed: {other:?}"),
+    };
     assert!(matches!(
-        preview_task.load(digest(0x01), now(NOW + 10)),
-        ProcessResult::Completed(record) if matches!(record.state(), BridgePreviewState::Available)
+        old_preview.state(),
+        BridgePreviewState::Superseded { superseded_at } if *superseded_at == now(NOW + 10)
     ));
+    assert_eq!(old_preview.digest(), digest(0x01));
+    assert_eq!(old_preview.canonical_payload(), b"canonical-bridge-payload");
+    assert_eq!(old_preview.nonce(), "nonce-1");
+    assert_eq!(old_preview.issued_at(), now(ISSUED));
+    assert_eq!(old_preview.expires_at(), now(EXPIRES));
+    assert_eq!(old_preview.transfer_id(), &id);
+    assert_eq!(old_preview.step(), BridgeWriteStep::Burn);
 
     // Failed/rejected step may move to a fresh preview pointer with history.
     let rejected = record_with(
@@ -1974,8 +2039,14 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
         NOW + 30,
     );
     assert!(matches!(
-        task.run(resimulated_again, Revision(3), now(NOW + 30)),
-        ProcessResult::Completed(_)
+        supersede_task.commit(
+            resimulated_again,
+            Revision(3),
+            Revision(4),
+            BridgeWriteStep::Burn,
+            now(NOW + 30),
+        ),
+        SupersedeStepPreviewOutcome::Superseded(_)
     ));
     let (_, loaded) = match task.load(&id, now(NOW + 30)) {
         ProcessResult::Completed(value) => value,
@@ -1983,6 +2054,10 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
     };
     assert_eq!(loaded.burn().current_preview_digest(), Some(digest(0x03)));
     assert_eq!(loaded.burn().preview_history().len(), 2);
+    assert!(matches!(
+        preview_task.load(digest(0x02), now(NOW + 30)),
+        ProcessResult::Completed(record) if matches!(record.state(), BridgePreviewState::Superseded { .. })
+    ));
 
     // Unknown keeps its original digest immutable and cannot be replaced.
     let unknown = burn_unknown_record("transfer-pointer-unknown", NOW);
@@ -2041,6 +2116,7 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
     let store = temp.store();
     let task = BridgeRecordTask::new(&store);
     let preview_task = BridgePreviewTask::new(&store);
+    let supersede_task = SupersedeStepPreviewTask::new(&store);
     let route = eth_to_sol();
     let amount = UsdcAmount::new(100_000_000).unwrap();
     let sig = signature_for(route, BridgeWriteStep::Burn, 0x5a);
@@ -2194,8 +2270,16 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
         )
         .unwrap();
         assert!(matches!(
-            task.run(initial, Revision::INITIAL, now(NOW)),
+            task.run(initial.clone(), Revision::INITIAL, now(NOW)),
             ProcessResult::Completed(_)
+        ));
+        let compared = supersede_task.compare(&initial, BridgeWriteStep::Burn, now(NOW + 1_000));
+        assert!(matches!(
+            compared,
+            SupersedeStepPreviewOutcome::NotReplaceable {
+                reason: SupersedeStepPreviewRefusal::AlreadyClaimed,
+                ..
+            }
         ));
         let before_record = fs::read(record_path(&temp.path, id.as_str())).unwrap();
         let before_preview = fs::read(preview_path(&temp.path, preview_digest)).unwrap();
@@ -2242,10 +2326,21 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
             timestamp(NOW + 1_000),
         )
         .unwrap();
-        assert_refused_record(
-            task.run(replacement, Revision(1), now(NOW + 1_000)),
-            SafeErrorCode::ContractViolation,
+        let outcome = supersede_task.commit(
+            replacement,
+            Revision(1),
+            Revision(2),
+            BridgeWriteStep::Burn,
+            now(NOW + 1_000),
         );
+        assert!(matches!(
+            outcome,
+            SupersedeStepPreviewOutcome::NotReplaceable {
+                reason: SupersedeStepPreviewRefusal::AlreadyClaimed,
+                ..
+            }
+        ));
+        assert_refused_record(outcome.process_result(), SafeErrorCode::ContractViolation);
         assert_eq!(
             fs::read(record_path(&temp.path, id.as_str())).unwrap(),
             before_record
@@ -2254,6 +2349,10 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
             fs::read(preview_path(&temp.path, preview_digest)).unwrap(),
             before_preview
         );
+        assert!(matches!(
+            preview_task.load(digest(byte_b), now(NOW + 1_000)),
+            ProcessResult::Completed(record) if matches!(record.state(), BridgePreviewState::Superseded { .. })
+        ));
     }
 
     // A new preview whose transfer/step/amount facts disagree with the record
@@ -2367,10 +2466,18 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
         timestamp(NOW + 100),
     )
     .unwrap();
-    assert_refused_record(
-        task.run(bad_pointer, Revision(1), now(NOW + 100)),
-        SafeErrorCode::ContractViolation,
+    let outcome = supersede_task.commit(
+        bad_pointer,
+        Revision(1),
+        Revision(2),
+        BridgeWriteStep::Burn,
+        now(NOW + 100),
     );
+    assert!(matches!(
+        outcome,
+        SupersedeStepPreviewOutcome::PointerMismatch(_)
+    ));
+    assert_refused_record(outcome.process_result(), SafeErrorCode::ContractViolation);
 }
 
 trait CompletedExt {

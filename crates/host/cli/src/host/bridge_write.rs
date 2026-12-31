@@ -17,9 +17,7 @@ use uniclaviger_component_bridge_transfer::{
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
-use uniclaviger_data::shapes::{
-    MintId, RequestId, Revision, SafeErrorCode, Slot, Timestamp, WalletAddress,
-};
+use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
     SignerAllocateEventAccountRequest, SignerChain, SignerEventAccountAllocation,
@@ -45,6 +43,7 @@ use uniclaviger_solana_cctp::{
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
+    SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
@@ -162,14 +161,6 @@ fn unsupported_stage(stage: BridgeStage) -> BridgeError {
 
 fn safe_stage_result<T>(result: ProcessResult<T>, stage: BridgeStage) -> Result<T, BridgeError> {
     from_safe_result(result, stage)
-}
-
-fn record_step(record: &BridgeTransferRecord, step: BridgeWriteStep) -> BridgeStepRecord {
-    match step {
-        BridgeWriteStep::Approve => record.approve().clone(),
-        BridgeWriteStep::Burn => record.burn().clone(),
-        BridgeWriteStep::Receive => record.receive().clone(),
-    }
 }
 
 fn placeholder_approve_recipient(
@@ -299,6 +290,15 @@ fn ensure_record(
     }
 }
 
+fn record_update_error() -> BridgeError {
+    bridge_error(
+        BridgeErrorCode::StoreUnavailable,
+        BridgeStage::Store,
+        false,
+        "the transfer record could not be updated; another session may have changed it or the state is invalid; re-read status and confirm a fresh preview",
+    )
+}
+
 fn save_record_cas(
     deps: &BridgeDependencies<'_>,
     revision: &mut Revision,
@@ -315,129 +315,71 @@ fn save_record_cas(
         }
         ProcessResult::Refused(_error)
         | ProcessResult::Unavailable(_error)
-        | ProcessResult::Failed(_error) => Err(bridge_error(
-            BridgeErrorCode::StoreUnavailable,
-            BridgeStage::Store,
-            false,
-            "the transfer record could not be updated; another session may have changed it or the state is invalid; re-read status and confirm a fresh preview",
-        )),
+        | ProcessResult::Failed(_error) => Err(record_update_error()),
     }
 }
 
-fn stamp_record_pointer_revision(
-    record: &BridgeTransferRecord,
-    step: BridgeWriteStep,
-    record_revision: Revision,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    let current = record_step(record, step);
-    let stamped = current
-        .with_record_revision(record_revision)
-        .map_err(|_| unsupported_stage(BridgeStage::Store))?;
-    record
-        .with_step_record(stamped, record.updated_at())
-        .map_err(|_| unsupported_stage(BridgeStage::Store))
-}
-
-fn mark_preview_superseded(
-    deps: &BridgeDependencies<'_>,
-    preview: &BridgePreviewRecord,
-    now: Timestamp,
-) -> Result<(), BridgeError> {
-    if !matches!(preview.state(), BridgePreviewState::Available) {
-        return Ok(());
-    }
-    let revision = preview.revision().next();
-    let proposed = preview
-        .with_state(
-            revision,
-            BridgePreviewState::Superseded { superseded_at: now },
-        )
-        .map_err(|_| unsupported_stage(BridgeStage::Store))?;
-    from_safe_result(
-        BridgePreviewTask::new(&deps.store).run(proposed, preview.revision(), now),
-        BridgeStage::Store,
-    )?;
-    Ok(())
-}
-
-fn supersede_old_preview(deps: &BridgeDependencies<'_>, digest: BridgeDigest, now: Timestamp) {
-    let preview = BridgePreviewTask::new(&deps.store).load(digest, now);
-    if let ProcessResult::Completed(preview) = preview
-        && matches!(preview.state(), BridgePreviewState::Available)
-    {
-        let _ = mark_preview_superseded(deps, &preview, now);
-    }
-}
-
-fn step_preview_replaceable(
+fn ensure_step_preview_replaceable(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
     step: BridgeWriteStep,
     now: Timestamp,
 ) -> Result<(), BridgeError> {
-    let step_record = record_step(record, step);
-    let Some(current) = step_record.current_preview_digest() else {
-        return Ok(());
-    };
-    let task = BridgePreviewTask::new(&deps.store);
-    match task.load(current, now) {
-        ProcessResult::Completed(preview) => match preview.state() {
-            BridgePreviewState::Available
-            | BridgePreviewState::Superseded { .. }
-            | BridgePreviewState::Stale { .. }
-            | BridgePreviewState::Failed { .. } => Ok(()),
-            BridgePreviewState::Claimed { .. }
-            | BridgePreviewState::SignedVerified { .. }
-            | BridgePreviewState::Frozen { .. }
-            | BridgePreviewState::Submitted { .. }
-            | BridgePreviewState::Confirmed { .. }
-            | BridgePreviewState::Unknown { .. } => Err(bridge_error(
+    match SupersedeStepPreviewTask::new(&deps.store).compare(record, step, now) {
+        SupersedeStepPreviewOutcome::Replaceable => Ok(()),
+        SupersedeStepPreviewOutcome::NotReplaceable { reason, .. } => match reason {
+            SupersedeStepPreviewRefusal::AlreadyClaimed => Err(bridge_error(
                 BridgeErrorCode::ExecutionDisabled,
                 BridgeStage::Simulate,
                 false,
                 "the current preview is already claimed, signed or broadcast; query status and recover the original digest instead of re-simulating",
             )),
+            SupersedeStepPreviewRefusal::ClaimedAuthorityExpired => Err(bridge_error(
+                BridgeErrorCode::ExecutionDisabled,
+                BridgeStage::Simulate,
+                false,
+                "the current preview authority expired after a claim; query status and recover the original digest instead of re-simulating",
+            )),
+            SupersedeStepPreviewRefusal::ClaimedAuthorityUnavailable => Err(bridge_error(
+                BridgeErrorCode::ExecutionDisabled,
+                BridgeStage::Simulate,
+                false,
+                "the current claimed preview is unavailable; query status instead of re-simulating",
+            )),
         },
-        ProcessResult::Refused(error) if error.code == SafeErrorCode::ContractViolation => {
-            if step_record.preview_revision() == Revision::INITIAL
-                || matches!(
-                    step_record.state(),
-                    BridgeStepState::Failed | BridgeStepState::Rejected
-                )
-            {
-                Ok(())
-            } else {
-                Err(bridge_error(
-                    BridgeErrorCode::ExecutionDisabled,
-                    BridgeStage::Simulate,
-                    false,
-                    "the current preview authority expired after a claim; query status and recover the original digest instead of re-simulating",
-                ))
-            }
-        }
-        ProcessResult::Unavailable(_) => {
-            if step_record.preview_revision() == Revision::INITIAL
-                || matches!(
-                    step_record.state(),
-                    BridgeStepState::Failed | BridgeStepState::Rejected
-                )
-            {
-                Ok(())
-            } else {
-                Err(bridge_error(
-                    BridgeErrorCode::ExecutionDisabled,
-                    BridgeStage::Simulate,
-                    false,
-                    "the current claimed preview is unavailable; query status instead of re-simulating",
-                ))
-            }
-        }
-        _ => Err(bridge_error(
+        SupersedeStepPreviewOutcome::Superseded(_) => Ok(()),
+        SupersedeStepPreviewOutcome::PointerMismatch(_)
+        | SupersedeStepPreviewOutcome::RevisionConflict(_)
+        | SupersedeStepPreviewOutcome::IllegalTransition(_) => Err(bridge_error(
             BridgeErrorCode::StoreUnavailable,
             BridgeStage::Store,
             false,
             "inspect the local bridge preview store and retry",
         )),
+    }
+}
+
+fn supersede_step_preview_store(
+    deps: &BridgeDependencies<'_>,
+    record: BridgeTransferRecord,
+    expected_revision: Revision,
+    record_revision: Revision,
+    step: BridgeWriteStep,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    match SupersedeStepPreviewTask::new(&deps.store).commit(
+        record,
+        expected_revision,
+        record_revision,
+        step,
+        now,
+    ) {
+        SupersedeStepPreviewOutcome::Superseded(stored) => Ok(stored),
+        SupersedeStepPreviewOutcome::Replaceable
+        | SupersedeStepPreviewOutcome::PointerMismatch(_)
+        | SupersedeStepPreviewOutcome::NotReplaceable { .. }
+        | SupersedeStepPreviewOutcome::RevisionConflict(_)
+        | SupersedeStepPreviewOutcome::IllegalTransition(_) => Err(record_update_error()),
     }
 }
 
@@ -1472,8 +1414,7 @@ fn simulate_task(
     message_id: Option<MessageId>,
     now: Timestamp,
 ) -> Result<BridgeReport, BridgeError> {
-    step_preview_replaceable(deps, record, step, now)?;
-    let old_pointer = record_step(record, step).current_preview_digest();
+    ensure_step_preview_replaceable(deps, record, step, now)?;
     let next = task.start_simulation(now)?;
     let saved_plan = match next {
         BridgeTaskStep::Terminal(report) => {
@@ -1533,7 +1474,7 @@ fn simulate_task(
         None,
         prepared_receive.as_ref(),
     );
-    let mut next = match simulated {
+    let next = match simulated {
         Ok(simulated) => task.simulation_ready(preview, simulated.receipt, now)?,
         Err(failure) => simulation_failure_step(task, failure, now)?,
     };
@@ -1541,29 +1482,29 @@ fn simulate_task(
         record: preview_record,
     }) = &next
     {
-        let store_result = create_preview_store(deps, preview_record, now);
-        match store_result {
-            Ok(stored) => {
-                let stamped = stamp_record_pointer_revision(task.record(), step, revision.next())?;
-                match save_record_cas(deps, revision, stamped) {
-                    Ok(()) => {
-                        if let Some(old) = old_pointer
-                            && old != stored.digest()
-                        {
-                            supersede_old_preview(deps, old, now);
-                        }
-                        next = task.preview_stored(stored, now)?;
-                    }
-                    Err(error) => {
-                        let _ = mark_preview_superseded(deps, &stored, now);
-                        return Err(error);
-                    }
-                }
-            }
+        let stored = match create_preview_store(deps, preview_record, now) {
+            Ok(stored) => stored,
             Err(error) => {
-                next = task.preview_store_unavailable(error, now)?;
+                let terminal = task.preview_store_unavailable(error, now)?;
+                return match terminal {
+                    BridgeTaskStep::Terminal(report) => Ok(report),
+                    BridgeTaskStep::NextTask(_) => Err(unsupported_stage(BridgeStage::Store)),
+                };
             }
-        }
+        };
+        let _stored_record = supersede_step_preview_store(
+            deps,
+            task.record().clone(),
+            *revision,
+            revision.next(),
+            step,
+            now,
+        )?;
+        *revision = revision.next();
+        return match task.preview_stored(stored, now)? {
+            BridgeTaskStep::Terminal(report) => Ok(report),
+            BridgeTaskStep::NextTask(_) => Err(unsupported_stage(BridgeStage::Store)),
+        };
     }
     match next {
         BridgeTaskStep::Terminal(report) => {
@@ -1582,14 +1523,6 @@ fn persist_simulation_state_change(
 ) -> Result<(), BridgeError> {
     let updated = task.record().clone();
     if &updated == original {
-        return Ok(());
-    }
-    let step = task.step_kind();
-    let original_pointer = record_step(original, step).current_preview_digest();
-    let updated_pointer = record_step(&updated, step).current_preview_digest();
-    // A new preview pointer is persisted only after the immutable preview was
-    // stored and its CAS succeeded; never persist an unlinked pointer here.
-    if original_pointer != updated_pointer {
         return Ok(());
     }
     save_record_cas(deps, revision, updated)
@@ -2484,12 +2417,16 @@ fn execute_step(
     digest: BridgeDigest,
     now: Timestamp,
 ) -> Result<BridgeReport, BridgeError> {
-    let step_record = record_step(existing, step);
+    let step_record = match step {
+        BridgeWriteStep::Approve => existing.approve(),
+        BridgeWriteStep::Burn => existing.burn(),
+        BridgeWriteStep::Receive => existing.receive(),
+    };
     let stale_pointer = step_record.state() == BridgeStepState::Simulated
         && step_record
             .current_preview_digest()
             .is_some_and(|current| current != digest);
-    if stale_pointer && step_preview_replaceable(deps, existing, step, now).is_ok() {
+    if stale_pointer && ensure_step_preview_replaceable(deps, existing, step, now).is_ok() {
         // Execute with an old digest: re-read and re-simulate within this
         // controlled flow, persist the fresh immutable preview and CAS-move
         // the current pointer, then stop with needs-preview. The new preview

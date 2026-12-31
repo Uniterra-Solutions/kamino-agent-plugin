@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use uniclaviger_data::bridge::{
-    BRIDGE_TRANSFER_NAMESPACE, BRIDGE_TRANSFER_SCHEMA_VERSION, BridgePreviewRecord,
+    BRIDGE_TRANSFER_NAMESPACE, BRIDGE_TRANSFER_SCHEMA_VERSION, BridgeDigest, BridgePreviewRecord,
     BridgePreviewReference, BridgePreviewState, BridgeStepRecord, BridgeStepState,
     BridgeTransactionIdentity, BridgeTransferId, BridgeTransferRecord, BridgeTransferStatus,
     BridgeWriteStep, LastKnownFact, MessageId,
@@ -27,7 +27,10 @@ use crate::bridge_fs::{
     FileFault, WriteFault, acquire_lock, ensure_namespace, existing_namespace, read_file,
     write_atomic,
 };
-use crate::bridge_preview::load_preview_snapshot;
+use crate::bridge_preview::{
+    PreviewSupersedeLookup, load_preview_snapshot, lookup_preview_for_supersede,
+    supersede_preview_record,
+};
 
 const RECORD_STORE_VERSION: &str = "bridge-transfer-record-store/v1";
 const MAX_RECORD_FILE_BYTES: usize = 1024 * 1024;
@@ -246,6 +249,428 @@ impl<'a> BridgeRecordTask<'a> {
                 RECORD_UNCERTAIN,
             )),
         }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// SupersedeStepPreview operation machine: CompareSupersede -> Replaceable /
+    /// Superseded / PointerMismatch / NotReplaceable / RevisionConflict /
+    /// IllegalTransition. The single store owner of the immutable preview
+    /// replaceability check, the transfer record pointer/history CAS, the old
+    /// preview supersede and the record-CAS-failure compensation. Every event
+    /// maps to a declared terminal and there are no open states.
+    pub supersede_step_preview_flow {
+        initial: CompareSupersede;
+        states { CompareSupersede }
+        terminal {
+            Replaceable, Superseded, PointerMismatch, NotReplaceable,
+            RevisionConflict, IllegalTransition,
+        }
+        events {
+            Replaceable, Superseded, PointerMismatch, NotReplaceable,
+            RevisionConflict, IllegalTransition,
+        }
+        open {}
+        transitions {
+            CompareSupersede {
+                Replaceable => Replaceable,
+                Superseded => Superseded,
+                PointerMismatch => PointerMismatch,
+                NotReplaceable => NotReplaceable,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed reason for a SupersedeStepPreview `NotReplaceable` answer. The Host
+/// maps each reason to its existing refusal without reading error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupersedeStepPreviewRefusal {
+    AlreadyClaimed,
+    ClaimedAuthorityExpired,
+    ClaimedAuthorityUnavailable,
+}
+
+/// Typed answer of the single SupersedeStepPreview operation. `Replaceable`
+/// answers the locked compare before a new preview is simulated;
+/// `Superseded` carries the stored record after pointer/history CAS and old
+/// preview supersede; the remaining terminals carry the unchanged safe error
+/// classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SupersedeStepPreviewOutcome {
+    Replaceable,
+    Superseded(BridgeTransferRecord),
+    PointerMismatch(SafeError),
+    NotReplaceable {
+        reason: SupersedeStepPreviewRefusal,
+        error: SafeError,
+    },
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl SupersedeStepPreviewOutcome {
+    pub fn terminal_state(&self) -> supersede_step_preview_flow::State {
+        match self {
+            Self::Replaceable => supersede_step_preview_flow::State::Replaceable,
+            Self::Superseded(_) => supersede_step_preview_flow::State::Superseded,
+            Self::PointerMismatch(_) => supersede_step_preview_flow::State::PointerMismatch,
+            Self::NotReplaceable { .. } => supersede_step_preview_flow::State::NotReplaceable,
+            Self::RevisionConflict(_) => supersede_step_preview_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => supersede_step_preview_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn error(&self) -> Option<&SafeError> {
+        match self {
+            Self::Replaceable | Self::Superseded(_) => None,
+            Self::PointerMismatch(error)
+            | Self::NotReplaceable { error, .. }
+            | Self::RevisionConflict(error)
+            | Self::IllegalTransition(error) => Some(error),
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<BridgeTransferRecord> {
+        match self {
+            Self::Superseded(record) => ProcessResult::Completed(record.clone()),
+            Self::Replaceable => ProcessResult::Refused(SafeError::new(
+                SafeErrorCode::ContractViolation,
+                RECORD_INVALID,
+            )),
+            Self::PointerMismatch(error) | Self::RevisionConflict(error) => {
+                ProcessResult::Refused(error.clone())
+            }
+            Self::NotReplaceable { error, .. } => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_store_error(error.clone()),
+        }
+    }
+}
+
+fn classify_store_error(error: SafeError) -> ProcessResult<BridgeTransferRecord> {
+    match error.code {
+        SafeErrorCode::WriteNotSubmitted => ProcessResult::Failed(error),
+        SafeErrorCode::SettingUnreadable | SafeErrorCode::WriteUncertain => {
+            ProcessResult::Unavailable(error)
+        }
+        _ => ProcessResult::Refused(error),
+    }
+}
+
+/// The single SupersedeStepPreview operation entry. The store owns the locked
+/// replaceability compare and the recorded pointer/history CAS; the two
+/// namespace writes remain separate atomic writes with the original
+/// compensation, never one cross-file atomic operation.
+pub struct SupersedeStepPreviewTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> SupersedeStepPreviewTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Locked replaceability compare for the record's current step pointer.
+    /// No record or preview bytes are rewritten except the existing expired
+    /// non-history reclaim behaviour.
+    pub fn compare(
+        &self,
+        record: &BridgeTransferRecord,
+        step: BridgeWriteStep,
+        now: Timestamp,
+    ) -> SupersedeStepPreviewOutcome {
+        let outcome = self.compare_outcome(record, step, now);
+        self.drive(outcome)
+    }
+
+    /// Persist one proposed record pointer/history change with record CAS and
+    /// the record_revision token, supersede the old preview when the pointer
+    /// moved, and compensate a failed record CAS by superseding the new
+    /// preview. Preview and record writes remain separate locks/writes.
+    pub fn commit(
+        &self,
+        record: BridgeTransferRecord,
+        expected_revision: Revision,
+        record_revision: Revision,
+        step: BridgeWriteStep,
+        now: Timestamp,
+    ) -> SupersedeStepPreviewOutcome {
+        let outcome = self.commit_outcome(record, expected_revision, record_revision, step, now);
+        self.drive(outcome)
+    }
+
+    fn drive(&self, outcome: SupersedeStepPreviewOutcome) -> SupersedeStepPreviewOutcome {
+        use supersede_step_preview_flow::{Event, State};
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Replaceable => Event::Replaceable,
+            State::Superseded => Event::Superseded,
+            State::PointerMismatch => Event::PointerMismatch,
+            State::NotReplaceable => Event::NotReplaceable,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareSupersede => unreachable!("supersede operation must terminate"),
+        };
+        let reached = State::CompareSupersede
+            .step(event)
+            .expect("declared supersede cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn compare_outcome(
+        &self,
+        record: &BridgeTransferRecord,
+        step: BridgeWriteStep,
+        now: Timestamp,
+    ) -> SupersedeStepPreviewOutcome {
+        let step_record = step_record_of(record, step);
+        if step_record.current_preview_digest().is_none() {
+            return SupersedeStepPreviewOutcome::Replaceable;
+        }
+        match judge_pointer_replaceable(self.store, step_record, now) {
+            PointerReplaceability::Replaceable => SupersedeStepPreviewOutcome::Replaceable,
+            PointerReplaceability::NotReplaceable(reason) => {
+                SupersedeStepPreviewOutcome::NotReplaceable {
+                    reason,
+                    error: invalid(),
+                }
+            }
+            PointerReplaceability::Illegal(error) => {
+                SupersedeStepPreviewOutcome::IllegalTransition(error)
+            }
+        }
+    }
+
+    fn commit_outcome(
+        &self,
+        record: BridgeTransferRecord,
+        expected_revision: Revision,
+        record_revision: Revision,
+        step: BridgeWriteStep,
+        now: Timestamp,
+    ) -> SupersedeStepPreviewOutcome {
+        let transfer_id = record.transfer_id().clone();
+        let new_pointer = step_record_of(&record, step).current_preview_digest();
+        let locked_result: Result<(Option<BridgeDigest>, BridgeTransferRecord), SupersedeStepPreviewOutcome> = (|| {
+            let dir = ensure_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE)
+                .map_err(|fault| {
+                    SupersedeStepPreviewOutcome::IllegalTransition(write_setup_fault_error(fault))
+                })?;
+            let _lock = acquire_lock(&dir).map_err(|fault| {
+                SupersedeStepPreviewOutcome::IllegalTransition(write_setup_fault_error(fault))
+            })?;
+            let current = match read_record(&dir, &transfer_id) {
+                Ok(Some(decoded)) => decoded.stored,
+                Ok(None) => {
+                    return Err(SupersedeStepPreviewOutcome::IllegalTransition(
+                        SafeError::new(SafeErrorCode::SettingUnreadable, RECORD_UNAVAILABLE),
+                    ));
+                }
+                Err(fault) => {
+                    return Err(SupersedeStepPreviewOutcome::IllegalTransition(
+                        record_read_fault_error(fault),
+                    ));
+                }
+            };
+            let proposed = match sanitize_legacy_record(&record) {
+                Ok(Some(cleaned)) => cleaned,
+                Ok(None) => record,
+                Err(error) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(error)),
+            };
+            if expected_revision != current.revision {
+                return Err(SupersedeStepPreviewOutcome::RevisionConflict(SafeError::new(
+                    SafeErrorCode::WriteConflict,
+                    RECORD_CONFLICT,
+                )));
+            }
+            if current.revision.get() == u64::MAX {
+                return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid()));
+            }
+            let next_revision = current.revision.next();
+            if record_revision != next_revision {
+                return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid()));
+            }
+            let stamped_step = match step_record_of(&proposed, step)
+                .with_record_revision(record_revision)
+            {
+                Ok(step) => step,
+                Err(_) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid())),
+            };
+            let proposed = match proposed.with_step_record(stamped_step, proposed.updated_at()) {
+                Ok(record) => record,
+                Err(_) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid())),
+            };
+            let current_step = step_record_of(&current.record, step).clone();
+            match judge_pointer_replaceable(self.store, &current_step, now) {
+                PointerReplaceability::Replaceable => {}
+                PointerReplaceability::NotReplaceable(reason) => {
+                    return Err(SupersedeStepPreviewOutcome::NotReplaceable {
+                        reason,
+                        error: invalid(),
+                    });
+                }
+                PointerReplaceability::Illegal(error) => {
+                    return Err(SupersedeStepPreviewOutcome::IllegalTransition(error));
+                }
+            }
+            let next_revision = match validate_supersede_record_change(
+                Some(&current),
+                &proposed,
+                &transfer_id,
+                expected_revision,
+                now,
+                self.store,
+            ) {
+                Ok(revision) => revision,
+                Err(error) => {
+                    let outcome = if error.code == SafeErrorCode::WriteConflict {
+                        SupersedeStepPreviewOutcome::RevisionConflict(error)
+                    } else {
+                        SupersedeStepPreviewOutcome::PointerMismatch(error)
+                    };
+                    return Err(outcome);
+                }
+            };
+            let stored = StoredBridgeTransferRecord {
+                storage_version: RECORD_STORE_VERSION.to_string(),
+                revision: next_revision,
+                record: proposed.clone(),
+            };
+            let bytes = match encode_record(&stored) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return Err(SupersedeStepPreviewOutcome::IllegalTransition(error));
+                }
+            };
+            match write_atomic(
+                &dir,
+                &record_file_name(&transfer_id),
+                transfer_id.as_str(),
+                &bytes,
+                false,
+                MAX_RECORD_FILE_BYTES,
+            ) {
+                Ok(()) => {
+                    let old_pointer =
+                        step_record_of(&current.record, step).current_preview_digest();
+                    Ok((old_pointer, proposed))
+                }
+                Err(WriteFault::Exists) => Err(SupersedeStepPreviewOutcome::PointerMismatch(
+                    SafeError::new(SafeErrorCode::WriteConflict, RECORD_EXISTS),
+                )),
+                Err(WriteFault::NotPersisted) => {
+                    Err(SupersedeStepPreviewOutcome::IllegalTransition(SafeError::new(
+                        SafeErrorCode::WriteNotSubmitted,
+                        RECORD_NOT_PERSISTED,
+                    )))
+                }
+                Err(WriteFault::Uncertain) => {
+                    Err(SupersedeStepPreviewOutcome::IllegalTransition(SafeError::new(
+                        SafeErrorCode::WriteUncertain,
+                        RECORD_UNCERTAIN,
+                    )))
+                }
+            }
+        })();
+        match locked_result {
+            Ok((old_pointer, stored)) => {
+                let new_pointer = step_record_of(&stored, step).current_preview_digest();
+                if let Some(old) = old_pointer
+                    && Some(old) != new_pointer
+                {
+                    let _ = supersede_preview_record(self.store, old, now);
+                }
+                SupersedeStepPreviewOutcome::Superseded(stored)
+            }
+            Err(outcome) => self.failure(new_pointer, outcome, now),
+        }
+    }
+
+    fn failure(
+        &self,
+        new_pointer: Option<BridgeDigest>,
+        outcome: SupersedeStepPreviewOutcome,
+        now: Timestamp,
+    ) -> SupersedeStepPreviewOutcome {
+        if let Some(new_pointer) = new_pointer {
+            let _ = supersede_preview_record(self.store, new_pointer, now);
+        }
+        outcome
+    }
+}
+
+enum PointerReplaceability {
+    Replaceable,
+    NotReplaceable(SupersedeStepPreviewRefusal),
+    Illegal(SafeError),
+}
+
+fn judge_pointer_replaceable(
+    store: &LocalStore,
+    step_record: &BridgeStepRecord,
+    now: Timestamp,
+) -> PointerReplaceability {
+    let Some(digest) = step_record.current_preview_digest() else {
+        return PointerReplaceability::Replaceable;
+    };
+    let initial_or_failed = step_record.preview_revision() == Revision::INITIAL
+        || matches!(
+            step_record.state(),
+            BridgeStepState::Failed | BridgeStepState::Rejected
+        );
+    match lookup_preview_for_supersede(store, digest, now) {
+        PreviewSupersedeLookup::Replaceable => PointerReplaceability::Replaceable,
+        PreviewSupersedeLookup::AlreadyClaimed => {
+            PointerReplaceability::NotReplaceable(SupersedeStepPreviewRefusal::AlreadyClaimed)
+        }
+        PreviewSupersedeLookup::Missing => {
+            if initial_or_failed {
+                PointerReplaceability::Replaceable
+            } else {
+                PointerReplaceability::NotReplaceable(
+                    SupersedeStepPreviewRefusal::ClaimedAuthorityUnavailable,
+                )
+            }
+        }
+        PreviewSupersedeLookup::Expired | PreviewSupersedeLookup::Backwards => {
+            if initial_or_failed {
+                PointerReplaceability::Replaceable
+            } else {
+                PointerReplaceability::NotReplaceable(
+                    SupersedeStepPreviewRefusal::ClaimedAuthorityExpired,
+                )
+            }
+        }
+        PreviewSupersedeLookup::Fault(fault) => {
+            PointerReplaceability::Illegal(record_read_fault_error(fault))
+        }
+    }
+}
+
+fn write_setup_fault_error(fault: FileFault) -> SafeError {
+    match fault {
+        FileFault::Unreadable => SafeError::new(SafeErrorCode::WriteNotSubmitted, RECORD_NOT_PERSISTED),
+        FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, RECORD_CORRUPT),
+        FileFault::InvalidVersion => {
+            SafeError::new(SafeErrorCode::SettingInvalidVersion, RECORD_INVALID_VERSION)
+        }
+        FileFault::Insecure => SafeError::new(SafeErrorCode::SettingCorrupt, RECORD_INSECURE),
+    }
+}
+
+fn record_read_fault_error(fault: FileFault) -> SafeError {
+    match fault {
+        FileFault::Unreadable => {
+            SafeError::new(SafeErrorCode::SettingUnreadable, RECORD_UNREADABLE)
+        }
+        FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, RECORD_CORRUPT),
+        FileFault::InvalidVersion => {
+            SafeError::new(SafeErrorCode::SettingInvalidVersion, RECORD_INVALID_VERSION)
+        }
+        FileFault::Insecure => SafeError::new(SafeErrorCode::SettingCorrupt, RECORD_INSECURE),
     }
 }
 
@@ -480,6 +905,45 @@ fn validate_record_change(
     now: Timestamp,
     store: &LocalStore,
 ) -> Result<Revision, SafeError> {
+    validate_record_change_with(
+        current,
+        proposed,
+        transfer_id,
+        expected_revision,
+        now,
+        store,
+        false,
+    )
+}
+
+fn validate_supersede_record_change(
+    current: Option<&StoredBridgeTransferRecord>,
+    proposed: &BridgeTransferRecord,
+    transfer_id: &BridgeTransferId,
+    expected_revision: Revision,
+    now: Timestamp,
+    store: &LocalStore,
+) -> Result<Revision, SafeError> {
+    validate_record_change_with(
+        current,
+        proposed,
+        transfer_id,
+        expected_revision,
+        now,
+        store,
+        true,
+    )
+}
+
+fn validate_record_change_with(
+    current: Option<&StoredBridgeTransferRecord>,
+    proposed: &BridgeTransferRecord,
+    transfer_id: &BridgeTransferId,
+    expected_revision: Revision,
+    now: Timestamp,
+    store: &LocalStore,
+    allow_pointer_change: bool,
+) -> Result<Revision, SafeError> {
     if proposed.transfer_id() != transfer_id {
         return Err(invalid());
     }
@@ -527,7 +991,13 @@ fn validate_record_change(
                 return Err(invalid());
             }
             let next_revision = current.revision.next();
-            validate_progress(&current.record, proposed, next_revision, store)?;
+            validate_progress(
+                &current.record,
+                proposed,
+                next_revision,
+                store,
+                allow_pointer_change,
+            )?;
             Ok(next_revision)
         }
     }
@@ -542,6 +1012,7 @@ fn validate_progress(
     proposed: &BridgeTransferRecord,
     next_revision: Revision,
     store: &LocalStore,
+    allow_pointer_change: bool,
 ) -> Result<(), SafeError> {
     // Burn identity, message identity and verified facts are one-way durable
     // facts: once recorded they never move to a different transaction/message.
@@ -573,6 +1044,7 @@ fn validate_progress(
         proposed.approve(),
         next_revision,
         store,
+        allow_pointer_change,
     )?;
     validate_step_pointer(
         current,
@@ -582,6 +1054,7 @@ fn validate_progress(
         proposed.burn(),
         next_revision,
         store,
+        allow_pointer_change,
     )?;
     validate_step_pointer(
         current,
@@ -591,6 +1064,7 @@ fn validate_progress(
         proposed.receive(),
         next_revision,
         store,
+        allow_pointer_change,
     )?;
     validate_unknown_progress(current, proposed)?;
     validate_last_known(current.last_known(), proposed.last_known())?;
@@ -605,6 +1079,7 @@ fn validate_step_pointer(
     proposed: &BridgeStepRecord,
     next_revision: Revision,
     store: &LocalStore,
+    allow_pointer_change: bool,
 ) -> Result<(), SafeError> {
     if proposed.step() != current.step() {
         return Err(invalid());
@@ -612,6 +1087,22 @@ fn validate_step_pointer(
     let current_pointer = current.current_preview_digest();
     let proposed_pointer = proposed.current_preview_digest();
     if current_pointer != proposed_pointer {
+        if !allow_pointer_change {
+            let provenance_first_binding = current_pointer.is_none()
+                && proposed_pointer.is_some()
+                && matches!(
+                    proposed.state(),
+                    BridgeStepState::Confirmed
+                        | BridgeStepState::Skipped
+                        | BridgeStepState::SubmitUnknown
+                        | BridgeStepState::ManualIntervention
+                )
+                && proposed.preview_history() == current.preview_history();
+            if provenance_first_binding {
+                return Ok(());
+            }
+            return Err(invalid());
+        }
         validate_pointer_change(
             record_current,
             record_proposed,
@@ -828,7 +1319,7 @@ fn validate_preview_binds_record(
     preview: &BridgePreviewRecord,
 ) -> Result<(), SafeError> {
     if preview.digest()
-        != record_step(record, step)
+        != step_record_of(record, step)
             .current_preview_digest()
             .ok_or_else(invalid)?
         || preview.transfer_id() != record.transfer_id()
@@ -877,7 +1368,7 @@ fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
         .or_else(|| record.message_id())
 }
 
-fn record_step(record: &BridgeTransferRecord, step: BridgeWriteStep) -> &BridgeStepRecord {
+fn step_record_of(record: &BridgeTransferRecord, step: BridgeWriteStep) -> &BridgeStepRecord {
     match step {
         BridgeWriteStep::Approve => record.approve(),
         BridgeWriteStep::Burn => record.burn(),
