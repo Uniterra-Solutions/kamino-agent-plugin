@@ -393,6 +393,43 @@ uniclaviger_kernel::machine! {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// Burn write-step command operation: burn write intent and source
+    /// allowance gate, preview permit, execute/reissue gate and stale-digest
+    /// reissue report projection for the single burn step. Every other cell is
+    /// an explicit reject returning `None` with no self-loop.
+    pub burn_flow {
+        initial: Requested;
+        states { Requested, Classifying }
+        terminal {
+            Intent, Preview, Execute, Reissue, Report, Refused,
+        }
+        events {
+            Begin, Intent, Preview, Execute, Reissue, Report, Refuse,
+        }
+        open {}
+        transitions {
+            Requested {
+                Begin => Classifying,
+            }
+            Classifying {
+                Intent => Intent,
+                Preview => Preview,
+                Execute => Execute,
+                Reissue => Reissue,
+                Report => Report,
+                Refuse => Refused,
+            }
+        }
+        reject {
+            Requested {
+                Intent, Preview, Execute, Reissue, Report, Refuse,
+            }
+            Classifying { Begin }
+        }
+    }
+}
+
 /// True only for the declared legitimate self-loop: polling a submitted step
 /// status keeps waiting in `Submitted` until a terminal status answer arrives.
 fn valid_execution_self_transition(
@@ -542,34 +579,26 @@ impl ApproveTask {
             .step(approve_flow::Event::Begin)
             .expect("approve_flow accepts Begin from Requested");
         let (outcome, event) = match judge_approve(input) {
-            Ok(JudgedApprove::Intent(record)) => (
-                ApproveOutcome::Intent(record),
-                approve_flow::Event::Intent,
-            ),
+            Ok(JudgedApprove::Intent(record)) => {
+                (ApproveOutcome::Intent(record), approve_flow::Event::Intent)
+            }
             Ok(JudgedApprove::Skipped(report)) => (
                 ApproveOutcome::Skipped(report),
                 approve_flow::Event::Skipped,
             ),
-            Ok(JudgedApprove::Preview(task)) => (
-                ApproveOutcome::Preview(task),
-                approve_flow::Event::Preview,
-            ),
-            Ok(JudgedApprove::Execute(task)) => (
-                ApproveOutcome::Execute(task),
-                approve_flow::Event::Execute,
-            ),
-            Ok(JudgedApprove::Reissue(task)) => (
-                ApproveOutcome::Reissue(task),
-                approve_flow::Event::Reissue,
-            ),
-            Ok(JudgedApprove::Report(report)) => (
-                ApproveOutcome::Report(report),
-                approve_flow::Event::Report,
-            ),
-            Err(error) => (
-                ApproveOutcome::Refused(error),
-                approve_flow::Event::Refuse,
-            ),
+            Ok(JudgedApprove::Preview(task)) => {
+                (ApproveOutcome::Preview(task), approve_flow::Event::Preview)
+            }
+            Ok(JudgedApprove::Execute(task)) => {
+                (ApproveOutcome::Execute(task), approve_flow::Event::Execute)
+            }
+            Ok(JudgedApprove::Reissue(task)) => {
+                (ApproveOutcome::Reissue(task), approve_flow::Event::Reissue)
+            }
+            Ok(JudgedApprove::Report(report)) => {
+                (ApproveOutcome::Report(report), approve_flow::Event::Report)
+            }
+            Err(error) => (ApproveOutcome::Refused(error), approve_flow::Event::Refuse),
         };
         let terminal = state
             .step(event)
@@ -707,27 +736,48 @@ fn approve_intent_record(
             "fix the bridge request before retrying",
         ));
     }
-    let approve = BridgeStepRecord::new(BridgeWriteStep::Approve, BridgeStepState::NotStarted, None, None)
-        .map_err(|_| bridge_error(
+    let approve = BridgeStepRecord::new(
+        BridgeWriteStep::Approve,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| {
+        bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Precheck,
             false,
             "fix the bridge request before retrying",
-        ))?;
-    let burn = BridgeStepRecord::new(BridgeWriteStep::Burn, BridgeStepState::NotStarted, None, None)
-        .map_err(|_| bridge_error(
+        )
+    })?;
+    let burn = BridgeStepRecord::new(
+        BridgeWriteStep::Burn,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| {
+        bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Precheck,
             false,
             "fix the bridge request before retrying",
-        ))?;
-    let receive = BridgeStepRecord::new(BridgeWriteStep::Receive, BridgeStepState::NotStarted, None, None)
-        .map_err(|_| bridge_error(
+        )
+    })?;
+    let receive = BridgeStepRecord::new(
+        BridgeWriteStep::Receive,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| {
+        bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Precheck,
             false,
             "fix the bridge request before retrying",
-        ))?;
+        )
+    })?;
     BridgeTransferRecord::new(
         transfer_id,
         route,
@@ -780,9 +830,17 @@ fn approve_skipped_report(
         ("mode", false, "not present for this result"),
         ("amount", false, "not present for this result"),
         ("quote", true, "not present for this result"),
-        ("sourceTx", source_tx.is_none(), "not present for this result"),
+        (
+            "sourceTx",
+            source_tx.is_none(),
+            "not present for this result",
+        ),
         ("destinationTx", true, "not present for this result"),
-        ("messageId", record.message_id().is_none(), "not present for this result"),
+        (
+            "messageId",
+            record.message_id().is_none(),
+            "not present for this result",
+        ),
         ("attestation", true, "not present for this result"),
         (
             "confirmationDigest",
@@ -831,6 +889,381 @@ fn approve_skipped_report(
             "rebuild the bridge report with consistent fields",
         )
     })
+}
+
+/// Typed source allowance fact for the single burn write-step operation.
+/// The EVM allowance operation answers the decision; the bridge burn
+/// operation maps it to the burn approval prerequisite or named refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BurnAllowanceDecision {
+    NotRequired,
+    Skipped,
+    ExactAmount,
+    UnsupportedSource,
+    WrongSpender,
+}
+
+/// Declared input for the single burn write-step operation. It owns the burn
+/// write intent and approval prerequisite, the simulate preview permit, the
+/// execute/reissue gate and the stale-digest reissue report projection.
+#[derive(Debug, Clone)]
+pub enum BurnInput<'a> {
+    Intent {
+        transfer_id: BridgeTransferId,
+        source_request_id: RequestId,
+        route: BridgeRoute,
+        payer: ChainAccountAddress,
+        recipient: BridgeRecipient,
+        amount: UsdcAmount,
+        mode: BridgeMode,
+        fee_bound: UsdcFee,
+        allowance: BurnAllowanceDecision,
+        now: Timestamp,
+    },
+    Preview {
+        record: &'a BridgeTransferRecord,
+        step_account: &'a ChainAccountAddress,
+    },
+    Gate {
+        record: &'a BridgeTransferRecord,
+        step_account: &'a ChainAccountAddress,
+        digest: BridgeDigest,
+        replaceable: bool,
+    },
+    ReissueReport {
+        fresh: BridgeReport,
+        old_digest: BridgeDigest,
+    },
+}
+
+/// Typed answer of the single burn write-step operation.
+#[derive(Debug, Clone)]
+pub enum BurnOutcome {
+    Intent(BridgeTransferRecord),
+    Preview(BridgeTransferTask),
+    Execute(BurnExecutionTask),
+    Reissue(BridgeTransferTask),
+    Report(BridgeReport),
+    Refused(BridgeError),
+}
+
+impl BurnOutcome {
+    pub fn terminal_state(&self) -> burn_flow::State {
+        match self {
+            Self::Intent(_) => burn_flow::State::Intent,
+            Self::Preview(_) => burn_flow::State::Preview,
+            Self::Execute(_) => burn_flow::State::Execute,
+            Self::Reissue(_) => burn_flow::State::Reissue,
+            Self::Report(_) => burn_flow::State::Report,
+            Self::Refused(_) => burn_flow::State::Refused,
+        }
+    }
+
+    pub fn into_record(self) -> Result<BridgeTransferRecord, BridgeError> {
+        match self {
+            Self::Intent(record) => Ok(record),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_burn(other.terminal_state())),
+        }
+    }
+
+    pub fn into_preview_task(self) -> Result<BridgeTransferTask, BridgeError> {
+        match self {
+            Self::Preview(task) => Ok(task),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_burn(other.terminal_state())),
+        }
+    }
+
+    pub fn into_gate_task(self) -> Result<BurnGateTask, BridgeError> {
+        match self {
+            Self::Execute(execution) => Ok(BurnGateTask::Execute(execution)),
+            Self::Reissue(task) => Ok(BurnGateTask::Reissue(task)),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_burn(other.terminal_state())),
+        }
+    }
+
+    pub fn into_report(self) -> Result<BridgeReport, BridgeError> {
+        match self {
+            Self::Report(report) => Ok(report),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_burn(other.terminal_state())),
+        }
+    }
+}
+
+/// Execute-gate answer of the burn write-step operation. The Solana source
+/// burn exception declares whether the main-slot identity must be verified
+/// and a one-time event account allocated before re-simulating with the
+/// actual public key; allocation is not signing.
+#[derive(Debug, Clone)]
+pub struct BurnExecutionTask {
+    task: BridgeTransferTask,
+    requires_event_account: bool,
+}
+
+impl BurnExecutionTask {
+    pub fn requires_event_account(&self) -> bool {
+        self.requires_event_account
+    }
+
+    pub fn task(&self) -> &BridgeTransferTask {
+        &self.task
+    }
+
+    pub fn into_task(self) -> BridgeTransferTask {
+        self.task
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum BurnGateTask {
+    Execute(BurnExecutionTask),
+    Reissue(BridgeTransferTask),
+}
+
+fn contract_violation_for_burn(_state: burn_flow::State) -> BridgeError {
+    contract_violation()
+}
+
+/// The single public burn write-step operation handle. It answers burn write
+/// intent, the preview permit, the execute/reissue gate and stale-digest
+/// reissue report projection without performing any I/O or reading a clock.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BurnTask;
+
+impl BurnTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: BurnInput<'_>) -> BurnOutcome {
+        let state = burn_flow::State::Requested
+            .step(burn_flow::Event::Begin)
+            .expect("burn_flow accepts Begin from Requested");
+        let (outcome, event) = match judge_burn(input) {
+            Ok(JudgedBurn::Intent(record)) => {
+                (BurnOutcome::Intent(record), burn_flow::Event::Intent)
+            }
+            Ok(JudgedBurn::Preview(task)) => {
+                (BurnOutcome::Preview(task), burn_flow::Event::Preview)
+            }
+            Ok(JudgedBurn::Execute(execution)) => {
+                (BurnOutcome::Execute(execution), burn_flow::Event::Execute)
+            }
+            Ok(JudgedBurn::Reissue(task)) => {
+                (BurnOutcome::Reissue(task), burn_flow::Event::Reissue)
+            }
+            Ok(JudgedBurn::Report(report)) => {
+                (BurnOutcome::Report(report), burn_flow::Event::Report)
+            }
+            Err(error) => (BurnOutcome::Refused(error), burn_flow::Event::Refuse),
+        };
+        let terminal = state
+            .step(event)
+            .expect("burn_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+enum JudgedBurn {
+    Intent(BridgeTransferRecord),
+    Preview(BridgeTransferTask),
+    Execute(BurnExecutionTask),
+    Reissue(BridgeTransferTask),
+    Report(BridgeReport),
+}
+
+fn judge_burn(input: BurnInput<'_>) -> Result<JudgedBurn, BridgeError> {
+    match input {
+        BurnInput::Intent {
+            transfer_id,
+            source_request_id,
+            route,
+            payer,
+            recipient,
+            amount,
+            mode,
+            fee_bound,
+            allowance,
+            now,
+        } => {
+            let approve_state = match allowance {
+                BurnAllowanceDecision::NotRequired | BurnAllowanceDecision::Skipped => {
+                    BridgeStepState::Skipped
+                }
+                BurnAllowanceDecision::ExactAmount => {
+                    return Err(bridge_error(
+                        BridgeErrorCode::ApprovalRequired,
+                        BridgeStage::Burn,
+                        false,
+                        "execute the approve step for the exact spender and amount before burning",
+                    ));
+                }
+                BurnAllowanceDecision::UnsupportedSource => {
+                    return Err(bridge_error(
+                        BridgeErrorCode::UnsupportedNetwork,
+                        BridgeStage::Burn,
+                        false,
+                        "use the approved Ethereum Mainnet or Arbitrum One profile endpoint",
+                    ));
+                }
+                BurnAllowanceDecision::WrongSpender => {
+                    return Err(bridge_error(
+                        BridgeErrorCode::WrongMint,
+                        BridgeStage::Burn,
+                        false,
+                        "use only the profile native USDC token and designated CCTP spender",
+                    ));
+                }
+            };
+            burn_intent_record(
+                transfer_id,
+                source_request_id,
+                route,
+                payer,
+                recipient,
+                amount,
+                mode,
+                fee_bound,
+                approve_state,
+                now,
+            )
+            .map(JudgedBurn::Intent)
+        }
+        BurnInput::Preview {
+            record,
+            step_account,
+        } => BridgeTransferTask::new(
+            record.clone(),
+            BridgeWriteStep::Burn,
+            step_account.clone(),
+            BridgeRequestMode::Simulate,
+            BridgeExecutionAuthority::Disabled,
+        )
+        .map_err(|error| {
+            bridge_error(
+                error.code(),
+                error.stage(),
+                error.retryable(),
+                "burn simulation prerequisites are not complete",
+            )
+        })
+        .map(JudgedBurn::Preview),
+        BurnInput::Gate {
+            record,
+            step_account,
+            digest,
+            replaceable,
+        } => {
+            let stale_pointer = record.burn().state() == BridgeStepState::Simulated
+                && record
+                    .burn()
+                    .current_preview_digest()
+                    .is_some_and(|current| current != digest);
+            if stale_pointer && replaceable {
+                let task = BridgeTransferTask::new(
+                    record.clone(),
+                    BridgeWriteStep::Burn,
+                    step_account.clone(),
+                    BridgeRequestMode::Simulate,
+                    BridgeExecutionAuthority::Disabled,
+                )
+                .map_err(|error| {
+                    bridge_error(
+                        error.code(),
+                        error.stage(),
+                        error.retryable(),
+                        "the transfer step cannot be re-simulated from this record",
+                    )
+                })?;
+                return Ok(JudgedBurn::Reissue(task));
+            }
+            let task = BridgeTransferTask::new(
+                record.clone(),
+                BridgeWriteStep::Burn,
+                step_account.clone(),
+                BridgeRequestMode::Execute(digest),
+                BridgeExecutionAuthority::ExplicitlyAuthorized,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "execution requires an explicitly simulated preview",
+                )
+            })?;
+            Ok(JudgedBurn::Execute(BurnExecutionTask {
+                task,
+                requires_event_account: record.route().source() == BridgeChain::SolanaMainnetBeta,
+            }))
+        }
+        BurnInput::ReissueReport { fresh, old_digest } => {
+            BridgeTransferTask::reissued_preview_report(fresh, old_digest).map(JudgedBurn::Report)
+        }
+    }
+}
+
+fn burn_intent_record(
+    transfer_id: BridgeTransferId,
+    source_request_id: RequestId,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    recipient: BridgeRecipient,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+    approve_state: BridgeStepState,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let precheck_error = || {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the bridge request before retrying",
+        )
+    };
+    let approve = BridgeStepRecord::new(BridgeWriteStep::Approve, approve_state, None, None)
+        .map_err(|_| precheck_error())?;
+    let burn = BridgeStepRecord::new(
+        BridgeWriteStep::Burn,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| precheck_error())?;
+    let receive = BridgeStepRecord::new(
+        BridgeWriteStep::Receive,
+        BridgeStepState::NotStarted,
+        None,
+        None,
+    )
+    .map_err(|_| precheck_error())?;
+    BridgeTransferRecord::new(
+        transfer_id,
+        route,
+        source_request_id,
+        payer,
+        recipient,
+        amount,
+        mode,
+        fee_bound,
+        BridgeTransferStatus::ApproveSkipped,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        approve,
+        burn,
+        receive,
+        Vec::new(),
+        now,
+    )
+    .map_err(|_| precheck_error())
 }
 
 /// Next task requirement emitted by a bridge write-step session.
@@ -3329,10 +3762,7 @@ impl BridgeTransferTask {
     /// Typed re-simulation failure before any signature or broadcast: the
     /// receipt check is answered by this bridge-transfer step task without
     /// fabricating a Host-side failed receipt.
-    pub fn resimulation_failed(
-        &mut self,
-        now: Timestamp,
-    ) -> Result<BridgeTaskStep, BridgeError> {
+    pub fn resimulation_failed(&mut self, now: Timestamp) -> Result<BridgeTaskStep, BridgeError> {
         self.ensure_active()?;
         if self.execution != bridge_step_execution_flow::State::Resimulate {
             return Err(self.record_contract_error());

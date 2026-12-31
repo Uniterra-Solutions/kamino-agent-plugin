@@ -10,16 +10,19 @@ use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
     ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession, BridgeCandidateSelection,
     BridgeExecutionAuthority, BridgeRequestMode, BridgeResumeAction, BridgeResumePlan,
-    BridgeStepBinding, BridgeStepPreview, BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
-    CheckProtocolAmountInput,
-    CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome, ListRoutesTask,
-    PrepareRecipientFact, PrepareTransferAllowanceFact, PrepareTransferApproval,
-    PrepareTransferQuoteFact, PrepareTransferRecipientInput, PrepareTransferStep,
-    PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
-    QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, StepDigestInput, StepDigestTask,
-    approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
-    bridge_step_simulation_flow, check_protocol_amount_flow, list_routes_flow,
-    prepare_transfer_flow, quote_transfer_flow, resolve_evidence_flow, step_digest_flow,
+    BridgeStepBinding, BridgeStepPreview, BridgeTaskRequirement, BridgeTaskStep,
+    BridgeTransferTask, CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput,
+    ListRoutesOutcome, ListRoutesTask, PrepareRecipientFact, PrepareTransferAllowanceFact,
+    PrepareTransferApproval, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
+    PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure,
+    QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
+    StepDigestInput, StepDigestTask, approve_flow, bridge_attestation_flow,
+    bridge_step_execution_flow, bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow,
+    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, resolve_evidence_flow,
+    step_digest_flow,
+};
+use uniclaviger_component_bridge_transfer::{
+    BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -595,6 +598,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &resolve_evidence_flow::SPEC,
         &step_digest_flow::SPEC,
         &approve_flow::SPEC,
+        &burn_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
         &bridge_attestation_flow::SPEC,
@@ -629,13 +633,11 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         list_routes_flow::State::ALL.len()
     );
     assert_eq!(
-        list_routes_flow::State::Requested
-            .step(list_routes_flow::Event::Routes),
+        list_routes_flow::State::Requested.step(list_routes_flow::Event::Routes),
         None
     );
     assert_eq!(
-        list_routes_flow::State::Classifying
-            .step(list_routes_flow::Event::Start),
+        list_routes_flow::State::Classifying.step(list_routes_flow::Event::Start),
         None
     );
 
@@ -671,8 +673,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         None
     );
     assert_eq!(
-        check_protocol_amount_flow::State::Checking
-            .step(check_protocol_amount_flow::Event::Start),
+        check_protocol_amount_flow::State::Checking.step(check_protocol_amount_flow::Event::Start),
         None
     );
 
@@ -706,13 +707,11 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         quote_transfer_flow::State::ALL.len()
     );
     assert_eq!(
-        quote_transfer_flow::State::Requested
-            .step(quote_transfer_flow::Event::TermsAccepted),
+        quote_transfer_flow::State::Requested.step(quote_transfer_flow::Event::TermsAccepted),
         None
     );
     assert_eq!(
-        quote_transfer_flow::State::ResolvingTerms
-            .step(quote_transfer_flow::Event::CostsResolved),
+        quote_transfer_flow::State::ResolvingTerms.step(quote_transfer_flow::Event::CostsResolved),
         None
     );
 
@@ -756,8 +755,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         None
     );
     assert_eq!(
-        prepare_transfer_flow::State::ResolvingQuote
-            .step(prepare_transfer_flow::Event::Finalize),
+        prepare_transfer_flow::State::ResolvingQuote.step(prepare_transfer_flow::Event::Finalize),
         None
     );
     assert_eq!(
@@ -843,6 +841,45 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     );
     assert_eq!(
         approve_flow::State::Classifying.step(approve_flow::Event::Begin),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            burn_flow::Event::ALL,
+            burn_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        burn_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        burn_flow::State::Intent,
+        burn_flow::State::Preview,
+        burn_flow::State::Execute,
+        burn_flow::State::Reissue,
+        burn_flow::State::Report,
+        burn_flow::State::Refused,
+    ] {
+        for event in burn_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            burn_flow::State::Requested,
+            burn_flow::State::ALL,
+            burn_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        burn_flow::State::ALL.len()
+    );
+    assert_eq!(
+        burn_flow::State::Requested.step(burn_flow::Event::Intent),
+        None
+    );
+    assert_eq!(
+        burn_flow::State::Classifying.step(burn_flow::Event::Begin),
         None
     );
 
@@ -1102,12 +1139,11 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
             }
         };
         let source_fee = if costs_known {
-            Fact::Known(
-                NativeFee::new(route.source(), currency(route.source()), 1_000).unwrap(),
-            )
+            Fact::Known(NativeFee::new(route.source(), currency(route.source()), 1_000).unwrap())
         } else {
             Fact::Unknown(
-                UnknownReason::new(UnknownReasonCode::SourceUnavailable, "fee unavailable").unwrap(),
+                UnknownReason::new(UnknownReasonCode::SourceUnavailable, "fee unavailable")
+                    .unwrap(),
             )
         };
         let destination_fee = if costs_known {
@@ -1116,14 +1152,15 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
             )
         } else {
             Fact::Unknown(
-                UnknownReason::new(UnknownReasonCode::MissingEvidence, "destination fee unavailable")
-                    .unwrap(),
+                UnknownReason::new(
+                    UnknownReasonCode::MissingEvidence,
+                    "destination fee unavailable",
+                )
+                .unwrap(),
             )
         };
         let approve_cost = if costs_known {
-            Fact::Known(
-                NativeFee::new(route.source(), currency(route.source()), 3_000).unwrap(),
-            )
+            Fact::Known(NativeFee::new(route.source(), currency(route.source()), 3_000).unwrap())
         } else {
             Fact::Unknown(
                 UnknownReason::new(UnknownReasonCode::NotApplicable, "no approval cost").unwrap(),
@@ -1164,13 +1201,7 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         PrepareTransferStep::NeedsQuote(request) => request,
         other => panic!("unexpected recipient step {other:?}"),
     };
-    let all_known = quote_for(
-        route,
-        BridgeMode::Standard,
-        fee_bound(),
-        protocol_fee,
-        true,
-    );
+    let all_known = quote_for(route, BridgeMode::Standard, fee_bound(), protocol_fee, true);
     let allowance_request = match task.quote(
         quote_request.clone(),
         PrepareTransferQuoteFact::Quoted(all_known.clone()),
@@ -1178,7 +1209,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         PrepareTransferStep::NeedsAllowance(request) => request,
         other => panic!("unexpected quote step {other:?}"),
     };
-    let ready = task.allowance(allowance_request.clone(), PrepareTransferAllowanceFact::NotRequired);
+    let ready = task.allowance(
+        allowance_request.clone(),
+        PrepareTransferAllowanceFact::NotRequired,
+    );
     assert_eq!(ready.terminal, prepare_transfer_flow::State::Ready);
     assert_eq!(ready.approval, PrepareTransferApproval::NotRequired);
     assert!(ready.gaps.is_empty());
@@ -1193,7 +1227,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
             amount: amount(),
         },
     );
-    assert_eq!(needed.terminal, prepare_transfer_flow::State::ApprovalNeeded);
+    assert_eq!(
+        needed.terminal,
+        prepare_transfer_flow::State::ApprovalNeeded
+    );
     assert_eq!(
         needed.approval,
         PrepareTransferApproval::Required {
@@ -1277,7 +1314,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
             UnknownReason::new(UnknownReasonCode::RateLimited, "allowance unavailable").unwrap(),
         ),
     );
-    assert_eq!(unknown_allowance.terminal, prepare_transfer_flow::State::Gaps);
+    assert_eq!(
+        unknown_allowance.terminal,
+        prepare_transfer_flow::State::Gaps
+    );
     assert!(matches!(
         unknown_allowance.approval,
         PrepareTransferApproval::Unknown(_)
@@ -1304,7 +1344,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         PrepareTransferStep::Complete(outcome) => outcome,
         other => panic!("unexpected missing recipient step {other:?}"),
     };
-    assert_eq!(missing.terminal, prepare_transfer_flow::State::MissingRecipient);
+    assert_eq!(
+        missing.terminal,
+        prepare_transfer_flow::State::MissingRecipient
+    );
     assert_eq!(missing.error.unwrap().code(), BridgeErrorCode::MissingAta);
     assert!(missing.quote.is_none());
 
@@ -1340,7 +1383,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         PrepareTransferStep::Complete(outcome) => outcome,
         other => panic!("unexpected fee bound step {other:?}"),
     };
-    assert_eq!(invalid_bound.terminal, prepare_transfer_flow::State::InvalidQuote);
+    assert_eq!(
+        invalid_bound.terminal,
+        prepare_transfer_flow::State::InvalidQuote
+    );
     assert_eq!(
         invalid_bound.error.unwrap().code(),
         BridgeErrorCode::InvalidFeeBound
@@ -1357,7 +1403,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         PrepareTransferStep::Complete(outcome) => outcome,
         other => panic!("unexpected wrong payer step {other:?}"),
     };
-    assert_eq!(wrong_payer.terminal, prepare_transfer_flow::State::InvalidQuote);
+    assert_eq!(
+        wrong_payer.terminal,
+        prepare_transfer_flow::State::InvalidQuote
+    );
     assert_eq!(
         wrong_payer.error.unwrap().code(),
         BridgeErrorCode::WrongChain
@@ -1386,13 +1435,7 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         PrepareTransferStep::NeedsQuote(request) => request,
         other => panic!("unexpected tighter request step {other:?}"),
     };
-    let too_high_quote = quote_for(
-        route,
-        BridgeMode::Standard,
-        fee_bound(),
-        protocol_fee,
-        true,
-    );
+    let too_high_quote = quote_for(route, BridgeMode::Standard, fee_bound(), protocol_fee, true);
     let refused_ceiling = match task.quote(
         too_high_request,
         PrepareTransferQuoteFact::Quoted(too_high_quote),
@@ -1452,7 +1495,10 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         over_outcome.terminal,
         prepare_transfer_flow::State::InvalidQuote
     );
-    assert_eq!(over_outcome.error.unwrap().code(), BridgeErrorCode::FeeExceeded);
+    assert_eq!(
+        over_outcome.error.unwrap().code(),
+        BridgeErrorCode::FeeExceeded
+    );
 
     let quote_error = bridge_error_for_test(
         BridgeErrorCode::FeeUnknown,
@@ -1471,14 +1517,15 @@ fn prepare_transfer_owns_recipient_quote_gaps_allowance_and_keeps_zero_effects()
         unavailable.terminal,
         prepare_transfer_flow::State::InvalidQuote
     );
-    assert_eq!(unavailable.error.unwrap().code(), BridgeErrorCode::FeeUnknown);
+    assert_eq!(
+        unavailable.error.unwrap().code(),
+        BridgeErrorCode::FeeUnknown
+    );
 
     // The quote still answers the exact request after every refusal and the
     // operation never produces an approval effect or mutates inputs.
-    let final_outcome = match task.quote(
-        quote_request,
-        PrepareTransferQuoteFact::Quoted(all_known),
-    ) {
+    let final_outcome = match task.quote(quote_request, PrepareTransferQuoteFact::Quoted(all_known))
+    {
         PrepareTransferStep::NeedsAllowance(request) => task.allowance(
             request,
             PrepareTransferAllowanceFact::Required {
@@ -1573,7 +1620,11 @@ fn preview_ttl_boundaries_clock_regression_and_clock_window() {
         verify_window(TIME + 299_999, TIME + 1),
         BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { .. })
     ));
-    for (now, earlier_clock) in [(TIME + 300_000, TIME + 1), (TIME + 10, TIME + 20), (TIME - 1, TIME - 5)] {
+    for (now, earlier_clock) in [
+        (TIME + 300_000, TIME + 1),
+        (TIME + 10, TIME + 20),
+        (TIME - 1, TIME - 5),
+    ] {
         match verify_window(now, earlier_clock) {
             BridgeTaskStep::Terminal(report) => {
                 assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
@@ -1640,8 +1691,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         )
         .unwrap(),
     );
-    let arb_route =
-        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta);
+    let arb_route = BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta);
     variants.push(
         bind_step_binding(
             base_binding.transfer_id().clone(),
@@ -1856,9 +1906,12 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         BridgeErrorCode::SignerIdentityMismatch
     );
 
-    let preview_record =
-        record_step_preview(&base_preview, Revision::INITIAL, BridgePreviewState::Available)
-            .unwrap();
+    let preview_record = record_step_preview(
+        &base_preview,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    )
+    .unwrap();
     let changed_amount = UsdcAmount::new(amount().base_units() + 1).unwrap();
     let changed_record = make_record(
         route,
@@ -1928,9 +1981,12 @@ fn cross_step_digest_reuse_and_single_claim_are_rejected() {
     );
     assert_ne!(approve_preview.digest(), burn_preview.digest());
 
-    let approve_record =
-        record_step_preview(&approve_preview, Revision::INITIAL, BridgePreviewState::Available)
-            .unwrap();
+    let approve_record = record_step_preview(
+        &approve_preview,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    )
+    .unwrap();
     let burn_exec_ready = burn_simulated_record(route, approve_preview.digest());
     let mut cross = execute_task(
         burn_exec_ready,
@@ -1963,8 +2019,11 @@ fn cross_step_digest_reuse_and_single_claim_are_rejected() {
         .unwrap();
     task.identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
-    task.claim_preview(claim_answer(&stored, TIME + 13), Timestamp::from_millis(TIME + 13))
-        .unwrap();
+    task.claim_preview(
+        claim_answer(&stored, TIME + 13),
+        Timestamp::from_millis(TIME + 13),
+    )
+    .unwrap();
     let claimed = BridgePreviewRecord::new(
         stored.digest(),
         stored.transfer_id().clone(),
@@ -2190,8 +2249,11 @@ fn execution_flow_confirms_once_and_unknown_forbids_automatic_reburn() {
         })
     );
     assert_eq!(
-        task.claim_preview(claim_answer(&stored, TIME + 13), Timestamp::from_millis(TIME + 13))
-            .unwrap(),
+        task.claim_preview(
+            claim_answer(&stored, TIME + 13),
+            Timestamp::from_millis(TIME + 13)
+        )
+        .unwrap(),
         BridgeTaskStep::NextTask(BridgeTaskRequirement::SignStep {
             step: BridgeWriteStep::Burn,
             digest: stored.digest(),
@@ -3016,8 +3078,12 @@ fn simulation_pointer_replacement_appends_history_and_claim_tracks_preview_revis
     execute
         .start_execution(Timestamp::from_millis(TIME + 23))
         .unwrap();
-    let stored_available =
-        record_step_preview(&preview_two, Revision::INITIAL, BridgePreviewState::Available).unwrap();
+    let stored_available = record_step_preview(
+        &preview_two,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    )
+    .unwrap();
     execute
         .load_preview(stored_available.clone(), Timestamp::from_millis(TIME + 23))
         .unwrap();
@@ -3055,8 +3121,16 @@ fn check_protocol_amount_owns_amount_fee_bound_limits_and_matches_quote_fixture(
     // Textual amount boundaries: zero, negative, over-precision, >10M and valid.
     for (text, code, reason) in [
         ("0", BridgeErrorCode::InvalidAmount, "greater than zero"),
-        ("-1", BridgeErrorCode::InvalidAmount, "canonical positive decimal"),
-        ("1.0000001", BridgeErrorCode::InvalidAmount, "more than 6 decimal places"),
+        (
+            "-1",
+            BridgeErrorCode::InvalidAmount,
+            "canonical positive decimal",
+        ),
+        (
+            "1.0000001",
+            BridgeErrorCode::InvalidAmount,
+            "more than 6 decimal places",
+        ),
         (
             "10000000000001",
             BridgeErrorCode::AmountOutOfBounds,
@@ -3276,7 +3350,10 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
         outcome.failure,
         Some(QuoteTransferFailure::FastAllowanceUnknown)
     );
-    assert_eq!(outcome.error_code(), Some(BridgeErrorCode::QuoteUnavailable));
+    assert_eq!(
+        outcome.error_code(),
+        Some(BridgeErrorCode::QuoteUnavailable)
+    );
     assert!(outcome.re_quote_allowed);
     assert!(
         outcome
@@ -3285,10 +3362,7 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
             .any(|reason| reason.field() == "fastAllowance")
     );
     assert_eq!(
-        outcome
-            .protocol_fee
-            .known()
-            .map(|fee| fee.base_units()),
+        outcome.protocol_fee.known().map(|fee| fee.base_units()),
         Some(10_000)
     );
 
@@ -3450,10 +3524,7 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
         QuoteTransferStep::NeedsCosts(_) => panic!("fee cap below fee must stop"),
     };
     assert_eq!(outcome.terminal, quote_transfer_flow::State::FeeExceeded);
-    assert_eq!(
-        outcome.failure,
-        Some(QuoteTransferFailure::InvalidFeeBound)
-    );
+    assert_eq!(outcome.failure, Some(QuoteTransferFailure::InvalidFeeBound));
     assert_eq!(outcome.error_code(), Some(BridgeErrorCode::InvalidFeeBound));
     assert_eq!(outcome.fee_bound_base_units, Some(9_999));
     assert_eq!(outcome.min_received_base_units, Some(99_990_000));
@@ -3478,10 +3549,7 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
         QuoteTransferStep::NeedsCosts(_) => panic!("fee bound equal amount must stop"),
     };
     assert_eq!(outcome.terminal, quote_transfer_flow::State::FeeExceeded);
-    assert_eq!(
-        outcome.failure,
-        Some(QuoteTransferFailure::InvalidFeeBound)
-    );
+    assert_eq!(outcome.failure, Some(QuoteTransferFailure::InvalidFeeBound));
     assert_eq!(outcome.error_code(), Some(BridgeErrorCode::InvalidFeeBound));
     assert!(
         outcome
@@ -3543,7 +3611,8 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
     // Fixture accept and reject policy cases match the original quote
     // expectations through the single QuoteTransfer owner.
     let raw_allowance = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/bridge/raw/iris-allowance.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/bridge/raw/iris-allowance.json"),
     )
     .unwrap();
     let raw_allowance: serde_json::Value = serde_json::from_str(&raw_allowance).unwrap();
@@ -3567,11 +3636,13 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
         let expected_reason = value["expected"]["reasonCode"].as_str();
         match case_kind {
             "accept" => {
-                let amount_units: u64 =
-                    value["amountBaseUnits"].as_str().unwrap().parse().unwrap();
+                let amount_units: u64 = value["amountBaseUnits"].as_str().unwrap().parse().unwrap();
                 let fee_units: u64 = value["maxFeeBaseUnits"].as_str().unwrap().parse().unwrap();
-                let protocol_fee_units: u64 =
-                    value["protocolFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                let protocol_fee_units: u64 = value["protocolFeeBaseUnits"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
                 let fast_allowance = if mode == BridgeMode::Fast {
                     Fact::Known(allowance_units)
                 } else {
@@ -3589,11 +3660,12 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
                 if id == "quote.accept.max-amount-fast" {
                     // 10,000,000 USDC transfer plus a positive fee exceeds the
                     // maximum debit limit.
-                    assert_eq!(outcome.error_code(), Some(BridgeErrorCode::InvalidInput), "{id}");
                     assert_eq!(
-                        outcome.max_debit_base_units,
-                        Some(amount_units + fee_units)
+                        outcome.error_code(),
+                        Some(BridgeErrorCode::InvalidInput),
+                        "{id}"
                     );
+                    assert_eq!(outcome.max_debit_base_units, Some(amount_units + fee_units));
                     continue;
                 }
                 assert_eq!(outcome.terminal, quote_transfer_flow::State::Quote, "{id}");
@@ -3620,7 +3692,13 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
                 );
                 assert_eq!(
                     outcome.net_received_base_units,
-                    Some(value["netReceivedBaseUnits"].as_str().unwrap().parse().unwrap()),
+                    Some(
+                        value["netReceivedBaseUnits"]
+                            .as_str()
+                            .unwrap()
+                            .parse()
+                            .unwrap()
+                    ),
                     "{id}"
                 );
                 assert!(expected_reason.is_none());
@@ -3631,8 +3709,11 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
                         value["amountBaseUnits"].as_str().unwrap().parse().unwrap();
                     let fee_units: u64 =
                         value["maxFeeBaseUnits"].as_str().unwrap().parse().unwrap();
-                    let protocol_fee_units: u64 =
-                        value["protocolFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                    let protocol_fee_units: u64 = value["protocolFeeBaseUnits"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     let input = quote_input(
                         route,
                         UsdcAmount::new(amount_units).unwrap(),
@@ -3660,8 +3741,11 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
                         .unwrap()
                         .parse()
                         .unwrap();
-                    let protocol_fee_units: u64 =
-                        value["protocolFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                    let protocol_fee_units: u64 = value["protocolFeeBaseUnits"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     let input = quote_input(
                         route,
                         UsdcAmount::new(amount_units).unwrap(),
@@ -3706,11 +3790,9 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
                         .as_str()
                         .unwrap()
                         .to_string();
-                    let unknown = UnknownReason::new(
-                        UnknownReasonCode::SourceUnavailable,
-                        failure.clone(),
-                    )
-                    .unwrap();
+                    let unknown =
+                        UnknownReason::new(UnknownReasonCode::SourceUnavailable, failure.clone())
+                            .unwrap();
                     let input = quote_input(
                         route,
                         UsdcAmount::new(amount_units).unwrap(),
@@ -3784,10 +3866,7 @@ fn approve_operation_owns_intent_skip_gate_and_reissue_report() {
     assert_eq!(record.burn().state(), BridgeStepState::NotStarted);
     assert_eq!(record.receive().state(), BridgeStepState::NotStarted);
 
-    let sol_source = BridgeRoute::new(
-        BridgeChain::SolanaMainnetBeta,
-        BridgeChain::EthereumMainnet,
-    );
+    let sol_source = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet);
     let refused = task.run(ApproveInput::Intent {
         transfer_id: base.transfer_id().clone(),
         source_request_id: base.source_request_id().clone(),
@@ -3815,7 +3894,10 @@ fn approve_operation_owns_intent_skip_gate_and_reissue_report() {
     };
     assert_eq!(report.step_result(), BridgeStepResult::Completed);
     assert_eq!(report.submitted(), SubmittedState::False);
-    assert_eq!(report.transfer_status(), BridgeTransferStatus::ApproveSkipped);
+    assert_eq!(
+        report.transfer_status(),
+        BridgeTransferStatus::ApproveSkipped
+    );
     assert_eq!(report.next_step(), Some(BridgeNextStep::Burn));
     assert!(report.confirmation_digest().is_none());
     assert!(report.expires_at().is_none());
@@ -3855,7 +3937,10 @@ fn approve_operation_owns_intent_skip_gate_and_reissue_report() {
         })
         .into_gate_task()
         .unwrap();
-    assert!(matches!(execute, uniclaviger_component_bridge_transfer::ApproveGateTask::Execute(_)));
+    assert!(matches!(
+        execute,
+        uniclaviger_component_bridge_transfer::ApproveGateTask::Execute(_)
+    ));
 
     let simulated = make_record(
         route,
@@ -3889,11 +3974,206 @@ fn approve_operation_owns_intent_skip_gate_and_reissue_report() {
         })
         .into_gate_task()
         .unwrap();
-    assert!(matches!(reissue, uniclaviger_component_bridge_transfer::ApproveGateTask::Reissue(_)));
+    assert!(matches!(
+        reissue,
+        uniclaviger_component_bridge_transfer::ApproveGateTask::Reissue(_)
+    ));
 
     let reissued = task
         .run(ApproveInput::ReissueReport {
             fresh: report,
+            old_digest: digest,
+        })
+        .into_report()
+        .unwrap();
+    assert_eq!(reissued.step_result(), BridgeStepResult::NeedsPreview);
+    assert_eq!(reissued.submitted(), SubmittedState::False);
+    assert_eq!(
+        reissued.error().unwrap().code(),
+        BridgeErrorCode::ConfirmationDigestMismatch
+    );
+    assert_eq!(reissued.next_step(), Some(BridgeNextStep::Burn));
+}
+
+#[test]
+fn burn_operation_owns_intent_allowance_gate_and_reissue_report() {
+    let task = BurnTask::new();
+    let route = eth_to_sol();
+    let base = burn_ready_record(route);
+    let record = task
+        .run(BurnInput::Intent {
+            transfer_id: base.transfer_id().clone(),
+            source_request_id: base.source_request_id().clone(),
+            route,
+            payer: base.payer().clone(),
+            recipient: base.recipient().clone(),
+            amount: base.amount(),
+            mode: base.mode(),
+            fee_bound: base.fee_bound(),
+            allowance: BurnAllowanceDecision::Skipped,
+            now: Timestamp::from_millis(TIME),
+        })
+        .into_record()
+        .unwrap();
+    assert_eq!(record.status(), BridgeTransferStatus::ApproveSkipped);
+    assert_eq!(record.next_step(), BridgeNextStep::Burn);
+    assert_eq!(record.approve().state(), BridgeStepState::Skipped);
+    assert_eq!(record.burn().state(), BridgeStepState::NotStarted);
+    assert_eq!(record.receive().state(), BridgeStepState::NotStarted);
+    assert_eq!(record.amount(), base.amount());
+    assert_eq!(record.fee_bound(), base.fee_bound());
+
+    let sol_route = sol_to_eth();
+    let sol_base = burn_ready_record(sol_route);
+    let sol_record = task
+        .run(BurnInput::Intent {
+            transfer_id: sol_base.transfer_id().clone(),
+            source_request_id: sol_base.source_request_id().clone(),
+            route: sol_route,
+            payer: sol_base.payer().clone(),
+            recipient: sol_base.recipient().clone(),
+            amount: sol_base.amount(),
+            mode: sol_base.mode(),
+            fee_bound: sol_base.fee_bound(),
+            allowance: BurnAllowanceDecision::NotRequired,
+            now: Timestamp::from_millis(TIME),
+        })
+        .into_record()
+        .unwrap();
+    assert_eq!(sol_record.approve().state(), BridgeStepState::Skipped);
+
+    for (allowance, code) in [
+        (
+            BurnAllowanceDecision::ExactAmount,
+            BridgeErrorCode::ApprovalRequired,
+        ),
+        (
+            BurnAllowanceDecision::UnsupportedSource,
+            BridgeErrorCode::UnsupportedNetwork,
+        ),
+        (
+            BurnAllowanceDecision::WrongSpender,
+            BridgeErrorCode::WrongMint,
+        ),
+    ] {
+        let refused = task.run(BurnInput::Intent {
+            transfer_id: base.transfer_id().clone(),
+            source_request_id: base.source_request_id().clone(),
+            route,
+            payer: base.payer().clone(),
+            recipient: base.recipient().clone(),
+            amount: base.amount(),
+            mode: base.mode(),
+            fee_bound: base.fee_bound(),
+            allowance,
+            now: Timestamp::from_millis(TIME),
+        });
+        assert_eq!(refused.terminal_state(), burn_flow::State::Refused);
+        let error = refused.into_record().unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(error.stage(), BridgeStage::Burn);
+        assert!(!error.retryable());
+    }
+
+    let payer = base.payer().clone();
+    let preview = task
+        .run(BurnInput::Preview {
+            record: &base,
+            step_account: &payer,
+        })
+        .into_preview_task()
+        .unwrap();
+    assert_eq!(preview.step_kind(), BridgeWriteStep::Burn);
+    assert_eq!(preview.request_mode(), BridgeRequestMode::Simulate);
+
+    let digest = BridgeDigest::from_bytes([7; 32]);
+    let execute = task
+        .run(BurnInput::Gate {
+            record: &base,
+            step_account: &payer,
+            digest,
+            replaceable: false,
+        })
+        .into_gate_task()
+        .unwrap();
+    match execute {
+        BurnGateTask::Execute(execution) => {
+            assert!(!execution.requires_event_account());
+            assert_eq!(execution.task().step_kind(), BridgeWriteStep::Burn);
+            assert_eq!(
+                execution.task().request_mode(),
+                BridgeRequestMode::Execute(digest)
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let sol_payer = sol_base.payer().clone();
+    let sol_execute = task
+        .run(BurnInput::Gate {
+            record: &sol_base,
+            step_account: &sol_payer,
+            digest,
+            replaceable: false,
+        })
+        .into_gate_task()
+        .unwrap();
+    match sol_execute {
+        BurnGateTask::Execute(execution) => {
+            assert!(execution.requires_event_account());
+            assert_eq!(execution.into_task().step_kind(), BridgeWriteStep::Burn);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let simulated = burn_simulated_record(route, BridgeDigest::from_bytes([8; 32]));
+    let reissue = task
+        .run(BurnInput::Gate {
+            record: &simulated,
+            step_account: &simulated.payer().clone(),
+            digest,
+            replaceable: true,
+        })
+        .into_gate_task()
+        .unwrap();
+    match reissue {
+        BurnGateTask::Reissue(task) => {
+            assert_eq!(task.request_mode(), BridgeRequestMode::Simulate);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let fresh = BridgeReport::new(
+        BridgeCommand::Burn,
+        BridgeStepResult::Simulated,
+        SubmittedState::False,
+        BridgeTransferStatus::BurnSimulated,
+        Some(base.transfer_id().clone()),
+        Some(route),
+        Some(base.mode()),
+        Some(base.amount()),
+        None,
+        None,
+        None,
+        Some(message_id(5)),
+        None,
+        Some(digest),
+        Some(Timestamp::from_millis(TIME + 300_000)),
+        Some(BridgeNextStep::Burn),
+        None,
+        Vec::new(),
+        vec![
+            BridgeFieldReason::new("quote", "not present for this result").unwrap(),
+            BridgeFieldReason::new("sourceTx", "not present for this result").unwrap(),
+            BridgeFieldReason::new("destinationTx", "not present for this result").unwrap(),
+            BridgeFieldReason::new("attestation", "not present for this result").unwrap(),
+        ],
+        Timestamp::from_millis(TIME),
+    )
+    .unwrap();
+    let reissued = task
+        .run(BurnInput::ReissueReport {
+            fresh,
             old_digest: digest,
         })
         .into_report()
