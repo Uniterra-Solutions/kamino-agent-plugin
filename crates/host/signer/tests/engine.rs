@@ -20,8 +20,8 @@ use uniclaviger_host_signer::{
     LockTask, SignChannel, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
     SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
-    get_identity_v1_flow, get_identity_v2_flow, lock_flow, serve_flow, sign_message_v1_flow,
-    sign_message_v2_flow, signer_unlock_flow, status_flow, unlock_flow,
+    allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, serve_flow,
+    sign_message_v1_flow, sign_message_v2_flow, signer_unlock_flow, status_flow, unlock_flow,
 };
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
@@ -368,10 +368,59 @@ fn unlock_machine_declares_every_cell() {
         ("get_identity_v2_flow", &get_identity_v2_flow::SPEC),
         ("sign_message_v1_flow", &sign_message_v1_flow::SPEC),
         ("sign_message_v2_flow", &sign_message_v2_flow::SPEC),
+        ("allocate_event_flow", &allocate_event_flow::SPEC),
     ] {
         assert_eq!(validate_machine(spec), Ok(()), "{name} invalid");
         assert!(spec.open.is_empty(), "{name} uses open states");
     }
+    assert_eq!(
+        allocate_event_flow::State::Requested.step(allocate_event_flow::Event::Start),
+        Some(allocate_event_flow::State::Validating)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Requested
+            .step(allocate_event_flow::Event::InvalidChannel),
+        Some(allocate_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Requested
+            .step(allocate_event_flow::Event::InvalidVersion),
+        Some(allocate_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Requested
+            .step(allocate_event_flow::Event::InvalidPurpose),
+        Some(allocate_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Requested
+            .step(allocate_event_flow::Event::SlotUnavailable),
+        Some(allocate_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Validating
+            .step(allocate_event_flow::Event::Validated),
+        Some(allocate_event_flow::State::Allocating)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Allocating
+            .step(allocate_event_flow::Event::KeyGenerated),
+        Some(allocate_event_flow::State::IssuingHandle)
+    );
+    assert_eq!(
+        allocate_event_flow::State::IssuingHandle
+            .step(allocate_event_flow::Event::HandleIssued),
+        Some(allocate_event_flow::State::Registering)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Registering
+            .step(allocate_event_flow::Event::Registered),
+        Some(allocate_event_flow::State::Allocated)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Registering.step(allocate_event_flow::Event::Start),
+        None
+    );
     assert_eq!(
         get_identity_v1_flow::State::Requested.step(get_identity_v1_flow::Event::Start),
         Some(get_identity_v1_flow::State::Resolving)
@@ -1505,13 +1554,28 @@ fn signer_engine_delegates_event_account_handle_issuance_to_runtime() {
     )
     .unwrap();
     assert!(!engine.contains("random_event_account_handle"));
+    assert!(!engine.contains("generate_event_account_key"));
+    assert!(!engine.contains("GenerateHandleTask"));
     assert!(!engine.contains("SignerEventAccountHandle::parse"));
+    assert!(!engine.contains("pub fn allocate_event_account("));
     assert_eq!(
         engine
             .matches("RuntimeHandles::allocate_event_account_handle")
             .count(),
         1
     );
+    assert_eq!(
+        engine
+            .matches("GenerateEventKeyTask::new().generate()")
+            .count(),
+        1
+    );
     assert!(runtime.contains("pub(crate) struct RuntimeHandles;"));
     assert!(runtime.contains("if is_reserved(&handle)"));
+    assert_eq!(
+        runtime
+            .matches("GenerateHandleTask::new().generate()")
+            .count(),
+        1
+    );
 }

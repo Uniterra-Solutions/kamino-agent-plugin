@@ -224,6 +224,16 @@ fn bridge_cli_consumes_runtime_resource_ids_and_signer_handles_without_minting()
     assert!(write.contains("allocation.handle().clone()"));
     assert!(!write.contains("Handle::parse"));
     assert!(!write.contains("event-fake-"));
+    for removed in [
+        "signer returned a mismatched event account capability",
+        "event account capability does not match this transfer burn step",
+        "event account capability does not match the frozen burn message",
+    ] {
+        assert!(
+            !write.contains(removed),
+            "CLI Host must not keep a duplicate event-account capability state copy: {removed}"
+        );
+    }
     // v2 request slot/scheme/capability come from the mapped signer chain's
     // key slot, and identity reply slot/scheme/capability/chains binding is
     // answered only by signer-client; Host keeps only unlock/address checks.

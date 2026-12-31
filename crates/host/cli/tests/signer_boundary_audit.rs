@@ -555,6 +555,9 @@ fn cli_binary_symbols_contain_no_key_parsing_control_or_signer_host_symbols() {
         "--evm-public-key",
         "--evm-address",
         "generate_event_account_key",
+        "GenerateEventKeyTask",
+        "GenerateHandleTask",
+        "AllocateEventTask",
         "unlock_evm_key",
         "sign_evm_digest",
         "DestroyKeyTask",
@@ -614,7 +617,9 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "SignMessageV2Task",
         "sign_message_v2_flow",
         "slot_identity",
-        "allocate_event_account",
+        "AllocateEventTask",
+        "allocate_event_flow",
+        "allocate_event_account_handle",
         "sign_event_account",
         "retire_event_account",
         "EventAccount",
@@ -638,6 +643,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "pub fn sign(&mut self",
         "pub fn sign_v2(",
         "sign_evm_digest(",
+        "pub fn allocate_event_account(",
     ] {
         assert!(
             !signer_engine.contains(removed),
@@ -666,6 +672,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "StatusTask must borrow the engine immutably so status cannot sign or mutate keys"
     );
     for required in [
+        "AllocateEventTask::new().allocate(",
         "GetIdentityV1Task::new().get_identity(",
         "GetIdentityV2Task::new().get_identity(",
         "SignMessageV1Task::new().sign(",
@@ -677,16 +684,19 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         );
     }
     for required in [
+        "pub allocate_event_flow {",
         "pub get_identity_v1_flow {",
         "pub get_identity_v2_flow {",
         "pub sign_message_v1_flow {",
         "pub sign_message_v2_flow {",
+        "pub struct AllocateEventTask;",
         "pub struct GetIdentityV1Task;",
         "pub struct GetIdentityV2Task;",
         "pub struct SignMessageV1Task;",
         "pub struct SignMessageV2Task;",
         "AuthorizeSignatureTask::new().authorize_signature(",
         "MatchIdentityTask::new().match_identity(",
+        "GenerateEventKeyTask::new().generate()",
         "SignMessageTask::new().sign(",
         "SignDigestTask::new().sign(",
     ] {
@@ -697,15 +707,24 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     }
     let openssl_lib = fs::read_to_string(root.join("crates/plugins/openssl-signer/src/lib.rs"))
         .unwrap();
-    for removed in ["pub fn sign_message(", "pub fn sign_evm_digest("] {
+    for removed in [
+        "pub fn sign_message(",
+        "pub fn sign_evm_digest(",
+        "pub fn generate_event_account_key(",
+        "pub fn random_event_account_handle(",
+    ] {
         assert!(
             !openssl_lib.contains(removed),
-            "openssl-signer must withdraw the raw signing entry {removed}"
+            "openssl-signer must withdraw the raw entry {removed}"
         );
     }
     let openssl_task = fs::read_to_string(root.join("crates/plugins/openssl-signer/src/task.rs"))
         .unwrap();
     for required in [
+        "pub generate_event_key_flow {",
+        "pub struct GenerateEventKeyTask;",
+        "pub generate_handle_flow {",
+        "pub struct GenerateHandleTask;",
         "pub sign_message_flow {",
         "pub struct SignMessageTask;",
         "pub sign_digest_flow {",
@@ -727,6 +746,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     let signer_client = fs::read_to_string(root.join("crates/plugins/signer-client/src/client.rs"))
         .unwrap();
     for required in [
+        "allocate_event_account_flow {",
         "get_identity_v1_flow {",
         "sign_message_v1_flow {",
         "get_identity_v2_flow {",
@@ -748,6 +768,9 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
             "--evm-public-key",
             "--evm-address",
             "generate_event_account_key",
+            "GenerateEventKeyTask",
+            "GenerateHandleTask",
+            "AllocateEventTask",
             "unlock_evm_key",
             "sign_evm_digest",
         ] {

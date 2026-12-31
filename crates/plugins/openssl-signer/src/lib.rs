@@ -56,6 +56,22 @@
 //! ```compile_fail
 //! use uniclaviger_openssl_signer::sign_evm_digest;
 //! ```
+//!
+//! Event-key generation and handle issuance are closed provider operations;
+//! the old bare helpers and public key-object methods are withdrawn:
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::generate_event_account_key;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::random_event_account_handle;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::EphemeralEventKey;
+//! fn withdrawn(key: EphemeralEventKey) { let _ = key.public_key(); }
+//! ```
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode};
 
@@ -71,12 +87,14 @@ pub use control::{
 };
 pub use key_store::{EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey};
 pub use task::{
-    DestroyKeyInput, DestroyKeyOutcome, DestroyKeyTask, HardenOutcome, HardenTask,
+    DestroyKeyInput, DestroyKeyOutcome, DestroyKeyTask, GenerateEventKeyOutcome,
+    GenerateEventKeyTask, GenerateHandleOutcome, GenerateHandleTask, HardenOutcome, HardenTask,
     InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER, OpenSslCapabilities, ProbeInput,
     ProbeOutcome, ProbeTask, SignDigestOutcome, SignDigestTask, SignMessageOutcome,
     SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome,
-    UnlockSecondaryTask, destroy_key_flow, harden_flow, inspect_key_flow, probe_flow,
-    sign_digest_flow, sign_message_flow, unlock_primary_flow, unlock_secondary_flow,
+    UnlockSecondaryTask, destroy_key_flow, generate_event_key_flow, generate_handle_flow,
+    harden_flow, inspect_key_flow, probe_flow, sign_digest_flow, sign_message_flow,
+    unlock_primary_flow, unlock_secondary_flow,
 };
 
 /// Verify one Ed25519 signature over the complete message bytes.
@@ -107,13 +125,6 @@ pub fn verify_evm_digest(
     task::verify_evm_digest_task(public_key, address, digest, signature)
 }
 
-/// Generate one one-time Ed25519 key pair in memory using the OpenSSL CSPRNG
-/// for a controlled ephemeral Solana CCTP event account. It is not a slot and
-/// has no file or serialization representation.
-pub fn generate_event_account_key() -> Result<EphemeralEventKey, WriteErrorCode> {
-    task::generate_ephemeral_event_key_task()
-}
-
 /// Sign one complete unsigned Solana transaction message with the ephemeral
 /// event-account key.
 pub fn sign_event_account_message(
@@ -121,10 +132,4 @@ pub fn sign_event_account_message(
     message: &[u8],
 ) -> Result<SignatureBytes, WriteErrorCode> {
     task::sign_ephemeral_event_message_task(key, message)
-}
-
-/// Generate an opaque CSPRNG-backed one-time event-account handle. The handle
-/// is public metadata and carries no key material.
-pub fn random_event_account_handle() -> Result<String, WriteErrorCode> {
-    task::random_event_account_handle_task()
 }

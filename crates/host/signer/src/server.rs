@@ -34,11 +34,12 @@ use zeroize::Zeroizing;
 pub use uniclaviger_signer_client::{SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2};
 
 use crate::engine::{
-    GetIdentityV1Input, GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input,
-    GetIdentityV2Outcome, GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget,
-    LockTask, SignChannel, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
-    SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
-    StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
+    AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
+    GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
+    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
+    SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task, SignMessageV2Input,
+    SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig, StatusInput,
+    StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
 };
 use crate::host_internal::{
     PollSet, bind_private_socket, effective_uid, ensure_private_dir, install_signal_handlers,
@@ -321,7 +322,20 @@ fn handle_sign_connection_v2(
                 SignMessageV2Outcome::Rejected(error) => SignerResponseV2::Error(error),
             },
             SignerRequestV2::AllocateEventAccount(request) => {
-                engine.allocate_event_account(&request, now_ms)
+                match AllocateEventTask::new().allocate(
+                    engine,
+                    AllocateEventInput {
+                        channel: SignChannel::SignSocket,
+                        frame_version: SIGN_FRAME_VERSION_V2,
+                        request,
+                        now_ms,
+                    },
+                ) {
+                    AllocateEventOutcome::Allocated(allocation) => {
+                        SignerResponseV2::EventAccountAllocated(allocation)
+                    }
+                    AllocateEventOutcome::Rejected(error) => SignerResponseV2::Error(error),
+                }
             }
             SignerRequestV2::SignEventAccountDigest(request) => {
                 engine.sign_event_account(&request, now_ms)

@@ -10,9 +10,9 @@ use uniclaviger_kernel::machine;
 use crate::control::PassphraseBytes;
 use crate::key_store::{
     EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, decrypt_ed25519_key,
-    decrypt_evm_key, generate_ephemeral_event_key, inspect_key_file, install_unlocked_evm_key,
-    install_unlocked_key, probe_secp256k1, random_event_account_handle, read_key_file,
-    sign_ed25519_bytes, sign_ephemeral_event_bytes, sign_evm_digest_bytes,
+    decrypt_evm_key, generate_ephemeral_event_key, generate_event_account_handle_token,
+    inspect_key_file, install_unlocked_evm_key, install_unlocked_key, probe_secp256k1,
+    read_key_file, sign_ed25519_bytes, sign_ephemeral_event_bytes, sign_evm_digest_bytes,
     verify_evm_digest_bytes, verify_message_bytes,
 };
 
@@ -261,6 +261,170 @@ impl DestroyKeyTask {
             .expect("destroy_key_flow declares Destroyed");
         debug_assert_eq!(terminal, destroy_key_flow::State::Destroyed);
         DestroyKeyOutcome::Destroyed
+    }
+}
+
+machine! {
+    /// GenerateEventKey operation: generate one one-time in-memory Ed25519 key
+    /// pair and answer only its public key and opaque key object for Signer
+    /// Host memory. Every other cell is an explicit reject returning `None`.
+    pub generate_event_key_flow {
+        initial: Requested;
+        states { Requested, Generating }
+        terminal { Generated, Unavailable }
+        events { Start, Generated, Unavailable }
+        open {}
+        transitions {
+            Requested { Start => Generating }
+            Generating {
+                Generated => Generated,
+                Unavailable => Unavailable,
+            }
+        }
+        reject {
+            Requested { Generated, Unavailable }
+            Generating { Start }
+        }
+    }
+}
+
+/// Typed answer of the single `GenerateEventKey` provider operation.
+#[derive(Debug)]
+pub enum GenerateEventKeyOutcome {
+    Generated {
+        key: EphemeralEventKey,
+        public_key: SignerPublicKey,
+    },
+    Unavailable(WriteErrorCode),
+}
+
+impl GenerateEventKeyOutcome {
+    pub fn terminal_state(&self) -> generate_event_key_flow::State {
+        match self {
+            Self::Generated { .. } => generate_event_key_flow::State::Generated,
+            Self::Unavailable(_) => generate_event_key_flow::State::Unavailable,
+        }
+    }
+
+    pub fn into_result(self) -> Result<(EphemeralEventKey, SignerPublicKey), WriteErrorCode> {
+        match self {
+            Self::Generated { key, public_key } => Ok((key, public_key)),
+            Self::Unavailable(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `GenerateEventKey` provider operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GenerateEventKeyTask;
+
+impl GenerateEventKeyTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn generate(&self) -> GenerateEventKeyOutcome {
+        let mut state = generate_event_key_flow::State::Requested;
+        state = state
+            .step(generate_event_key_flow::Event::Start)
+            .expect("generate_event_key_flow accepts Start from Requested");
+        match generate_ephemeral_event_key() {
+            Ok(key) => {
+                let public_key = key.public_key().clone();
+                let terminal = state
+                    .step(generate_event_key_flow::Event::Generated)
+                    .expect("generate_event_key_flow declares Generated");
+                debug_assert_eq!(terminal, generate_event_key_flow::State::Generated);
+                GenerateEventKeyOutcome::Generated { key, public_key }
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(generate_event_key_flow::Event::Unavailable)
+                    .expect("generate_event_key_flow declares Unavailable");
+                debug_assert_eq!(terminal, generate_event_key_flow::State::Unavailable);
+                GenerateEventKeyOutcome::Unavailable(code)
+            }
+        }
+    }
+}
+
+machine! {
+    /// GenerateHandle operation: generate one opaque CSPRNG-backed one-time
+    /// event-account handle token. Every other cell is an explicit reject
+    /// returning `None`.
+    pub generate_handle_flow {
+        initial: Requested;
+        states { Requested, Generating }
+        terminal { Issued, Unavailable }
+        events { Start, Issued, Unavailable }
+        open {}
+        transitions {
+            Requested { Start => Generating }
+            Generating {
+                Issued => Issued,
+                Unavailable => Unavailable,
+            }
+        }
+        reject {
+            Requested { Issued, Unavailable }
+            Generating { Start }
+        }
+    }
+}
+
+/// Typed answer of the single `GenerateHandle` provider operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenerateHandleOutcome {
+    Issued(String),
+    Unavailable(WriteErrorCode),
+}
+
+impl GenerateHandleOutcome {
+    pub fn terminal_state(&self) -> generate_handle_flow::State {
+        match self {
+            Self::Issued(_) => generate_handle_flow::State::Issued,
+            Self::Unavailable(_) => generate_handle_flow::State::Unavailable,
+        }
+    }
+
+    pub fn into_result(self) -> Result<String, WriteErrorCode> {
+        match self {
+            Self::Issued(handle) => Ok(handle),
+            Self::Unavailable(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `GenerateHandle` provider operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GenerateHandleTask;
+
+impl GenerateHandleTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn generate(&self) -> GenerateHandleOutcome {
+        let mut state = generate_handle_flow::State::Requested;
+        state = state
+            .step(generate_handle_flow::Event::Start)
+            .expect("generate_handle_flow accepts Start from Requested");
+        match generate_event_account_handle_token() {
+            Ok(handle) => {
+                let terminal = state
+                    .step(generate_handle_flow::Event::Issued)
+                    .expect("generate_handle_flow declares Issued");
+                debug_assert_eq!(terminal, generate_handle_flow::State::Issued);
+                GenerateHandleOutcome::Issued(handle)
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(generate_handle_flow::Event::Unavailable)
+                    .expect("generate_handle_flow declares Unavailable");
+                debug_assert_eq!(terminal, generate_handle_flow::State::Unavailable);
+                GenerateHandleOutcome::Unavailable(code)
+            }
+        }
     }
 }
 
@@ -961,17 +1125,9 @@ pub(crate) fn verify_evm_digest_task(
     verify_evm_digest_bytes(public_key, address, digest, signature)
 }
 
-pub(crate) fn generate_ephemeral_event_key_task() -> Result<EphemeralEventKey, WriteErrorCode> {
-    generate_ephemeral_event_key()
-}
-
 pub(crate) fn sign_ephemeral_event_message_task(
     key: &EphemeralEventKey,
     message: &[u8],
 ) -> Result<SignatureBytes, WriteErrorCode> {
     sign_ephemeral_event_bytes(key, message)
-}
-
-pub(crate) fn random_event_account_handle_task() -> Result<String, WriteErrorCode> {
-    random_event_account_handle()
 }

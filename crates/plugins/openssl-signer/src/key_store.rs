@@ -808,14 +808,8 @@ pub struct EphemeralEventKey {
 }
 
 impl EphemeralEventKey {
-    pub fn public_key(&self) -> &SignerPublicKey {
+    pub(crate) fn public_key(&self) -> &SignerPublicKey {
         &self.public_key
-    }
-
-    /// Consume and drop the key so OpenSSL frees its private material at the
-    /// call site.
-    pub fn wipe(self) {
-        drop(self);
     }
 }
 
@@ -864,7 +858,7 @@ pub(crate) fn generate_ephemeral_event_key() -> Result<EphemeralEventKey, WriteE
     Ok(EphemeralEventKey { key, public_key })
 }
 
-pub(crate) fn random_event_account_handle() -> Result<String, WriteErrorCode> {
+pub(crate) fn generate_event_account_handle_token() -> Result<String, WriteErrorCode> {
     let mut bytes = [0u8; 16];
     openssl::rand::rand_bytes(&mut bytes).map_err(|_| WriteErrorCode::OpenSslUnavailable)?;
     let mut out = String::with_capacity(6 + 32);
