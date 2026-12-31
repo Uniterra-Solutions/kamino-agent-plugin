@@ -26,12 +26,12 @@ use position_support::rpc::{
 use position_support::*;
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
-    DecodeScopePricesTask as DecodeScopeContract, DescribePositionOraclesTask, PositionPlannerTask,
-    PreviewStoreTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask, TaskContract,
-    TaskKind,
+    DecodeScopePricesTask as DecodeScopeContract, DescribePricesTask as DescribeContract,
+    PositionPlannerTask, PreviewStoreTask, ReadPositionSnapshotTask,
+    SimulatePositionTransactionTask, TaskContract, TaskKind,
 };
 use uniclaviger_data::contracts::OutputMode;
-use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, PriceDemand};
 use uniclaviger_data::position::{
     ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionAction,
     PositionBatchInput, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
@@ -47,7 +47,8 @@ use uniclaviger_host::{
     PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_klend::{
-    PositionPlannerTask as KlendPlannerTask, ReadSnapshotStep, ReadSnapshotTask, SimulationEvidence,
+    DescribePricesTask as KlendDescribePricesTask, PositionPlannerTask as KlendPlannerTask,
+    ReadSnapshotStep, ReadSnapshotTask, SimulationEvidence,
 };
 use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest as ReadHttpRequest, RpcHttpResponse as ReadHttpResponse,
@@ -229,13 +230,13 @@ fn compute_bundle(
         PositionTaskResult::Completed(snapshot) => snapshot,
         PositionTaskResult::Failed(failure) => panic!("scope fixture read failed: {failure:?}"),
     };
-    let work = match KlendPlannerTask.describe_position_oracles(request, &snapshot) {
+    let work = match KlendDescribePricesTask.describe_prices(request, &snapshot) {
         PositionTaskResult::Completed(work) => work,
         PositionTaskResult::Failed(failure) => panic!("describe failed: {failure:?}"),
     };
     let (decode_input, evidence) = match work {
-        OracleWork::NoExternalDecode => (None, OraclePlanEvidence::NoExternalDecode),
-        OracleWork::DecodeScopePrices(decode_input) => {
+        PriceDemand::NoExternalDecode => (None, OraclePlanEvidence::NoExternalDecode),
+        PriceDemand::DecodeScopePrices(decode_input) => {
             let answer = ScopeDecodePricesTask.run(&decode_input);
             (
                 Some(decode_input),
@@ -644,13 +645,13 @@ fn t40_snapshot(
 
 fn t40_bundle(material: &T40Material, action: PositionAction) -> T40Bundle {
     let (request, snapshot) = t40_snapshot(material, action);
-    let work = match KlendPlannerTask.describe_position_oracles(&request, &snapshot) {
+    let work = match KlendDescribePricesTask.describe_prices(&request, &snapshot) {
         PositionTaskResult::Completed(work) => work,
         PositionTaskResult::Failed(failure) => panic!("T40 describe failed: {failure:?}"),
     };
     let evidence = match work {
-        OracleWork::NoExternalDecode => OraclePlanEvidence::NoExternalDecode,
-        OracleWork::DecodeScopePrices(decode_input) => {
+        PriceDemand::NoExternalDecode => OraclePlanEvidence::NoExternalDecode,
+        PriceDemand::DecodeScopePrices(decode_input) => {
             let answer = ScopeDecodePricesTask.run(&decode_input);
             OraclePlanEvidence::DecodeScopePrices(answer)
         }
@@ -1341,7 +1342,7 @@ fn scope_wiring_uses_one_batch_b_values_shared_feed_decode_and_simulation_only()
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DescribePositionOracles)
+            .filter(|kind| **kind == TaskKind::DescribePrices)
             .count(),
         1
     );
@@ -1457,7 +1458,7 @@ fn pyth_path_records_describe_but_never_decodes_scope() {
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DescribePositionOracles)
+            .filter(|kind| **kind == TaskKind::DescribePrices)
             .count(),
         1
     );
@@ -1676,7 +1677,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         "plan descriptor",
     );
     assert_contract_failure(
-        adapter.describe_oracles(wrong, &bundle.request, &bundle.snapshot),
+        adapter.describe_prices(wrong, &bundle.request, &bundle.snapshot),
         "describe descriptor",
     );
     assert_contract_failure(
@@ -1719,8 +1720,8 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
     );
 
     // Correct descriptors succeed through the same formal adapter boundary.
-    let work = match adapter.describe_oracles(
-        DescribePositionOraclesTask::descriptor(),
+    let work = match adapter.describe_prices(
+        DescribeContract::descriptor(),
         &bundle.request,
         &bundle.snapshot,
     ) {
@@ -1728,8 +1729,8 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         PositionTaskResult::Failed(failure) => panic!("describe failed: {failure:?}"),
     };
     let decode_input = match work {
-        OracleWork::DecodeScopePrices(input) => input,
-        OracleWork::NoExternalDecode => panic!("expected Scope work"),
+        PriceDemand::DecodeScopePrices(input) => input,
+        PriceDemand::NoExternalDecode => panic!("expected Scope work"),
     };
     let answer = match adapter.decode_scope_prices(DecodeScopeContract::descriptor(), decode_input)
     {
@@ -2088,13 +2089,13 @@ fn production_cli_entry_scope_default_and_simulate_only_exit_zero_without_previe
 fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
     let material = T40Material::load();
     let (request, snapshot) = t40_snapshot(&material, PositionAction::deposit(100).unwrap());
-    let work = match KlendPlannerTask.describe_position_oracles(&request, &snapshot) {
+    let work = match KlendDescribePricesTask.describe_prices(&request, &snapshot) {
         PositionTaskResult::Completed(work) => work,
         PositionTaskResult::Failed(failure) => panic!("T46 describe failed: {failure:?}"),
     };
     let decode_input = match work {
-        OracleWork::DecodeScopePrices(input) => input,
-        OracleWork::NoExternalDecode => panic!("extension snapshot must decode Scope prices"),
+        PriceDemand::DecodeScopePrices(input) => input,
+        PriceDemand::NoExternalDecode => panic!("extension snapshot must decode Scope prices"),
     };
     let answer = ScopeDecodePricesTask.run(&decode_input);
     let planning = PositionPlanningInput::new(

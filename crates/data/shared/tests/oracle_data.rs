@@ -347,8 +347,8 @@ fn negative_forged_deserialization_of_trusted_answers_is_rejected() {
         serde_json::to_value(&facts).unwrap(),
         serde_json::to_value(&answer).unwrap(),
         serde_json::to_value(&failed).unwrap(),
-        serde_json::to_value(&OracleWork::NoExternalDecode).unwrap(),
-        serde_json::to_value(&OracleWork::DecodeScopePrices(input.clone())).unwrap(),
+        serde_json::to_value(&PriceDemand::NoExternalDecode).unwrap(),
+        serde_json::to_value(&PriceDemand::DecodeScopePrices(input.clone())).unwrap(),
         serde_json::to_value(&OraclePlanEvidence::NoExternalDecode).unwrap(),
         serde_json::to_value(&OraclePlanEvidence::DecodeScopePrices(answer.clone())).unwrap(),
         serde_json::to_value(facts.facts()[0].clone()).unwrap(),
@@ -364,7 +364,7 @@ fn negative_forged_deserialization_of_trusted_answers_is_rejected() {
         assert!(serde_json::from_str::<OraclePriceFact>(&text).is_err());
         assert!(serde_json::from_str::<OracleDecodeAnswer>(&text).is_err());
         assert!(serde_json::from_str::<OracleDecodeFailure>(&text).is_err());
-        assert!(serde_json::from_str::<OracleWork>(&text).is_err());
+        assert!(serde_json::from_str::<PriceDemand>(&text).is_err());
         assert!(serde_json::from_str::<OraclePlanEvidence>(&text).is_err());
     }
 
@@ -384,7 +384,7 @@ fn positive_oracle_shapes_retain_identity_bytes_batch_usage_and_sorted_indices()
     assert_eq!(validate_data(&OraclePriceFact::DATA_SPEC), Ok(()));
     assert_eq!(validate_data(&OracleFacts::DATA_SPEC), Ok(()));
     assert_eq!(validate_data(&OracleDecodeAnswer::DATA_SPEC), Ok(()));
-    assert_eq!(validate_data(&OracleWork::DATA_SPEC), Ok(()));
+    assert_eq!(validate_data(&PriceDemand::DATA_SPEC), Ok(()));
     assert_eq!(validate_data(&OraclePlanEvidence::DATA_SPEC), Ok(()));
     for shape in [
         OraclePriceIndex::DATA_SPEC,
@@ -520,8 +520,8 @@ fn positive_oracle_shapes_retain_identity_bytes_batch_usage_and_sorted_indices()
     let answer = OracleDecodeAnswer::Decoded(facts.clone());
     assert_eq!(answer, OracleDecodeAnswer::Decoded(facts));
     let _ = OracleDecodeAnswer::Failed(failed);
-    let work = OracleWork::DecodeScopePrices(input.clone());
-    assert_ne!(work, OracleWork::NoExternalDecode);
+    let work = PriceDemand::DecodeScopePrices(input.clone());
+    assert_ne!(work, PriceDemand::NoExternalDecode);
     assert_ne!(
         OraclePlanEvidence::NoExternalDecode,
         OraclePlanEvidence::DecodeScopePrices(answer)

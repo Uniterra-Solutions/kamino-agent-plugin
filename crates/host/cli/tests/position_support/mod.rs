@@ -23,7 +23,7 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use solana_pubkey::Pubkey;
-use uniclaviger_component_task_contract::contracts::TaskKind;
+use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::{Preview, WriteErrorCode, WriteStatus};
@@ -454,4 +454,49 @@ impl CliHarness {
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
         }
     }
+}
+
+/// Explicit scripted-planner answer for the KLend DescribePrices entry.
+///
+/// Test doubles must declare their own Pyth-only price demand; the production
+/// `PositionPlannerPort` has no fabricated `NoExternalDecode` default.
+pub fn scripted_describe_prices(
+    task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+    _request: &uniclaviger_data::position::PositionRequest,
+    _snapshot: &uniclaviger_data::position::PositionSnapshot,
+) -> uniclaviger_data::position::PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
+    if task != uniclaviger_component_task_contract::contracts::DescribePricesTask::descriptor() {
+        return uniclaviger_data::position::PositionTaskResult::Failed(
+            uniclaviger_data::position::PositionFailure::new(
+                uniclaviger_data::position::PositionError::Write {
+                    code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
+                },
+            ),
+        );
+    }
+    uniclaviger_data::position::PositionTaskResult::Completed(
+        uniclaviger_data::oracle::PriceDemand::NoExternalDecode,
+    )
+}
+
+/// Explicit scripted-planner failure for the Scope decode entry: scripted
+/// Pyth-only doubles never decode prices, and no default answer is supplied.
+pub fn scripted_decode_scope_prices(
+    task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+    _input: uniclaviger_data::oracle::OracleDecodeInput,
+) -> uniclaviger_data::position::PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
+    if task != uniclaviger_component_task_contract::contracts::DecodeScopePricesTask::descriptor() {
+        return uniclaviger_data::position::PositionTaskResult::Failed(
+            uniclaviger_data::position::PositionFailure::new(
+                uniclaviger_data::position::PositionError::Write {
+                    code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
+                },
+            ),
+        );
+    }
+    uniclaviger_data::position::PositionTaskResult::Failed(
+        uniclaviger_data::position::PositionFailure::new(
+            uniclaviger_data::position::PositionError::UnsupportedConfiguration,
+        ),
+    )
 }

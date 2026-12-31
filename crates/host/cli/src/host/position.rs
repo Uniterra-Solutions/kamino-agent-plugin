@@ -10,7 +10,7 @@
 
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
-    DescribePositionOraclesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
+    DescribePricesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
     QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBlockHeightTask,
     ReadPositionSnapshotTask, SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract,
     TaskDescriptor, TaskKind,
@@ -20,7 +20,7 @@ use uniclaviger_component_write_transaction::{
     PositionPolicySession, PositionTask, PositionTaskRequirement, PositionTaskStep,
 };
 use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
-use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, PriceDemand};
 use uniclaviger_data::position::{
     ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionBatchInput, PositionError,
     PositionFailure, PositionPlan, PositionPlanUsage, PositionPlanningInput, PositionReport,
@@ -110,41 +110,24 @@ pub trait PositionPlannerPort {
         observed_at: Timestamp,
     ) -> PositionTaskResult<PositionSnapshot>;
 
-    /// Describe whether this bound request and B snapshot need an external
-    /// Oracle decode round. The default keeps legacy Pyth-only test doubles
-    /// working; the formal adapter always calls K's descriptor-checked entry.
-    fn describe_oracles(
+    /// Answer the price demand for this bound request and B snapshot through
+    /// K's DescribePrices operation. Implementations must supply this entry
+    /// directly; there is no fabricated `NoExternalDecode` fallback.
+    fn describe_prices(
         &mut self,
         task: TaskDescriptor,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
-    ) -> PositionTaskResult<OracleWork> {
-        let _ = (request, snapshot);
-        if task != DescribePositionOraclesTask::descriptor() {
-            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: WriteErrorCode::ContractViolation,
-            }));
-        }
-        PositionTaskResult::Completed(OracleWork::NoExternalDecode)
-    }
+    ) -> PositionTaskResult<PriceDemand>;
 
-    /// Decode one complete Scope input through the Scope plugin task. The
-    /// formal adapter overrides this with the descriptor-checked plugin call.
+    /// Decode one complete Scope input through the Scope plugin task.
+    /// Implementations must supply this entry directly; decoding stays only
+    /// in Scope and Host never substitutes a default answer.
     fn decode_scope_prices(
         &mut self,
         task: TaskDescriptor,
         input: uniclaviger_data::oracle::OracleDecodeInput,
-    ) -> PositionTaskResult<OracleDecodeAnswer> {
-        let _ = input;
-        if task != DecodeScopePricesTask::descriptor() {
-            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: WriteErrorCode::ContractViolation,
-            }));
-        }
-        PositionTaskResult::Failed(PositionFailure::new(
-            PositionError::UnsupportedConfiguration,
-        ))
-    }
+    ) -> PositionTaskResult<OracleDecodeAnswer>;
 
     fn simulation_post_accounts(
         &mut self,
@@ -638,18 +621,18 @@ impl<'a> HostPositionSession<'a> {
         };
         state.snapshot = Some(snapshot.clone());
 
-        let describe_descriptor = DescribePositionOraclesTask::descriptor();
+        let describe_descriptor = DescribePricesTask::descriptor();
         run.record(describe_descriptor.kind);
-        run.enter("position-describe-oracles");
+        run.enter("position-describe-prices");
         let work = self
             .planner
-            .describe_oracles(describe_descriptor, request, &snapshot);
+            .describe_prices(describe_descriptor, request, &snapshot);
         run.leave();
         let evidence = match work {
-            PositionTaskResult::Completed(OracleWork::NoExternalDecode) => {
+            PositionTaskResult::Completed(PriceDemand::NoExternalDecode) => {
                 OraclePlanEvidence::NoExternalDecode
             }
-            PositionTaskResult::Completed(OracleWork::DecodeScopePrices(input)) => {
+            PositionTaskResult::Completed(PriceDemand::DecodeScopePrices(input)) => {
                 let decode_descriptor = DecodeScopePricesTask::descriptor();
                 run.record(decode_descriptor.kind);
                 run.enter("position-decode-scope");

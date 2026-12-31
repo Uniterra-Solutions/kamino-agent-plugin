@@ -13,11 +13,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use uniclaviger_component_task_contract::contracts::{
-    DecodeScopePricesTask as DecodeDescriptor, DescribePositionOraclesTask as DescribeDescriptor,
+    DecodeScopePricesTask as DecodeDescriptor, DescribePricesTask as DescribeDescriptor,
     PositionPlannerTask as PlannerDescriptor, ReadPositionSnapshotTask as ReadDescriptor,
     TaskContract,
 };
-use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, OracleWork};
+use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, PriceDemand};
 use uniclaviger_data::position::{
     ObservedBatch, PlannedPosition, PositionError, PositionFailure, PositionPlan,
     PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
@@ -30,7 +30,8 @@ use uniclaviger_host::{
     RealTaskRunner, RuntimeNow, TerminalHostIo,
 };
 use uniclaviger_klend::{
-    KlendAccountSource, PositionPlannerTask as KlendPlannerTask, ReadSnapshotStep, ReadSnapshotTask,
+    DescribePricesTask, KlendAccountSource, PositionPlannerTask as KlendPlannerTask,
+    ReadSnapshotStep, ReadSnapshotTask,
 };
 use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError,
@@ -301,18 +302,18 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         }
     }
 
-    fn describe_oracles(
+    fn describe_prices(
         &mut self,
         task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
-    ) -> PositionTaskResult<OracleWork> {
+    ) -> PositionTaskResult<PriceDemand> {
         if task != DescribeDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        KlendPlannerTask.describe_position_oracles(request, snapshot)
+        DescribePricesTask.describe_prices(request, snapshot)
     }
 
     fn decode_scope_prices(

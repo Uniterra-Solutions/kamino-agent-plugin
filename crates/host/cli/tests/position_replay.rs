@@ -63,7 +63,7 @@ use uniclaviger_host::{
     HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
     PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
-use uniclaviger_klend::PositionPlannerTask as KlendPlannerTask;
+use uniclaviger_klend::{DescribePricesTask, PositionPlannerTask as KlendPlannerTask};
 use uniclaviger_rpc::{
     PositionReadEndpoint, ReadBatchRequest, ReadBatchResultClass, ReadBatchTask, RpcHttpRequest,
     RpcHttpResponse, RpcTransport, RpcTransportError,
@@ -244,6 +244,22 @@ struct ScriptedPlanner {
 }
 
 impl PositionPlannerPort for ScriptedPlanner {
+    fn describe_prices(
+        &mut self,
+        task: TaskDescriptor,
+        request: &PositionRequest,
+        snapshot: &PositionSnapshot,
+    ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
+        scripted_describe_prices(task, request, snapshot)
+    }
+
+    fn decode_scope_prices(
+        &mut self,
+        task: TaskDescriptor,
+        input: uniclaviger_data::oracle::OracleDecodeInput,
+    ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
+        scripted_decode_scope_prices(task, input)
+    }
     fn plan_position(
         &mut self,
         _task: TaskDescriptor,
@@ -1343,7 +1359,7 @@ fn t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli() {
         PositionMode::Simulate,
     )
     .unwrap();
-    let k_work = KlendPlannerTask.describe_position_oracles(&request, &snapshot);
+    let k_work = DescribePricesTask.describe_prices(&request, &snapshot);
     let failure = match k_work {
         SharedTaskResult::Failed(failure) => failure,
         SharedTaskResult::Completed(work) => panic!("T29 K must refuse stale original: {work:?}"),

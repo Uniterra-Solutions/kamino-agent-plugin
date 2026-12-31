@@ -528,20 +528,21 @@ impl<'de> Deserialize<'de> for OracleDecodeAnswer {
 }
 
 data! {
-    /// Work returned by the oracle description boundary: either no external
-    /// decode is needed, or one complete Scope decode input that must be run.
+    /// Price demand answered only by the KLend DescribePrices operation:
+    /// either the snapshot needs no external decode, or one complete Scope
+    /// decode input for the specified batch B that must be run.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
-    pub enum OracleWork {
+    pub enum PriceDemand {
         NoExternalDecode,
         DecodeScopePrices(OracleDecodeInput),
     }
 }
 
-impl<'de> Deserialize<'de> for OracleWork {
+impl<'de> Deserialize<'de> for PriceDemand {
     fn deserialize<D: Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
         Err(<D::Error as serde::de::Error>::custom(
-            "oracle work cannot be deserialized from JSON",
+            "price demand cannot be deserialized from JSON",
         ))
     }
 }

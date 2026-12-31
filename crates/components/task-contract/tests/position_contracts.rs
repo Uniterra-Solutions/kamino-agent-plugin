@@ -215,7 +215,7 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         CheckSignatureStatusTask::descriptor(),
         ProjectWriteOutputTask::descriptor(),
         ReadPositionSnapshotTask::descriptor(),
-        DescribePositionOraclesTask::descriptor(),
+        DescribePricesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         CompilePositionPlanTask::descriptor(),
@@ -635,9 +635,9 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     assert_io::<ReadPositionSnapshotTask, PositionReadInput, PositionTaskResult<PositionSnapshot>>(
     );
     assert_io::<
-        DescribePositionOraclesTask,
+        DescribePricesTask,
         (PositionRequest, PositionSnapshot),
-        PositionTaskResult<OracleWork>,
+        PositionTaskResult<PriceDemand>,
     >();
     assert_io::<DecodeScopePricesTask, OracleDecodeInput, OracleDecodeAnswer>();
     assert_io::<PositionPlannerTask, PositionPlanningInput, PositionTaskResult<PlannedPosition>>();
@@ -676,15 +676,15 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     );
     assert_eq!(read.authority, WriteAuthority::ReadOnly);
 
-    let describe = DescribePositionOraclesTask::descriptor();
-    assert_eq!(describe.kind, TaskKind::DescribePositionOracles);
+    let describe = DescribePricesTask::descriptor();
+    assert_eq!(describe.kind, TaskKind::DescribePrices);
     assert_eq!(
         describe.input_type,
         std::any::type_name::<(PositionRequest, PositionSnapshot)>()
     );
     assert_eq!(
         describe.output_type,
-        std::any::type_name::<PositionTaskResult<OracleWork>>()
+        std::any::type_name::<PositionTaskResult<PriceDemand>>()
     );
     assert_eq!(describe.authority, WriteAuthority::ReadOnly);
 
@@ -745,7 +745,7 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     // All new non-write tasks remain read-only.
     for task in [
         ReadPositionSnapshotTask::descriptor(),
-        DescribePositionOraclesTask::descriptor(),
+        DescribePricesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
         CompilePositionPlanTask::descriptor(),
@@ -767,10 +767,7 @@ fn positive_task_kind_names_and_roundtrip_are_stable() {
     let expected = [
         (TaskKind::ReadPositionSnapshot, "\"read_position_snapshot\""),
         (TaskKind::ReadPositionBatch, "\"read_position_batch\""),
-        (
-            TaskKind::DescribePositionOracles,
-            "\"describe_position_oracles\"",
-        ),
+        (TaskKind::DescribePrices, "\"describe_prices\""),
         (TaskKind::DecodeScopePrices, "\"decode_scope_prices\""),
         (TaskKind::PlanPosition, "\"plan_position\""),
         (TaskKind::CompilePositionPlan, "\"compile_position_plan\""),
