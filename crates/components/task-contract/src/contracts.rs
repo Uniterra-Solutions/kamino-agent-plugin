@@ -271,15 +271,6 @@ impl TaskContract for CheckSignatureStatusTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Projects the single write report into text or JSON output.
-pub struct ProjectWriteOutputTask;
-impl TaskContract for ProjectWriteOutputTask {
-    type Input = WriteReport;
-    type Output = ProcessResult<RenderedOutput>;
-    const KIND: TaskKind = TaskKind::ProjectWriteOutput;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Performs the complete v2 position scan and returns one complete,
 /// slot-bounded snapshot from the single selected endpoint. The input carries
 /// the bound request plus the caller floor; endpoint, clock and transport come

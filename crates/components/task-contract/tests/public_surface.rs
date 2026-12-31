@@ -72,7 +72,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub struct SignMessageTask;",
         "pub struct SubmitTransactionTask;",
         "pub struct CheckSignatureStatusTask;",
-        "pub struct ProjectWriteOutputTask;",
         "pub struct ReadPositionSnapshotTask;",
         "pub struct DescribePricesTask;",
         "pub struct DecodeScopePricesTask;",
