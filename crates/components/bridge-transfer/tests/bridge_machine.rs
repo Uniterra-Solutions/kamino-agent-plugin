@@ -10,9 +10,10 @@ use uniclaviger_component_bridge_transfer::{
     BridgeApprovalDecision, BridgeAttestationSession, BridgeCandidateSelection,
     BridgeExecutionAuthority, BridgePolicyEvent, BridgePolicySession, BridgePrecheckRequest,
     BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeStepBinding, BridgeStepPreview,
-    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, ListRoutesInput,
-    ListRoutesOutcome, ListRoutesTask, bridge_attestation_flow, bridge_policy_flow,
-    bridge_step_execution_flow, bridge_step_simulation_flow, list_routes_flow,
+    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, CheckProtocolAmountInput,
+    CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome, ListRoutesTask,
+    bridge_attestation_flow, bridge_policy_flow, bridge_step_execution_flow,
+    bridge_step_simulation_flow, check_protocol_amount_flow, list_routes_flow,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -493,6 +494,7 @@ where
 fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     for spec in [
         &list_routes_flow::SPEC,
+        &check_protocol_amount_flow::SPEC,
         &bridge_policy_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
@@ -535,6 +537,43 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     assert_eq!(
         list_routes_flow::State::Classifying
             .step(list_routes_flow::Event::Start),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            check_protocol_amount_flow::Event::ALL,
+            check_protocol_amount_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        check_protocol_amount_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        check_protocol_amount_flow::State::Checked,
+        check_protocol_amount_flow::State::Refused,
+    ] {
+        for event in check_protocol_amount_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            check_protocol_amount_flow::State::Requested,
+            check_protocol_amount_flow::State::ALL,
+            check_protocol_amount_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        check_protocol_amount_flow::State::ALL.len()
+    );
+    assert_eq!(
+        check_protocol_amount_flow::State::Requested
+            .step(check_protocol_amount_flow::Event::Checked),
+        None
+    );
+    assert_eq!(
+        check_protocol_amount_flow::State::Checking
+            .step(check_protocol_amount_flow::Event::Start),
         None
     );
 
@@ -808,6 +847,8 @@ fn policy_precheck_quote_fee_bound_and_mode_gates() {
         BridgeMode::Standard,
         Fact::Known(UsdcFee::new(500_000).unwrap()),
         fee_bound(),
+        UsdcAmount::new(amount().base_units() + fee_bound().base_units()).unwrap(),
+        UsdcAmount::new(amount().base_units() - fee_bound().base_units()).unwrap(),
         Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 1_000).unwrap()),
         Fact::Known(NativeFee::new(route.destination(), NativeCurrency::Sol, 2_000).unwrap()),
         Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 3_000).unwrap()),
@@ -828,12 +869,15 @@ fn policy_precheck_quote_fee_bound_and_mode_gates() {
     );
 
     // Fee bound equality is accepted; one base unit over is refused.
+    let tighter_bound = UsdcFee::new(fee_bound().base_units() - 1).unwrap();
     let tighter = BridgeQuote::new(
         route,
         amount(),
         BridgeMode::Standard,
         Fact::Known(UsdcFee::new(500_000).unwrap()),
-        UsdcFee::new(fee_bound().base_units() - 1).unwrap(),
+        tighter_bound,
+        UsdcAmount::new(amount().base_units() + tighter_bound.base_units()).unwrap(),
+        UsdcAmount::new(amount().base_units() - tighter_bound.base_units()).unwrap(),
         Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 1_000).unwrap()),
         Fact::Known(NativeFee::new(route.destination(), NativeCurrency::Sol, 2_000).unwrap()),
         Fact::Known(NativeFee::new(route.source(), NativeCurrency::Eth, 3_000).unwrap()),
@@ -2466,4 +2510,239 @@ fn simulation_pointer_replacement_appends_history_and_claim_tracks_preview_revis
         execute.record().burn().preview_history()[0].digest(),
         preview_one.digest()
     );
+}
+
+#[test]
+fn check_protocol_amount_owns_amount_fee_bound_limits_and_matches_quote_fixture() {
+    let task = CheckProtocolAmountTask::new();
+    // Textual amount boundaries: zero, negative, over-precision, >10M and valid.
+    for (text, code, reason) in [
+        ("0", BridgeErrorCode::InvalidAmount, "greater than zero"),
+        ("-1", BridgeErrorCode::InvalidAmount, "canonical positive decimal"),
+        ("1.0000001", BridgeErrorCode::InvalidAmount, "more than 6 decimal places"),
+        (
+            "10000000000001",
+            BridgeErrorCode::AmountOutOfBounds,
+            "exceeds 10,000,000 USDC",
+        ),
+    ] {
+        let outcome = task.check(CheckProtocolAmountInput::AmountText {
+            text: text.to_string(),
+        });
+        assert_eq!(outcome.error_code, Some(code), "{text}");
+        assert_eq!(outcome.terminal, check_protocol_amount_flow::State::Refused);
+        assert!(outcome.amount.is_none());
+        assert!(
+            outcome
+                .missing_reasons
+                .iter()
+                .any(|reason_entry| reason_entry.reason().contains(reason)),
+            "{text}: {:?}",
+            outcome.missing_reasons
+        );
+    }
+    let valid = task.check(CheckProtocolAmountInput::AmountText {
+        text: "100".to_string(),
+    });
+    assert_eq!(valid.terminal, check_protocol_amount_flow::State::Checked);
+    assert_eq!(valid.base_units, Some(100_000_000));
+    assert_eq!(valid.amount, Some(amount()));
+
+    // Fee bound equality and greater than amount are refused.
+    for bound in [
+        UsdcFee::new(amount().base_units()).unwrap(),
+        UsdcFee::new(amount().base_units() + 1).unwrap(),
+    ] {
+        let outcome = task.check(CheckProtocolAmountInput::Terms {
+            amount: amount(),
+            fee_bound: bound,
+        });
+        assert_eq!(outcome.error_code, Some(BridgeErrorCode::InvalidFeeBound));
+        assert_eq!(outcome.terminal, check_protocol_amount_flow::State::Refused);
+    }
+    let terms = task.check(CheckProtocolAmountInput::Terms {
+        amount: amount(),
+        fee_bound: fee_bound(),
+    });
+    assert_eq!(terms.terminal, check_protocol_amount_flow::State::Checked);
+    assert_eq!(terms.fee_bound, Some(fee_bound()));
+    assert_eq!(
+        terms.max_debit_base_units,
+        Some(amount().base_units() + fee_bound().base_units())
+    );
+    assert_eq!(
+        terms.min_received_base_units,
+        Some(amount().base_units() - fee_bound().base_units())
+    );
+
+    // Protocol fee at amount (minimum received zero) is refused.
+    let net_not_positive = task.check(CheckProtocolAmountInput::Quote {
+        amount: UsdcAmount::new(1_000_000).unwrap(),
+        protocol_fee: Fact::Known(UsdcFee::new(1_000_000).unwrap()),
+        fee_cap: Some(UsdcFee::new(1_000_000).unwrap()),
+    });
+    assert_eq!(
+        net_not_positive.error_code,
+        Some(BridgeErrorCode::NetAmountNotPositive)
+    );
+    assert_eq!(net_not_positive.min_received_base_units, Some(0));
+    assert_eq!(net_not_positive.net_received_base_units, Some(0));
+    assert!(
+        net_not_positive
+            .missing_reasons
+            .iter()
+            .any(|reason| reason.field() == "netReceivedBaseUnits")
+    );
+
+    // Fee cap below quoted protocol fee is refused.
+    let fee_bound_below = task.check(CheckProtocolAmountInput::Quote {
+        amount: amount(),
+        protocol_fee: Fact::Known(UsdcFee::new(10_000).unwrap()),
+        fee_cap: Some(UsdcFee::new(9_999).unwrap()),
+    });
+    assert_eq!(
+        fee_bound_below.error_code,
+        Some(BridgeErrorCode::InvalidFeeBound)
+    );
+    assert_eq!(fee_bound_below.fee_bound_base_units, Some(9_999));
+    assert_eq!(fee_bound_below.min_received_base_units, Some(99_990_000));
+    assert!(
+        fee_bound_below
+            .missing_reasons
+            .iter()
+            .any(|reason| reason.field() == "maxFeeBaseUnits")
+    );
+
+    // Standard zero fee with a fee cap equal to amount is refused.
+    let fee_bound_equal = task.check(CheckProtocolAmountInput::Quote {
+        amount: amount(),
+        protocol_fee: Fact::Known(UsdcFee::ZERO),
+        fee_cap: Some(UsdcFee::new(amount().base_units()).unwrap()),
+    });
+    assert_eq!(
+        fee_bound_equal.error_code,
+        Some(BridgeErrorCode::InvalidFeeBound)
+    );
+    assert!(
+        fee_bound_equal
+            .missing_reasons
+            .iter()
+            .any(|reason| reason.field() == "feeBound")
+    );
+
+    // Maximum debit above the native USDC limit is refused.
+    let max_debit_over = task.check(CheckProtocolAmountInput::Quote {
+        amount: UsdcAmount::new(MAX_BRIDGE_USDC_BASE_UNITS).unwrap(),
+        protocol_fee: Fact::Known(UsdcFee::new(1).unwrap()),
+        fee_cap: None,
+    });
+    assert_eq!(max_debit_over.error_code, Some(BridgeErrorCode::InvalidInput));
+    assert_eq!(
+        max_debit_over.max_debit_base_units,
+        Some(MAX_BRIDGE_USDC_BASE_UNITS + 1)
+    );
+    assert!(
+        max_debit_over
+            .missing_reasons
+            .iter()
+            .any(|reason| reason.field() == "maxDebit")
+    );
+
+    // Maximum standard amount with zero fee remains accepted.
+    let max_amount = task.check(CheckProtocolAmountInput::Quote {
+        amount: UsdcAmount::new(MAX_BRIDGE_USDC_BASE_UNITS).unwrap(),
+        protocol_fee: Fact::Known(UsdcFee::ZERO),
+        fee_cap: Some(UsdcFee::ZERO),
+    });
+    assert_eq!(max_amount.terminal, check_protocol_amount_flow::State::Checked);
+    assert_eq!(
+        max_amount.max_debit_base_units,
+        Some(MAX_BRIDGE_USDC_BASE_UNITS)
+    );
+    assert_eq!(
+        max_amount.min_received_base_units,
+        Some(MAX_BRIDGE_USDC_BASE_UNITS)
+    );
+
+    // Fixture accept and reject bounds match the moved quote expectations.
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fixtures/bridge/quotes/cctp-quotes.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+    for vector in fixture["vectors"].as_array().unwrap() {
+        let id = vector["id"].as_str().unwrap();
+        let value = &vector["value"];
+        let case_kind = value["caseKind"].as_str().unwrap();
+        let reason = value["expected"]["reasonCode"].as_str();
+        match case_kind {
+            "accept" => {
+                let amount_units: u64 = value["amountBaseUnits"].as_str().unwrap().parse().unwrap();
+                let fee_units: u64 = value["maxFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                let protocol_fee_units: u64 =
+                    value["protocolFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                let outcome = task.check(CheckProtocolAmountInput::Quote {
+                    amount: UsdcAmount::new(amount_units).unwrap(),
+                    protocol_fee: Fact::Known(UsdcFee::new(protocol_fee_units).unwrap()),
+                    fee_cap: Some(UsdcFee::new(fee_units).unwrap()),
+                });
+                if id == "quote.accept.max-amount-fast" {
+                    // 10,000,000 USDC transfer plus a positive fee exceeds the
+                    // maximum debit limit.
+                    assert_eq!(outcome.error_code, Some(BridgeErrorCode::InvalidInput));
+                    assert_eq!(
+                        outcome.max_debit_base_units,
+                        Some(amount_units + fee_units)
+                    );
+                    continue;
+                }
+                assert_eq!(outcome.error_code, None, "{id}");
+                assert_eq!(outcome.fee_bound_base_units, Some(fee_units), "{id}");
+                assert_eq!(
+                    outcome.max_debit_base_units,
+                    Some(amount_units + fee_units),
+                    "{id}"
+                );
+                assert_eq!(
+                    outcome.min_received_base_units,
+                    Some(amount_units - fee_units),
+                    "{id}"
+                );
+                assert_eq!(
+                    outcome.net_received_base_units,
+                    Some(value["netReceivedBaseUnits"].as_str().unwrap().parse().unwrap()),
+                    "{id}"
+                );
+            }
+            "reject" => match reason {
+                Some("AmountZero" | "AmountNegative" | "AmountOverPrecision" | "AmountAboveLimit") => {
+                    let outcome = task.check(CheckProtocolAmountInput::AmountText {
+                        text: value["amountBaseUnits"].as_str().unwrap().to_string(),
+                    });
+                    assert_eq!(outcome.terminal, check_protocol_amount_flow::State::Refused, "{id}");
+                    assert!(outcome.amount.is_none(), "{id}");
+                }
+                Some("NetNotPositive" | "FeeBoundBelowQuotedFee") => {
+                    let amount_units: u64 =
+                        value["amountBaseUnits"].as_str().unwrap().parse().unwrap();
+                    let fee_units: u64 =
+                        value["maxFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                    let protocol_fee_units: u64 =
+                        value["protocolFeeBaseUnits"].as_str().unwrap().parse().unwrap();
+                    let outcome = task.check(CheckProtocolAmountInput::Quote {
+                        amount: UsdcAmount::new(amount_units).unwrap(),
+                        protocol_fee: Fact::Known(UsdcFee::new(protocol_fee_units).unwrap()),
+                        fee_cap: Some(UsdcFee::new(fee_units).unwrap()),
+                    });
+                    let expected_code = if reason == Some("NetNotPositive") {
+                        BridgeErrorCode::NetAmountNotPositive
+                    } else {
+                        BridgeErrorCode::InvalidFeeBound
+                    };
+                    assert_eq!(outcome.error_code, Some(expected_code), "{id}");
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
 }

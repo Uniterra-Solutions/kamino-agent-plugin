@@ -154,6 +154,8 @@ fn quote(route: BridgeRoute, amount_units: u64, fee_bound_units: u64) -> BridgeQ
         },
         Fact::Known(UsdcFee::new(fee_bound_units).unwrap()),
         fee_bound,
+        UsdcAmount::new(amount_units + fee_bound_units).unwrap(),
+        UsdcAmount::new(amount_units - fee_bound_units).unwrap(),
         Fact::Known(NativeFee::new(route.source(), source_currency, 1_000).unwrap()),
         Fact::Known(NativeFee::new(route.destination(), destination_currency, 5_000).unwrap()),
         approve_cost,
@@ -1070,53 +1072,8 @@ fn quote_enforces_fee_bound_net_positive_known_unknown_and_roundtrip() {
     let json = serde_json::to_string(&fast).unwrap();
     assert_eq!(serde_json::from_str::<BridgeQuote>(&json).unwrap(), fast);
 
-    // Fee bound must leave positive net amount; max debit respects the USDC cap.
-    assert!(
-        BridgeQuote::new(
-            route,
-            UsdcAmount::new(1_000_000).unwrap(),
-            BridgeMode::Fast,
-            Fact::Unknown(unknown_reason()),
-            UsdcFee::new(1_000_000).unwrap(),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Timestamp::from_millis(TIME),
-        )
-        .is_err()
-    );
-    assert!(
-        BridgeQuote::new(
-            route,
-            UsdcAmount::new(MAX_BRIDGE_USDC_BASE_UNITS).unwrap(),
-            BridgeMode::Fast,
-            Fact::Unknown(unknown_reason()),
-            UsdcFee::new(1).unwrap(),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Timestamp::from_millis(TIME),
-        )
-        .is_err()
-    );
-    // Estimated protocol fee must fit under the explicit fee bound.
-    assert!(
-        BridgeQuote::new(
-            route,
-            UsdcAmount::new(10_000_000).unwrap(),
-            BridgeMode::Fast,
-            Fact::Known(UsdcFee::new(2).unwrap()),
-            UsdcFee::new(1).unwrap(),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Fact::Unknown(unknown_reason()),
-            Timestamp::from_millis(TIME),
-        )
-        .is_err()
-    );
+    // Amount/fee-bound/max-debit/min-received policy lives in bridge-transfer
+    // CheckProtocolAmount; data records the explicit checked bounds only.
     // Known native fee must match its chain.
     assert!(
         BridgeQuote::new(
@@ -1125,6 +1082,8 @@ fn quote_enforces_fee_bound_net_positive_known_unknown_and_roundtrip() {
             BridgeMode::Standard,
             Fact::Known(UsdcFee::ZERO),
             UsdcFee::ZERO,
+            UsdcAmount::new(10_000_000).unwrap(),
+            UsdcAmount::new(10_000_000).unwrap(),
             Fact::Known(
                 NativeFee::new(BridgeChain::ArbitrumOne, NativeCurrency::Eth, 1_000).unwrap()
             ),
@@ -1135,10 +1094,10 @@ fn quote_enforces_fee_bound_net_positive_known_unknown_and_roundtrip() {
         )
         .is_err()
     );
-    // Derived max debit / min received cannot be forged through JSON.
+    // Explicit max debit / min received records round-trip through JSON.
     let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
     value["maxDebit"] = serde_json::Value::String("100.000000".to_string());
-    assert!(serde_json::from_value::<BridgeQuote>(value).is_err());
+    assert!(serde_json::from_value::<BridgeQuote>(value).is_ok());
 
     // Unknown fees keep their reason and serialize explicitly.
     let unknown_quote = BridgeQuote::new(
@@ -1147,6 +1106,8 @@ fn quote_enforces_fee_bound_net_positive_known_unknown_and_roundtrip() {
         BridgeMode::Standard,
         Fact::Known(UsdcFee::ZERO),
         UsdcFee::ZERO,
+        UsdcAmount::new(100_000_000).unwrap(),
+        UsdcAmount::new(100_000_000).unwrap(),
         Fact::Unknown(unknown_reason()),
         Fact::Unknown(unknown_reason()),
         Fact::Unknown(unknown_reason()),

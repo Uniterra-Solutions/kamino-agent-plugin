@@ -13,8 +13,9 @@ use uniclaviger_cctp::{
 };
 use uniclaviger_component_bridge_transfer::{
     BridgeApprovalDecision, BridgeExecutionAuthority, BridgePolicySession, BridgePrecheckRequest,
-    BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeTransferTask, ListRoutesInput,
-    ListRoutesOutcome, ListRoutesTask,
+    BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeTransferTask,
+    CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome,
+    ListRoutesTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -599,11 +600,44 @@ pub(crate) fn quote_for_request(
         mode,
         fee_bps,
         fast_allowance,
-        fee_cap,
         quoted_at: now,
     };
     let outcome = CctpQuoteTask::new().quote(&input);
     use uniclaviger_cctp::CctpQuoteResultClass as Q;
+    if outcome.result_class == Q::Refused {
+        if let Some(error_code) = outcome.error_code {
+            return Err(cctp_error(error_code, BridgeStage::Quote));
+        }
+    }
+    if outcome.result_class == Q::FeeUnknown {
+        return Err(bridge_error(
+            BridgeErrorCode::FeeUnknown,
+            BridgeStage::Quote,
+            true,
+            "re-quote after fixing the fee, allowance or amount input",
+        ));
+    }
+    let amount_check = CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Quote {
+        amount,
+        protocol_fee: outcome.protocol_fee.clone(),
+        fee_cap,
+    });
+    if let Some(code) = amount_check.error_code {
+        return Err(match code {
+            BridgeErrorCode::InvalidInput => bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Quote,
+                false,
+                "rebuild the quote with consistent checked amounts",
+            ),
+            code => bridge_error(
+                code,
+                BridgeStage::Quote,
+                false,
+                "fix the CCTP input or re-query the same endpoint",
+            ),
+        });
+    }
     if outcome.result_class != Q::Quoted {
         let code = match outcome.result_class {
             Q::FeeUnknown => BridgeErrorCode::FeeUnknown,
@@ -627,7 +661,7 @@ pub(crate) fn quote_for_request(
             "re-quote after fixing the fee, allowance or amount input",
         ));
     }
-    let fee_bound = outcome.fee_bound.ok_or_else(|| {
+    let fee_bound = amount_check.fee_bound.ok_or_else(|| {
         bridge_error(
             BridgeErrorCode::QuoteUnavailable,
             BridgeStage::Quote,
@@ -635,6 +669,20 @@ pub(crate) fn quote_for_request(
             "re-quote until a fee bound is available",
         )
     })?;
+    let checked_amount = |units: Option<u64>| -> Result<UsdcAmount, BridgeError> {
+        units
+            .and_then(|value| UsdcAmount::new(value).ok())
+            .ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Quote,
+                    false,
+                    "rebuild the quote with consistent checked amounts",
+                )
+            })
+    };
+    let max_debit = checked_amount(amount_check.max_debit_base_units)?;
+    let min_received = checked_amount(amount_check.min_received_base_units)?;
     let source_native_fee = match route.source() {
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             evm_native_fee(deps, route.source(), 100_000)
@@ -678,6 +726,8 @@ pub(crate) fn quote_for_request(
         mode,
         outcome.protocol_fee.clone(),
         fee_bound,
+        max_debit,
+        min_received,
         source_native_fee,
         destination_native_fee,
         approve_cost,
@@ -1549,7 +1599,14 @@ fn source_facts_from_raw(
         BridgeMode::Standard
     };
     let fee_bound = UsdcFee::new(parsed.max_fee_base_units).ok()?;
-    if fee_bound.base_units() >= amount.base_units() {
+    if CheckProtocolAmountTask::new()
+        .check(CheckProtocolAmountInput::Terms {
+            amount,
+            fee_bound,
+        })
+        .error_code
+        .is_some()
+    {
         return None;
     }
     let verified = source_verified_from_raw(deps, route, raw, None)?;

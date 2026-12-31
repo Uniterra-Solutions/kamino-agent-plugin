@@ -919,11 +919,7 @@ pub(crate) fn cctp_error(
         C::WrongAsset => BridgeErrorCode::WrongMint,
         C::WrongRecipient => BridgeErrorCode::InvalidAddress,
         C::AmountMismatch => BridgeErrorCode::InvalidAmount,
-        C::InvalidAmount | C::AmountZero | C::AmountNegative | C::AmountOverPrecision => {
-            BridgeErrorCode::InvalidAmount
-        }
-        C::AmountAboveLimit => BridgeErrorCode::AmountOutOfBounds,
-        C::InvalidFee | C::FeeBoundBelowQuotedFee => BridgeErrorCode::InvalidFeeBound,
+        C::InvalidFee => BridgeErrorCode::InvalidFeeBound,
         C::NetNotPositive => BridgeErrorCode::NetAmountNotPositive,
         C::ProtocolFeeUnknown | C::QuoteUnavailable => BridgeErrorCode::QuoteUnavailable,
         C::FastAllowanceInsufficient => BridgeErrorCode::FeeExceeded,

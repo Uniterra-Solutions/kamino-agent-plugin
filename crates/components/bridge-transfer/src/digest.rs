@@ -175,7 +175,14 @@ impl BridgeStepBinding {
                 }
             }
         }
-        if fee_bound.base_units() >= amount.base_units() {
+        if crate::policy::CheckProtocolAmountTask::new()
+            .check(crate::policy::CheckProtocolAmountInput::Terms {
+                amount,
+                fee_bound,
+            })
+            .error_code
+            .is_some()
+        {
             return Err(bridge_error(
                 BridgeErrorCode::InvalidFeeBound,
                 BridgeStage::Preview,

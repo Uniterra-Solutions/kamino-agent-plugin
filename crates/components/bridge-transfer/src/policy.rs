@@ -1,10 +1,10 @@
-//! Bridge route list, request policy gates, fee bounds and preview time-window
-//! checks.
+//! Bridge route list, protocol amount/fee bounds, request policy gates and
+//! preview time-window checks.
 //!
 //! ListRoutes owns the four approved bidirectional native-USDC routes, their
-//! product direction policy and the unsupported-route refusal. The request
-//! policy flow owns precheck/quote/approval gates and inclusive fee-bound
-//! checks. This module never reads a clock, performs I/O, names a chain
+//! product direction policy and the unsupported-route refusal. CheckProtocolAmount owns the amount
+//! bounds, fee-bound, maximum-debit and minimum-received policy. The request
+//! policy flow owns precheck/quote/approval gates. This module never reads a clock, performs I/O, names a chain
 //! adapter or plugin, or keeps retry or attestation waiting inside a state
 //! machine. Time is supplied by the Host as discrete timestamps.
 //!
@@ -124,6 +124,387 @@ fn judge_list_routes(input: ListRoutesInput) -> ListRoutesOutcome {
             } else {
                 ListRoutesOutcome::UnsupportedRoute
             }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// CheckProtocolAmount operation: Requested + Start runs the private
+    /// amount/fee-bound judgement and answers Checked or Refused. Every other
+    /// cell is an explicit reject returning None with no self-loop.
+    pub check_protocol_amount_flow {
+        initial: Requested;
+        states { Requested, Checking }
+        terminal { Checked, Refused }
+        events { Start, Checked, Refused }
+        open {}
+        transitions {
+            Requested {
+                Start => Checking,
+            }
+            Checking {
+                Checked => Checked,
+                Refused => Refused,
+            }
+        }
+        reject {
+            Requested { Checked, Refused }
+            Checking { Start }
+        }
+    }
+}
+
+/// Declared input for one CheckProtocolAmount call. `AmountText` parses a
+/// canonical textual amount; `Amount` checks amount bounds; `Terms` checks an
+/// explicit amount/fee bound pair and derives maximum debit and minimum
+/// received; `Quote` derives the fee bound from the protocol fee and fee cap
+/// and checks every quote bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckProtocolAmountInput {
+    AmountText { text: String },
+    Amount { amount: UsdcAmount },
+    Terms {
+        amount: UsdcAmount,
+        fee_bound: UsdcFee,
+    },
+    Quote {
+        amount: UsdcAmount,
+        protocol_fee: Fact<UsdcFee>,
+        fee_cap: Option<UsdcFee>,
+    },
+}
+
+/// Typed answer of the single CheckProtocolAmount operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckProtocolAmountOutcome {
+    pub terminal: check_protocol_amount_flow::State,
+    pub amount: Option<UsdcAmount>,
+    pub base_units: Option<u64>,
+    pub protocol_fee_base_units: Option<u64>,
+    pub fee_bound: Option<UsdcFee>,
+    pub fee_bound_base_units: Option<u64>,
+    pub max_debit_base_units: Option<u64>,
+    pub min_received_base_units: Option<u64>,
+    pub net_received_base_units: Option<u64>,
+    pub error_code: Option<BridgeErrorCode>,
+    pub missing_reasons: Vec<BridgeFieldReason>,
+}
+
+impl CheckProtocolAmountOutcome {
+    pub fn terminal_state(&self) -> check_protocol_amount_flow::State {
+        if self.error_code.is_some() {
+            check_protocol_amount_flow::State::Refused
+        } else {
+            check_protocol_amount_flow::State::Checked
+        }
+    }
+}
+
+/// The single public CheckProtocolAmount operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CheckProtocolAmountTask;
+
+impl CheckProtocolAmountTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn check(&self, input: CheckProtocolAmountInput) -> CheckProtocolAmountOutcome {
+        let mut state = check_protocol_amount_flow::State::Requested;
+        state = state
+            .step(check_protocol_amount_flow::Event::Start)
+            .expect("check_protocol_amount_flow accepts Start from Requested");
+        let outcome = judge_check_protocol_amount(input);
+        let event = match outcome.terminal_state() {
+            check_protocol_amount_flow::State::Checked => check_protocol_amount_flow::Event::Checked,
+            check_protocol_amount_flow::State::Refused => check_protocol_amount_flow::Event::Refused,
+            other => panic!("unexpected CheckProtocolAmount terminal {other:?}"),
+        };
+        let terminal = state
+            .step(event)
+            .expect("check_protocol_amount_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+fn amount_missing_reason(field: &str, reason: &str) -> BridgeFieldReason {
+    BridgeFieldReason::new(field, reason).expect("static bridge amount reason is valid")
+}
+
+fn amount_outcome(
+    amount: Option<UsdcAmount>,
+    error_code: Option<BridgeErrorCode>,
+    missing_reasons: Vec<BridgeFieldReason>,
+) -> CheckProtocolAmountOutcome {
+    CheckProtocolAmountOutcome {
+        terminal: if error_code.is_some() {
+            check_protocol_amount_flow::State::Refused
+        } else {
+            check_protocol_amount_flow::State::Checked
+        },
+        amount,
+        base_units: amount.map(UsdcAmount::base_units),
+        protocol_fee_base_units: None,
+        fee_bound: None,
+        fee_bound_base_units: None,
+        max_debit_base_units: None,
+        min_received_base_units: None,
+        net_received_base_units: None,
+        error_code,
+        missing_reasons,
+    }
+}
+
+fn judge_amount_bounds(amount: UsdcAmount) -> Option<BridgeErrorCode> {
+    if amount.base_units() == 0 || amount.base_units() > MAX_BRIDGE_USDC_BASE_UNITS {
+        Some(BridgeErrorCode::AmountOutOfBounds)
+    } else {
+        None
+    }
+}
+
+fn parse_amount_text(text: &str) -> Result<(UsdcAmount, u64), (BridgeErrorCode, &'static str)> {
+    let invalid = |reason| (BridgeErrorCode::InvalidAmount, reason);
+    if text.is_empty() {
+        return Err(invalid("amount must be canonical positive decimal"));
+    }
+    if text.starts_with('-') {
+        return Err(invalid("amount must be canonical positive decimal"));
+    }
+    if text.starts_with('+') || text.chars().any(char::is_whitespace) {
+        return Err(invalid("amount must be canonical positive decimal"));
+    }
+    let mut parts = text.split('.');
+    let integer = parts.next().unwrap_or("");
+    let fraction = parts.next();
+    if parts.next().is_some()
+        || integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || (integer.len() > 1 && integer.starts_with('0'))
+    {
+        return Err(invalid("amount must be canonical positive decimal"));
+    }
+    let fraction_text = match fraction {
+        None => "",
+        Some(value) => {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(invalid("amount must be canonical positive decimal"));
+            }
+            if value.len() > usize::from(MAX_USDC_DECIMALS) {
+                return Err((
+                    BridgeErrorCode::InvalidAmount,
+                    "more than 6 decimal places",
+                ));
+            }
+            value
+        }
+    };
+    let above_limit = || {
+        (
+            BridgeErrorCode::AmountOutOfBounds,
+            "exceeds 10,000,000 USDC per-transfer limit",
+        )
+    };
+    let whole: u128 = integer.parse().map_err(|_| above_limit())?;
+    let mut fraction_units: u128 = 0;
+    for byte in fraction_text.bytes() {
+        fraction_units = fraction_units * 10 + u128::from(byte - b'0');
+    }
+    for _ in fraction_text.len()..usize::from(MAX_USDC_DECIMALS) {
+        fraction_units *= 10;
+    }
+    let units = whole
+        .checked_mul(1_000_000)
+        .and_then(|value| value.checked_add(fraction_units))
+        .ok_or_else(above_limit)?;
+    if units == 0 {
+        return Err((
+            BridgeErrorCode::InvalidAmount,
+            "amount must be greater than zero",
+        ));
+    }
+    if units > u128::from(MAX_BRIDGE_USDC_BASE_UNITS) {
+        return Err(above_limit());
+    }
+    let base_units = u64::try_from(units).map_err(|_| above_limit())?;
+    let amount = UsdcAmount::new(base_units).map_err(|_| above_limit())?;
+    Ok((amount, base_units))
+}
+
+fn judge_check_protocol_amount(input: CheckProtocolAmountInput) -> CheckProtocolAmountOutcome {
+    match input {
+        CheckProtocolAmountInput::AmountText { text } => match parse_amount_text(&text) {
+            Ok((amount, base_units)) => CheckProtocolAmountOutcome {
+                amount: Some(amount),
+                base_units: Some(base_units),
+                ..amount_outcome(Some(amount), None, Vec::new())
+            },
+            Err((code, reason)) => amount_outcome(
+                None,
+                Some(code),
+                vec![amount_missing_reason("amount", reason)],
+            ),
+        },
+        CheckProtocolAmountInput::Amount { amount } => {
+            if let Some(code) = judge_amount_bounds(amount) {
+                return amount_outcome(
+                    None,
+                    Some(code),
+                    vec![amount_missing_reason(
+                        "amount",
+                        "provide a native USDC amount between 0.000001 and 10000000",
+                    )],
+                );
+            }
+            amount_outcome(Some(amount), None, Vec::new())
+        }
+        CheckProtocolAmountInput::Terms { amount, fee_bound } => {
+            if let Some(code) = judge_amount_bounds(amount) {
+                return amount_outcome(
+                    None,
+                    Some(code),
+                    vec![amount_missing_reason(
+                        "amount",
+                        "provide a native USDC amount between 0.000001 and 10000000",
+                    )],
+                );
+            }
+            if fee_bound.base_units() >= amount.base_units() {
+                return CheckProtocolAmountOutcome {
+                    fee_bound: Some(fee_bound),
+                    fee_bound_base_units: Some(fee_bound.base_units()),
+                    ..amount_outcome(
+                        Some(amount),
+                        Some(BridgeErrorCode::InvalidFeeBound),
+                        vec![amount_missing_reason(
+                            "feeBound",
+                            "fee bound must be less than the transfer amount",
+                        )],
+                    )
+                };
+            }
+            let max_debit_units = amount
+                .base_units()
+                .checked_add(fee_bound.base_units())
+                .expect("bounded amount and fee bound fit u64");
+            let min_received_units = amount.base_units() - fee_bound.base_units();
+            let mut outcome = amount_outcome(Some(amount), None, Vec::new());
+            outcome.fee_bound = Some(fee_bound);
+            outcome.fee_bound_base_units = Some(fee_bound.base_units());
+            outcome.max_debit_base_units = Some(max_debit_units);
+            outcome.min_received_base_units = Some(min_received_units);
+            outcome
+        }
+        CheckProtocolAmountInput::Quote {
+            amount,
+            protocol_fee,
+            fee_cap,
+        } => {
+            if let Some(code) = judge_amount_bounds(amount) {
+                return amount_outcome(
+                    None,
+                    Some(code),
+                    vec![amount_missing_reason(
+                        "amount",
+                        "provide a native USDC amount between 0.000001 and 10000000",
+                    )],
+                );
+            }
+            let fee = match protocol_fee {
+                Fact::Known(fee) => fee,
+                Fact::Unknown(_) => {
+                    return CheckProtocolAmountOutcome {
+                        protocol_fee_base_units: None,
+                        ..amount_outcome(
+                            Some(amount),
+                            Some(BridgeErrorCode::FeeUnknown),
+                            vec![amount_missing_reason(
+                                "protocolFeeBaseUnits",
+                                "protocol fee unknown; Iris fee endpoint unavailable",
+                            )],
+                        )
+                    };
+                }
+            };
+            let fee_units = fee.base_units();
+            let amount_units = amount.base_units();
+            let net_received_units = amount_units.saturating_sub(fee_units);
+            if fee_units >= amount_units {
+                let bound = fee_cap.unwrap_or(fee);
+                return CheckProtocolAmountOutcome {
+                    protocol_fee_base_units: Some(fee_units),
+                    fee_bound: Some(bound),
+                    fee_bound_base_units: Some(bound.base_units()),
+                    max_debit_base_units: Some(amount_units + bound.base_units()),
+                    min_received_base_units: Some(0),
+                    net_received_base_units: Some(0),
+                    ..amount_outcome(
+                        Some(amount),
+                        Some(BridgeErrorCode::NetAmountNotPositive),
+                        vec![amount_missing_reason(
+                            "netReceivedBaseUnits",
+                            "net received must be greater than zero",
+                        )],
+                    )
+                };
+            }
+            if let Some(cap) = fee_cap {
+                if cap.base_units() < fee_units {
+                    return CheckProtocolAmountOutcome {
+                        protocol_fee_base_units: Some(fee_units),
+                        fee_bound: Some(cap),
+                        fee_bound_base_units: Some(cap.base_units()),
+                        max_debit_base_units: Some(amount_units + cap.base_units()),
+                        min_received_base_units: Some(net_received_units),
+                        net_received_base_units: Some(net_received_units),
+                        ..amount_outcome(
+                            Some(amount),
+                            Some(BridgeErrorCode::InvalidFeeBound),
+                            vec![amount_missing_reason(
+                                "maxFeeBaseUnits",
+                                "fee bound is below quoted protocol fee",
+                            )],
+                        )
+                    };
+                }
+            }
+            let fee_bound = fee_cap.unwrap_or(fee);
+            if fee_bound.base_units() >= amount_units {
+                return CheckProtocolAmountOutcome {
+                    protocol_fee_base_units: Some(fee_units),
+                    fee_bound: Some(fee_bound),
+                    fee_bound_base_units: Some(fee_bound.base_units()),
+                    ..amount_outcome(
+                        Some(amount),
+                        Some(BridgeErrorCode::InvalidFeeBound),
+                        vec![amount_missing_reason(
+                            "feeBound",
+                            "fee bound must be less than the transfer amount",
+                        )],
+                    )
+                };
+            }
+            let max_debit_units = amount_units
+                .checked_add(fee_bound.base_units())
+                .expect("bounded amount and fee bound fit u64");
+            let min_received_units = amount_units - fee_bound.base_units();
+            let mut outcome = amount_outcome(Some(amount), None, Vec::new());
+            outcome.protocol_fee_base_units = Some(fee_units);
+            outcome.fee_bound = Some(fee_bound);
+            outcome.fee_bound_base_units = Some(fee_bound.base_units());
+            outcome.max_debit_base_units = Some(max_debit_units);
+            outcome.min_received_base_units = Some(min_received_units);
+            outcome.net_received_base_units = Some(net_received_units);
+            if max_debit_units > MAX_BRIDGE_USDC_BASE_UNITS {
+                outcome.terminal = check_protocol_amount_flow::State::Refused;
+                outcome.error_code = Some(BridgeErrorCode::InvalidInput);
+                outcome.missing_reasons = vec![amount_missing_reason(
+                    "maxDebit",
+                    "maximum debit exceeds the native USDC limit",
+                )];
+            }
+            outcome
         }
     }
 }
@@ -348,7 +729,11 @@ impl BridgePrecheckRequest {
     /// Route/amount precheck: amount bounds, fee bound below amount, positive
     /// net and payer/recipient chain agreement with the route.
     pub fn validate(&self) -> Result<(), BridgeError> {
-        if self.amount.base_units() == 0 || self.amount.base_units() > MAX_BRIDGE_USDC_BASE_UNITS {
+        let task = CheckProtocolAmountTask::new();
+        let amount_check = task.check(CheckProtocolAmountInput::Amount {
+            amount: self.amount,
+        });
+        if amount_check.error_code == Some(BridgeErrorCode::AmountOutOfBounds) {
             return Err(bridge_error(
                 BridgeErrorCode::AmountOutOfBounds,
                 BridgeStage::Precheck,
@@ -402,25 +787,35 @@ impl BridgePrecheckRequest {
 }
 
 /// Validate that the fee bound is strictly below the transfer amount so the
-/// minimum received amount stays positive. Equality with the amount is refused.
+/// minimum received amount stays positive through the CheckProtocolAmount
+/// operation. Equality with the amount is refused.
 pub(crate) fn validate_fee_bound(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), BridgeError> {
-    if fee_bound.base_units() >= amount.base_units() {
-        return Err(bridge_error(
+    let outcome = CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Terms {
+        amount,
+        fee_bound,
+    });
+    match outcome.error_code {
+        None => Ok(()),
+        Some(BridgeErrorCode::AmountOutOfBounds) => Err(bridge_error(
+            BridgeErrorCode::AmountOutOfBounds,
+            BridgeStage::Precheck,
+            false,
+            "provide a native USDC amount between 0.000001 and 10000000",
+        )),
+        Some(BridgeErrorCode::InvalidFeeBound) => Err(bridge_error(
             BridgeErrorCode::InvalidFeeBound,
             BridgeStage::Precheck,
             false,
             "provide a fee bound lower than the transfer amount so the minimum received amount is positive",
-        ));
-    }
-    if amount.base_units() - fee_bound.base_units() == 0 {
-        return Err(bridge_error(
+        )),
+        Some(BridgeErrorCode::NetAmountNotPositive) => Err(bridge_error(
             BridgeErrorCode::NetAmountNotPositive,
             BridgeStage::Precheck,
             false,
             "increase the transfer amount or lower the fee bound so the net amount is positive",
-        ));
+        )),
+        Some(_) => Err(contract_violation()),
     }
-    Ok(())
 }
 
 /// Validate that a quote answers the exact prechecked request. The quoted fee

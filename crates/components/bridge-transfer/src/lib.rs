@@ -8,10 +8,10 @@
 //! never holds key material. Time, slots, receipts and attestation answers are
 //! supplied by the Host as discrete typed events.
 //!
-//! Only the public task machines, sessions, ListRoutes operation,
-//! digest/preview builder, policy gates and status/resume planner are
-//! exported. The raw canonical encoder, internal verification helpers and bare
-//! policy validation functions stay private:
+//! Only the public task machines, sessions, ListRoutes and CheckProtocolAmount
+//! operations, digest/preview builder, policy gates and status/resume planner
+//! are exported. The raw canonical encoder, internal verification helpers and
+//! bare policy validation functions stay private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_bridge_transfer::digest::canonical_payload;
@@ -45,7 +45,9 @@ pub use digest::{BridgeStepBinding, BridgeStepPreview};
 pub use policy::{
     BridgeApprovalDecision, BridgeExecutionAuthority, BridgePolicyDecision, BridgePolicyEvent,
     BridgePolicyOutcome, BridgePolicySession, BridgePrecheckRequest, BridgeRequestMode,
-    ListRoutesInput, ListRoutesOutcome, ListRoutesTask, bridge_policy_flow, list_routes_flow,
+    CheckProtocolAmountInput, CheckProtocolAmountOutcome, CheckProtocolAmountTask,
+    ListRoutesInput, ListRoutesOutcome, ListRoutesTask, bridge_policy_flow,
+    check_protocol_amount_flow, list_routes_flow,
 };
 pub use status::{
     BridgeAttestationSession, BridgeCandidateSelection, BridgeResumeAction, BridgeResumePlan,

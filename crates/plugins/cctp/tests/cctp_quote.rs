@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    CctpErrorCode, CctpFeeBps, CctpModeInput, CctpModeResult, CctpProtocolTask, CctpQuoteInput,
+    CctpErrorCode, CctpFeeBps, CctpModeInput, CctpModeResult, CctpQuoteInput,
     CctpQuoteResultClass, CctpQuoteTask, CctpUsdcAllowance, IrisAttestationTask, IrisConfig,
     IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
 };
@@ -157,7 +157,6 @@ fn iris_fee_and_allowance_endpoints_feed_quote_inputs() {
 fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
     let fixture = load_json("quotes/cctp-quotes.json");
     let task = CctpQuoteTask::new();
-    let protocol = CctpProtocolTask::new();
     let allowance = allowance_units();
     let mut accepts = 0;
     let mut rejects = 0;
@@ -182,14 +181,12 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                 } else {
                     Fact::Known(CctpUsdcAllowance::from_base_units(0))
                 };
-                let fee_cap = UsdcFee::new(u64_field(value, "maxFeeBaseUnits")).unwrap();
                 let outcome = task.quote(&CctpQuoteInput {
                     route,
                     amount,
                     mode,
                     fee_bps: fee_bps_case,
                     fast_allowance,
-                    fee_cap: Some(fee_cap),
                     quoted_at: Timestamp::from_millis(QUOTED_AT),
                 });
                 assert_eq!(outcome.result_class, CctpQuoteResultClass::Quoted, "{id}");
@@ -202,26 +199,6 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                     outcome.protocol_fee.known().map(|fee| fee.base_units()),
                     Some(u64_field(value, "protocolFeeBaseUnits")),
                     "{id}: protocol fee"
-                );
-                assert_eq!(
-                    outcome.fee_bound_base_units,
-                    Some(u64_field(value, "maxFeeBaseUnits")),
-                    "{id}: fee bound"
-                );
-                assert_eq!(
-                    outcome.max_debit_base_units,
-                    Some(amount_units + u64_field(value, "maxFeeBaseUnits")),
-                    "{id}: max debit"
-                );
-                assert_eq!(
-                    outcome.min_received_base_units,
-                    Some(u64_field(value, "minReceivedBaseUnits")),
-                    "{id}: min received"
-                );
-                assert_eq!(
-                    outcome.net_received_base_units,
-                    Some(u64_field(value, "netReceivedBaseUnits")),
-                    "{id}: net received"
                 );
                 assert_eq!(
                     outcome.fee_bps.as_ref().map(CctpFeeBps::as_str),
@@ -243,12 +220,19 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                     | "AmountNegative"
                     | "AmountOverPrecision"
                     | "AmountAboveLimit" => {
-                        let check =
-                            protocol.check_amount(value["amountBaseUnits"].as_str().unwrap());
-                        assert_eq!(check.error_code, Some(expected_check_code(reason)), "{id}");
-                        assert!(check.amount.is_none());
+                        // Amount parsing/bounds policy moved to bridge-transfer
+                        // CheckProtocolAmount; the checked data shape still
+                        // refuses every invalid fixture amount here.
+                        assert!(
+                            UsdcAmount::parse_decimal(value["amountBaseUnits"].as_str().unwrap())
+                                .is_err(),
+                            "{id}"
+                        );
                     }
-                    "NetNotPositive" => {
+                    "NetNotPositive" | "FeeBoundBelowQuotedFee" => {
+                        // Bound policy moved to bridge-transfer
+                        // CheckProtocolAmount; cctp still computes the
+                        // protocol fee terms for the same exact fixture input.
                         let amount = UsdcAmount::new(u64_field(value, "amountBaseUnits")).unwrap();
                         let outcome = task.quote(&CctpQuoteInput {
                             route,
@@ -260,61 +244,13 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                             fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
                                 allowance,
                             )),
-                            fee_cap: Some(
-                                UsdcFee::new(u64_field(value, "maxFeeBaseUnits")).unwrap(),
-                            ),
                             quoted_at: Timestamp::from_millis(QUOTED_AT),
                         });
-                        assert_eq!(outcome.result_class, CctpQuoteResultClass::Refused, "{id}");
-                        assert_eq!(outcome.error_code, Some(CctpErrorCode::NetNotPositive));
+                        assert_eq!(outcome.result_class, CctpQuoteResultClass::Quoted, "{id}");
                         assert_eq!(
                             outcome.protocol_fee_base_units,
-                            Some(u64_field(value, "protocolFeeBaseUnits"))
-                        );
-                        assert_eq!(outcome.min_received_base_units, Some(0));
-                        assert_eq!(outcome.net_received_base_units, Some(0));
-                        assert!(
-                            outcome
-                                .missing_reasons
-                                .iter()
-                                .any(|reason| reason.field() == "netReceivedBaseUnits")
-                        );
-                    }
-                    "FeeBoundBelowQuotedFee" => {
-                        let amount = UsdcAmount::new(u64_field(value, "amountBaseUnits")).unwrap();
-                        let outcome = task.quote(&CctpQuoteInput {
-                            route,
-                            amount,
-                            mode,
-                            fee_bps: Fact::Known(
-                                CctpFeeBps::parse(value["feeBps"].as_str().unwrap()).unwrap(),
-                            ),
-                            fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
-                                allowance,
-                            )),
-                            fee_cap: Some(
-                                UsdcFee::new(u64_field(value, "maxFeeBaseUnits")).unwrap(),
-                            ),
-                            quoted_at: Timestamp::from_millis(QUOTED_AT),
-                        });
-                        assert_eq!(outcome.result_class, CctpQuoteResultClass::Refused, "{id}");
-                        assert_eq!(
-                            outcome.error_code,
-                            Some(CctpErrorCode::FeeBoundBelowQuotedFee)
-                        );
-                        assert_eq!(
-                            outcome.protocol_fee_base_units,
-                            Some(u64_field(value, "protocolFeeBaseUnits"))
-                        );
-                        assert_eq!(
-                            outcome.fee_bound_base_units,
-                            Some(u64_field(value, "maxFeeBaseUnits"))
-                        );
-                        assert!(
-                            outcome
-                                .missing_reasons
-                                .iter()
-                                .any(|reason| reason.field() == "maxFeeBaseUnits")
+                            Some(u64_field(value, "protocolFeeBaseUnits")),
+                            "{id}"
                         );
                     }
                     "FastAllowanceInsufficient" => {
@@ -334,9 +270,6 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                             fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
                                 available,
                             )),
-                            fee_cap: Some(
-                                UsdcFee::new(u64_field(value, "maxFeeBaseUnits")).unwrap(),
-                            ),
                             quoted_at: Timestamp::from_millis(QUOTED_AT),
                         });
                         assert_eq!(
@@ -382,7 +315,6 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                             fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
                                 allowance,
                             )),
-                            fee_cap: None,
                             quoted_at: Timestamp::from_millis(QUOTED_AT),
                         });
                         assert_eq!(outcome.result_class, CctpQuoteResultClass::FeeUnknown);
@@ -396,7 +328,6 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                             Some(failure)
                         );
                         assert_eq!(outcome.protocol_fee_base_units, None);
-                        assert_eq!(outcome.min_received_base_units, None);
                         assert!(
                             outcome
                                 .missing_reasons
@@ -463,16 +394,6 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
     assert_eq!(rejects, 8, "all quote reject vectors covered");
 }
 
-fn expected_check_code(reason: &str) -> CctpErrorCode {
-    match reason {
-        "AmountZero" => CctpErrorCode::AmountZero,
-        "AmountNegative" => CctpErrorCode::AmountNegative,
-        "AmountOverPrecision" => CctpErrorCode::AmountOverPrecision,
-        "AmountAboveLimit" => CctpErrorCode::AmountAboveLimit,
-        other => panic!("unexpected check reason {other}"),
-    }
-}
-
 fn cctp_quote_flow_state_quoted() -> uniclaviger_cctp::cctp_quote_flow::State {
     uniclaviger_cctp::cctp_quote_flow::State::Quoted
 }
@@ -492,7 +413,6 @@ fn standard_quote_is_zero_fee_without_allowance_and_fast_unknown_allowance_stops
         fast_allowance: Fact::Unknown(
             UnknownReason::new(UnknownReasonCode::NotApplicable, "standard is zero fee").unwrap(),
         ),
-        fee_cap: None,
         quoted_at: Timestamp::from_millis(QUOTED_AT),
     });
     assert_eq!(standard.result_class, CctpQuoteResultClass::Quoted);
@@ -500,8 +420,6 @@ fn standard_quote_is_zero_fee_without_allowance_and_fast_unknown_allowance_stops
         standard.protocol_fee.known().map(|fee| fee.base_units()),
         Some(0)
     );
-    assert_eq!(standard.max_debit_base_units, Some(100_000_000));
-    assert_eq!(standard.min_received_base_units, Some(100_000_000));
 
     let fast_unknown_allowance = task.quote(&CctpQuoteInput {
         route,
@@ -511,7 +429,6 @@ fn standard_quote_is_zero_fee_without_allowance_and_fast_unknown_allowance_stops
         fast_allowance: Fact::Unknown(
             UnknownReason::new(UnknownReasonCode::RateLimited, "allowance rate limited").unwrap(),
         ),
-        fee_cap: None,
         quoted_at: Timestamp::from_millis(QUOTED_AT),
     });
     assert_eq!(
