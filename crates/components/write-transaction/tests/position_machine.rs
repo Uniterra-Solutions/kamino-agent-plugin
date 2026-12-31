@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uniclaviger_component_write_transaction::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
-    MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS, PositionExecutionAuthority, PositionPreview,
+    MAX_PRE_SIGN_REBUILDS, PositionExecutionAuthority, PositionPreview,
     PositionTask, PositionTaskRequirement, PositionTaskStep, assess_plan_flow,
     position_confirmation_flow, position_execution_flow,
 };
@@ -1676,7 +1676,6 @@ fn simulate_path_never_reaches_signer_or_send_and_stays_isolated() {
             | PositionTaskRequirement::PersistFrozenSignature { .. }
             | PositionTaskRequirement::BroadcastFrozenTransaction
             | PositionTaskRequirement::CheckSignatureStatus { .. }
-            | PositionTaskRequirement::ResendFrozenTransaction
             | PositionTaskRequirement::LoadOriginalPreview { .. } => {
                 panic!("simulate path emitted signer/send requirement {requirement:?}")
             }
@@ -1961,24 +1960,6 @@ fn execute_path_requires_identity_claim_and_signs_once() {
         task.status_processed(fx.valid_now).unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CheckSignatureStatus { signature })
     );
-    // At most two same-bytes resends.
-    let errors_before_resends = task.contract_errors().len();
-    for expected_attempt in 1..=MAX_SAME_BYTES_RESENDS {
-        assert_eq!(task.contract_errors().len(), errors_before_resends);
-        assert_eq!(
-            task.resend_same_bytes(fx.valid_now).unwrap(),
-            PositionTaskStep::NextTask(PositionTaskRequirement::ResendFrozenTransaction),
-            "resend attempt {expected_attempt}"
-        );
-    }
-    match task.resend_same_bytes(fx.valid_now).unwrap() {
-        PositionTaskStep::Terminal(report) => {
-            assert_eq!(report.status(), PositionStatus::Unknown);
-            assert_eq!(report.submitted(), None);
-            assert_eq!(report.signature(), Some(signature));
-        }
-        other => panic!("unexpected {other:?}"),
-    }
 }
 
 #[test]
@@ -2163,7 +2144,7 @@ fn post_signature_states_have_no_resign_or_pre_sign_edges() {
         state == State::Submitted
             && matches!(
                 event,
-                Event::ResendSameBytes | Event::StatusAbsent | Event::StatusProcessed
+                Event::StatusAbsent | Event::StatusProcessed
             )
     };
     for state in post_sign {
@@ -3183,7 +3164,6 @@ fn t34_simulation_only_simulate_uses_dedicated_transition_without_preview() {
             | PositionTaskRequirement::PersistFrozenSignature { .. }
             | PositionTaskRequirement::BroadcastFrozenTransaction
             | PositionTaskRequirement::CheckSignatureStatus { .. }
-            | PositionTaskRequirement::ResendFrozenTransaction
             | PositionTaskRequirement::LoadOriginalPreview { .. } => {
                 panic!("restricted simulate emitted forbidden requirement {requirement:?}")
             }

@@ -573,25 +573,7 @@ impl HostTasks for RealTaskRunner {
         )
     }
 
-    fn position_resend(
-        &mut self,
-        task: TaskDescriptor,
-        signed: &SignedTransaction,
-    ) -> Result<SendOutcome, PositionError> {
-        let execution = self
-            .execution
-            .as_mut()
-            .ok_or(PositionError::ExecutionDisabled)?;
-        execution::resend(
-            execution,
-            task,
-            signed,
-            self.write_transport.as_ref(),
-            self.write_rpc_url.as_deref(),
-        )
-    }
-
-    fn position_signature_status(
+    fn position_delivery(
         &mut self,
         task: TaskDescriptor,
         signature: &SignatureBytes,
@@ -600,7 +582,7 @@ impl HostTasks for RealTaskRunner {
             .execution
             .as_mut()
             .ok_or(PositionError::ExecutionDisabled)?;
-        execution::signature_status(
+        execution::position_delivery(
             execution,
             &self.store,
             task,

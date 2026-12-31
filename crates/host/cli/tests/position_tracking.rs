@@ -1,4 +1,4 @@
-//! T18 v2 signature tracking, same-bytes resend and classification tests.
+//! T18/I19a v2 PositionDelivery table, same-bytes resend budget and classification tests.
 //!
 //! These tests mount the production execution module by path and assemble it
 //! with a runtime signer key, temp root preview store and a scripted single
@@ -273,7 +273,7 @@ fn run_tracking(
         &transport,
         Some(ENDPOINT),
     );
-    let status = execution::signature_status(
+    let status = execution::position_delivery(
         &mut fixture.state,
         &fixture.store,
         CheckPositionSignatureStatusTask::descriptor(),
@@ -382,7 +382,7 @@ fn wrong_returned_signature_is_contradictory_and_never_resends() {
             code: uniclaviger_data::write::WriteErrorCode::SubmitUnknown
         }
     );
-    let status = execution::signature_status(
+    let status = execution::position_delivery(
         &mut fixture.state,
         &fixture.store,
         CheckPositionSignatureStatusTask::descriptor(),
@@ -502,7 +502,7 @@ fn confirmed_and_finalized_are_the_only_success_and_duplicate_does_not_resend() 
         signer_unchanged(&fixture);
         // Repeated status on a terminal handle performs no new RPC or effects.
         let transport = rpc.tx_transport();
-        let replay = execution::signature_status(
+        let replay = execution::position_delivery(
             &mut fixture.state,
             &fixture.store,
             CheckPositionSignatureStatusTask::descriptor(),
@@ -621,7 +621,29 @@ fn timeout_then_status_resend_budget_is_exactly_zero_one_and_two_same_byte_resen
 }
 
 #[test]
-fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
+fn position_delivery_rejects_different_bytes_and_stops_after_two_sequences() {
+    // A resend before the initial broadcast is refused locally with zero
+    // transport requests and does not consume any budget.
+    let mut early = build_fixture("track-resend-early");
+    let early_rpc = ScriptedRpc::empty(ENDPOINT);
+    let early_transport = early_rpc.tx_transport();
+    assert_eq!(
+        early
+            .state
+            .resend_authorized(
+                SubmitTransactionTask::descriptor(),
+                &early.signed,
+                &early_transport,
+                Some(ENDPOINT),
+            )
+            .unwrap_err(),
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::ContractViolation
+        }
+    );
+    assert!(early_rpc.sent_transaction_bytes().is_empty());
+    assert_eq!(early_rpc.methods().len(), 0);
+
     let mut fixture = build_fixture("track-resend-port");
     let rpc = ScriptedRpc::empty(ENDPOINT);
     push_send_echo(&rpc);
@@ -643,14 +665,15 @@ fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
     )
     .unwrap();
     assert_eq!(
-        execution::resend(
-            &mut fixture.state,
-            SubmitTransactionTask::descriptor(),
-            &other,
-            &transport,
-            Some(ENDPOINT),
-        )
-        .unwrap_err(),
+        fixture
+            .state
+            .resend_authorized(
+                SubmitTransactionTask::descriptor(),
+                &other,
+                &transport,
+                Some(ENDPOINT),
+            )
+            .unwrap_err(),
         uniclaviger_data::position::PositionError::Write {
             code: uniclaviger_data::write::WriteErrorCode::ContractViolation
         }
@@ -662,14 +685,15 @@ fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
             "sendTransaction",
             ScriptResponse::EchoSubmittedSignature { status: 200 },
         );
-        let outcome = execution::resend(
-            &mut fixture.state,
-            SubmitTransactionTask::descriptor(),
-            &fixture.signed,
-            &transport,
-            Some(ENDPOINT),
-        )
-        .unwrap();
+        let outcome = fixture
+            .state
+            .resend_authorized(
+                SubmitTransactionTask::descriptor(),
+                &fixture.signed,
+                &transport,
+                Some(ENDPOINT),
+            )
+            .unwrap();
         assert!(
             matches!(outcome, SendOutcome::Accepted { .. }),
             "sequence {sequence}"
@@ -677,19 +701,72 @@ fn resend_port_rejects_different_bytes_and_stops_after_two_sequences() {
     }
     assert_eq!(rpc.sent_transaction_bytes().len(), 3);
     assert_eq!(
-        execution::resend(
-            &mut fixture.state,
-            SubmitTransactionTask::descriptor(),
-            &fixture.signed,
-            &transport,
-            Some(ENDPOINT),
-        )
-        .unwrap_err(),
+        fixture
+            .state
+            .resend_authorized(
+                SubmitTransactionTask::descriptor(),
+                &fixture.signed,
+                &transport,
+                Some(ENDPOINT),
+            )
+            .unwrap_err(),
         uniclaviger_data::position::PositionError::Write {
             code: uniclaviger_data::write::WriteErrorCode::SubmitUnknown
         }
     );
     assert_sent_bytes_identical(&rpc, 3, &fixture.signed);
+    signer_unchanged(&fixture);
+}
+
+#[test]
+fn position_delivery_resend_timeout_consumes_one_sequence_attempt() {
+    let mut fixture = build_fixture("track-resend-timeout");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_send_echo(&rpc);
+    push_status(&rpc, status_not_found());
+    push_send_timeout(&rpc);
+    push_status(&rpc, status_not_found());
+    push_send_echo(&rpc);
+    push_status(&rpc, status_not_found());
+    let (broadcast, status) = run_tracking(&mut fixture, &rpc);
+    assert!(matches!(broadcast, Ok(SendOutcome::Accepted { .. })));
+    assert_eq!(status.unwrap(), PositionStatus::Unknown);
+    rpc.assert_methods(&[
+        "sendTransaction",
+        "getSignatureStatuses",
+        "sendTransaction",
+        "getSignatureStatuses",
+        "sendTransaction",
+        "getSignatureStatuses",
+    ]);
+    assert_sent_bytes_identical(&rpc, 3, &fixture.signed);
+    signer_unchanged(&fixture);
+    let stored = stored_record(&fixture);
+    assert!(matches!(
+        stored.state(),
+        PreviewState::Unknown { signature: Some(sig), .. } if *sig == fixture.signed.signature()
+    ));
+}
+
+#[test]
+fn unknown_signature_status_is_unknown_without_resend() {
+    let mut fixture = build_fixture("track-status-unknown");
+    let rpc = ScriptedRpc::empty(ENDPOINT);
+    push_send_echo(&rpc);
+    push_status(
+        &rpc,
+        json!({
+            "slot": FIXED_SLOT,
+            "confirmations": null,
+            "err": null,
+            "confirmationStatus": "mystery"
+        }),
+    );
+    let (broadcast, status) = run_tracking(&mut fixture, &rpc);
+    assert!(matches!(broadcast, Ok(SendOutcome::Accepted { .. })));
+    assert_eq!(status.unwrap(), PositionStatus::Unknown);
+    rpc.assert_methods(&["sendTransaction", "getSignatureStatuses"]);
+    assert_sent_bytes_identical(&rpc, 1, &fixture.signed);
     signer_unchanged(&fixture);
 }
 

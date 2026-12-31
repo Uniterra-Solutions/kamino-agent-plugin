@@ -1535,8 +1535,8 @@ fn t30_exclusive_authority_counts_do_not_grow() {
         );
     }
     assert!(
-        execution.contains("SignerClient::new(") && execution.contains("TxSubmitTask::new("),
-        "CLI Host execution must route through the shared signer-client and tx-submit"
+        execution.contains("SignerClient::new(") && execution.contains("PositionRpcTask::new("),
+        "CLI Host execution must route through the shared signer-client and single-shot tx-submit position adapter"
     );
     // Every new T30 task is explicitly ReadOnly.
     for task in [

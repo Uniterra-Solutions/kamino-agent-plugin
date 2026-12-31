@@ -489,25 +489,12 @@ impl HostTasks for AuthorizedTasks {
             Some(&self.endpoint),
         )
     }
-    fn position_resend(
-        &mut self,
-        task: TaskDescriptor,
-        signed: &SignedTransaction,
-    ) -> Result<SendOutcome, PositionError> {
-        execution::resend(
-            &mut self.engine,
-            task,
-            signed,
-            &self.transport,
-            Some(&self.endpoint),
-        )
-    }
-    fn position_signature_status(
+    fn position_delivery(
         &mut self,
         task: TaskDescriptor,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
-        execution::signature_status(
+        execution::position_delivery(
             &mut self.engine,
             &self.store,
             task,
@@ -939,7 +926,7 @@ fn cross_process_execute_child() {
             )
             .unwrap();
             assert!(matches!(broadcast, SendOutcome::Accepted { .. }));
-            let status = execution::signature_status(
+            let status = execution::position_delivery(
                 &mut state,
                 &store,
                 CheckPositionSignatureStatusTask::descriptor(),

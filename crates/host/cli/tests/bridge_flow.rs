@@ -375,9 +375,11 @@ fn cli_runtime_owns_bridge_resource_ids_and_single_resend_sequence() {
     assert!(execution.contains("fn take_resend_sequence(&mut self) {"));
     assert_eq!(execution.matches("self.resends += 1").count(), 1);
     assert_eq!(
-        execution.matches("state.take_resend_sequence();").count(),
-        2
+        execution.matches("self.delivery.take_resend_sequence();").count(),
+        1
     );
+    assert!(!execution.contains("fn signature_status("));
+    assert!(!execution.contains("fn resend("));
 }
 
 #[test]

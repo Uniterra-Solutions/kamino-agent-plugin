@@ -21,8 +21,8 @@ use uniclaviger_data::signer::{
     SignerConnectionConfig, SignerProvider, SignerState,
 };
 use uniclaviger_data::write::{
-    ConfirmationDigest, MAX_SIGNER_FRAME_BYTES, SignedTransaction, SignerPublicKey,
-    SignerSocketPath, UnsignedMessage, WriteErrorCode,
+    ConfirmationDigest, MAX_SIGNER_FRAME_BYTES, SignatureBytes, SignedTransaction,
+    SignerPublicKey, SignerSocketPath, UnsignedMessage, WriteErrorCode,
 };
 use uniclaviger_signer_client::{
     PrepareSignRequestTask as SignerPrepareSignRequestTask, SignerClient,
@@ -35,8 +35,8 @@ use uniclaviger_store::{
     RecordPositionSignatureOutcome, RecordPositionSignatureTask,
 };
 use uniclaviger_tx_submit::{
-    Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
-    TxSubmitTask,
+    Commitment, PositionRpcTask, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig,
+    TxSubmitError,
 };
 
 pub(super) const MAX_SAME_BYTES_RESENDS: u8 = 2;
@@ -50,19 +50,113 @@ fn contract() -> PositionError {
     raw(WriteErrorCode::ContractViolation)
 }
 
-/// Per-runner execution state. It holds only the frozen public preview record
-/// and one frozen signed transaction; never key material or a second handle.
+/// The single Host runtime PositionDelivery table and its bounded scheduling
+/// counters. Every delivery decision is answered here:
+/// - broadcast Accepted/Duplicate enters local-signature tracking;
+/// - an ambiguous/contradictory broadcast stays unknown and never resends;
+/// - `processed` only queries again;
+/// - `absent` resends the exact frozen bytes once only while the runtime
+///   resend budget and a non-contradictory broadcast allow it;
+/// - confirmed/finalized with no error is `Confirmed`, chain error `Failed`,
+///   definite pre-send rejection `Rejected`, and exhausted/error/unknown
+///   `Unknown` retaining the local signature.
+/// Time/attempt/delay scheduling never enters any component task machine state.
+#[derive(Debug)]
+pub(super) struct PositionDelivery {
+    status_attempts: usize,
+    resend_limit: u8,
+    status_queries: usize,
+    resends: u8,
+    contradictory_signature: bool,
+    final_status: Option<PositionStatus>,
+}
+
+impl Default for PositionDelivery {
+    fn default() -> Self {
+        Self {
+            status_attempts: MAX_STATUS_ATTEMPTS,
+            resend_limit: MAX_SAME_BYTES_RESENDS,
+            status_queries: 0,
+            resends: 0,
+            contradictory_signature: false,
+            final_status: None,
+        }
+    }
+}
+
+/// Table answer for one observed local-signature status entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PositionDeliveryDecision {
+    QueryAgain,
+    ResendSameBytesOnce,
+    Confirmed { slot: Slot },
+    Failed,
+    Unknown,
+}
+
+impl PositionDelivery {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn with_attempts(mut self, status_attempts: usize, resend_limit: u8) -> Self {
+        self.status_attempts = status_attempts.max(1);
+        self.resend_limit = resend_limit.min(MAX_SAME_BYTES_RESENDS);
+        self
+    }
+
+    fn has_status_budget(&self) -> bool {
+        self.status_queries < self.status_attempts
+    }
+
+    fn take_status_attempt(&mut self) {
+        self.status_queries += 1;
+    }
+
+    /// Single runtime budget check for an explicit same-bytes resend sequence.
+    pub(super) fn has_resend_budget(&self) -> bool {
+        self.resends < self.resend_limit
+    }
+
+    /// Issue the next explicit same-bytes resend sequence number.
+    pub(super) fn take_resend_sequence(&mut self) {
+        self.resends += 1;
+    }
+
+    fn note_contradictory_signature(&mut self) {
+        self.contradictory_signature = true;
+    }
+
+    fn decide(&mut self, status: SignatureStatus) -> PositionDeliveryDecision {
+        match status {
+            SignatureStatus::Confirmed { slot, .. }
+            | SignatureStatus::Finalized { slot, .. } => {
+                PositionDeliveryDecision::Confirmed { slot }
+            }
+            SignatureStatus::Failed { .. } => PositionDeliveryDecision::Failed,
+            SignatureStatus::Processed { .. } => PositionDeliveryDecision::QueryAgain,
+            SignatureStatus::NotFound => {
+                if self.contradictory_signature || !self.has_resend_budget() {
+                    PositionDeliveryDecision::Unknown
+                } else {
+                    PositionDeliveryDecision::ResendSameBytesOnce
+                }
+            }
+            SignatureStatus::Unknown { .. } => PositionDeliveryDecision::Unknown,
+        }
+    }
+}
+
+/// Per-runner execution state. It holds only the frozen public preview record,
+/// one frozen signed transaction and the PositionDelivery runtime table; never
+/// key material or a second handle.
 #[derive(Debug)]
 pub(super) struct PositionExecutionState {
     record: Option<PreviewRecord>,
     last_time: Option<Timestamp>,
     frozen: Option<SignedTransaction>,
     broadcast_started: bool,
-    contradictory_send_response: bool,
-    resends: u8,
-    status_attempts: usize,
-    resend_limit: u8,
-    final_status: Option<PositionStatus>,
+    delivery: PositionDelivery,
 }
 
 impl Default for PositionExecutionState {
@@ -72,11 +166,7 @@ impl Default for PositionExecutionState {
             last_time: None,
             frozen: None,
             broadcast_started: false,
-            contradictory_send_response: false,
-            resends: 0,
-            status_attempts: MAX_STATUS_ATTEMPTS,
-            resend_limit: MAX_SAME_BYTES_RESENDS,
-            final_status: None,
+            delivery: PositionDelivery::new(),
         }
     }
 }
@@ -87,8 +177,7 @@ impl PositionExecutionState {
     }
 
     pub(super) fn with_attempts(mut self, status_attempts: usize, resend_limit: u8) -> Self {
-        self.status_attempts = status_attempts.max(1);
-        self.resend_limit = resend_limit.min(MAX_SAME_BYTES_RESENDS);
+        self.delivery = self.delivery.with_attempts(status_attempts, resend_limit);
         self
     }
 
@@ -100,14 +189,36 @@ impl PositionExecutionState {
     fn current_record(&self) -> Option<&PreviewRecord> {
         self.record.as_ref()
     }
-    /// Single runtime budget check for an explicit same-bytes resend sequence.
-    fn has_resend_budget(&self) -> bool {
-        self.resends < self.resend_limit
-    }
 
-    /// Issue the next explicit same-bytes resend sequence number.
-    fn take_resend_sequence(&mut self) {
-        self.resends += 1;
+    /// Authorize and send one explicit same-bytes resend sequence through the
+    /// single frozen-object send adapter. Different bytes, a pre-broadcast
+    /// call, a terminal run or an exhausted runtime budget is refused locally
+    /// with zero transport requests.
+    pub(super) fn resend_authorized(
+        &mut self,
+        task: TaskDescriptor,
+        signed: &SignedTransaction,
+        transport: &dyn SolanaRpcTransport,
+        write_rpc_url: Option<&str>,
+    ) -> Result<SendOutcome, PositionError> {
+        if task != SubmitTransactionTask::descriptor() {
+            return Err(contract());
+        }
+        if !self.broadcast_started
+            || self.frozen.as_ref() != Some(signed)
+            || self.delivery.final_status.is_some()
+        {
+            return Err(contract());
+        }
+        if !self.delivery.has_resend_budget() {
+            return Err(raw(WriteErrorCode::SubmitUnknown));
+        }
+        let config = map_tx_config(write_rpc_url)?;
+        self.delivery.take_resend_sequence();
+        PositionRpcTask::new(transport, &config)
+            .send_frozen_transaction(signed)
+            .into_result()
+            .map_err(map_tx_error)
     }
 }
 
@@ -451,7 +562,7 @@ pub(super) fn broadcast(
     }
     if state.broadcast_started
         || state.frozen.as_ref() != Some(signed)
-        || state.final_status.is_some()
+        || state.delivery.final_status.is_some()
     {
         return Ok(SendOutcome::Rejected {
             code: WriteErrorCode::ContractViolation,
@@ -477,7 +588,7 @@ pub(super) fn broadcast(
         }
     };
     state.broadcast_started = true;
-    let outcome = TxSubmitTask::new(transport, &config).send_transaction(signed);
+    let outcome = PositionRpcTask::new(transport, &config).send_frozen_transaction(signed);
     match outcome.into_result() {
         Ok(SendOutcome::Rejected { code }) => {
             record_outcome(state, store, PreviewOutcome::Failed);
@@ -490,41 +601,12 @@ pub(super) fn broadcast(
         }
         Err(error) => {
             if error == TxSubmitError::SignatureMismatch {
-                state.contradictory_send_response = true;
+                state.delivery.note_contradictory_signature();
             }
             update_record_submitted(state, store, signed.signature());
             Err(map_tx_error(error))
         }
     }
-}
-
-/// Resend the exact same frozen bytes as one explicit sequence step. Never
-/// builds, re-signs or substitutes a different transaction.
-pub(super) fn resend(
-    state: &mut PositionExecutionState,
-    task: TaskDescriptor,
-    signed: &SignedTransaction,
-    transport: &dyn SolanaRpcTransport,
-    write_rpc_url: Option<&str>,
-) -> Result<SendOutcome, PositionError> {
-    if task != SubmitTransactionTask::descriptor() {
-        return Err(contract());
-    }
-    if !state.broadcast_started
-        || state.frozen.as_ref() != Some(signed)
-        || state.final_status.is_some()
-    {
-        return Err(contract());
-    }
-    if !state.has_resend_budget() {
-        return Err(raw(WriteErrorCode::SubmitUnknown));
-    }
-    let config = map_tx_config(write_rpc_url)?;
-    state.take_resend_sequence();
-    TxSubmitTask::new(transport, &config)
-        .send_transaction(signed)
-        .into_result()
-        .map_err(map_tx_error)
 }
 
 fn record_outcome_for_status(
@@ -549,22 +631,24 @@ fn record_outcome_for_status(
     }
 }
 
-/// Track the frozen local signature through bounded status queries and at most
-/// two explicit same-bytes resends. `processed` is queried without resend;
-/// confirmed/finalized with `err=null` is the only success; chain errors are
-/// `failed`; missing/exhausted/contradictory results are `unknown`.
-pub(super) fn signature_status(
+/// Drive the Host PositionDelivery table over the frozen local signature:
+/// bounded status queries, query-only `processed`, single same-bytes resends
+/// on `absent` while the runtime budget allows, contradictory-signature
+/// suppression, and terminal Confirmed/Failed/Unknown classification with
+/// one preview-outcome record. The old signature-status inner loop and the
+/// independent resend port are gone; only this table drives delivery.
+pub(super) fn position_delivery(
     state: &mut PositionExecutionState,
     store: &LocalStore,
     task: TaskDescriptor,
-    signature: &uniclaviger_data::write::SignatureBytes,
+    signature: &SignatureBytes,
     transport: &dyn SolanaRpcTransport,
     write_rpc_url: Option<&str>,
 ) -> Result<PositionStatus, PositionError> {
     if task != CheckPositionSignatureStatusTask::descriptor() {
         return Err(contract());
     }
-    if let Some(status) = state.final_status {
+    if let Some(status) = state.delivery.final_status {
         return Ok(status);
     }
     if !state.broadcast_started {
@@ -577,14 +661,13 @@ pub(super) fn signature_status(
         return Err(contract());
     }
     let config = map_tx_config(write_rpc_url)?;
-    let mut attempts = 0usize;
     let mut confirmed_slot = None;
     let outcome = loop {
-        if attempts >= state.status_attempts {
+        if !state.delivery.has_status_budget() {
             break PositionStatus::Unknown;
         }
-        attempts += 1;
-        let statuses = match TxSubmitTask::new(transport, &config)
+        state.delivery.take_status_attempt();
+        let statuses = match PositionRpcTask::new(transport, &config)
             .get_signature_statuses(&[*signature])
             .into_result()
         {
@@ -594,32 +677,29 @@ pub(super) fn signature_status(
         let Some(status) = statuses.statuses.into_iter().next() else {
             break PositionStatus::Unknown;
         };
-        match status {
-            SignatureStatus::Confirmed { slot, .. } | SignatureStatus::Finalized { slot, .. } => {
+        match state.delivery.decide(status) {
+            PositionDeliveryDecision::QueryAgain => continue,
+            PositionDeliveryDecision::ResendSameBytesOnce => {
+                // A resend response is never treated as the first-broadcast
+                // rejection; its outcome is intentionally ignored and the
+                // same local signature is queried again.
+                let _ = state.resend_authorized(
+                    SubmitTransactionTask::descriptor(),
+                    &frozen,
+                    transport,
+                    write_rpc_url,
+                );
+                continue;
+            }
+            PositionDeliveryDecision::Confirmed { slot } => {
                 confirmed_slot = Some(slot);
                 break PositionStatus::Confirmed;
             }
-            SignatureStatus::Failed { .. } => break PositionStatus::Failed,
-            SignatureStatus::Processed { .. } => {
-                // Only query; never resend and never confirm a processed entry.
-                continue;
-            }
-            SignatureStatus::NotFound => {
-                if state.contradictory_send_response || !state.has_resend_budget() {
-                    break PositionStatus::Unknown;
-                }
-                state.take_resend_sequence();
-                // Explicit same-bytes resend sequence (1 or 2) on the frozen
-                // handle; the next loop iteration queries the same signature.
-                let _ = TxSubmitTask::new(transport, &config)
-                    .send_transaction(&frozen)
-                    .into_result();
-                continue;
-            }
-            SignatureStatus::Unknown { .. } => break PositionStatus::Unknown,
+            PositionDeliveryDecision::Failed => break PositionStatus::Failed,
+            PositionDeliveryDecision::Unknown => break PositionStatus::Unknown,
         }
     };
-    state.final_status = Some(outcome);
+    state.delivery.final_status = Some(outcome);
     record_outcome_for_status(state, store, outcome, confirmed_slot);
     Ok(outcome)
 }
@@ -634,7 +714,7 @@ pub(super) fn block_height(
         return Err(contract());
     }
     let config = map_tx_config(write_rpc_url)?;
-    TxSubmitTask::new(transport, &config)
+    PositionRpcTask::new(transport, &config)
         .get_block_height()
         .into_result()
         .map_err(map_tx_error)
