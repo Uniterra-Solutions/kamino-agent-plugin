@@ -1,9 +1,9 @@
 //! Private Signer Host runtime helpers: private socket directories, permissions,
-//! peer UID checks, poll/signal handling, TTY/fd passphrase entry and the
-//! single runtime event-account handle issuer.
+//! peer UID checks, poll/signal handling and the single runtime event-account
+//! handle issuer.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uniclaviger_data::signer::SignerEventAccountHandle;
 use uniclaviger_data::write::WriteErrorCode;
 use uniclaviger_openssl_signer::random_event_account_handle;
-use zeroize::Zeroizing;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 unsafe extern "C" {
@@ -36,8 +35,6 @@ unsafe extern "C" {
 #[cfg(unix)]
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, nfds: Nfds, timeout: i32) -> i32;
-    #[link_name = "read"]
-    fn raw_read(fd: RawFd, buf: *mut core::ffi::c_void, count: usize) -> isize;
     fn signal(signum: i32, handler: usize) -> usize;
 }
 
@@ -239,151 +236,4 @@ impl PollSet {
         }
         Ok((fds[0].revents & POLLIN != 0, fds[1].revents & POLLIN != 0))
     }
-}
-
-/// Read one passphrase line (max 1024 bytes) from an inherited numeric fd.
-/// Trailing CR/LF is stripped; the raw buffer is zeroized on drop.
-pub(crate) fn read_passphrase_from_fd(fd: RawFd) -> Result<Zeroizing<Vec<u8>>, WriteErrorCode> {
-    let mut bytes = Zeroizing::new(Vec::new());
-    let mut single = [0u8; 1];
-    loop {
-        let count = unsafe { raw_read(fd, single.as_mut_ptr() as *mut core::ffi::c_void, 1) };
-        if count < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(WriteErrorCode::UnlockFailed);
-        }
-        if count == 0 {
-            break;
-        }
-        if single[0] == b'\n' {
-            break;
-        }
-        if bytes.len() >= 1_024 {
-            return Err(WriteErrorCode::UnlockFailed);
-        }
-        bytes.push(single[0]);
-    }
-    if bytes.last() == Some(&b'\r') {
-        bytes.pop();
-    }
-    if bytes.is_empty() {
-        return Err(WriteErrorCode::UnlockFailed);
-    }
-    Ok(bytes)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod tty {
-    use super::*;
-
-    #[cfg(target_os = "macos")]
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Termios {
-        c_iflag: u64,
-        c_oflag: u64,
-        c_cflag: u64,
-        c_lflag: u64,
-        c_cc: [u8; 20],
-        c_ispeed: u64,
-        c_ospeed: u64,
-    }
-
-    #[cfg(target_os = "linux")]
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Termios {
-        c_iflag: u32,
-        c_oflag: u32,
-        c_cflag: u32,
-        c_lflag: u32,
-        c_line: u8,
-        c_cc: [u8; 32],
-        c_ispeed: u32,
-        c_ospeed: u32,
-    }
-
-    const TCSANOW: i32 = 0;
-
-    unsafe extern "C" {
-        fn tcgetattr(fd: i32, termios: *mut Termios) -> i32;
-        fn tcsetattr(fd: i32, optional_actions: i32, termios: *const Termios) -> i32;
-    }
-
-    struct EchoGuard {
-        fd: i32,
-        original: Termios,
-    }
-
-    impl Drop for EchoGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = tcsetattr(self.fd, TCSANOW, &self.original);
-            }
-        }
-    }
-
-    pub(crate) fn read_passphrase_from_tty() -> Result<Zeroizing<Vec<u8>>, WriteErrorCode> {
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/tty")
-            .map_err(|_| WriteErrorCode::UnlockFailed)?;
-        let fd = file.as_raw_fd();
-        let mut original: Termios = unsafe { core::mem::zeroed() };
-        // SAFETY: original is a valid writable Termios buffer on this platform.
-        let get_result = unsafe { tcgetattr(fd, &mut original as *mut Termios) };
-        if get_result != 0 {
-            return Err(WriteErrorCode::UnlockFailed);
-        }
-        let mut quiet = original;
-        quiet.c_lflag &= !0x8;
-        let set_result = unsafe { tcsetattr(fd, TCSANOW, &quiet) };
-        if set_result != 0 {
-            return Err(WriteErrorCode::UnlockFailed);
-        }
-        let _guard = EchoGuard { fd, original };
-        let _ = file.write_all(b"Passphrase: ");
-        let _ = file.flush();
-        let mut bytes = Zeroizing::new(Vec::new());
-        let mut single = [0u8; 1];
-        loop {
-            match file.read(&mut single) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if single[0] == b'\n' {
-                        break;
-                    }
-                    if bytes.len() >= 1_024 {
-                        return Err(WriteErrorCode::UnlockFailed);
-                    }
-                    bytes.push(single[0]);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(WriteErrorCode::UnlockFailed),
-            }
-        }
-        let _ = file.write_all(b"\n");
-        let _ = file.flush();
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
-        if bytes.is_empty() {
-            return Err(WriteErrorCode::UnlockFailed);
-        }
-        Ok(bytes)
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn read_passphrase_from_tty() -> Result<Zeroizing<Vec<u8>>, WriteErrorCode> {
-    tty::read_passphrase_from_tty()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn read_passphrase_from_tty() -> Result<Zeroizing<Vec<u8>>, WriteErrorCode> {
-    Err(WriteErrorCode::UnlockFailed)
 }

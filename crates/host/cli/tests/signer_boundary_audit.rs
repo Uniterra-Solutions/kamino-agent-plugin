@@ -586,7 +586,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     }
     for token in [
         "with_evm_slot",
-        "unlock_slot",
+        "UnlockTask",
+        "unlock_flow",
         "lock_slot",
         "slot_identity",
         "allocate_event_account",

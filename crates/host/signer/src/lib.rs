@@ -23,12 +23,14 @@ pub use engine::{
     DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, LockReason, MAX_COOLDOWN_SECS,
     MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS, MAX_SOCKET_TIMEOUT_SECS,
     MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS,
-    MIN_SOCKET_TIMEOUT_SECS, SignerEngine, SignerHostConfig,
+    MIN_SOCKET_TIMEOUT_SECS, SignerEngine, SignerHostConfig, UnlockInput, UnlockOutcome,
+    UnlockTask, unlock_flow,
 };
 pub use server::{
     CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, SIGN_FRAME_VERSION,
-    SIGN_FRAME_VERSION_V2, SlotControlError, SlotControlResponse, lock_command, lock_slot_command,
-    serve, serve_flow, status_command, status_slot_command, unlock_command, unlock_slot_command,
+    SIGN_FRAME_VERSION_V2, SlotControlError, SlotControlResponse, UnlockCommandOutcome,
+    lock_command, lock_slot_command, serve, serve_flow, status_command, status_slot_command,
+    unlock_command,
 };
 
 /// Binary name of the independent Signer Host executable.

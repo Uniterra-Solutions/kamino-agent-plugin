@@ -16,7 +16,9 @@ use uniclaviger_data::signer::{
     SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey};
-use uniclaviger_host_signer::{LockReason, SignerEngine, signer_unlock_flow};
+use uniclaviger_host_signer::{
+    LockReason, SignerEngine, UnlockInput, UnlockOutcome, UnlockTask, signer_unlock_flow,
+};
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
 fn pass(value: &[u8]) -> PassphraseBytes {
@@ -285,10 +287,17 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     );
 
     // Unlocking main slot does not create or authorize event capability.
-    assert_eq!(
-        engine.unlock(pass(passphrase), 30),
-        uniclaviger_openssl_signer::ControlResponse::Unlocked
-    );
+    assert!(matches!(
+        UnlockTask::new().unlock(
+            &mut engine,
+            UnlockInput {
+                slot: SignerKeySlot::SolanaEd25519,
+                passphrase: pass(passphrase),
+                now_ms: 30,
+            },
+        ),
+        UnlockOutcome::Unlocked(_)
+    ));
     assert_eq!(
         engine
             .slot_identity(SignerKeySlot::SolanaEd25519)

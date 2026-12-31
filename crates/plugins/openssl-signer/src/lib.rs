@@ -31,8 +31,17 @@
 //! ```compile_fail
 //! use uniclaviger_openssl_signer::key_file_snapshot;
 //! ```
-use std::path::Path;
-
+//!
+//! Unlock key operations are single closed task machines; the old bare unlock
+//! function -> task wrapper -> raw key helper chain is withdrawn:
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::unlock_key;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::unlock_evm_key;
+//! ```
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode};
 
@@ -42,25 +51,17 @@ mod task;
 /// Pure data shapes for the signer-host control protocol (unlock/lock/status).
 pub mod control;
 
-pub use control::{ControlRequest, ControlResponse, PassphraseBytes};
+pub use control::{
+    ControlRequest, ControlResponse, PassphraseBytes, RequestUnlockInput, RequestUnlockOutcome,
+    RequestUnlockTask, UnlockChannel, UnlockControlRequest, request_unlock_flow,
+};
 pub use key_store::{EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey};
 pub use task::{
     HardenOutcome, HardenTask, InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER,
-    OpenSslCapabilities, ProbeInput, ProbeOutcome, ProbeTask, harden_flow, inspect_key_flow,
-    probe_flow,
+    OpenSslCapabilities, ProbeInput, ProbeOutcome, ProbeTask, UnlockPrimaryOutcome,
+    UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask, harden_flow, inspect_key_flow,
+    probe_flow, unlock_primary_flow, unlock_secondary_flow,
 };
-
-/// Decrypt the encrypted PKCS#8 Ed25519 PEM at `path` with the supplied
-/// passphrase, verify the derived public key equals `expected_public_key`, and
-/// return an opaque unlocked key cached in memory. The passphrase buffer is
-/// zeroized immediately on every path.
-pub fn unlock_key(
-    path: &Path,
-    expected_public_key: &SignerPublicKey,
-    passphrase: &mut PassphraseBytes,
-) -> Result<UnlockedKey, WriteErrorCode> {
-    task::unlock_key_task(path, expected_public_key, passphrase)
-}
 
 /// Sign the complete unsigned message bytes with a cached unlocked key.
 pub fn sign_message(key: &UnlockedKey, message: &[u8]) -> Result<SignatureBytes, WriteErrorCode> {
@@ -81,21 +82,6 @@ pub fn evm_address_from_public_key(
     public_key: &EvmPublicKey,
 ) -> Result<EvmAddress, WriteErrorCode> {
     key_store::evm_address_from_public_key_bytes(public_key)
-}
-
-/// Decrypt the encrypted PKCS#8 secp256k1 PEM at `path` with the supplied
-/// passphrase, verify the derived public key and address equal the expected
-/// identity, and return an opaque unlocked EVM key cached in memory. The
-/// passphrase buffer is zeroized immediately on every path. Wrong key types,
-/// plaintext/unencrypted keys, malformed PEM and a missing secp256k1
-/// capability fail closed.
-pub fn unlock_evm_key(
-    path: &Path,
-    expected_public_key: &EvmPublicKey,
-    expected_address: &EvmAddress,
-    passphrase: &mut PassphraseBytes,
-) -> Result<UnlockedEvmKey, WriteErrorCode> {
-    task::unlock_evm_key_task(path, expected_public_key, expected_address, passphrase)
 }
 
 /// Sign a 32-byte digest with a cached unlocked EVM key, returning canonical
