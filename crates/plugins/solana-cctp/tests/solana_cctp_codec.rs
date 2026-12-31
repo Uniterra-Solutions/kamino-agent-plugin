@@ -14,8 +14,9 @@ use uniclaviger_data::bridge::{UnknownReason, UnknownReasonCode};
 use uniclaviger_data::shapes::{MintId, Slot, WalletAddress};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, UnsignedMessage};
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, CctpPlan, CctpSignerSignature, ObservedSolanaAccount, ReceivePlanRequest,
-    SolanaCctpTask, SolanaFeeQuote,
+    AssessFeesInput, AssessFeesOutcome, AssessFeesTask, BurnPlanRequest, CctpPlan,
+    CctpSignerSignature, ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask,
+    SolanaFeeAccount, SolanaFeeQuote,
 };
 
 const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -379,8 +380,19 @@ fn receive_message_compiles_single_signer_and_rejects_bad_blockhash() {
 #[test]
 fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
     let task = SolanaCctpTask::new();
-    let known = task.assess_fees(
-        428,
+    let assess_task = AssessFeesTask::new();
+    let assess = |account: SolanaFeeAccount, quote: &SolanaFeeQuote| {
+        match assess_task.run(AssessFeesInput::Assess { account, quote }) {
+            AssessFeesOutcome::Costs(assessment) => assessment,
+            other => panic!("expected Costs, got {other:?}"),
+        }
+    };
+    let burn_account = SolanaFeeAccount::BurnEvent {
+        amount: UsdcAmount::parse_decimal("100").unwrap(),
+        fee_bound: UsdcFee::parse_decimal("0.5").unwrap(),
+    };
+    let known = assess(
+        burn_account,
         &SolanaFeeQuote {
             network_fee_lamports: Fact::Known(5_000),
             rent_lamports: Fact::Known(2_039_280),
@@ -400,8 +412,8 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
     assert!(known.error.is_none());
 
     let reason = UnknownReason::new(UnknownReasonCode::RateLimited, "RPC rate limited").unwrap();
-    let unknown_fee = task.assess_fees(
-        428,
+    let unknown_fee = assess(
+        burn_account,
         &SolanaFeeQuote {
             network_fee_lamports: Fact::Unknown(reason.clone()),
             rent_lamports: Fact::Known(2_039_280),
@@ -420,8 +432,8 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
         "FeeUnknown"
     );
 
-    let unknown_rent = task.assess_fees(
-        9,
+    let unknown_rent = assess(
+        SolanaFeeAccount::UsedNonce,
         &SolanaFeeQuote {
             network_fee_lamports: Fact::Known(5_000),
             rent_lamports: Fact::Unknown(
@@ -430,6 +442,7 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
             available_lamports: Fact::Known(3_000_000),
         },
     );
+    assert_eq!(unknown_rent.account_bytes, 9);
     assert!(unknown_rent.rent.known().is_none());
     assert!(unknown_rent.total_lamports.known().is_none());
     assert!(!unknown_rent.sufficient);
@@ -438,8 +451,8 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
         "FeeUnknown"
     );
 
-    let zero_quote = task.assess_fees(
-        428,
+    let zero_quote = assess(
+        burn_account,
         &SolanaFeeQuote {
             network_fee_lamports: Fact::Known(0),
             rent_lamports: Fact::Known(2_039_280),
@@ -452,8 +465,8 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
         "FeeUnknown"
     );
 
-    let no_chain_fee = task.assess_fees(
-        428,
+    let no_chain_fee = assess(
+        burn_account,
         &SolanaFeeQuote {
             network_fee_lamports: Fact::Known(5_000),
             rent_lamports: Fact::Known(2_039_280),
@@ -464,8 +477,8 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
         no_chain_fee.error.as_ref().unwrap().code().as_str(),
         "InsufficientChainFee"
     );
-    let no_rent = task.assess_fees(
-        428,
+    let no_rent = assess(
+        burn_account,
         &SolanaFeeQuote {
             network_fee_lamports: Fact::Known(5_000),
             rent_lamports: Fact::Known(2_039_280),
@@ -475,6 +488,69 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
     assert_eq!(
         no_rent.error.as_ref().unwrap().code().as_str(),
         "InsufficientRent"
+    );
+
+    let missing_account = assess(
+        SolanaFeeAccount::Explicit(0),
+        &SolanaFeeQuote {
+            network_fee_lamports: Fact::Known(5_000),
+            rent_lamports: Fact::Known(2_039_280),
+            available_lamports: Fact::Known(3_000_000),
+        },
+    );
+    assert_eq!(missing_account.account_bytes, 0);
+    assert_eq!(
+        missing_account.error.as_ref().unwrap().code().as_str(),
+        "InvalidInput"
+    );
+
+    let account_bytes = |account: SolanaFeeAccount| {
+        match assess_task.run(AssessFeesInput::AccountBytes { account }) {
+            AssessFeesOutcome::AccountBytes(bytes) => bytes,
+            other => panic!("expected AccountBytes, got {other:?}"),
+        }
+    };
+    assert_eq!(account_bytes(burn_account), 428);
+    assert_eq!(account_bytes(SolanaFeeAccount::UsedNonce), 9);
+    assert_eq!(account_bytes(SolanaFeeAccount::RecipientAta), 165);
+
+    let rent = |account: SolanaFeeAccount, rent_lamports: &Fact<u64>| {
+        match assess_task.run(AssessFeesInput::Rent {
+            account,
+            rent_lamports,
+        }) {
+            AssessFeesOutcome::Rent(fact) => fact,
+            other => panic!("expected Rent, got {other:?}"),
+        }
+    };
+    let recipient_rent = rent(
+        SolanaFeeAccount::RecipientAta,
+        &Fact::Known(2_039_280),
+    );
+    assert_eq!(
+        recipient_rent.known().unwrap().account_bytes(),
+        165
+    );
+    assert_eq!(recipient_rent.known().unwrap().lamports(), 2_039_280);
+    let unknown_rent_reason =
+        UnknownReason::new(UnknownReasonCode::SourceUnavailable, "rent unavailable").unwrap();
+    let unknown_rent_fact = rent(
+        SolanaFeeAccount::RecipientAta,
+        &Fact::Unknown(unknown_rent_reason.clone()),
+    );
+    assert!(unknown_rent_fact.known().is_none());
+    assert_eq!(
+        unknown_rent_fact.unknown_reason().unwrap().code(),
+        UnknownReasonCode::SourceUnavailable
+    );
+    let zero_rent_fact = rent(
+        SolanaFeeAccount::RecipientAta,
+        &Fact::Known(0),
+    );
+    assert!(zero_rent_fact.known().is_none());
+    assert_eq!(
+        zero_rent_fact.unknown_reason().unwrap().code(),
+        UnknownReasonCode::UnsupportedFormat
     );
 
     let (owner_signing, owner) = key(3);

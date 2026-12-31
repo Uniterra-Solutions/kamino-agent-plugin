@@ -56,14 +56,15 @@ mod program;
 pub mod task;
 
 pub use task::{
-    BurnPlan, BurnPlanRequest, CctpAccountMeta, CctpInstructionView, CctpPlan, CctpSignerSignature,
-    CheckEventAccountInput, CheckEventAccountOutcome, CheckEventAccountTask,
-    CompiledCctpTransaction, EventAccountStatus, ExtractedCctpMessage, ExtractReceivedInput,
-    ExtractReceivedOutcome, ExtractReceivedTask, ExtractSentInput, ExtractSentOutcome,
-    ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask,
-    MessageReceivedEvent, MessageSentEvent, ObservedSolanaAccount, ObservedSolanaInstruction,
-    ObservedSolanaTransaction, ReceivePlan, ReceivePlanRequest, ResolveRecipientInput,
-    ResolveRecipientOutcome, ResolveRecipientTask, SolanaCctpTask, SolanaFeeAssessment,
-    SolanaFeeQuote, VerifiedSolanaTransaction, check_event_account_flow, extract_received_flow,
+    AssessFeesInput, AssessFeesOutcome, AssessFeesTask, BurnPlan, BurnPlanRequest,
+    CctpAccountMeta, CctpInstructionView, CctpPlan, CctpSignerSignature, CheckEventAccountInput,
+    CheckEventAccountOutcome, CheckEventAccountTask, CompiledCctpTransaction, EventAccountStatus,
+    ExtractedCctpMessage, ExtractReceivedInput, ExtractReceivedOutcome, ExtractReceivedTask,
+    ExtractSentInput, ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput,
+    MatchEventTemplateOutcome, MatchEventTemplateTask, MessageReceivedEvent, MessageSentEvent,
+    ObservedSolanaAccount, ObservedSolanaInstruction, ObservedSolanaTransaction, ReceivePlan,
+    ReceivePlanRequest, ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask,
+    SolanaCctpTask, SolanaFeeAccount, SolanaFeeAssessment, SolanaFeeQuote,
+    VerifiedSolanaTransaction, assess_fees_flow, check_event_account_flow, extract_received_flow,
     extract_sent_flow, match_event_template_flow, resolve_recipient_flow, solana_cctp_flow,
 };

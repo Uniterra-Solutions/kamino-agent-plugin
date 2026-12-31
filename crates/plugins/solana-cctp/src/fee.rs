@@ -11,6 +11,9 @@ use uniclaviger_data::bridge::{
 };
 
 use crate::program::bridge_error;
+use crate::task::SolanaFeeAccount;
+
+const USED_NONCE_ACCOUNT_BYTES: u64 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FeeAssessmentInternal {
@@ -23,6 +26,43 @@ pub(crate) struct FeeAssessmentInternal {
 
 fn unknown_fact_message(code: UnknownReasonCode, message: &'static str) -> UnknownReason {
     UnknownReason::new(code, message).expect("fixed unknown reason is valid")
+}
+
+pub(crate) fn account_bytes(account: &SolanaFeeAccount) -> u64 {
+    match account {
+        SolanaFeeAccount::BurnEvent { amount, fee_bound } => {
+            let message_bytes = crate::message::burn_message_len(
+                amount.base_units(),
+                fee_bound.base_units(),
+            );
+            crate::event::message_sent_account_size(message_bytes) as u64
+        }
+        SolanaFeeAccount::UsedNonce => USED_NONCE_ACCOUNT_BYTES,
+        SolanaFeeAccount::RecipientAta => crate::ata::SPL_TOKEN_ACCOUNT_LEN as u64,
+        SolanaFeeAccount::Explicit(bytes) => *bytes,
+    }
+}
+
+pub(crate) fn stage_for(account: &SolanaFeeAccount) -> BridgeStage {
+    match account {
+        SolanaFeeAccount::BurnEvent { .. } => BridgeStage::Burn,
+        SolanaFeeAccount::UsedNonce => BridgeStage::Receive,
+        SolanaFeeAccount::RecipientAta | SolanaFeeAccount::Explicit(_) => BridgeStage::Quote,
+    }
+}
+
+pub(crate) fn rent_fact(account_bytes: u64, rent_lamports: &Fact<u64>) -> Fact<SolanaRentEstimate> {
+    match rent_lamports {
+        Fact::Known(value) if *value > 0 && account_bytes > 0 => Fact::Known(
+            SolanaRentEstimate::new(account_bytes, *value)
+                .expect("positive rent estimate is valid"),
+        ),
+        Fact::Known(_) => Fact::Unknown(unknown_fact_message(
+            UnknownReasonCode::UnsupportedFormat,
+            "Solana rent quote is invalid",
+        )),
+        Fact::Unknown(reason) => Fact::Unknown(reason.clone()),
+    }
 }
 
 pub(crate) fn assess_fee_quote(
