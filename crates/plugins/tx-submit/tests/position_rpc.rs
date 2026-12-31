@@ -22,9 +22,9 @@ use uniclaviger_data::write::{
 use uniclaviger_tx_submit::{
     Commitment, PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
     ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError,
-    SendOutcome, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitOutcome,
-    TxSubmitResultClass, TxSubmitTask, WalletBalance, quote_fee_flow, quote_rent_flow,
-    read_blockhash_flow,
+    SendOutcome, SimulateRequest, SimulateTask, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
+    TxSubmitOutcome, TxSubmitResultClass, TxSubmitTask, WalletBalance, quote_fee_flow,
+    quote_rent_flow, read_blockhash_flow, simulate_flow,
 };
 
 const ENDPOINT: &str = "https://rpc.position-rpc.test/rpc";
@@ -76,6 +76,33 @@ fn wrong_signature() -> SignatureBytes {
 
 fn config() -> TxSubmitConfig {
     TxSubmitConfig::new(Network::MainnetBeta, ENDPOINT, Commitment::Confirmed).unwrap()
+}
+
+fn simulate_message(
+    transport: &ScriptedTransport,
+    cfg: &TxSubmitConfig,
+    message: &UnsignedMessage,
+) -> uniclaviger_tx_submit::SimulateOutcome {
+    SimulateTask::new(transport, cfg).run(&SimulateRequest::new(
+        message.clone(),
+        MessageDigest::from_bytes([0x11; 32]),
+    ))
+}
+
+fn simulate_position(
+    transport: &ScriptedTransport,
+    cfg: &TxSubmitConfig,
+    message: &UnsignedMessage,
+    digest: MessageDigest,
+    before: &[PositionAccountSnapshot],
+    min_context_slot: Option<Slot>,
+) -> uniclaviger_tx_submit::SimulateOutcome {
+    SimulateTask::new(transport, cfg).run(&SimulateRequest::position(
+        message.clone(),
+        digest,
+        before.to_vec(),
+        min_context_slot,
+    ))
 }
 
 fn wallet() -> WalletAddress {
@@ -405,25 +432,27 @@ fn simulate_request_uses_full_zero_placeholder_envelope_and_rejects_bare_or_over
     let oversized = UnsignedMessage::new(vec![0x80; 1232]).unwrap();
     let transport = ScriptedTransport::new(Vec::new());
     let cfg = config();
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let outcome = task.simulate_transaction(&oversized);
+    let outcome = simulate_message(&transport, &cfg, &oversized);
+    assert_eq!(outcome.terminal, simulate_flow::State::ChainFailed);
     assert_eq!(outcome.result_class, TxSubmitResultClass::Failed);
     assert_eq!(outcome.error, Some(TxSubmitError::InvalidRequest));
-    assert!(outcome.result.is_none());
+    assert!(outcome.receipt.is_none());
     assert!(transport.requests().is_empty());
 
     // Negative: duplicate required post accounts are refused locally.
     let before = before_accounts();
     let duplicate = vec![before[0].clone(), before[0].clone()];
     let transport = ScriptedTransport::new(Vec::new());
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let outcome = task.simulate_position_transaction(
+    let outcome = simulate_position(
+        &transport,
+        &cfg,
         &message(),
         MessageDigest::from_bytes([1u8; 32]),
         &duplicate,
+        None,
     );
     assert_eq!(outcome.error, Some(TxSubmitError::InvalidRequest));
-    assert!(outcome.result.is_none());
+    assert!(outcome.receipt.is_none());
     assert!(transport.requests().is_empty());
 
     // Positive: the complete one-signature placeholder envelope is sent and
@@ -433,11 +462,10 @@ fn simulate_request_uses_full_zero_placeholder_envelope_and_rejects_bare_or_over
         Some(post_accounts_result(&before)),
         483_058_428,
     ))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
     let digest = MessageDigest::from_bytes([9u8; 32]);
-    let outcome = task
-        .simulate_position_transaction(&message(), digest, &before)
-        .into_result()
+    let outcome = simulate_position(&transport, &cfg, &message(), digest, &before, None)
+        .into_position_result()
+        .completed()
         .expect("simulation receipt");
     assert_eq!(outcome.message().bytes(), message_bytes.as_slice());
     assert_eq!(outcome.message_digest(), digest);
@@ -523,8 +551,9 @@ fn simulate_request_uses_full_zero_placeholder_envelope_and_rejects_bare_or_over
     // accounts are required.
     let transport =
         ScriptedTransport::new(vec![ok_response(simulation_result(Value::Null, None, 42))]);
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let outcome = task.simulate_transaction(&message()).into_result().unwrap();
+    let outcome = simulate_message(&transport, &cfg, &message())
+        .into_result()
+        .unwrap();
     assert_eq!(outcome, SimulationOutcome::passed(Some(12_345)));
     let body = transport.request_json(0);
     assert_eq!(
@@ -608,11 +637,11 @@ fn simulation_negative_responses_never_become_success_or_receipt() {
         missing_value,
     ] {
         let transport = ScriptedTransport::new(vec![ok_body(body)]);
-        let task = TxSubmitTask::new(&transport, &cfg);
-        let outcome = task.simulate_transaction(&message());
+        let outcome = simulate_message(&transport, &cfg, &message());
+        assert_eq!(outcome.terminal, simulate_flow::State::ChainFailed);
         assert_eq!(outcome.result_class, TxSubmitResultClass::Malformed);
         assert_eq!(outcome.error, Some(TxSubmitError::MalformedResponse));
-        assert!(outcome.result.is_none());
+        assert!(outcome.receipt.is_none());
         assert_eq!(transport.requests().len(), 1);
     }
     for body in [
@@ -622,16 +651,19 @@ fn simulation_negative_responses_never_become_success_or_receipt() {
         missing_owner,
     ] {
         let transport = ScriptedTransport::new(vec![ok_body(body)]);
-        let task = PositionRpcTask::new(&transport, &cfg);
-        let outcome = task.simulate_position_transaction(
+        let outcome = simulate_position(
+            &transport,
+            &cfg,
             &message(),
             MessageDigest::from_bytes([1u8; 32]),
             &before,
+            None,
         );
+        assert_eq!(outcome.terminal, simulate_flow::State::ChainFailed);
         assert_eq!(outcome.result_class, TxSubmitResultClass::Malformed);
         assert_eq!(outcome.error, Some(TxSubmitError::MalformedResponse));
         assert!(
-            outcome.result.is_none(),
+            outcome.receipt.is_none(),
             "malformed response yields no receipt"
         );
         assert_eq!(transport.requests().len(), 1);
@@ -654,16 +686,24 @@ fn simulation_negative_responses_never_become_success_or_receipt() {
         }
     });
     let transport = ScriptedTransport::new(vec![ok_body(failed_err)]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let receipt = task
-        .simulate_position_transaction(&message(), MessageDigest::from_bytes([2u8; 32]), &[])
-        .into_result()
-        .unwrap();
-    assert_eq!(
-        receipt.outcome(),
-        &SimulationOutcome::failed(WriteErrorCode::WithdrawWouldViolateHealth, Some(45_000))
+    let outcome = simulate_position(
+        &transport,
+        &cfg,
+        &message(),
+        MessageDigest::from_bytes([2u8; 32]),
+        &[],
+        None,
     );
-    assert_ne!(receipt.outcome(), &SimulationOutcome::passed(None));
+    assert_eq!(outcome.terminal, simulate_flow::State::ProgramRejected);
+    assert_eq!(
+        outcome.simulation,
+        Some(SimulationOutcome::failed(
+            WriteErrorCode::WithdrawWouldViolateHealth,
+            Some(45_000)
+        ))
+    );
+    assert_ne!(outcome.simulation, Some(SimulationOutcome::passed(None)));
+    assert!(outcome.receipt.is_none());
 
     // Negative: HTTP 429 / timeout / malformed JSON are classified without
     // fabricating a receipt or retrying implicitly.
@@ -685,15 +725,18 @@ fn simulation_negative_responses_never_become_success_or_receipt() {
         ),
     ] {
         let transport = ScriptedTransport::new(vec![response]);
-        let task = PositionRpcTask::new(&transport, &cfg);
-        let outcome = task.simulate_position_transaction(
+        let outcome = simulate_position(
+            &transport,
+            &cfg,
             &message(),
             MessageDigest::from_bytes([3u8; 32]),
             &[],
+            None,
         );
+        assert_eq!(outcome.terminal, simulate_flow::State::ChainFailed);
         assert_eq!(outcome.result_class, class);
         assert_eq!(outcome.error, Some(error));
-        assert!(outcome.result.is_none());
+        assert!(outcome.receipt.is_none());
         assert_eq!(transport.requests().len(), 1, "no implicit transport retry");
     }
 }
@@ -1274,10 +1317,13 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
                 .run(&QuoteFeeRequest::position(message.clone(), None))
                 .error,
             task.get_block_height().error,
-            task.simulate_position_transaction(
+            simulate_position(
+                &transport,
+                &cfg,
                 &message,
                 MessageDigest::from_bytes([1u8; 32]),
                 &before,
+                None,
             )
             .error,
             task.send_frozen_transaction(&signed).error,
@@ -1317,7 +1363,6 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
 
     // Counterexample: zero floors are refused locally with zero requests.
     let transport = ScriptedTransport::new(Vec::new());
-    let task = PositionRpcTask::new(&transport, &cfg);
     let zero_blockhash = ReadBlockhashTask::new(&transport, &cfg)
         .run(&ReadBlockhashRequest {
             min_context_slot: Some(Slot(0)),
@@ -1340,7 +1385,8 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
     assert_eq!(zero_fee.terminal, quote_fee_flow::State::PreflightRejected);
     assert!(zero_fee.into_position_result().failure().is_some());
     assert!(
-        task.simulate_position_transaction_at(&message, digest, &before, Slot(0))
+        simulate_position(&transport, &cfg, &message, digest, &before, Some(Slot(0)))
+            .into_position_result()
             .failure()
             .is_some()
     );
@@ -1442,17 +1488,21 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
         Some(post_accounts_result(&before)),
         129,
     ))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let early_simulation = task.simulate_position_transaction_with_context(
-        &message,
-        digest,
-        &before,
-        Slot(100),
-        Some(Slot(120)),
-        Slot(130),
+    let floor = PositionRpcTask::latest_context_floor(Slot(100), Some(Slot(120)), Slot(130))
+        .completed()
+        .expect("latest floor");
+    let early_simulation =
+        simulate_position(&transport, &cfg, &message, digest, &before, Some(floor));
+    assert_eq!(
+        early_simulation.terminal,
+        simulate_flow::State::ContextTooOld
     );
     assert_eq!(
-        early_simulation.failure().unwrap().code(),
+        early_simulation
+            .into_position_result()
+            .failure()
+            .unwrap()
+            .code(),
         "SimulationFailed"
     );
     let simulation_request = transport.request_json(0);
@@ -1470,16 +1520,8 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
         Some(post_accounts_result(&before)),
         130,
     ))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let receipt = task
-        .simulate_position_transaction_with_context(
-            &message,
-            digest,
-            &before,
-            Slot(100),
-            Some(Slot(120)),
-            Slot(130),
-        )
+    let receipt = simulate_position(&transport, &cfg, &message, digest, &before, Some(floor))
+        .into_position_result()
         .completed()
         .expect("simulation at latest floor");
     assert_eq!(receipt.slot(), Slot(130));
@@ -1510,7 +1552,6 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
             10,
         )),
     ]);
-    let task = PositionRpcTask::new(&transport, &cfg);
     assert!(
         ReadBlockhashTask::new(&transport, &cfg)
             .run(&ReadBlockhashRequest {
@@ -1526,8 +1567,8 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
             .is_some()
     );
     assert!(
-        task.simulate_position_transaction(&message, digest, &before)
-            .result
+        simulate_position(&transport, &cfg, &message, digest, &before, None)
+            .receipt
             .is_some()
     );
     for index in 0..3 {
@@ -1580,22 +1621,28 @@ fn simulation_at_preserves_created_and_closed_post_accounts() {
         Some(accounts_response.clone()),
         11,
     ))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let old = task.simulate_position_transaction(&message(), digest, &before);
+    let old = simulate_position(&transport, &cfg, &message(), digest, &before, None);
     assert_eq!(old.error, Some(TxSubmitError::MalformedResponse));
-    assert!(old.result.is_none());
+    assert!(old.receipt.is_none());
 
-    // Negative: wrong post account count is still rejected by the new method.
+    // Negative: wrong post account count is still rejected by the explicit-floor method.
     let transport = ScriptedTransport::new(vec![ok_response(simulation_result(
         Value::Null,
         Some(json!([Value::Null])),
         11,
     ))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
     assert!(
-        task.simulate_position_transaction_at(&message(), digest, &before, Slot(10))
-            .failure()
-            .is_some()
+        simulate_position(
+            &transport,
+            &cfg,
+            &message(),
+            digest,
+            &before,
+            Some(Slot(10))
+        )
+        .into_position_result()
+        .failure()
+        .is_some()
     );
 
     // Positive: new method represents explicit closure as zero/empty and
@@ -1605,11 +1652,17 @@ fn simulation_at_preserves_created_and_closed_post_accounts() {
         Some(accounts_response),
         11,
     ))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let receipt = task
-        .simulate_position_transaction_at(&message(), digest, &before, Slot(10))
-        .completed()
-        .expect("created and closed post accounts");
+    let receipt = simulate_position(
+        &transport,
+        &cfg,
+        &message(),
+        digest,
+        &before,
+        Some(Slot(10)),
+    )
+    .into_position_result()
+    .completed()
+    .expect("created and closed post accounts");
     assert_eq!(receipt.account_diffs().len(), 2);
     let closed = &receipt.account_diffs()[0];
     assert_eq!(closed.address(), before[0].address());

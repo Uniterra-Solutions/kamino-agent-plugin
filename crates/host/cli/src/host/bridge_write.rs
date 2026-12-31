@@ -44,7 +44,7 @@ use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridge
 use uniclaviger_tx_submit::{
     QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
     QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SignatureStatus,
-    SignatureStatuses, TxSubmitTask,
+    SignatureStatuses, SimulateRequest, SimulateTask, TxSubmitTask,
 };
 
 use super::bridge_read::{
@@ -668,7 +668,6 @@ fn compile_burn_plan(
         _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
     let config = solana_tx_config(deps)?;
-    let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
     let blockhash = match retry_solana(deps, || {
         ReadBlockhashTask::new(deps.solana_transport, &config).run(&ReadBlockhashRequest {
             min_context_slot: None,
@@ -719,14 +718,17 @@ fn compile_burn_plan(
     };
     let plan = planner.plan_burn(&request)?;
     let compiled = planner.compile(&CctpPlan::Burn(plan), &blockhash.blockhash)?;
-    let detailed = tx_task.simulate_transaction_detailed(compiled.unsigned_message());
-    let raw_diagnostic = detailed.diagnostic;
-    let simulated = detailed.outcome;
-    let receipt = match simulated {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
-            ..
-        } => {
+    let simulated = SimulateTask::new(deps.solana_transport, &config).run(&SimulateRequest::new(
+        compiled.unsigned_message().clone(),
+        compiled.message_digest(),
+    ));
+    let raw_diagnostic = simulated.diagnostic;
+    let receipt = match (simulated.terminal, simulated.simulation, simulated.error) {
+        (
+            uniclaviger_tx_submit::simulate_flow::State::Receipt,
+            Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
+            _,
+        ) => {
             let slot = Slot(blockhash.context_slot.get().max(1));
             let diff = BridgeStateDiff::new(
                 BridgeChain::SolanaMainnetBeta,
@@ -746,14 +748,14 @@ fn compile_burn_plan(
             )
             .map_err(|_| unsupported_stage(BridgeStage::Simulate))?
         }
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result:
-                Some(uniclaviger_data::write::SimulationOutcome::Failed {
-                    error: write_error,
-                    units_consumed,
-                }),
-            ..
-        } => {
+        (
+            uniclaviger_tx_submit::simulate_flow::State::ProgramRejected,
+            Some(uniclaviger_data::write::SimulationOutcome::Failed {
+                error: write_error,
+                units_consumed,
+            }),
+            _,
+        ) => {
             let diagnostics = bridge_simulation_diagnostics_from_write_error(
                 write_error,
                 units_consumed,
@@ -769,9 +771,12 @@ fn compile_burn_plan(
                 diagnostics,
             });
         }
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            error: Some(error), ..
-        } => {
+        (
+            uniclaviger_tx_submit::simulate_flow::State::ContextTooOld
+            | uniclaviger_tx_submit::simulate_flow::State::ChainFailed,
+            _,
+            Some(error),
+        ) => {
             let diagnostics =
                 bridge_simulation_diagnostics_from_tx_error(error, raw_diagnostic.as_ref());
             return Err(SimulationFailure {
@@ -1140,7 +1145,6 @@ fn solana_compiled_receive(
     let recipient_token_account = read_solana_account(deps, solana_recipient.ata())?;
     let usdc_mint_account = read_mint_account(deps)?;
     let config = solana_tx_config(deps)?;
-    let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
     let blockhash = match retry_solana(deps, || {
         ReadBlockhashTask::new(deps.solana_transport, &config).run(&ReadBlockhashRequest {
             min_context_slot: None,
@@ -1189,12 +1193,16 @@ fn solana_compiled_receive(
     };
     let plan = planner.plan_receive(&request)?;
     let compiled = planner.compile(&CctpPlan::Receive(plan), &blockhash.blockhash)?;
-    let simulated = tx_task.simulate_transaction(compiled.unsigned_message());
-    let receipt = match simulated {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
-            ..
-        } => {
+    let simulated = SimulateTask::new(deps.solana_transport, &config).run(&SimulateRequest::new(
+        compiled.unsigned_message().clone(),
+        compiled.message_digest(),
+    ));
+    let receipt = match (simulated.terminal, simulated.simulation, simulated.error) {
+        (
+            uniclaviger_tx_submit::simulate_flow::State::Receipt,
+            Some(uniclaviger_data::write::SimulationOutcome::Passed { .. }),
+            _,
+        ) => {
             let slot = Slot(blockhash.context_slot.get().max(1));
             let diff = BridgeStateDiff::new(
                 BridgeChain::SolanaMainnetBeta,
@@ -1214,10 +1222,11 @@ fn solana_compiled_receive(
             )
             .map_err(|_| unsupported_stage(BridgeStage::Simulate))?
         }
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(uniclaviger_data::write::SimulationOutcome::Failed { .. }),
-            ..
-        } => {
+        (
+            uniclaviger_tx_submit::simulate_flow::State::ProgramRejected,
+            Some(uniclaviger_data::write::SimulationOutcome::Failed { .. }),
+            _,
+        ) => {
             return Err(bridge_error(
                 BridgeErrorCode::SimulationFailed,
                 BridgeStage::Simulate,
@@ -1225,9 +1234,12 @@ fn solana_compiled_receive(
                 "receive simulation failed; verify the attestation proof and destination accounts",
             ));
         }
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            error: Some(error), ..
-        } => {
+        (
+            uniclaviger_tx_submit::simulate_flow::State::ContextTooOld
+            | uniclaviger_tx_submit::simulate_flow::State::ChainFailed,
+            _,
+            Some(error),
+        ) => {
             return Err(tx_error(error, BridgeStage::Simulate));
         }
         _ => return Err(unsupported_stage(BridgeStage::Simulate)),

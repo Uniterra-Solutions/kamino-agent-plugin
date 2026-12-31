@@ -2,12 +2,12 @@
 //!
 //! Wraps the single ReadBlockhash operation (`getLatestBlockhash`), the single
 //! QuoteFee operation (`getFeeForMessage`), the single QuoteRent operation
-//! (`getMinimumBalanceForRentExemption`) and the remaining
-//! `simulateTransaction`, `sendTransaction`, `getSignatureStatuses` and
-//! `getBlockHeight` calls behind an injected [`SolanaRpcTransport`]. The plugin
-//! is mainnet-only (other networks issue zero requests), never sleeps, retries,
-//! polls or backs off, and only sends the exact frozen `SignedTransaction`
-//! bytes it is given.
+//! (`getMinimumBalanceForRentExemption`), the single Simulate operation
+//! (`simulateTransaction`) and the remaining `sendTransaction`,
+//! `getSignatureStatuses` and `getBlockHeight` calls behind an injected
+//! [`SolanaRpcTransport`]. The plugin is mainnet-only (other networks issue
+//! zero requests), never sleeps, retries, polls or backs off, and only sends
+//! the exact frozen `SignedTransaction` bytes it is given.
 //!
 //! Wire, JSON and classification helpers stay crate private:
 //!
@@ -114,15 +114,37 @@
 //! }
 //! ```
 
+//! Simulate keeps its handle fields private and is the only simulation entry;
+//! the old duplicate simulation methods are gone:
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{SimulateTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = SimulateTask { transport, config };
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{SolanaRpcTransport, TxSubmitConfig, TxSubmitTask};
+//! use uniclaviger_data::write::UnsignedMessage;
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig, message: &UnsignedMessage) {
+//!     let _ = TxSubmitTask::new(transport, config).simulate_transaction(message);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{PositionRpcTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = PositionRpcTask::new(transport, config).simulate_position_transaction_at;
+//! }
+//! ```
+//!
 use uniclaviger_component_task_contract::contracts::{
-    CheckSignatureStatusTask, SimulateTransactionTask, SubmitTransactionTask, TaskContract,
-    TaskKind,
+    CheckSignatureStatusTask, SubmitTransactionTask, TaskContract, TaskKind,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, SafeError, SafeErrorCode, Slot, WalletAddress};
-use uniclaviger_data::write::{
-    SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage, WriteErrorCode,
-};
+use uniclaviger_data::write::{SignatureBytes, SignedTransaction, WriteErrorCode};
 
 mod position;
 mod rpc;
@@ -137,14 +159,11 @@ pub mod task;
 
 pub use task::{
     QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
-    QuoteRentTask, ReadBlockhashOutcome, ReadBlockhashRequest, ReadBlockhashTask,
-    SimulationCallOutcome, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
-    quote_fee_flow, quote_rent_flow, read_blockhash_flow, tx_submit_flow,
+    QuoteRentTask, ReadBlockhashOutcome, ReadBlockhashRequest, ReadBlockhashTask, SimulateOutcome,
+    SimulateRequest, SimulateTask, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    quote_fee_flow, quote_rent_flow, read_blockhash_flow, simulate_flow, tx_submit_flow,
 };
 
-/// T1 task-contract kind bindings for Host wiring.
-pub const SIMULATE_TRANSACTION_TASK_KIND: TaskKind =
-    <SimulateTransactionTask as TaskContract>::KIND;
 /// T1 task-contract kind bindings for Host wiring.
 pub const SUBMIT_TRANSACTION_TASK_KIND: TaskKind = <SubmitTransactionTask as TaskContract>::KIND;
 /// T1 task-contract kind bindings for Host wiring.
@@ -421,34 +440,6 @@ impl<'a> TxSubmitTask<'a> {
             transport,
             config,
             frozen: None,
-        }
-    }
-
-    pub fn simulate_transaction(
-        &self,
-        message: &UnsignedMessage,
-    ) -> TxSubmitOutcome<SimulationOutcome> {
-        self.simulate_transaction_detailed(message).outcome
-    }
-
-    /// Simulate one unsigned transaction envelope and preserve bounded raw RPC
-    /// error/log details alongside the unchanged fixed outcome classification.
-    pub fn simulate_transaction_detailed(
-        &self,
-        message: &UnsignedMessage,
-    ) -> SimulationCallOutcome {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        let (outcome, diagnostic) = rpc::call_simulation(transport, config, move || {
-            Ok((
-                "simulateTransaction",
-                rpc::simulate_params(message, commitment, &[])?,
-            ))
-        });
-        SimulationCallOutcome {
-            outcome,
-            diagnostic,
         }
     }
 

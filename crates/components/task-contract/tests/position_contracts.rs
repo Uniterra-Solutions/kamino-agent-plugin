@@ -206,7 +206,6 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         DiscoverKlendObligationsTask::descriptor(),
         ReadObligationTargetTask::descriptor(),
         PlanKlendObligationInitTask::descriptor(),
-        SimulateTransactionTask::descriptor(),
         SignMessageTask::descriptor(),
         SubmitTransactionTask::descriptor(),
         CheckSignatureStatusTask::descriptor(),
@@ -215,7 +214,6 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         DescribePricesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
-        SimulatePositionTransactionTask::descriptor(),
         ReadPositionBlockHeightTask::descriptor(),
         PreviewStoreTask::descriptor(),
         ConfirmPositionIntentTask::descriptor(),
@@ -616,7 +614,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 23);
+    assert_eq!(seen.len(), 21);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));
@@ -635,11 +633,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     >();
     assert_io::<DecodeScopePricesTask, OracleDecodeInput, OracleDecodeAnswer>();
     assert_io::<PositionPlannerTask, PositionPlanningInput, PositionTaskResult<PlannedPosition>>();
-    assert_io::<
-        SimulatePositionTransactionTask,
-        (UnsignedMessage, Slot),
-        PositionTaskResult<SimulationReceipt>,
-    >();
     assert_io::<ReadPositionBlockHeightTask, Scope, ProcessResult<u64>>();
     assert_io::<PreviewStoreTask, (PreviewRecord, Revision, Timestamp), ProcessResult<PreviewRecord>>(
     );
@@ -710,14 +703,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     assert!(preview.input_type.contains("Timestamp"));
     assert!(preview.output_type.contains("PreviewRecord"));
 
-    let simulate = SimulatePositionTransactionTask::descriptor();
-    assert_eq!(simulate.kind, TaskKind::SimulatePositionTransaction);
-    assert_eq!(simulate.authority, WriteAuthority::ReadOnly);
-    assert!(simulate.input_type.contains("UnsignedMessage"));
-    assert!(simulate.input_type.contains("Slot"));
-    assert!(simulate.output_type.contains("PositionTaskResult"));
-    assert!(simulate.output_type.contains("SimulationReceipt"));
-
     let confirm = ConfirmPositionIntentTask::descriptor();
     assert_eq!(confirm.kind, TaskKind::ConfirmPositionIntent);
     assert!(confirm.input_type.contains("PreviewRecord"));
@@ -738,7 +723,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
         DescribePricesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
-        SimulatePositionTransactionTask::descriptor(),
         ReadPositionBlockHeightTask::descriptor(),
         ConfirmPositionIntentTask::descriptor(),
         PrepareSignRequestTask::descriptor(),

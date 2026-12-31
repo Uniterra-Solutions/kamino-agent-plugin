@@ -11,8 +11,7 @@
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, DecodeScopePricesTask, DescribePricesTask,
     PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask, ReadPositionBlockHeightTask,
-    ReadPositionSnapshotTask, SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract,
-    TaskDescriptor, TaskKind,
+    ReadPositionSnapshotTask, SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
@@ -38,7 +37,8 @@ use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as S
 use uniclaviger_terminal::PositionReportProjectionTask;
 use uniclaviger_tx_submit::{
     PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
-    ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SolanaRpcTransport,
+    ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SimulateRequest, SimulateTask,
+    SolanaRpcTransport,
 };
 
 use super::machine::host_position_flow;
@@ -100,7 +100,7 @@ pub trait PositionPlannerPort {
 
     fn simulation_post_accounts(
         &mut self,
-        task: TaskDescriptor,
+        task: TaskKind,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
@@ -121,7 +121,7 @@ pub trait PositionPlannerPort {
     #[allow(clippy::too_many_arguments)]
     fn validate_simulation(
         &mut self,
-        task: TaskDescriptor,
+        task: TaskKind,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
@@ -710,9 +710,9 @@ impl<'a> HostPositionSession<'a> {
             .blockhash_context_slot
             .ok_or_else(|| contract_error())?;
         let selection_review_slot = snapshot.selection_review_slot();
-        let descriptor = SimulatePositionTransactionTask::descriptor();
+        let task_kind = TaskKind::SimulatePositionTransaction;
         let (minimum_slot, post_accounts) = match self.planner.simulation_post_accounts(
-            descriptor,
+            task_kind,
             &plan,
             &snapshot,
             selection_review_slot,
@@ -778,20 +778,28 @@ impl<'a> HostPositionSession<'a> {
             }));
         }
 
-        run.record(SimulatePositionTransactionTask::descriptor().kind);
+        run.record(TaskKind::SimulatePositionTransaction);
         run.enter("position-simulate");
-        let rpc = PositionRpcTask::new(self.transports.tx_transport(), &config);
-        let simulated = rpc.simulate_position_transaction_with_context(
-            &message,
-            digest,
-            &post_accounts,
+        let simulated = match PositionRpcTask::latest_context_floor(
             snapshot.batch().slot(),
             selection_review_slot,
             blockhash_context_slot,
-        );
+        ) {
+            PositionTaskResult::Completed(floor) => {
+                SimulateTask::new(self.transports.tx_transport(), &config)
+                    .run(&SimulateRequest::position(
+                        message,
+                        digest,
+                        post_accounts,
+                        Some(floor),
+                    ))
+                    .into_position_result()
+            }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
+        };
         let validated = match simulated {
             PositionTaskResult::Completed(receipt) => self.planner.validate_simulation(
-                descriptor,
+                task_kind,
                 &plan,
                 &snapshot,
                 selection_review_slot,

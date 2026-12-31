@@ -18,7 +18,7 @@ use std::rc::Rc;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
-    PositionPlannerTask as PlannerDescriptor, TaskContract,
+    PositionPlannerTask as PlannerDescriptor, TaskContract, TaskKind,
 };
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::position::{
@@ -246,7 +246,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn simulation_post_accounts(
         &mut self,
-        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _task: TaskKind,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -260,7 +260,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _task: TaskKind,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,

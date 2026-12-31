@@ -29,7 +29,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
-    SubmitTransactionTask, TaskContract, TaskDescriptor,
+    SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
@@ -294,7 +294,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn simulation_post_accounts(
         &mut self,
-        _task: TaskDescriptor,
+        _task: TaskKind,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -308,7 +308,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: TaskDescriptor,
+        _task: TaskKind,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,

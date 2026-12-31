@@ -244,15 +244,6 @@ impl TaskContract for PlanKlendObligationInitTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Simulates the exact unsigned message before any signature request.
-pub struct SimulateTransactionTask;
-impl TaskContract for SimulateTransactionTask {
-    type Input = UnsignedMessage;
-    type Output = ProcessResult<SimulationOutcome>;
-    const KIND: TaskKind = TaskKind::SimulateTransaction;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Signs one exact unsigned message through the Signer Host.
 pub struct SignMessageTask;
 impl TaskContract for SignMessageTask {
@@ -327,17 +318,6 @@ impl TaskContract for PositionPlannerTask {
     type Input = PositionPlanningInput;
     type Output = PositionTaskResult<PlannedPosition>;
     const KIND: TaskKind = TaskKind::PlanPosition;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
-/// Simulates one exact v2 unsigned position message at or above the supplied
-/// minimum context slot and returns the receipt bound to its digest, slot,
-/// outcome and required account diffs.
-pub struct SimulatePositionTransactionTask;
-impl TaskContract for SimulatePositionTransactionTask {
-    type Input = (UnsignedMessage, Slot);
-    type Output = PositionTaskResult<SimulationReceipt>;
-    const KIND: TaskKind = TaskKind::SimulatePositionTransaction;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
