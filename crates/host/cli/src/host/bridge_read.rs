@@ -5,10 +5,9 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
-use uniclaviger_cctp::IrisAttestationOutcome;
 use uniclaviger_cctp::{
-    CctpErrorCode, CctpMessageTask, CctpProtocolTask, CctpQuoteInput, CctpQuoteTask,
-    CctpUsdcAllowance, IrisAttestationRequest, IrisAttestationResultClass, IrisAttestationTask,
+    CctpProtocolTask, CctpQuoteInput, CctpQuoteTask, IrisAttestationRequest,
+    IrisAttestationResultClass,
 };
 use uniclaviger_component_bridge_transfer::{
     BridgeResumeAction, BridgeResumePlan, BridgeTransferTask, CheckProtocolAmountInput,
@@ -49,10 +48,11 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome, ReportParts,
-    RuntimeNow, bridge_error, evm_error, from_safe_result, parts_from_record,
-    record_with_attested_message_fact, retry_evm_outcome, retry_solana_outcome, seal_report,
-    tx_error,
+    BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome,
+    IrisAttestationQuery, ReportParts, RuntimeNow, bridge_error, evm_error, from_safe_result,
+    iris_fee_facts, iris_unavailable_attestation, parts_from_record,
+    query_iris_attestation_with_wait, record_with_attested_message_fact, retry_evm_outcome,
+    retry_solana_outcome, seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -60,7 +60,7 @@ pub(crate) const TOKEN_MESSENGER_PROGRAM: &str = "CCTPV2vPZJS2u2BBsUoscuikbYjnpF
 pub(crate) const MESSAGE_TRANSMITTER_PROGRAM: &str = "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC";
 pub(crate) const CURRENT_SLOT_FALLBACK: u64 = 1;
 
-fn unknown_reason(code: UnknownReasonCode, message: &'static str) -> UnknownReason {
+pub(crate) fn unknown_reason(code: UnknownReasonCode, message: &'static str) -> UnknownReason {
     UnknownReason::new(code, message).expect("static unknown reason is valid")
 }
 
@@ -403,78 +403,6 @@ pub(crate) fn retry_delay(config: &BridgeRunConfig, attempt: usize) -> std::time
         .checked_mul(1u32.checked_shl(shift).unwrap_or(u32::MAX))
         .unwrap_or_else(|| config.retry_policy.max_backoff())
         .min(config.retry_policy.max_backoff())
-}
-
-fn iris_fee_facts(
-    deps: &BridgeDependencies<'_>,
-    route: BridgeRoute,
-    mode: BridgeMode,
-) -> (
-    Fact<uniclaviger_cctp::CctpFeeBps>,
-    Fact<CctpUsdcAllowance>,
-    Option<u64>,
-) {
-    let config = deps.endpoints.iris().clone();
-    let mut retry_after = None;
-    let mut attempts = 0usize;
-    let schedule = loop {
-        let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
-        let outcome = task.query_fees(route);
-        if let Some(retry) = outcome.retry_after_seconds {
-            retry_after = Some(retry);
-        }
-        if outcome.schedule.is_some() || attempts + 1 >= deps.config.retry_policy.max_attempts() {
-            break outcome;
-        }
-        attempts += 1;
-        deps.sleeper
-            .sleep(retry_delay(&deps.config, attempts.saturating_sub(1)));
-    };
-    let fee_bps = match schedule.schedule {
-        Some(entry) => Fact::Known(if mode == BridgeMode::Fast {
-            entry.fast_fee_bps
-        } else {
-            entry.standard_fee_bps
-        }),
-        None => Fact::Unknown(schedule.reason.unwrap_or_else(|| {
-            unknown_reason(
-                UnknownReasonCode::SourceUnavailable,
-                "Iris fee schedule is unavailable",
-            )
-        })),
-    };
-    let allowance = if mode == BridgeMode::Fast {
-        let mut attempts = 0usize;
-        loop {
-            let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
-            let outcome = task.query_fast_allowance();
-            if let Some(retry) = outcome.retry_after_seconds {
-                retry_after = Some(retry);
-            }
-            if outcome.allowance.is_some()
-                || attempts + 1 >= deps.config.retry_policy.max_attempts()
-            {
-                break match outcome.allowance {
-                    Some(value) => Fact::Known(value),
-                    None => Fact::Unknown(outcome.reason.unwrap_or_else(|| {
-                        unknown_reason(
-                            UnknownReasonCode::SourceUnavailable,
-                            "Iris Fast allowance is unavailable",
-                        )
-                    })),
-                };
-            }
-            attempts += 1;
-            deps.sleeper
-                .sleep(retry_delay(&deps.config, attempts.saturating_sub(1)));
-        }
-    } else {
-        Fact::Unknown(unknown_reason(
-            UnknownReasonCode::NotApplicable,
-            "Standard mode does not use the Fast allowance",
-        ))
-    };
-    (fee_bps, allowance, retry_after)
 }
 
 pub(crate) fn evm_native_fee(
@@ -1921,13 +1849,7 @@ fn verify_evm_attested_template(
     source_verified_from_raw(deps, record.route(), canonical_raw, Some(&expected)).is_some()
 }
 
-struct AttestationQuery {
-    outcome: uniclaviger_cctp::IrisAttestationOutcome,
-    observed_at: Timestamp,
-    rebound_message_id: Option<MessageId>,
-}
-
-fn query_attestation_with_wait(
+fn query_status_attestation(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
     transaction: &BridgeTransactionIdentity,
@@ -1935,137 +1857,50 @@ fn query_attestation_with_wait(
     source_template: Option<&[u8]>,
     observed_block: Option<u64>,
     start: Timestamp,
-) -> AttestationQuery {
+) -> IrisAttestationQuery {
     let source_chain = record.route().source();
     let Some(tx_text) = tx_lookup_string(transaction) else {
-        return AttestationQuery {
-            outcome: IrisAttestationOutcomeUnavailable::build(message_id, start),
+        return IrisAttestationQuery {
+            outcome: iris_unavailable_attestation(message_id, start),
             observed_at: start,
             rebound_message_id: None,
         };
     };
-    let config = deps.endpoints.iris().clone();
     let request = IrisAttestationRequest {
         source_domain: source_chain.domain(),
         transaction_hash: tx_text,
         expected_message_id: Some(message_id),
     };
-    let mut last = AttestationQuery {
-        outcome: IrisAttestationOutcomeUnavailable::build(message_id, start),
-        observed_at: start,
-        rebound_message_id: None,
-    };
-    let runtime = RuntimeNow::new(deps.clock);
-    let mut observed_now = runtime.now();
-    loop {
-        let effective_now = if observed_now.as_millis() >= start.as_millis() {
-            observed_now
-        } else {
-            start
-        };
-        let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
-        let mut outcome = task.query_attestation(&request, effective_now, observed_block);
-        let mut rebound_message_id = None;
-        if outcome.result_class == IrisAttestationResultClass::Refused
-            && outcome.error_code == Some(CctpErrorCode::MessageMismatch)
-            && matches!(
-                source_chain,
-                BridgeChain::SolanaMainnetBeta
-                    | BridgeChain::EthereumMainnet
-                    | BridgeChain::ArbitrumOne
-            )
-        {
-            let fallback = IrisAttestationRequest {
-                source_domain: request.source_domain,
-                transaction_hash: request.transaction_hash.clone(),
-                expected_message_id: None,
-            };
-            let candidate = task.query_attestation(&fallback, effective_now, observed_block);
-            let accepted = match candidate.result_class {
-                IrisAttestationResultClass::Pending => true,
-                IrisAttestationResultClass::Ready
-                | IrisAttestationResultClass::Expired
-                | IrisAttestationResultClass::FastExpired => {
-                    match (candidate.message_id, candidate.raw_message.as_deref()) {
-                        (Some(canonical_id), Some(raw))
-                            if source_chain == BridgeChain::SolanaMainnetBeta =>
-                        {
-                            verify_solana_attested_template(deps, record, canonical_id, raw).is_ok()
-                        }
-                        (Some(canonical_id), Some(raw)) => verify_evm_attested_template(
-                            deps,
-                            record,
-                            source_template,
-                            canonical_id,
-                            raw,
-                        ),
-                        _ => false,
+    query_iris_attestation_with_wait(
+        deps,
+        request,
+        observed_block,
+        start,
+        true,
+        |candidate| match candidate.result_class {
+            IrisAttestationResultClass::Pending => true,
+            IrisAttestationResultClass::Ready
+            | IrisAttestationResultClass::Expired
+            | IrisAttestationResultClass::FastExpired => {
+                match (candidate.message_id, candidate.raw_message.as_deref()) {
+                    (Some(canonical_id), Some(raw))
+                        if source_chain == BridgeChain::SolanaMainnetBeta =>
+                    {
+                        verify_solana_attested_template(deps, record, canonical_id, raw).is_ok()
                     }
+                    (Some(canonical_id), Some(raw)) => verify_evm_attested_template(
+                        deps,
+                        record,
+                        source_template,
+                        canonical_id,
+                        raw,
+                    ),
+                    _ => false,
                 }
-                _ => false,
-            };
-            if accepted {
-                if candidate.result_class != IrisAttestationResultClass::Pending {
-                    rebound_message_id = candidate.message_id;
-                }
-                outcome = candidate;
             }
-        }
-        last = AttestationQuery {
-            outcome,
-            observed_at: effective_now,
-            rebound_message_id,
-        };
-        let class = last.outcome.result_class;
-        let pending = matches!(
-            class,
-            IrisAttestationResultClass::Pending | IrisAttestationResultClass::RateLimited
-        );
-        let waited = effective_now.as_millis().saturating_sub(start.as_millis());
-        if !pending || waited >= deps.config.iris_max_wait_ms || deps.config.iris_max_wait_ms <= 0 {
-            return last;
-        }
-        deps.sleeper.sleep(deps.config.iris_poll_interval);
-        let after = runtime.now();
-        if after.as_millis() <= effective_now.as_millis() {
-            return last;
-        }
-        observed_now = after;
-    }
-}
-
-struct IrisAttestationOutcomeUnavailable;
-
-impl IrisAttestationOutcomeUnavailable {
-    fn build(message_id: MessageId, now: Timestamp) -> uniclaviger_cctp::IrisAttestationOutcome {
-        let reason = unknown_reason(
-            UnknownReasonCode::UnsupportedFormat,
-            "source transaction identity cannot be queried on Iris",
-        );
-        let attestation = IrisAttestation::new(
-            message_id,
-            IrisAttestationStatus::Unavailable,
-            None,
-            now,
-            Some(reason.clone()),
-        )
-        .ok();
-        uniclaviger_cctp::IrisAttestationOutcome {
-            terminal: uniclaviger_cctp::iris_attestation_flow::State::Unavailable,
-            result_class: IrisAttestationResultClass::Unavailable,
-            attestation,
-            error_code: Some(CctpErrorCode::InvalidInput),
-            reason: Some(reason),
-            retry_after_seconds: None,
-            message_id: Some(message_id),
-            raw_message: None,
-            reattest_allowed: false,
-            no_reburn: false,
-            preserve_progress: false,
-            next_action: None,
-            diagnostic: None,
-        }
-    }
+            _ => false,
+        },
+    )
 }
 
 fn attestation_status_from_outcome(
@@ -2436,7 +2271,7 @@ fn build_status_report(
                 let source_template = source_observation
                     .as_ref()
                     .and_then(|observation| observation.message.as_deref());
-                let query = query_attestation_with_wait(
+                let query = query_status_attestation(
                     deps,
                     &record,
                     &tx,

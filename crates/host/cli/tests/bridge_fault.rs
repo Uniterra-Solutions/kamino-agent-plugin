@@ -214,6 +214,14 @@ fn burn_broadcast_unknown_never_automatically_reburns_after_restart() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn iris_wait_is_bounded_and_stale_wait_does_not_affect_burn_receive_eligibility() {
+    let defaults = BridgeRunConfig::default();
+    assert_eq!(defaults.iris_max_wait_ms, 300_000);
+    assert_eq!(defaults.iris_poll_interval, Duration::from_secs(5));
+    assert_eq!(defaults.status_max_attempts, 3);
+    assert_eq!(
+        defaults.status_poll_interval,
+        Duration::from_millis(500)
+    );
     let mut h = BridgeHarness::new("fault-iris-wait");
     h.config.iris_max_wait_ms = 3_000;
     h.config.iris_poll_interval = Duration::from_millis(1_000);

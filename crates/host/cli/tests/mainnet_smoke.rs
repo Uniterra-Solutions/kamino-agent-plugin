@@ -1120,8 +1120,17 @@ fn mainnet_iris_attestation_read_only_smoke_uses_required_headers() {
     let methods = Rc::new(RefCell::new(Vec::<String>::new()));
     let shared = Rc::new(BridgeSmokeTransportInner::new(timeout, Rc::clone(&methods)));
     let transport = BridgeSmokeTransport(Rc::clone(&shared));
-    let config = uniclaviger_cctp::IrisConfig::new(iris_url).expect("valid Iris URL");
-    let task = uniclaviger_cctp::IrisAttestationTask::new(&transport, config);
+    let config = match uniclaviger_cctp::ResolveEndpointTask::new().run(
+        uniclaviger_cctp::ResolveEndpointInput {
+            base_url: iris_url,
+        },
+    ) {
+        uniclaviger_cctp::ResolveEndpointOutcome::Endpoint(config) => config,
+        uniclaviger_cctp::ResolveEndpointOutcome::Rejected(error) => {
+            panic!("valid Iris URL rejected: {error}");
+        }
+    };
+    let task = uniclaviger_cctp::ReadAttestationTask::new(&transport, config);
     let observed_at = Timestamp::from_millis(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1133,7 +1142,7 @@ fn mainnet_iris_attestation_read_only_smoke_uses_required_headers() {
         transaction_hash: signature.clone(),
         expected_message_id: None,
     };
-    let outcome = task.query_attestation(&request, observed_at, Some(1));
+    let outcome = task.run(&request, observed_at, Some(1));
     let called = methods.borrow().clone();
     assert_eq!(called, vec!["iris_get".to_string()]);
     assert!(

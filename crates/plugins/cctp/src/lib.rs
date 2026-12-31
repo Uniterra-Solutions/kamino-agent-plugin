@@ -1,9 +1,9 @@
 //! CCTP V2 protocol plugin.
 //!
 //! Owns CCTP V2 protocol constants, protocol fee/rate terms calculation,
-//! burn-message decode and binding, proof binding, public Iris
-//! fee/allowance/attestation queries over an injected HTTP transport, and
-//! post-submit mode reporting. Standard/Fast mode choice, Fast allowance
+//! burn-message decode and binding, proof binding, the closed Iris
+//! ResolveEndpoint/ReadFees/ReadFastAllowance/ReadAttestation operations over
+//! an injected HTTP transport, and post-submit mode reporting. Standard/Fast mode choice, Fast allowance
 //! capacity, quote bounds and unknown-cost outcomes live in the
 //! bridge-transfer QuoteTransfer operation; product route permission lives in
 //! ListRoutes and amount/fee-bound policy in CheckProtocolAmount. It never
@@ -48,8 +48,9 @@ pub use task::{
     CctpProtocolTask, CctpQuoteInput, CctpQuoteOutcome, CctpQuoteTask,
     CctpUsdcAllowance, DecodedBurnMessage, IRIS_ACCEPT_HEADER, IRIS_USER_AGENT,
     IrisAllowanceOutcome, IrisAttestationOutcome, IrisAttestationRequest,
-    IrisAttestationResultClass, IrisAttestationTask, IrisConfig, IrisDiagnostic,
-    IrisFailureCategory, IrisFeeOutcome, IrisFeeSchedule, IrisHttpRequest, IrisHttpResponse,
-    IrisHttpTransport, IrisTransportError, ProofOutcome, cctp_message_flow, cctp_quote_flow,
-    iris_attestation_flow,
+    IrisAttestationResultClass, IrisConfig, IrisDiagnostic, IrisFailureCategory, IrisFeeOutcome,
+    IrisFeeSchedule, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
+    ProofOutcome, ReadAttestationTask, ReadFastAllowanceTask, ReadFeesTask, ResolveEndpointInput,
+    ResolveEndpointOutcome, ResolveEndpointTask, cctp_message_flow, cctp_quote_flow,
+    read_attestation_flow, read_fast_allowance_flow, read_fees_flow, resolve_endpoint_flow,
 };

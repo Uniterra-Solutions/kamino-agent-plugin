@@ -8,8 +8,11 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    CctpErrorCode, IrisAttestationRequest, IrisAttestationResultClass, IrisAttestationTask,
-    IrisConfig, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
+    CctpErrorCode, IrisAttestationRequest, IrisAttestationResultClass, IrisConfig,
+    IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError, ReadAttestationTask,
+    ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask,
+    read_fast_allowance_flow, read_fees_flow, resolve_endpoint_flow,
+    read_attestation_flow,
 };
 use uniclaviger_data::bridge::{CctpDomain, IrisAttestationStatus, MessageId};
 use uniclaviger_data::shapes::Timestamp;
@@ -108,6 +111,32 @@ fn result_class_for(classification: &str) -> IrisAttestationResultClass {
     }
 }
 
+fn config_for(base_url: &str) -> IrisConfig {
+    match ResolveEndpointTask::new().run(ResolveEndpointInput {
+        base_url: base_url.to_string(),
+    }) {
+        ResolveEndpointOutcome::Endpoint(config) => config,
+        ResolveEndpointOutcome::Rejected(error) => panic!("valid Iris endpoint rejected: {error}"),
+    }
+}
+
+fn terminal_for_class(class: &str, expected: &Value) -> read_attestation_flow::State {
+    match class {
+        "pending" => read_attestation_flow::State::Pending,
+        "ready" => read_attestation_flow::State::Evidence,
+        "expired" => read_attestation_flow::State::Expired,
+        "fast_expired" => read_attestation_flow::State::FastExpired,
+        "rate_limited" => read_attestation_flow::State::RateLimited,
+        "unavailable" => match expected["missingReasons"][0]["reason"].as_str() {
+            Some(text) if text.contains("expirationBlock") => {
+                read_attestation_flow::State::Expired
+            }
+            _ => read_attestation_flow::State::Unavailable,
+        },
+        other => panic!("unknown iris classification {other}"),
+    }
+}
+
 fn status_for_result(class: IrisAttestationResultClass) -> IrisAttestationStatus {
     match class {
         IrisAttestationResultClass::Pending => IrisAttestationStatus::Pending,
@@ -133,7 +162,7 @@ fn error_code_for_reason(reason: &str) -> CctpErrorCode {
 fn iris_attestation_fixture_classifications_are_fail_closed_and_preserve_progress() {
     let fixture = load_json("iris/attestations.json");
     let hashes = message_hash_by_vector_id();
-    let config = IrisConfig::new("https://iris-api.circle.com").expect("config");
+    let config = config_for("https://iris-api.circle.com");
     let standard_id = hashes
         .get("message.valid.ethereum-mainnet->solana-mainnet-beta.standard")
         .copied()
@@ -157,13 +186,13 @@ fn iris_attestation_fixture_classifications_are_fail_closed_and_preserve_progres
             .map(|text| text.parse::<u64>().unwrap())
             .or(Some(24_000_000));
         let transport = fixture_transport(value);
-        let task = IrisAttestationTask::new(&transport, config.clone());
+        let task = ReadAttestationTask::new(&transport, config.clone());
         let request = IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: transaction_hash_from_fixture(value),
             expected_message_id: Some(expected_id),
         };
-        let outcome = task.query_attestation(
+        let outcome = task.run(
             &request,
             Timestamp::from_millis(OBSERVED_AT),
             observed_block,
@@ -171,7 +200,7 @@ fn iris_attestation_fixture_classifications_are_fail_closed_and_preserve_progres
         assert_eq!(outcome.result_class, expected_class, "{id}: result class");
         assert_eq!(
             outcome.terminal,
-            expected_class.terminal_state(),
+            terminal_for_class(expected["classification"].as_str().unwrap(), expected),
             "{id}: terminal state"
         );
         assert!(
@@ -270,12 +299,12 @@ fn iris_rejects_substituted_message_and_invalid_proof_length() {
         .get("message.valid.ethereum-mainnet->solana-mainnet-beta.fast")
         .copied()
         .unwrap();
-    let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
+    let config = config_for("https://iris-api.circle.com");
     let transport = fixture_transport(&ready["value"]);
-    let task = IrisAttestationTask::new(&transport, config.clone());
+    let task = ReadAttestationTask::new(&transport, config.clone());
     // Response carries the standard message, but the caller expected the Fast
     // message identity: this is a proof for a different transfer and fails closed.
-    let substituted = task.query_attestation(
+    let substituted = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: transaction_hash_from_fixture(&ready["value"]),
@@ -310,8 +339,8 @@ fn iris_rejects_substituted_message_and_invalid_proof_length() {
             serde_json::to_string(&invalid_length_body).unwrap(),
         )),
     };
-    let task = IrisAttestationTask::new(&invalid_transport, config);
-    let invalid_length = task.query_attestation(
+    let task = ReadAttestationTask::new(&invalid_transport, config);
+    let invalid_length = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: "0x1212121212121212121212121212121212121212121212121212121212121212"
@@ -346,11 +375,11 @@ fn iris_rejects_substituted_message_and_invalid_proof_length() {
             serde_json::to_string(&wrong_version_body).unwrap(),
         )),
     };
-    let task = IrisAttestationTask::new(
+    let task = ReadAttestationTask::new(
         &wrong_version_transport,
-        IrisConfig::new("https://iris-api.circle.com").unwrap(),
+        config_for("https://iris-api.circle.com"),
     );
-    let wrong_version = task.query_attestation(
+    let wrong_version = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: "0x1212121212121212121212121212121212121212121212121212121212121212"
@@ -372,12 +401,26 @@ fn iris_rejects_substituted_message_and_invalid_proof_length() {
 
 #[test]
 fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
-    let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
+    for spec in [
+        &resolve_endpoint_flow::SPEC,
+        &read_fees_flow::SPEC,
+        &read_fast_allowance_flow::SPEC,
+        &read_attestation_flow::SPEC,
+    ] {
+        assert_eq!(
+            uniclaviger_kernel::validate_machine(spec),
+            Ok(()),
+            "{} is invalid",
+            spec.name
+        );
+        assert!(spec.open.is_empty(), "{} must close open", spec.name);
+    }
+    let config = config_for("https://iris-api.circle.com");
     let timeout_transport = StaticTransport {
         response: Err(IrisTransportError::Timeout),
     };
-    let task = IrisAttestationTask::new(&timeout_transport, config.clone());
-    let timeout = task.query_attestation(
+    let task = ReadAttestationTask::new(&timeout_transport, config.clone());
+    let timeout = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: "0x1212121212121212121212121212121212121212121212121212121212121212"
@@ -397,8 +440,8 @@ fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
     let server_error = StaticTransport {
         response: Ok(IrisHttpResponse::new(503, "{\"error\":\"down\"}")),
     };
-    let task = IrisAttestationTask::new(&server_error, config.clone());
-    let unavailable = task.query_attestation(
+    let task = ReadAttestationTask::new(&server_error, config.clone());
+    let unavailable = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: "0x1212121212121212121212121212121212121212121212121212121212121212"
@@ -421,8 +464,8 @@ fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
     let malformed = StaticTransport {
         response: Ok(IrisHttpResponse::new(200, "not json")),
     };
-    let task = IrisAttestationTask::new(&malformed, config.clone());
-    let invalid = task.query_attestation(
+    let task = ReadAttestationTask::new(&malformed, config.clone());
+    let invalid = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: "0x1212121212121212121212121212121212121212121212121212121212121212"
@@ -438,7 +481,7 @@ fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
     );
     assert_eq!(invalid.error_code, Some(CctpErrorCode::InvalidAttestation));
 
-    let empty_hash = task.query_attestation(
+    let empty_hash = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: String::new(),
@@ -451,10 +494,10 @@ fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
     assert_eq!(empty_hash.error_code, Some(CctpErrorCode::InvalidInput));
     assert_eq!(
         empty_hash.terminal,
-        uniclaviger_cctp::iris_attestation_flow::State::Refused
+        read_attestation_flow::State::Refused
     );
 
-    let zero_time = task.query_attestation(
+    let zero_time = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: "0x1212121212121212121212121212121212121212121212121212121212121212"
@@ -477,9 +520,9 @@ fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
         .find(|vector| vector["id"].as_str() == Some("iris.attestation.ready"))
         .unwrap();
     let transport = fixture_transport(&ready["value"]);
-    let task = IrisAttestationTask::new(&transport, config);
+    let task = ReadAttestationTask::new(&transport, config);
     let hashes = message_hash_by_vector_id();
-    let readiness = task.query_attestation(
+    let readiness = task.run(
         &IrisAttestationRequest {
             source_domain: CctpDomain::new(0).unwrap(),
             transaction_hash: transaction_hash_from_fixture(&ready["value"]),

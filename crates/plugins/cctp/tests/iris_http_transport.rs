@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use serde_json::Value;
 use uniclaviger_cctp::{
     CctpErrorCode, IRIS_USER_AGENT, IrisAttestationRequest, IrisAttestationResultClass,
-    IrisAttestationTask, IrisConfig, IrisFailureCategory, IrisHttpRequest, IrisHttpResponse,
-    IrisHttpTransport, IrisTransportError,
+    IrisConfig, IrisFailureCategory, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport,
+    IrisTransportError, ReadAttestationTask, ReadFastAllowanceTask, ReadFeesTask,
+    ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask, read_attestation_flow,
+    read_fast_allowance_flow, read_fees_flow,
 };
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeRoute, BridgeSimulationDiagnosticCategory, CctpDomain, MessageId,
@@ -82,6 +84,19 @@ impl IrisHttpTransport for RecordingTransport {
     }
 }
 
+fn resolve_endpoint(base_url: &str) -> Result<IrisConfig, uniclaviger_data::shapes::SafeError> {
+    match ResolveEndpointTask::new().run(ResolveEndpointInput {
+        base_url: base_url.to_string(),
+    }) {
+        ResolveEndpointOutcome::Endpoint(config) => Ok(config),
+        ResolveEndpointOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn config_for(base_url: &str) -> IrisConfig {
+    resolve_endpoint(base_url).expect("valid Iris endpoint")
+}
+
 fn request(tx: &str, expected: Option<MessageId>) -> IrisAttestationRequest {
     IrisAttestationRequest {
         source_domain: CctpDomain::new(5).unwrap(),
@@ -95,22 +110,19 @@ const TX: &str =
 
 #[test]
 fn every_iris_query_request_carries_explicit_user_agent_and_accept_headers() {
-    assert!(IrisConfig::new("").is_err());
-    assert!(IrisConfig::new("ftp://iris.invalid").is_err());
-    assert!(IrisConfig::new("https://iris-api.circle.com/a b").is_err());
+    assert!(resolve_endpoint("").is_err());
+    assert!(resolve_endpoint("ftp://iris.invalid").is_err());
+    assert!(resolve_endpoint("https://iris-api.circle.com/a b").is_err());
     assert_eq!(
-        IrisConfig::new("https://iris-api.circle.com/")
-            .unwrap()
-            .base_url(),
+        config_for("https://iris-api.circle.com/").base_url(),
         "https://iris-api.circle.com"
     );
-    let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
+    let config = config_for("https://iris-api.circle.com");
     let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne);
     let transport = RecordingTransport::new(Ok(IrisHttpResponse::new(404, "{}")));
-    let task = IrisAttestationTask::new(&transport, config.clone());
-    let _ = task.query_fees(route);
-    let _ = task.query_fast_allowance();
-    let _ = task.query_attestation(
+    let _ = ReadFeesTask::new(&transport, config.clone()).run(route);
+    let _ = ReadFastAllowanceTask::new(&transport, config.clone()).run();
+    let _ = ReadAttestationTask::new(&transport, config.clone()).run(
         &request(TX, None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -129,11 +141,11 @@ fn every_iris_query_request_carries_explicit_user_agent_and_accept_headers() {
 fn iris_http_403_cloudflare_1010_is_structured_retryable_and_not_unsupported_format() {
     let (response, entry) = capture("iris.cloudflare-block-403-1010");
     let transport = RecordingTransport::new(Ok(response));
-    let task = IrisAttestationTask::new(
+    let task = ReadAttestationTask::new(
         &transport,
-        IrisConfig::new("https://iris-api.circle.com").unwrap(),
+        config_for("https://iris-api.circle.com"),
     );
-    let outcome = task.query_attestation(
+    let outcome = task.run(
         &request(entry["query"]["transactionHash"].as_str().unwrap(), None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -141,6 +153,10 @@ fn iris_http_403_cloudflare_1010_is_structured_retryable_and_not_unsupported_for
     assert_eq!(
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
+    );
+    assert_eq!(
+        outcome.terminal,
+        read_attestation_flow::State::HttpError
     );
     assert_eq!(outcome.error_code, Some(CctpErrorCode::SourceUnavailable));
     let reason = outcome.reason.as_ref().expect("reason");
@@ -168,14 +184,14 @@ fn iris_http_403_cloudflare_1010_is_structured_retryable_and_not_unsupported_for
 
 #[test]
 fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes() {
-    let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
+    let config = config_for("https://iris-api.circle.com");
     let html = RecordingTransport::new(Ok(IrisHttpResponse::new(
         200,
         "<html><body>maintenance</body></html>",
     )
     .with_content_type("text/html; charset=utf-8")));
-    let task = IrisAttestationTask::new(&html, config.clone());
-    let outcome = task.query_attestation(
+    let task = ReadAttestationTask::new(&html, config.clone());
+    let outcome = task.run(
         &request(TX, None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -183,6 +199,10 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
     assert_eq!(
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
+    );
+    assert_eq!(
+        outcome.terminal,
+        read_attestation_flow::State::NonJson
     );
     assert_eq!(outcome.error_code, Some(CctpErrorCode::InvalidAttestation));
     assert_eq!(
@@ -204,8 +224,8 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
     let shape =
         RecordingTransport::new(Ok(IrisHttpResponse::new(200, r#"{"unexpected":true}"#)
             .with_content_type("application/json")));
-    let task = IrisAttestationTask::new(&shape, config.clone());
-    let outcome = task.query_attestation(
+    let task = ReadAttestationTask::new(&shape, config.clone());
+    let outcome = task.run(
         &request(TX, None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -213,6 +233,10 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
     assert_eq!(
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
+    );
+    assert_eq!(
+        outcome.terminal,
+        read_attestation_flow::State::ShapeMismatch
     );
     assert_eq!(outcome.error_code, Some(CctpErrorCode::InvalidAttestation));
     assert_eq!(
@@ -235,10 +259,10 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
 
 #[test]
 fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
-    let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
+    let config = config_for("https://iris-api.circle.com");
     let timeout = RecordingTransport::new(Err(IrisTransportError::Timeout));
-    let task = IrisAttestationTask::new(&timeout, config.clone());
-    let outcome = task.query_attestation(
+    let task = ReadAttestationTask::new(&timeout, config.clone());
+    let outcome = task.run(
         &request(TX, None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -247,6 +271,10 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
     assert_eq!(
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
+    );
+    assert_eq!(
+        outcome.terminal,
+        read_attestation_flow::State::TransportError
     );
     assert!(outcome.preserve_progress);
     let timeout_diagnostic = outcome.diagnostic.as_ref().unwrap();
@@ -280,8 +308,8 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
 
     let limited =
         RecordingTransport::new(Ok(IrisHttpResponse::new(429, "{}").with_retry_after(300)));
-    let task = IrisAttestationTask::new(&limited, config.clone());
-    let outcome = task.query_attestation(
+    let task = ReadAttestationTask::new(&limited, config.clone());
+    let outcome = task.run(
         &request(TX, None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -290,13 +318,17 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
         outcome.result_class,
         IrisAttestationResultClass::RateLimited
     );
+    assert_eq!(
+        outcome.terminal,
+        read_attestation_flow::State::RateLimited
+    );
     assert_eq!(outcome.error_code, Some(CctpErrorCode::RateLimited));
     assert_eq!(outcome.retry_after_seconds, Some(300));
     assert!(outcome.diagnostic.is_none());
 
     let server = RecordingTransport::new(Ok(IrisHttpResponse::new(503, r#"{"error":"down"}"#)));
-    let task = IrisAttestationTask::new(&server, config);
-    let outcome = task.query_attestation(
+    let task = ReadAttestationTask::new(&server, config);
+    let outcome = task.run(
         &request(TX, None),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -305,6 +337,7 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
     );
+    assert_eq!(outcome.terminal, read_attestation_flow::State::HttpError);
     assert_eq!(outcome.error_code, Some(CctpErrorCode::SourceUnavailable));
     let diagnostic = outcome.diagnostic.as_ref().expect("diagnostic");
     assert_eq!(diagnostic.category, IrisFailureCategory::HttpError);
@@ -313,12 +346,12 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
 
 #[test]
 fn iris_fee_and_allowance_share_the_same_http_and_response_classification() {
-    let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
+    let config = config_for("https://iris-api.circle.com");
     let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne);
     let forbidden = RecordingTransport::new(Ok(IrisHttpResponse::new(403, "error code: 1010\n")
         .with_content_type("text/plain; charset=UTF-8")));
-    let task = IrisAttestationTask::new(&forbidden, config.clone());
-    let fees = task.query_fees(route);
+    let fees = ReadFeesTask::new(&forbidden, config.clone()).run(route);
+    assert_eq!(fees.terminal, read_fees_flow::State::HttpError);
     assert_eq!(fees.error_code, Some(CctpErrorCode::QuoteUnavailable));
     assert_eq!(
         fees.reason.as_ref().unwrap().code(),
@@ -329,7 +362,11 @@ fn iris_fee_and_allowance_share_the_same_http_and_response_classification() {
         IrisFailureCategory::HttpError
     );
     assert_eq!(fees.diagnostic.as_ref().unwrap().http_status, Some(403));
-    let allowance = task.query_fast_allowance();
+    let allowance = ReadFastAllowanceTask::new(&forbidden, config.clone()).run();
+    assert_eq!(
+        allowance.terminal,
+        read_fast_allowance_flow::State::HttpError
+    );
     assert_eq!(allowance.error_code, Some(CctpErrorCode::QuoteUnavailable));
     assert_eq!(
         allowance.diagnostic.as_ref().unwrap().http_status,
@@ -339,26 +376,31 @@ fn iris_fee_and_allowance_share_the_same_http_and_response_classification() {
     let html = RecordingTransport::new(Ok(
         IrisHttpResponse::new(200, "<html>blocked</html>").with_content_type("text/html")
     ));
-    let task = IrisAttestationTask::new(&html, config.clone());
-    let fees = task.query_fees(route);
+    let fees = ReadFeesTask::new(&html, config.clone()).run(route);
+    assert_eq!(fees.terminal, read_fees_flow::State::NonJson);
     assert_eq!(
         fees.diagnostic.as_ref().unwrap().category,
         IrisFailureCategory::NonJsonResponse
     );
-    let allowance = task.query_fast_allowance();
+    let allowance = ReadFastAllowanceTask::new(&html, config.clone()).run();
+    assert_eq!(allowance.terminal, read_fast_allowance_flow::State::NonJson);
     assert_eq!(
         allowance.diagnostic.as_ref().unwrap().category,
         IrisFailureCategory::NonJsonResponse
     );
 
     let shape = RecordingTransport::new(Ok(IrisHttpResponse::new(200, r#"{"bad":1}"#)));
-    let task = IrisAttestationTask::new(&shape, config);
-    let fees = task.query_fees(route);
+    let fees = ReadFeesTask::new(&shape, config.clone()).run(route);
+    assert_eq!(fees.terminal, read_fees_flow::State::ShapeMismatch);
     assert_eq!(
         fees.diagnostic.as_ref().unwrap().category,
         IrisFailureCategory::ShapeMismatch
     );
-    let allowance = task.query_fast_allowance();
+    let allowance = ReadFastAllowanceTask::new(&shape, config.clone()).run();
+    assert_eq!(
+        allowance.terminal,
+        read_fast_allowance_flow::State::ShapeMismatch
+    );
     assert_eq!(
         allowance.diagnostic.as_ref().unwrap().category,
         IrisFailureCategory::ShapeMismatch
@@ -371,11 +413,11 @@ fn real_ready_capture_replays_as_ready_with_zero_expiration_block() {
     let message_id =
         MessageId::parse_hex(entry["expected"]["messageId"].as_str().unwrap()).unwrap();
     let transport = RecordingTransport::new(Ok(response));
-    let task = IrisAttestationTask::new(
+    let task = ReadAttestationTask::new(
         &transport,
-        IrisConfig::new("https://iris-api.circle.com").unwrap(),
+        config_for("https://iris-api.circle.com"),
     );
-    let outcome = task.query_attestation(
+    let outcome = task.run(
         &request(TX, Some(message_id)),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),
@@ -405,11 +447,11 @@ fn real_pending_capture_replays_as_pending_without_fake_message_bytes() {
         MessageId::parse_hex("1026d38e703aff90454d0a74bb803a21fefe139eae97a6a950d3b05248207e05")
             .unwrap();
     let transport = RecordingTransport::new(Ok(response));
-    let task = IrisAttestationTask::new(
+    let task = ReadAttestationTask::new(
         &transport,
-        IrisConfig::new("https://iris-api.circle.com").unwrap(),
+        config_for("https://iris-api.circle.com"),
     );
-    let outcome = task.query_attestation(
+    let outcome = task.run(
         &request(pending_tx, Some(message_id)),
         Timestamp::from_millis(OBSERVED_AT),
         Some(1),

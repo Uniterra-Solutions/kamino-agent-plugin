@@ -10,6 +10,11 @@
 use std::fmt;
 use std::time::Duration;
 
+use uniclaviger_cctp::{
+    CctpErrorCode, CctpUsdcAllowance, IrisAllowanceOutcome, IrisAttestationOutcome,
+    IrisAttestationRequest, IrisAttestationResultClass, IrisFeeOutcome, ReadAttestationTask,
+    ReadFastAllowanceTask, ReadFeesTask,
+};
 use uniclaviger_component_bridge_transfer::{BridgeTaskStep, BridgeTransferTask};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
@@ -443,6 +448,206 @@ pub struct BridgeDependencies<'a> {
     pub signer: &'a mut dyn BridgeSignerPort,
     pub config: BridgeRunConfig,
     pub solana_rpc_url: String,
+}
+
+/// One Iris attestation read through the single Host runtime entry point.
+/// Every Iris task invocation lives in these helpers; callers never construct
+/// an Iris task or implement a wait decision themselves.
+fn iris_read_fees(deps: &BridgeDependencies<'_>, route: BridgeRoute) -> IrisFeeOutcome {
+    ReadFeesTask::new(deps.iris_transport, deps.endpoints.iris().clone()).run(route)
+}
+
+fn iris_read_fast_allowance(deps: &BridgeDependencies<'_>) -> IrisAllowanceOutcome {
+    ReadFastAllowanceTask::new(deps.iris_transport, deps.endpoints.iris().clone()).run()
+}
+
+fn iris_read_attestation(
+    deps: &BridgeDependencies<'_>,
+    request: &IrisAttestationRequest,
+    observed_at: Timestamp,
+    observed_block: Option<u64>,
+) -> IrisAttestationOutcome {
+    ReadAttestationTask::new(deps.iris_transport, deps.endpoints.iris().clone()).run(
+        request,
+        observed_at,
+        observed_block,
+    )
+}
+
+/// Runtime-only Iris fee and Fast-allowance gathering with the Host retry
+/// policy. The plugin tasks answer only typed outcome classes.
+pub(crate) fn iris_fee_facts(
+    deps: &BridgeDependencies<'_>,
+    route: BridgeRoute,
+    mode: BridgeMode,
+) -> (
+    Fact<uniclaviger_cctp::CctpFeeBps>,
+    Fact<CctpUsdcAllowance>,
+    Option<u64>,
+) {
+    let mut retry_after = None;
+    let mut attempts = 0usize;
+    let schedule = loop {
+        let outcome = iris_read_fees(deps, route);
+        if let Some(retry) = outcome.retry_after_seconds {
+            retry_after = Some(retry);
+        }
+        if outcome.schedule.is_some() || attempts + 1 >= deps.config.retry_policy.max_attempts() {
+            break outcome;
+        }
+        attempts += 1;
+        deps.sleeper.sleep(bridge_read::retry_delay(
+            &deps.config,
+            attempts.saturating_sub(1),
+        ));
+    };
+    let fee_bps = match schedule.schedule {
+        Some(entry) => Fact::Known(if mode == BridgeMode::Fast {
+            entry.fast_fee_bps
+        } else {
+            entry.standard_fee_bps
+        }),
+        None => Fact::Unknown(schedule.reason.unwrap_or_else(|| {
+            bridge_read::unknown_reason(
+                UnknownReasonCode::SourceUnavailable,
+                "Iris fee schedule is unavailable",
+            )
+        })),
+    };
+    let allowance = if mode == BridgeMode::Fast {
+        let mut attempts = 0usize;
+        loop {
+            let outcome = iris_read_fast_allowance(deps);
+            if let Some(retry) = outcome.retry_after_seconds {
+                retry_after = Some(retry);
+            }
+            if outcome.allowance.is_some()
+                || attempts + 1 >= deps.config.retry_policy.max_attempts()
+            {
+                break match outcome.allowance {
+                    Some(value) => Fact::Known(value),
+                    None => Fact::Unknown(outcome.reason.unwrap_or_else(|| {
+                        bridge_read::unknown_reason(
+                            UnknownReasonCode::SourceUnavailable,
+                            "Iris Fast allowance is unavailable",
+                        )
+                    })),
+                };
+            }
+            attempts += 1;
+            deps.sleeper.sleep(bridge_read::retry_delay(
+                &deps.config,
+                attempts.saturating_sub(1),
+            ));
+        }
+    } else {
+        Fact::Unknown(bridge_read::unknown_reason(
+            UnknownReasonCode::NotApplicable,
+            "Standard mode does not use the Fast allowance",
+        ))
+    };
+    (fee_bps, allowance, retry_after)
+}
+
+/// Result of one Host-owned bounded Iris attestation wait.
+pub(crate) struct IrisAttestationQuery {
+    pub(crate) outcome: IrisAttestationOutcome,
+    pub(crate) observed_at: Timestamp,
+    pub(crate) rebound_message_id: Option<MessageId>,
+}
+
+/// Synthetic unavailable outcome used only when the recorded source identity
+/// cannot be expressed for Iris; it never fabricates a proof or progress.
+pub(crate) fn iris_unavailable_attestation(
+    message_id: MessageId,
+    now: Timestamp,
+) -> IrisAttestationOutcome {
+    let reason = bridge_read::unknown_reason(
+        UnknownReasonCode::UnsupportedFormat,
+        "source transaction identity cannot be queried on Iris",
+    );
+    let attestation = IrisAttestation::new(
+        message_id,
+        IrisAttestationStatus::Unavailable,
+        None,
+        now,
+        Some(reason.clone()),
+    )
+    .ok();
+    IrisAttestationOutcome {
+        terminal: uniclaviger_cctp::read_attestation_flow::State::Unavailable,
+        result_class: IrisAttestationResultClass::Unavailable,
+        attestation,
+        error_code: Some(CctpErrorCode::InvalidInput),
+        reason: Some(reason),
+        retry_after_seconds: None,
+        message_id: Some(message_id),
+        raw_message: None,
+        reattest_allowed: false,
+        no_reburn: false,
+        preserve_progress: false,
+        next_action: None,
+        diagnostic: None,
+    }
+}
+
+/// The single Host Iris attestation read-and-wait loop. The default
+/// 300,000 ms / 5 s Iris wait lives only in runtime `BridgeRunConfig` and is
+/// independent of the 300,000 ms execution-authorization TTL and the step
+/// status 3 attempts / 500 ms polling table. Both status/resume/reattest and
+/// receive call this one function; no machine state carries scheduling.
+pub(crate) fn query_iris_attestation_with_wait(
+    deps: &BridgeDependencies<'_>,
+    request: IrisAttestationRequest,
+    observed_block: Option<u64>,
+    start: Timestamp,
+    allow_fallback: bool,
+    accept_fallback: impl Fn(&IrisAttestationOutcome) -> bool,
+) -> IrisAttestationQuery {
+    let runtime = RuntimeNow::new(deps.clock);
+    let mut observed_now = runtime.now().max(start);
+    loop {
+        let effective_now = observed_now;
+        let mut outcome = iris_read_attestation(deps, &request, effective_now, observed_block);
+        let mut rebound_message_id = None;
+        if allow_fallback
+            && outcome.result_class == IrisAttestationResultClass::Refused
+            && outcome.error_code == Some(CctpErrorCode::MessageMismatch)
+        {
+            let fallback = IrisAttestationRequest {
+                source_domain: request.source_domain,
+                transaction_hash: request.transaction_hash.clone(),
+                expected_message_id: None,
+            };
+            let candidate =
+                iris_read_attestation(deps, &fallback, effective_now, observed_block);
+            if accept_fallback(&candidate) {
+                if candidate.result_class != IrisAttestationResultClass::Pending {
+                    rebound_message_id = candidate.message_id;
+                }
+                outcome = candidate;
+            }
+        }
+        let last = IrisAttestationQuery {
+            outcome,
+            observed_at: effective_now,
+            rebound_message_id,
+        };
+        let pending = matches!(
+            last.outcome.result_class,
+            IrisAttestationResultClass::Pending | IrisAttestationResultClass::RateLimited
+        );
+        let waited = effective_now.as_millis().saturating_sub(start.as_millis());
+        if !pending || waited >= deps.config.iris_max_wait_ms || deps.config.iris_max_wait_ms <= 0 {
+            return last;
+        }
+        deps.sleeper.sleep(deps.config.iris_poll_interval);
+        let after = runtime.now();
+        if after.as_millis() <= effective_now.as_millis() {
+            return last;
+        }
+        observed_now = after.max(start);
+    }
 }
 
 pub(crate) fn bridge_error(

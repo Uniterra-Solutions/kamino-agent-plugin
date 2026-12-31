@@ -17,7 +17,9 @@
 //! bounded diagnostics), and resolves the bridge Solana mainnet candidate once
 //! here. Solana settings never participate in EVM or Iris resolution.
 
-use uniclaviger_cctp::IrisConfig;
+use uniclaviger_cctp::{
+    IrisConfig, ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask,
+};
 use uniclaviger_data::bridge::{BridgeChain, BridgeError, BridgeErrorCode, BridgeStage};
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::Network;
@@ -131,7 +133,14 @@ impl BridgeEndpoints {
             .map_err(BridgeEndpointsError::Evm)?;
         let arbitrum = resolve_endpoint(EvmProfile::arbitrum_one(), arbitrum_rpc_url)
             .map_err(BridgeEndpointsError::Evm)?;
-        let iris = IrisConfig::new(iris_url).map_err(BridgeEndpointsError::Iris)?;
+        let iris = match ResolveEndpointTask::new().run(ResolveEndpointInput {
+            base_url: iris_url.to_string(),
+        }) {
+            ResolveEndpointOutcome::Endpoint(config) => config,
+            ResolveEndpointOutcome::Rejected(error) => {
+                return Err(BridgeEndpointsError::Iris(error));
+            }
+        };
         let solana =
             choose_candidate(solana_rpc_url, None).unwrap_or(crate::host::DEFAULT_MAINNET_RPC_URL);
         TxSubmitConfig::new(Network::MainnetBeta, solana, Commitment::Confirmed).map_err(|_| {

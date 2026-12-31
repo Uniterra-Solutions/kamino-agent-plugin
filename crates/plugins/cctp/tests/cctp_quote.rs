@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use serde_json::Value;
 use uniclaviger_cctp::{
     CctpFeeBps, CctpModeInput, CctpModeResult, CctpQuoteInput, CctpQuoteTask,
-    CctpUsdcAllowance, IrisAttestationTask, IrisConfig, IrisHttpRequest, IrisHttpResponse,
-    IrisHttpTransport, IrisTransportError,
+    CctpUsdcAllowance, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport,
+    IrisTransportError, ReadFastAllowanceTask, ReadFeesTask, ResolveEndpointInput,
+    ResolveEndpointOutcome, ResolveEndpointTask,
 };
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeMode, BridgeRoute, Fact, UnknownReason, UnknownReasonCode, UsdcAmount,
@@ -113,8 +114,14 @@ fn allowance_units() -> u64 {
 #[test]
 fn iris_fee_and_allowance_endpoints_feed_quote_inputs() {
     let transport = fixture_iris_transport();
-    let config = IrisConfig::new("https://iris-api.circle.com").expect("config");
-    let task = IrisAttestationTask::new(&transport, config);
+    let config = match ResolveEndpointTask::new().run(ResolveEndpointInput {
+        base_url: "https://iris-api.circle.com".to_string(),
+    }) {
+        ResolveEndpointOutcome::Endpoint(config) => config,
+        ResolveEndpointOutcome::Rejected(error) => panic!("valid config rejected: {error}"),
+    };
+    let fees_task = ReadFeesTask::new(&transport, config.clone());
+    let allowance_task = ReadFastAllowanceTask::new(&transport, config);
     let fees = load_json("quotes/fee-sources.json");
     for vector in fees["vectors"].as_array().unwrap() {
         let value = &vector["value"];
@@ -122,7 +129,7 @@ fn iris_fee_and_allowance_endpoints_feed_quote_inputs() {
             continue;
         };
         let route = route_from_id(route_id);
-        let outcome = task.query_fees(route);
+        let outcome = fees_task.run(route);
         assert!(outcome.error_code.is_none(), "{route_id}: fee query failed");
         let schedule = outcome.schedule.expect("fee schedule");
         let entries = value["feeSchedule"].as_array().unwrap();
@@ -141,7 +148,7 @@ fn iris_fee_and_allowance_endpoints_feed_quote_inputs() {
         assert_eq!(schedule.fast_fee_bps.as_str(), fast_expected);
         assert_eq!(schedule.standard_fee_bps.as_str(), standard_expected);
     }
-    let allowance = task.query_fast_allowance();
+    let allowance = allowance_task.run();
     assert!(allowance.error_code.is_none());
     assert_eq!(
         allowance.allowance.expect("allowance").base_units(),
