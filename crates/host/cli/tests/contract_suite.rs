@@ -1513,6 +1513,84 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
+fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownership_logic() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .to_path_buf();
+    let host_manifest =
+        fs::read_to_string(root.join("crates/host/cli/Cargo.toml")).expect("read host manifest");
+    let normal_dependencies = host_manifest
+        .split("[dev-dependencies]")
+        .next()
+        .expect("host manifest dependencies section");
+    assert!(
+        normal_dependencies.contains("uniclaviger-component-position-reconcile.workspace = true"),
+        "Host must depend formally on position-reconcile for query attribution"
+    );
+    assert!(
+        !host_manifest
+            .split("[dev-dependencies]")
+            .nth(1)
+            .unwrap_or("")
+            .contains("uniclaviger-component-position-reconcile"),
+        "position-reconcile must not remain a dev-only Host dependency"
+    );
+    let host_source =
+        fs::read_to_string(root.join("crates/host/cli/src/host/mod.rs")).expect("read host mod");
+    assert!(
+        host_source.contains("ReconcileTask::attribute_dataset("),
+        "Host query wiring must invoke the ReconcilePositions attribution operation"
+    );
+    assert!(
+        host_source.contains("QueryTaskInput::AcceptReconciled("),
+        "Host must return the reconcile attribution answer to the query task"
+    );
+    let seal_source =
+        fs::read_to_string(root.join("crates/components/positions-query/src/query/seal.rs"))
+            .expect("read query seal");
+    for forbidden in [
+        "collect_obligation_kinds",
+        "canonical_key(",
+        "rekey_issue",
+        "rekey_conflict",
+        "ObligationIdentity",
+        "obligation_kind_rank",
+    ] {
+        assert!(
+            !seal_source.contains(forbidden),
+            "seal must not duplicate attribution/identity logic: {forbidden}"
+        );
+    }
+    let reconcile_source =
+        fs::read_to_string(root.join("crates/components/position-reconcile/src/reconcile/mod.rs"))
+            .expect("read reconcile mod");
+    for required in [
+        "fn attributed(",
+        "fn attribute_query_dataset(",
+        "fn collect_obligation_kinds(",
+        "fn canonical_key(",
+        "fn rekey_issue(",
+        "fn rekey_conflict(",
+    ] {
+        assert!(
+            reconcile_source.contains(required),
+            "position-reconcile must own attribution/identity logic: {required}"
+        );
+    }
+    let task_contract =
+        fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs"))
+            .expect("read task-contract declarations");
+    assert!(
+        !task_contract.contains("pub struct ReconcilePositionsTask;"),
+        "ReconcilePositionsTask descriptor must be withdrawn into the owner"
+    );
+    assert!(
+        task_contract.contains("ReconcilePositions,"),
+        "Host task-order TaskKind::ReconcilePositions remains until I32"
+    );
+}
+
+#[test]
 fn old_stub_paths_are_absent_from_all_crate_rust_sources() {
     let crates_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")

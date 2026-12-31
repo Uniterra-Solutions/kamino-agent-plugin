@@ -5,6 +5,8 @@
 //! checks, sealing, cancellation, intruder classification and error report
 //! construction.
 
+use std::collections::BTreeMap;
+
 use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
     QueryPlan, QueryReply, QueryStart, QueryTaskInput, QueryTaskOutcome, QueryTaskSession,
@@ -149,9 +151,154 @@ fn bound_start(session: &mut QueryTaskSession, plan: QueryPlan) {
     ));
 }
 
+fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
+    let target = &dataset.target;
+    let mut candidate_observations = Vec::new();
+    let mut foreign_issues = Vec::new();
+    for observation in &dataset.observations {
+        if observation.key.network == target.scope.network
+            && observation.key.wallet == target.wallet
+        {
+            candidate_observations.push(observation.clone());
+        } else {
+            foreign_issues.push(Issue {
+                code: IssueCode::OwnerMismatch,
+                affected: vec![AffectedItem::Position(observation.key.clone())],
+                reason:
+                    "observation belongs to a different network or wallet than the frozen target"
+                        .to_string(),
+                next_step: "discard the unrelated observation and re-query the frozen target"
+                    .to_string(),
+                retryable: false,
+            });
+        }
+    }
+    for conflict in &dataset.conflicts {
+        for observation in [&conflict.first, &conflict.second] {
+            if observation.key.network == target.scope.network
+                && observation.key.wallet == target.wallet
+                && !candidate_observations.contains(observation)
+            {
+                candidate_observations.push(observation.clone());
+            }
+        }
+    }
+    type Identity = (Network, WalletAddress, String, String);
+    let identity = |key: &PositionKey| match &key.subject {
+        PositionSubject::Obligation(locator) => Some((
+            key.network,
+            key.wallet.clone(),
+            locator.market.0.clone(),
+            locator.obligation.0.clone(),
+        )),
+        _ => None,
+    };
+    let rank = |kind: EquityKind| match kind {
+        EquityKind::Multiply => 3,
+        EquityKind::Leverage => 2,
+        EquityKind::Lending => 1,
+        _ => 0,
+    };
+    let mut kinds: BTreeMap<Identity, EquityKind> = BTreeMap::new();
+    for observation in &candidate_observations {
+        let Some(id) = identity(&observation.key) else {
+            continue;
+        };
+        let kind = observation.key.kind;
+        kinds
+            .entry(id)
+            .and_modify(|current| {
+                if rank(kind) > rank(*current) {
+                    *current = kind;
+                }
+            })
+            .or_insert(kind);
+    }
+    let canonical_key = |key: &PositionKey| {
+        let Some(id) = identity(key) else {
+            return key.clone();
+        };
+        let Some(kind) = kinds.get(&id) else {
+            return key.clone();
+        };
+        PositionKey {
+            network: key.network,
+            wallet: key.wallet.clone(),
+            kind: *kind,
+            subject: key.subject.clone(),
+        }
+    };
+    let rekey_issue = |issue: &Issue| {
+        let mut rekeyed = issue.clone();
+        for affected in &mut rekeyed.affected {
+            if let AffectedItem::Position(key) = affected {
+                *key = canonical_key(key);
+            }
+        }
+        rekeyed
+    };
+    let rekey_conflict = |conflict: &ConflictingObservation| {
+        let mut rekeyed = conflict.clone();
+        rekeyed.key = canonical_key(&conflict.key);
+        rekeyed.first.key = canonical_key(&conflict.first.key);
+        rekeyed.second.key = canonical_key(&conflict.second.key);
+        rekeyed
+    };
+    let canonical_pair = |mut conflict: ConflictingObservation| {
+        if serde_json::to_string(&conflict.first).unwrap_or_default()
+            > serde_json::to_string(&conflict.second).unwrap_or_default()
+        {
+            std::mem::swap(&mut conflict.first, &mut conflict.second);
+        }
+        conflict
+    };
+    let observations = candidate_observations
+        .into_iter()
+        .map(|mut observation| {
+            observation.key = canonical_key(&observation.key);
+            observation
+        })
+        .collect();
+    let issues = dataset.issues.iter().map(rekey_issue).collect();
+    let conflicts = dataset
+        .conflicts
+        .iter()
+        .filter(|conflict| {
+            conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet
+        })
+        .map(|conflict| canonical_pair(rekey_conflict(conflict)))
+        .collect();
+    AttributedDataset {
+        target: target.clone(),
+        observations,
+        conflicts,
+        issues,
+        foreign_issues,
+        sections: dataset.sections.clone(),
+        accounts: dataset.accounts.clone(),
+        slot_range: dataset.slot_range,
+        observed_at: dataset.observed_at,
+    }
+}
+
+fn next_non_reconcile(session: &mut QueryTaskSession) -> QueryTaskOutcome {
+    loop {
+        match session.advance(QueryTaskInput::Next) {
+            QueryTaskOutcome::DispatchRequired(QueryDispatch::Reconcile(dataset)) => {
+                let attributed = attributed_for_fixture(&dataset);
+                assert!(matches!(
+                    session.advance(QueryTaskInput::AcceptReconciled(attributed)),
+                    QueryTaskOutcome::ReplyAccepted
+                ));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn collect_dispatches(session: &mut QueryTaskSession) -> (QueryDispatch, QueryDispatch) {
-    let first = dispatch(session.advance(QueryTaskInput::Next));
-    let second = dispatch(session.advance(QueryTaskInput::Next));
+    let first = dispatch(next_non_reconcile(session));
+    let second = dispatch(next_non_reconcile(session));
     assert!(matches!(first, QueryDispatch::Sections(_)));
     assert!(matches!(second, QueryDispatch::AccountEvidence(_)));
     (first, second)
@@ -237,7 +384,7 @@ fn full_query_flow_freezes_target_dispatches_and_seals_one_report() {
         session.advance(QueryTaskInput::AcceptReply(portfolio_reply)),
         QueryTaskOutcome::ReplyAccepted
     ));
-    let sealed = report(session.advance(QueryTaskInput::Next));
+    let sealed = report(next_non_reconcile(&mut session));
     assert_eq!(sealed.report.command, CommandKind::Query);
     assert_eq!(sealed.report.status, Completeness::Complete);
     assert_eq!(sealed.report.target.as_ref(), Some(&target));
@@ -373,7 +520,7 @@ fn per_key_metrics_requirements_dispatch_and_cancel_and_intruders_are_safe() {
         evidence: klend_evidence,
         subject_key: None,
     }));
-    let fields_dispatch = dispatch(session.advance(QueryTaskInput::Next));
+    let fields_dispatch = dispatch(next_non_reconcile(&mut session));
     let QueryDispatch::Fields(requirement) = &fields_dispatch else {
         panic!("expected field supplement dispatch, got {fields_dispatch:?}");
     };
@@ -615,7 +762,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                         }
 
                         if plan_required {
-                            let metrics_dispatch = dispatch(session.advance(QueryTaskInput::Next));
+                            let metrics_dispatch = dispatch(next_non_reconcile(&mut session));
                             seen_outcomes.insert("DispatchRequired");
                             let QueryDispatch::Fields(requirement) = &metrics_dispatch else {
                                 panic!("expected field supplement dispatch");
@@ -668,7 +815,7 @@ fn bounded_exhaustive_public_task_session_covers_outcomes_terminals_and_targets(
                             assert!(matches!(outcome, QueryTaskOutcome::ReplyAccepted));
                         }
 
-                        let ready = session.advance(QueryTaskInput::Next);
+                        let ready = next_non_reconcile(&mut session);
                         seen_outcomes.insert(outcome_name(&ready));
                         let QueryTaskOutcome::ReportReady(report) = ready else {
                             panic!("expected report ready, got {ready:?}");
@@ -1040,7 +1187,7 @@ fn standard_plan_dispatches_only_matching_key_classes_with_per_field_pricing() {
 
     let mut dispatched = BTreeMap::new();
     loop {
-        match session.advance(QueryTaskInput::Next) {
+        match next_non_reconcile(&mut session) {
             QueryTaskOutcome::DispatchRequired(QueryDispatch::Fields(requirement)) => {
                 dispatched.insert(requirement.key.clone(), requirement.groups);
             }

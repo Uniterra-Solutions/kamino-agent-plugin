@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use uniclaviger_data::contracts::{ProcessResult, ReconciledPositions};
+use uniclaviger_data::contracts::{AttributedDataset, ProcessResult, ReconciledPositions};
 use uniclaviger_data::positions::{FieldCatalog, SourceMap};
 
 /// One declared edge traversed by the reconciliation flow machine.
@@ -102,6 +102,40 @@ impl ReconcileTask {
         let mut session = ReconcileSession::new(dataset, field_catalog, source_map);
         session.run_to_terminal();
         session.into_result()
+    }
+
+    /// Attribute one frozen query dataset to its target and resolve
+    /// same-account cross-source identity through the named closed machine.
+    pub fn attribute_dataset(dataset: Dataset) -> AttributedDataset {
+        let mut session = AttributionSession::new();
+        session.run(dataset)
+    }
+}
+
+struct AttributionSession {
+    stage: super::reconcile_attribution_flow::State,
+}
+
+impl AttributionSession {
+    fn new() -> Self {
+        Self {
+            stage: super::reconcile_attribution_flow::State::Requested,
+        }
+    }
+
+    fn run(&mut self, dataset: Dataset) -> AttributedDataset {
+        use super::reconcile_attribution_flow::Event;
+        let attributing = self
+            .stage
+            .step(Event::Start)
+            .expect("reconcile_attribution_flow declares Start from Requested");
+        self.stage = attributing;
+        let attributed = attribute_query_dataset(&dataset);
+        self.stage = self
+            .stage
+            .step(Event::AttributedAnswer)
+            .expect("reconcile_attribution_flow declares AttributedAnswer from Attributing");
+        attributed
     }
 }
 

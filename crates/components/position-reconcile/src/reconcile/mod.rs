@@ -21,7 +21,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use requirements::field_requirement_from_contract;
-use uniclaviger_data::contracts::{FieldRequirement, ProcessResult, ReconciledPositions};
+use uniclaviger_data::contracts::{
+    AttributedDataset, FieldRequirement, ProcessResult, ReconciledPositions,
+};
 use uniclaviger_data::positions::{FieldCatalog, FieldContract, PendingVerification, SourceMap};
 use uniclaviger_data::shapes::*;
 
@@ -48,7 +50,7 @@ uniclaviger_kernel::machine! {
             Received, Attributed, Deduplicated, Mapped,
             SealedClean, SealedWithGaps
         }
-        open { Receive, Attribute, Deduplicate, MapFields, Seal }
+        open {}
         transitions {
             Receive { Received => Attribute }
             Attribute { Attributed => Deduplicate }
@@ -58,6 +60,34 @@ uniclaviger_kernel::machine! {
                 SealedClean => Reconciled,
                 SealedWithGaps => ReconciledWithGaps,
             }
+        }
+        reject {
+            Receive { Attributed, Deduplicated, Mapped, SealedClean, SealedWithGaps }
+            Attribute { Received, Deduplicated, Mapped, SealedClean, SealedWithGaps }
+            Deduplicate { Received, Attributed, Mapped, SealedClean, SealedWithGaps }
+            MapFields { Received, Attributed, Deduplicated, SealedClean, SealedWithGaps }
+            Seal { Received, Attributed, Deduplicated, Mapped }
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// Query attribution projection: Requested + Start answers the attributed
+    /// dataset for the frozen target, keeping the query-specific OwnerMismatch
+    /// projection distinct from the full reconciliation answer.
+    reconcile_attribution_flow {
+        initial: Requested;
+        states { Requested, Attributing }
+        terminal { Attributed }
+        events { Start, AttributedAnswer }
+        open {}
+        transitions {
+            Requested { Start => Attributing }
+            Attributing { AttributedAnswer => Attributed }
+        }
+        reject {
+            Requested { AttributedAnswer }
+            Attributing { Start }
         }
     }
 }
@@ -395,6 +425,70 @@ fn attributed_issues(dataset: &Dataset) -> Vec<Issue> {
         })
         .cloned()
         .collect()
+}
+
+/// Attribute one frozen query dataset to its target and resolve same-account
+/// cross-source identity using the single ownership rules of this crate,
+/// preserving the query-specific explicit OwnerMismatch gap projection for
+/// foreign observations and the incoming dataset issue order.
+fn attribute_query_dataset(dataset: &Dataset) -> AttributedDataset {
+    let target = &dataset.target;
+    let mut candidate_observations = Vec::new();
+    let mut foreign_issues = Vec::new();
+    for observation in &dataset.observations {
+        if attributed(&observation.key, target) {
+            candidate_observations.push(observation.clone());
+        } else {
+            foreign_issues.push(Issue {
+                code: IssueCode::OwnerMismatch,
+                affected: vec![AffectedItem::Position(observation.key.clone())],
+                reason:
+                    "observation belongs to a different network or wallet than the frozen target"
+                        .to_string(),
+                next_step: "discard the unrelated observation and re-query the frozen target"
+                    .to_string(),
+                retryable: false,
+            });
+        }
+    }
+    for conflict in &dataset.conflicts {
+        for observation in [&conflict.first, &conflict.second] {
+            if attributed(&observation.key, target) && !candidate_observations.contains(observation)
+            {
+                candidate_observations.push(observation.clone());
+            }
+        }
+    }
+    let obligation_kinds = collect_obligation_kinds(candidate_observations.iter().cloned());
+    let issues: Vec<Issue> = dataset
+        .issues
+        .iter()
+        .map(|issue| rekey_issue(issue, &obligation_kinds))
+        .collect();
+    let observations = candidate_observations
+        .into_iter()
+        .map(|mut observation| {
+            observation.key = canonical_key(&observation.key, &obligation_kinds);
+            observation
+        })
+        .collect();
+    let conflicts = dataset
+        .conflicts
+        .iter()
+        .filter(|conflict| attributed(&conflict.key, target))
+        .map(|conflict| canonical_conflict(rekey_conflict(conflict, &obligation_kinds)))
+        .collect();
+    AttributedDataset {
+        target: dataset.target.clone(),
+        observations,
+        conflicts,
+        issues,
+        foreign_issues,
+        sections: dataset.sections.clone(),
+        accounts: dataset.accounts.clone(),
+        slot_range: dataset.slot_range,
+        observed_at: dataset.observed_at,
+    }
 }
 
 fn has_unique_key(key: &PositionKey) -> bool {

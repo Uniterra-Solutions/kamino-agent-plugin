@@ -18,6 +18,7 @@ pub use crate::query::{
 use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
 use crate::results::issue_from_safe_error;
 use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
+use uniclaviger_data::contracts::AttributedDataset;
 use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
 
@@ -27,6 +28,7 @@ pub enum QueryTaskInput {
     Start { start: QueryStart, plan: QueryPlan },
     Next,
     AcceptReply(QueryReply),
+    AcceptReconciled(AttributedDataset),
     Cancel,
     RejectDispatch(SafeError),
     ObserveIntruder(QueryReply),
@@ -84,6 +86,7 @@ impl QueryTaskSession {
             QueryTaskInput::Start { start, plan } => self.start(start, plan),
             QueryTaskInput::Next => self.next(),
             QueryTaskInput::AcceptReply(reply) => self.accept_reply(reply),
+            QueryTaskInput::AcceptReconciled(attributed) => self.accept_reconciled(attributed),
             QueryTaskInput::Cancel => self.cancel(),
             QueryTaskInput::RejectDispatch(error) => self.reject_dispatch(error),
             QueryTaskInput::ObserveIntruder(reply) => {
@@ -219,6 +222,66 @@ impl QueryTaskSession {
             });
         };
         match session.accept_reply(reply) {
+            ReplyDisposition::Accepted => {
+                let new_dispatches = session.take_dispatches();
+                self.pending.extend(new_dispatches);
+                QueryTaskOutcome::ReplyAccepted
+            }
+            ReplyDisposition::RejectedSource(error) => {
+                let target = session.target().clone();
+                let binding = Binding::bound(target.binding_revision, target.wallet.clone());
+                let session_errors = session.contract_errors().to_vec();
+                let report = self.error_report(
+                    binding,
+                    Some(target),
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                let mut contract_errors = vec![error];
+                contract_errors.extend(session_errors);
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors,
+                })
+            }
+            _ => {
+                let error =
+                    contract_violation("query task result did not match the dispatched contract");
+                let target = session.target().clone();
+                let binding = Binding::bound(target.binding_revision, target.wallet.clone());
+                let session_errors = session.contract_errors().to_vec();
+                let report = self.error_report(
+                    binding,
+                    Some(target),
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                let mut contract_errors = vec![error];
+                contract_errors.extend(session_errors);
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors,
+                })
+            }
+        }
+    }
+
+    fn accept_reconciled(&mut self, attributed: AttributedDataset) -> QueryTaskOutcome {
+        let Some(session) = self.session.as_mut() else {
+            let error =
+                contract_violation("reconcile answer arrived before the query task started");
+            let report = self.error_report(
+                Binding::unbound(Revision::INITIAL),
+                None,
+                &error,
+                "discard the mismatched task result and retry",
+            );
+            return QueryTaskOutcome::ReportReady(QueryTaskReport {
+                report,
+                contract_errors: vec![error],
+            });
+        };
+        match session.accept_reconciled(attributed) {
             ReplyDisposition::Accepted => {
                 let new_dispatches = session.take_dispatches();
                 self.pending.extend(new_dispatches);

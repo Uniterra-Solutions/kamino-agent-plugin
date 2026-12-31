@@ -128,6 +128,7 @@ fn walk_reconcile_machine() -> support::WalkReport {
     )> = spec
         .transitions
         .iter()
+        .filter(|transition| transition.target != uniclaviger_kernel::REJECT_TARGET)
         .map(|transition| {
             (
                 state_from_spec(transition.from),
@@ -152,6 +153,7 @@ fn walk_reconcile_machine() -> support::WalkReport {
 #[test]
 fn reconcile_flow_is_bounded_exhaustively_reachable() {
     assert_eq!(validate_machine(&reconcile_flow::SPEC), Ok(()));
+    assert!(reconcile_flow::SPEC.open.is_empty());
     let report = walk_reconcile_machine();
 
     let expected_states: std::collections::BTreeSet<String> = reconcile_flow::State::ALL
@@ -163,6 +165,7 @@ fn reconcile_flow_is_bounded_exhaustively_reachable() {
     let declared_edges: std::collections::BTreeSet<(String, String, String)> = reconcile_flow::SPEC
         .transitions
         .iter()
+        .filter(|transition| transition.target != uniclaviger_kernel::REJECT_TARGET)
         .map(|transition| {
             (
                 transition.from.to_string(),

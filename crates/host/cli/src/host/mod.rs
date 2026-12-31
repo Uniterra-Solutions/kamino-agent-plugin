@@ -36,6 +36,7 @@ use uniclaviger_data::bridge::{
     ChainAccountAddress, ChainAddress, EvmAddress, MessageId, UsdcAmount, UsdcFee,
 };
 
+use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
 use uniclaviger_component_positions_query::query_task::{
     AccountEvidenceRequirement, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
     FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
@@ -704,6 +705,12 @@ pub trait HostTasks {
     /// Advance the component query task machine by one declared input.
     fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
 
+    /// Attribute one frozen query dataset through the ReconcilePositions
+    /// operation owner before report sealing.
+    fn reconcile_positions(&mut self, dataset: Dataset) -> AttributedDataset {
+        ReconcileTask::attribute_dataset(dataset)
+    }
+
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
@@ -969,6 +976,11 @@ struct QueryPending {
     binding_result: Option<ProcessResult<Binding>>,
     dispatch: Option<QueryDispatch>,
     report: Option<QueryTaskReport>,
+}
+
+enum CollectedQuery {
+    Evidence(QueryReply),
+    Reconciled(AttributedDataset),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -1260,8 +1272,14 @@ impl<'a> Host<'a> {
                         .dispatch
                         .take()
                         .expect("query flow dispatches a task supplied by the query machine");
-                    let reply = self.collect_dispatch(&dispatch, run);
-                    let outcome = self.call_query_task(run, QueryTaskInput::AcceptReply(reply));
+                    let outcome = match self.collect_dispatch(&dispatch, run) {
+                        CollectedQuery::Evidence(reply) => {
+                            self.call_query_task(run, QueryTaskInput::AcceptReply(reply))
+                        }
+                        CollectedQuery::Reconciled(attributed) => {
+                            self.call_query_task(run, QueryTaskInput::AcceptReconciled(attributed))
+                        }
+                    };
                     query_outcome_event(outcome, &mut pending, run)
                 }
                 host_query_flow::State::QueryReportReady => {
@@ -1417,7 +1435,7 @@ impl<'a> Host<'a> {
     /// machine's neutral requirement payload. Task declarations are read-only;
     /// the store CommitBinding task machine used above is the sole shared
     /// writer.
-    fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> QueryReply {
+    fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> CollectedQuery {
         match dispatch {
             QueryDispatch::Sections(requirement) => {
                 run.task_order.push(TaskKind::CollectPortfolio);
@@ -1432,7 +1450,7 @@ impl<'a> Host<'a> {
                 };
                 let evidence = self.tasks.collect_portfolio(request);
                 run.lifecycle.release_one();
-                QueryReply::sections(evidence)
+                CollectedQuery::Evidence(QueryReply::sections(evidence))
             }
             QueryDispatch::AccountEvidence(requirement) => {
                 let task = CollectKlendTask::descriptor();
@@ -1441,7 +1459,7 @@ impl<'a> Host<'a> {
                 let request = account_evidence_request(requirement);
                 let evidence = self.tasks.collect_klend(task, request);
                 run.lifecycle.release_one();
-                QueryReply::accounts(evidence)
+                CollectedQuery::Evidence(QueryReply::accounts(evidence))
             }
             QueryDispatch::Fields(requirement) => {
                 run.task_order.push(TaskKind::CollectMetrics);
@@ -1449,7 +1467,12 @@ impl<'a> Host<'a> {
                 let request = field_supplement_request(requirement);
                 let evidence = self.tasks.collect_metrics(request);
                 run.lifecycle.release_one();
-                QueryReply::fields(requirement.key.clone(), evidence)
+                CollectedQuery::Evidence(QueryReply::fields(requirement.key.clone(), evidence))
+            }
+            QueryDispatch::Reconcile(dataset) => {
+                run.task_order.push(TaskKind::ReconcilePositions);
+                let attributed = self.tasks.reconcile_positions(dataset.clone());
+                CollectedQuery::Reconciled(attributed)
             }
         }
     }

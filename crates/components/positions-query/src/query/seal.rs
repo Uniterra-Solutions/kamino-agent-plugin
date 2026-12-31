@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use uniclaviger_data::contracts::{EvidenceOutcome, ExternalEvidence, StopReason};
+use uniclaviger_data::contracts::{
+    AttributedDataset, EvidenceOutcome, ExternalEvidence, StopReason,
+};
 use uniclaviger_data::positions::{
     FieldCatalog, FieldContract, JSON_SCHEMA_VERSION, PendingVerification,
 };
@@ -28,12 +30,19 @@ pub(crate) struct CoverageAssessment {
 
 /// Decide the report status from a dataset without consuming the caller's
 /// evidence. The returned report is deterministic for equal input.
-pub(crate) fn seal_dataset(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Report {
+pub(crate) fn seal_dataset(
+    binding: &Binding,
+    dataset: &AttributedDataset,
+    catalog: &FieldCatalog,
+) -> Report {
     reduce(binding, dataset, catalog).report
 }
 
 /// Return only the coverage decision for a dataset.
-pub(crate) fn assess_dataset(dataset: &Dataset, catalog: &FieldCatalog) -> CoverageAssessment {
+pub(crate) fn assess_dataset(
+    dataset: &AttributedDataset,
+    catalog: &FieldCatalog,
+) -> CoverageAssessment {
     let reduction = reduce(&Binding::unbound(Revision::INITIAL), dataset, catalog);
     CoverageAssessment {
         usable_facts: reduction.usable_facts,
@@ -359,8 +368,6 @@ pub(crate) fn combine_slot_range_with_range(
     )
 }
 
-type ObligationIdentity = (Network, WalletAddress, String, String);
-
 fn source_origin_key(origin: SourceOrigin) -> &'static str {
     match origin {
         SourceOrigin::PortfolioApi => "portfolio_api",
@@ -418,90 +425,6 @@ fn merge_equal_observations(mut observations: Vec<Observation>) -> Observation {
         merged.corroborating_sources = Vec::new();
     }
     merged
-}
-
-fn obligation_identity(key: &PositionKey) -> Option<ObligationIdentity> {
-    match &key.subject {
-        PositionSubject::Obligation(locator) => Some((
-            key.network,
-            key.wallet.clone(),
-            locator.market.0.clone(),
-            locator.obligation.0.clone(),
-        )),
-        _ => None,
-    }
-}
-
-fn obligation_kind_rank(kind: EquityKind) -> u8 {
-    match kind {
-        EquityKind::Multiply => 3,
-        EquityKind::Leverage => 2,
-        EquityKind::Lending => 1,
-        _ => 0,
-    }
-}
-
-fn collect_obligation_kinds(
-    observations: impl Iterator<Item = Observation>,
-) -> BTreeMap<ObligationIdentity, EquityKind> {
-    let mut kinds = BTreeMap::new();
-    for observation in observations {
-        let Some(identity) = obligation_identity(&observation.key) else {
-            continue;
-        };
-        let kind = observation.key.kind;
-        kinds
-            .entry(identity)
-            .and_modify(|current| {
-                if obligation_kind_rank(kind) > obligation_kind_rank(*current) {
-                    *current = kind;
-                }
-            })
-            .or_insert(kind);
-    }
-    kinds
-}
-
-fn canonical_key(
-    key: &PositionKey,
-    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
-) -> PositionKey {
-    let Some(identity) = obligation_identity(key) else {
-        return key.clone();
-    };
-    let Some(kind) = obligation_kinds.get(&identity) else {
-        return key.clone();
-    };
-    PositionKey {
-        network: key.network,
-        wallet: key.wallet.clone(),
-        kind: *kind,
-        subject: key.subject.clone(),
-    }
-}
-
-fn rekey_issue(
-    issue: &Issue,
-    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
-) -> Issue {
-    let mut rekeyed = issue.clone();
-    for affected in &mut rekeyed.affected {
-        if let AffectedItem::Position(key) = affected {
-            *key = canonical_key(key, obligation_kinds);
-        }
-    }
-    rekeyed
-}
-
-fn rekey_conflict(
-    conflict: &ConflictingObservation,
-    obligation_kinds: &BTreeMap<ObligationIdentity, EquityKind>,
-) -> ConflictingObservation {
-    let mut rekeyed = conflict.clone();
-    rekeyed.key = canonical_key(&conflict.key, obligation_kinds);
-    rekeyed.first.key = canonical_key(&conflict.first.key, obligation_kinds);
-    rekeyed.second.key = canonical_key(&conflict.second.key, obligation_kinds);
-    rekeyed
 }
 
 fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
@@ -615,7 +538,7 @@ struct Reduction {
     proven_empty_scope: bool,
 }
 
-fn reduce(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Reduction {
+fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog) -> Reduction {
     let target = &dataset.target;
     let mut issues: Vec<Issue> = Vec::new();
     for issue in &dataset.issues {
@@ -898,51 +821,17 @@ fn reduce(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Reduc
         }
     }
 
-    // ---- observations, conflicts and missing values ---------------------
-    let mut candidate_observations: Vec<Observation> = Vec::new();
-    for observation in &dataset.observations {
-        if observation.key.network != target.scope.network
-            || observation.key.wallet != target.wallet
-        {
-            push_issue(
-                &mut issues,
-                Issue {
-                    code: IssueCode::OwnerMismatch,
-                    affected: vec![AffectedItem::Position(observation.key.clone())],
-                    reason: "observation belongs to a different network or wallet than the frozen target"
-                        .to_string(),
-                    next_step: "discard the unrelated observation and re-query the frozen target"
-                        .to_string(),
-                    retryable: false,
-                },
-            );
-            continue;
-        }
-        candidate_observations.push(observation.clone());
+    // ---- attributed observations, conflicts and missing values ----------
+    for issue in &dataset.foreign_issues {
+        push_issue(&mut issues, issue.clone());
     }
-    for conflict in &dataset.conflicts {
-        for observation in [&conflict.first, &conflict.second] {
-            if observation.key.network == target.scope.network
-                && observation.key.wallet == target.wallet
-                && !candidate_observations.contains(observation)
-            {
-                candidate_observations.push(observation.clone());
-            }
-        }
-    }
-    let obligation_kinds = collect_obligation_kinds(candidate_observations.iter().cloned());
-    let mut issues: Vec<Issue> = issues
-        .into_iter()
-        .map(|issue| rekey_issue(&issue, &obligation_kinds))
-        .collect();
 
     let mut grouped_raw: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-    for mut observation in candidate_observations {
-        observation.key = canonical_key(&observation.key, &obligation_kinds);
+    for observation in &dataset.observations {
         grouped_raw
             .entry(observation.key.clone())
             .or_default()
-            .push(observation);
+            .push(observation.clone());
     }
 
     let mut attributed_observations: Vec<Observation> = Vec::new();
@@ -1026,14 +915,7 @@ fn reduce(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Reduc
         }
     }
 
-    let mut conflicts: Vec<ConflictingObservation> = dataset
-        .conflicts
-        .iter()
-        .filter(|conflict| {
-            conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet
-        })
-        .map(|conflict| canonical_conflict(rekey_conflict(conflict, &obligation_kinds)))
-        .collect();
+    let mut conflicts: Vec<ConflictingObservation> = dataset.conflicts.clone();
     conflicts.extend(detected_conflicts);
     conflicts.sort_by_key(conflict_sort_key);
     conflicts.dedup_by(|a, b| conflict_sort_key(a) == conflict_sort_key(b));
@@ -1058,14 +940,12 @@ fn reduce(binding: &Binding, dataset: &Dataset, catalog: &FieldCatalog) -> Reduc
         [&conflict.first, &conflict.second]
             .iter()
             .any(|observation| {
-                observation.key.network == target.scope.network
-                    && observation.key.wallet == target.wallet
-                    && matches!(
-                        observation.value,
-                        ObservationValue::Decimal(_)
-                            | ObservationValue::Boolean(_)
-                            | ObservationValue::Text(_)
-                    )
+                matches!(
+                    observation.value,
+                    ObservationValue::Decimal(_)
+                        | ObservationValue::Boolean(_)
+                        | ObservationValue::Text(_)
+                )
             })
     });
 
@@ -1229,7 +1109,7 @@ fn breaks_group_count(code: IssueCode) -> bool {
     )
 }
 
-fn group_is_complete(group: PageGroup, dataset: &Dataset, issues: &[Issue]) -> bool {
+fn group_is_complete(group: PageGroup, dataset: &AttributedDataset, issues: &[Issue]) -> bool {
     let sections = sections_for_group(group);
     if sections.is_empty() {
         return false;
@@ -1273,7 +1153,7 @@ fn group_is_complete(group: PageGroup, dataset: &Dataset, issues: &[Issue]) -> b
 }
 
 fn build_positions(
-    dataset: &Dataset,
+    dataset: &AttributedDataset,
     observations: &[Observation],
     issues: &[Issue],
 ) -> (Vec<PositionRecord>, Vec<PositionGroup>) {

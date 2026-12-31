@@ -13,6 +13,7 @@ mod support;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
+use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
 use uniclaviger_component_positions_query::query_task::{
     AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
     FreezeTargetInput, FreezeTargetOutcome, QueryDispatch, QueryPlan, QueryReply, QueryTask,
@@ -335,6 +336,7 @@ impl HostTasks for ScriptedTasks {
                 self.query_replies.push(reply.clone());
                 "AcceptReply"
             }
+            QueryTaskInput::AcceptReconciled(_) => "AcceptReconciled",
             QueryTaskInput::Cancel => "Cancel",
             QueryTaskInput::RejectDispatch(_) => "RejectDispatch",
             QueryTaskInput::ObserveIntruder(reply) => {
@@ -346,6 +348,12 @@ impl HostTasks for ScriptedTasks {
         self.query_outcomes
             .pop_front()
             .expect("unexpected query task call: script an outcome")
+    }
+
+    fn reconcile_positions(&mut self, dataset: Dataset) -> AttributedDataset {
+        self.calls
+            .push((TaskKind::ReconcilePositions, WriteAuthority::ReadOnly));
+        ReconcileTask::attribute_dataset(dataset)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
@@ -1128,6 +1136,16 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
         .push_back(portfolio_evidence.clone());
     h.tasks.klend_evidence.push_back(klend_evidence.clone());
     h.tasks.metrics_evidence.push_back(metrics_evidence.clone());
+    let reconcile_dataset = Dataset {
+        target: frozen.clone(),
+        observations: Vec::new(),
+        conflicts: Vec::new(),
+        sections: Vec::new(),
+        accounts: Vec::new(),
+        issues: Vec::new(),
+        slot_range: None,
+        observed_at: Timestamp::from_millis(NOW),
+    };
     h.tasks.query_outcomes.extend([
         QueryTaskOutcome::Started,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Sections(section_requirement.clone())),
@@ -1136,7 +1154,11 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
             account_evidence_requirement.clone(),
         )),
         QueryTaskOutcome::ReplyAccepted,
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Reconcile(reconcile_dataset.clone())),
+        QueryTaskOutcome::ReplyAccepted,
         QueryTaskOutcome::DispatchRequired(QueryDispatch::Fields(field_requirement)),
+        QueryTaskOutcome::ReplyAccepted,
+        QueryTaskOutcome::DispatchRequired(QueryDispatch::Reconcile(reconcile_dataset)),
         QueryTaskOutcome::ReplyAccepted,
     ]);
     let contract_error = SafeError::new(SafeErrorCode::ContractViolation, "query-scripted");
@@ -1165,7 +1187,13 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
             TaskKind::CollectKlend,
             TaskKind::QueryTask,
             TaskKind::QueryTask,
+            TaskKind::ReconcilePositions,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
             TaskKind::CollectMetrics,
+            TaskKind::QueryTask,
+            TaskKind::QueryTask,
+            TaskKind::ReconcilePositions,
             TaskKind::QueryTask,
             TaskKind::QueryTask,
             TaskKind::ProjectOutput,
@@ -1181,7 +1209,11 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
             "Next",
             "AcceptReply",
             "Next",
+            "AcceptReconciled",
+            "Next",
             "AcceptReply",
+            "Next",
+            "AcceptReconciled",
             "Next"
         ]
     );
