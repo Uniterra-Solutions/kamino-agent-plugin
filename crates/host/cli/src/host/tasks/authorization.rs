@@ -6,11 +6,13 @@
 //! below may produce `ExplicitlyAuthorized`, and only when a caller explicitly
 //! builds the reviewed formal wiring value. The isolated test assembly mounts
 //! this same module by path; the production runner keeps its default closed.
+//! The answer is supplied once to the execution task machine as the admission
+//! input fact; Host effect ports carry no second authorization decision.
 
 #![allow(dead_code)]
 
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
-use uniclaviger_data::position::{POSITION_POLICY_VERSION, PositionError};
+use uniclaviger_data::position::POSITION_POLICY_VERSION;
 
 /// Policy version bound to the reviewed execution wiring. It must track the
 /// frozen v2 position policy version.
@@ -63,15 +65,6 @@ impl FormalExecutionWiring {
                     PositionExecutionAuthority::Disabled
                 }
             }
-        }
-    }
-
-    /// Single effect gate shared by every execution port: a closed formal
-    /// wiring refuses before touching store, signer or RPC.
-    pub(super) fn require_authorized(self) -> Result<(), PositionError> {
-        match self.authority() {
-            PositionExecutionAuthority::ExplicitlyAuthorized => Ok(()),
-            PositionExecutionAuthority::Disabled => Err(PositionError::ExecutionDisabled),
         }
     }
 }

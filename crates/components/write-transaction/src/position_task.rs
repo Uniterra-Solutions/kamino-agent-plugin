@@ -31,16 +31,14 @@ fn confirmation_expired() -> PositionError {
     }
 }
 
-pub use crate::position_execution::position_execution_flow;
+pub use crate::position_execution::{PositionExecutionAuthority, position_execution_flow};
 pub use crate::position_policy::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
     BorrowInput, BorrowIntent, BorrowOutcome, BorrowSession, BorrowStart, DepositCollateralInput,
     DepositCollateralOutcome, DepositCollateralSession, DepositCollateralStart, DepositIntent,
-    PositionExecutionAuthority, PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome,
-    PositionPolicySession, RepayInput, RepayOutcome, RepaySession, RepayStart, RepaymentIntent,
-    WithdrawCollateralInput, WithdrawCollateralOutcome, WithdrawCollateralSession,
-    WithdrawCollateralStart, WithdrawIntent, assess_plan_flow, borrow_flow,
-    deposit_collateral_flow, position_policy_flow, repay_flow, withdraw_collateral_flow,
+    RepayInput, RepayOutcome, RepaySession, RepayStart, RepaymentIntent, WithdrawCollateralInput,
+    WithdrawCollateralOutcome, WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent,
+    assess_plan_flow, borrow_flow, deposit_collateral_flow, repay_flow, withdraw_collateral_flow,
 };
 
 /// Maximum number of pre-signature rebuilds allowed after a blockhash/height
@@ -259,9 +257,7 @@ struct ReportParts {
 #[derive(Debug, Clone)]
 pub struct PositionTask {
     request: PositionRequest,
-    policy: PositionPolicySession,
-    policy_decision: Option<PositionPolicyDecision>,
-    policy_error: Option<PositionError>,
+    authority: PositionExecutionAuthority,
     started: bool,
     terminated: bool,
     confirmation: position_confirmation_flow::State,
@@ -274,7 +270,6 @@ pub struct PositionTask {
     preview: Option<PositionPreview>,
     original_record: Option<PreviewRecord>,
     confirmation_window: Option<PositionConfirmationWindow>,
-    identity_checked: bool,
     signature: Option<SignatureBytes>,
     pre_sign_rebuilds: u32,
     resend_attempts: u32,
@@ -286,27 +281,16 @@ pub struct PositionTask {
 
 impl PositionTask {
     /// Admit one parsed request into the decision task. The wallet may still
-    /// be unresolved (`None`): policy or wallet resolution failures are
-    /// converged by `start` into one early-refusal terminal report without
-    /// requesting any chain read. Policy evaluation happens here so the
-    /// session state is observable, but a refusal is never returned as a bare
-    /// error that would bypass the single terminal report.
+    /// be unresolved (`None`): scope, authorization or wallet admission is
+    /// answered by `start` through the task machines and converges into one
+    /// early-refusal terminal report without requesting any chain read.
     pub fn new(
         request: PositionRequest,
         authority: PositionExecutionAuthority,
     ) -> Result<Self, PositionError> {
-        let mut policy = PositionPolicySession::new();
-        let mut policy_decision = None;
-        let mut policy_error = None;
-        match policy.decide(&request, authority) {
-            Ok(decision) => policy_decision = Some(decision),
-            Err(error) => policy_error = Some(error),
-        }
         Ok(Self {
             request,
-            policy,
-            policy_decision,
-            policy_error,
+            authority,
             started: false,
             terminated: false,
             confirmation: position_confirmation_flow::State::Draft,
@@ -319,7 +303,6 @@ impl PositionTask {
             preview: None,
             original_record: None,
             confirmation_window: None,
-            identity_checked: false,
             signature: None,
             pre_sign_rebuilds: 0,
             resend_attempts: 0,
@@ -330,8 +313,24 @@ impl PositionTask {
         })
     }
 
-    pub fn policy_state(&self) -> position_policy_flow::State {
-        self.policy.state()
+    /// Inclusive policy limit check owned by this task machine entry.
+    pub fn check_limits(
+        policy: PositionPolicy,
+        fee_lamports: u64,
+        rent_lamports: u64,
+    ) -> Result<(), PositionError> {
+        crate::position_policy::check_limits(policy, fee_lamports, rent_lamports)
+    }
+
+    /// Validate measured fee and rent answers against the plan policy and the
+    /// quoted network-fee ceiling. Equality is accepted; one unit above is
+    /// refused.
+    pub fn validate_measured_limits(
+        plan: &PositionPlan,
+        fee_lamports: u64,
+        rent_lamports: u64,
+    ) -> Result<(), PositionError> {
+        crate::position_policy::validate_measured_limits(plan, fee_lamports, rent_lamports)
     }
 
     pub fn confirmation_state(&self) -> position_confirmation_flow::State {
@@ -630,17 +629,35 @@ impl PositionTask {
         })
     }
 
-    /// Start the task and emit the first requirement. Policy and wallet
-    /// refusals seal one early terminal report without requesting any chain
-    /// read. Authorized execute requests load the original preview first;
-    /// simulate requests and replanning ask for a plan.
+    /// Start the task and emit the first requirement. Scope, authorization and
+    /// wallet admission seal one early terminal report without requesting any
+    /// chain read. The execution task machine answers execute admission: a
+    /// disabled authority takes `AdmissionDenied` to `Refused`; only an
+    /// explicitly authorized request enters `LoadOriginal`. Simulate requests
+    /// ask for a plan directly.
     pub fn start(&mut self) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if self.started {
             return Err(self.record_contract_error());
         }
         self.started = true;
-        if let Some(error) = self.policy_error {
+        let execute = matches!(self.request.mode(), PositionMode::Execute(_));
+        if self.request.scope().config_id.0.is_empty()
+            || self.request.scope().network != uniclaviger_data::shapes::Network::MainnetBeta
+        {
+            let error = PositionError::UnsupportedConfiguration;
+            self.advance_confirmation(
+                position_confirmation_flow::Event::PolicyRefused,
+                Some(error),
+            )?;
+            return self.finish_early(error, Vec::new());
+        }
+        if execute && self.authority == PositionExecutionAuthority::Disabled {
+            let error = PositionError::ExecutionDisabled;
+            self.advance_execution(
+                position_execution_flow::Event::AdmissionDenied,
+                Some(error),
+            )?;
             self.advance_confirmation(
                 position_confirmation_flow::Event::PolicyRefused,
                 Some(error),
@@ -655,22 +672,20 @@ impl PositionTask {
             )?;
             return self.finish_early(error, Vec::new());
         }
-        self.advance_confirmation(position_confirmation_flow::Event::PolicyPermitted, None)?;
-        match self.policy_decision {
-            Some(PositionPolicyDecision::Simulate) => Ok(PositionTaskStep::NextTask(
-                PositionTaskRequirement::PlanPosition,
-            )),
-            Some(PositionPolicyDecision::Execute) => {
-                let digest = match self.request.mode() {
-                    PositionMode::Execute(digest) => digest,
-                    PositionMode::Simulate => return Err(self.record_contract_error()),
-                };
+        match self.request.mode() {
+            PositionMode::Simulate => {
+                self.advance_confirmation(position_confirmation_flow::Event::PolicyPermitted, None)?;
+                Ok(PositionTaskStep::NextTask(
+                    PositionTaskRequirement::PlanPosition,
+                ))
+            }
+            PositionMode::Execute(digest) => {
                 self.advance_execution(position_execution_flow::Event::StartOriginalLoad, None)?;
+                self.advance_confirmation(position_confirmation_flow::Event::PolicyPermitted, None)?;
                 Ok(PositionTaskStep::NextTask(
                     PositionTaskRequirement::LoadOriginalPreview { digest },
                 ))
             }
-            None => Err(self.record_contract_error()),
         }
     }
 
@@ -786,8 +801,8 @@ impl PositionTask {
         if !self.started || self.plan_accepted || self.plan.is_some() {
             return Err(self.record_contract_error());
         }
-        match self.policy_decision {
-            Some(PositionPolicyDecision::Simulate) => {
+        match self.request.mode() {
+            PositionMode::Simulate => {
                 if self.confirmation != position_confirmation_flow::State::Permitted {
                     return Err(self.record_contract_error());
                 }
@@ -813,7 +828,7 @@ impl PositionTask {
                     PositionTaskRequirement::CompilePositionPlan,
                 ))
             }
-            Some(PositionPolicyDecision::Execute) => {
+            PositionMode::Execute(_) => {
                 if self.execution != position_execution_flow::State::Replan
                     || self.confirmation != position_confirmation_flow::State::OriginalValidated
                 {
@@ -860,20 +875,18 @@ impl PositionTask {
                     PositionTaskRequirement::CompilePositionPlan,
                 ))
             }
-            None => Err(self.record_contract_error()),
         }
     }
 
     fn is_plan_phase(&self) -> bool {
-        match self.policy_decision {
-            Some(PositionPolicyDecision::Simulate) => {
+        match self.request.mode() {
+            PositionMode::Simulate => {
                 self.confirmation == position_confirmation_flow::State::Permitted
             }
-            Some(PositionPolicyDecision::Execute) => {
+            PositionMode::Execute(_) => {
                 self.execution == position_execution_flow::State::Replan
                     && self.confirmation == position_confirmation_flow::State::OriginalValidated
             }
-            None => false,
         }
     }
 
@@ -940,8 +953,8 @@ impl PositionTask {
         }
         let error = failure.error();
         self.set_last_failure(failure);
-        match self.policy_decision {
-            Some(PositionPolicyDecision::Simulate)
+        match self.request.mode() {
+            PositionMode::Simulate
                 if self.confirmation == position_confirmation_flow::State::Permitted =>
             {
                 self.advance_confirmation(
@@ -949,7 +962,7 @@ impl PositionTask {
                     Some(error),
                 )?;
             }
-            Some(PositionPolicyDecision::Execute)
+            PositionMode::Execute(_)
                 if self.execution == position_execution_flow::State::Resimulate
                     && self.confirmation
                         == position_confirmation_flow::State::OriginalValidated =>
@@ -1149,8 +1162,8 @@ impl PositionTask {
         }
         let error = failure.error();
         self.set_last_failure(failure);
-        match self.policy_decision {
-            Some(PositionPolicyDecision::Simulate)
+        match self.request.mode() {
+            PositionMode::Simulate
                 if self.confirmation == position_confirmation_flow::State::Permitted
                     && self.plan_accepted
                     && self.compiled =>
@@ -1160,7 +1173,7 @@ impl PositionTask {
                     Some(error),
                 )?;
             }
-            Some(PositionPolicyDecision::Execute)
+            PositionMode::Execute(_)
                 if self.execution == position_execution_flow::State::Resimulate
                     && self.confirmation
                         == position_confirmation_flow::State::OriginalValidated
@@ -1674,7 +1687,7 @@ impl PositionTask {
                 mint_override: None,
             });
         }
-        self.identity_checked = true;
+        self.advance_execution(position_execution_flow::Event::IdentityVerified, None)?;
         let Some(record) = self.original_record.as_ref() else {
             return Err(self.record_contract_error());
         };
@@ -1731,7 +1744,11 @@ impl PositionTask {
     /// resimulation; repeated rebuilds are bounded.
     pub fn blockhash_changed_before_sign(&mut self) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.execution != position_execution_flow::State::ReadyToSign {
+        if !matches!(
+            self.execution,
+            position_execution_flow::State::ReadyToSign
+                | position_execution_flow::State::IdentityVerified
+        ) {
             return Err(self.record_contract_error());
         }
         if self.pre_sign_rebuilds >= MAX_PRE_SIGN_REBUILDS {
@@ -1753,7 +1770,6 @@ impl PositionTask {
             });
         }
         self.pre_sign_rebuilds += 1;
-        self.identity_checked = false;
         self.plan = None;
         self.plan_accepted = false;
         self.compiled = false;
@@ -1767,15 +1783,28 @@ impl PositionTask {
         ))
     }
 
-    /// Record the preview CAS claim answer. A lost claim or a clock at/after
-    /// the original expiry never reaches signing.
-    pub fn claim(
+    /// Apply the typed preview claim answer from the store: the task machine
+    /// validates the returned one-time claim record and its original expiry
+    /// before entering the single `Claimed` state; a failed claim converges to
+    /// one `needs_preview` terminal with no signature, broadcast or re-plan.
+    pub fn claim_result(
         &mut self,
         now: Timestamp,
-        accepted: bool,
+        result: PositionTaskResult<PreviewRecord>,
+    ) -> Result<PositionTaskStep, PositionError> {
+        match result {
+            PositionTaskResult::Completed(record) => self.claim_acquired(now, record),
+            PositionTaskResult::Failed(failure) => self.claim_failed(now, failure),
+        }
+    }
+
+    fn claim_acquired(
+        &mut self,
+        now: Timestamp,
+        record: PreviewRecord,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.execution != position_execution_flow::State::ReadyToSign || !self.identity_checked {
+        if self.execution != position_execution_flow::State::IdentityVerified {
             return Err(self.record_contract_error());
         }
         self.clock = Some(now);
@@ -1794,7 +1823,15 @@ impl PositionTask {
                 mint_override: None,
             });
         }
-        if !accepted {
+        let Some(original) = self.original_record.as_ref() else {
+            return Err(self.record_contract_error());
+        };
+        let claimed = matches!(
+            record.state(),
+            PreviewState::Claimed { claimed_at } if *claimed_at == now
+        ) && record.digest() == original.digest()
+            && record.revision() > original.revision();
+        if !claimed {
             let error = PositionError::PreviewConsumed;
             self.last_error = Some(error);
             self.advance_execution(position_execution_flow::Event::ClaimRejected, Some(error))?;
@@ -1825,7 +1862,7 @@ impl PositionTask {
         failure: PositionFailure,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.execution != position_execution_flow::State::ReadyToSign || !self.identity_checked {
+        if self.execution != position_execution_flow::State::IdentityVerified {
             return Err(self.record_contract_error());
         }
         self.clock = Some(now);
@@ -1839,37 +1876,21 @@ impl PositionTask {
     }
 
     /// Accept one locally verified signature answer for the exact message.
-    /// Only the expected wallet signer and a verified signature are accepted.
+    /// Only the expected wallet signer is accepted; the single `SignedVerified`
+    /// transition makes re-signing impossible.
     pub fn signature_verified(
         &mut self,
         signature: SignatureBytes,
         signer_public_key: SignerPublicKey,
-        locally_verified: bool,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.execution != position_execution_flow::State::Claimed || self.signature.is_some() {
+        if self.execution != position_execution_flow::State::Claimed {
             return Err(self.record_contract_error());
         }
         let Some(plan) = self.plan.clone() else {
             return Err(self.record_contract_error());
         };
         let expected = SignerPublicKey::from_bytes(plan.signer().bytes());
-        if !locally_verified {
-            let error = PositionError::InvalidSignature;
-            self.last_error = Some(error);
-            self.advance_execution(position_execution_flow::Event::SignerRejected, Some(error))?;
-            return self.finish(ReportParts {
-                status: PositionStatus::Rejected,
-                submitted: Some(false),
-                signature: None,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: None,
-                expires_at: None,
-                mint_override: None,
-            });
-        }
         if signer_public_key != expected {
             let error = PositionError::Write {
                 code: WriteErrorCode::SignerIdentityMismatch,
@@ -1888,8 +1909,8 @@ impl PositionTask {
                 mint_override: None,
             });
         }
-        self.signature = Some(signature);
         self.advance_execution(position_execution_flow::Event::SignedVerified, None)?;
+        self.signature = Some(signature);
         Ok(PositionTaskStep::NextTask(
             PositionTaskRequirement::PersistFrozenSignature { signature },
         ))
@@ -1903,7 +1924,7 @@ impl PositionTask {
         failure: PositionFailure,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.execution != position_execution_flow::State::Claimed || self.signature.is_some() {
+        if self.execution != position_execution_flow::State::Claimed {
             return Err(self.record_contract_error());
         }
         let error = failure.error();

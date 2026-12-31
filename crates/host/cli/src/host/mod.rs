@@ -804,11 +804,11 @@ pub trait HostTasks {
         Vec::new()
     }
 
-    /// Formal v2 position execution authority. The default posture is absent
-    /// (`Disabled`): simulation still works end-to-end, while an execute
-    /// request is refused before any signing or broadcast capability exists.
-    /// Only the later execution wiring task may override this port.
-    fn position_execution_authority(&mut self) -> PositionExecutionAuthority {
+    /// Formal v2 position execution authority input fact. The default posture
+    /// is absent (`Disabled`): simulation still works end-to-end, while an
+    /// execute request is refused by the execution task machine before any
+    /// signing or broadcast capability exists. Immutable per runner.
+    fn position_execution_authority(&self) -> PositionExecutionAuthority {
         PositionExecutionAuthority::Disabled
     }
 

@@ -1,11 +1,9 @@
-//! v2 position-management policy gate and limit checks.
+//! v2 position-management validation helpers and action admission policy.
 //!
-//! The policy machine authorizes simulate unconditionally and execute only
-//! after an explicit, out-of-band issuance authorization answer. Missing
-//! authorization is refused with `ExecutionDisabled`; no signer, submit or
-//! status capability is ever named by this module. Pure limit helpers enforce
-//! inclusive policy ceilings: an amount equal to a bound is accepted and one
-//! unit above is refused.
+//! The request-mode/execution-admission decision belongs to `PositionTask` and
+//! the `position_execution_flow` task machine; this module keeps only the pure
+//! frozen-plan validation and inclusive fee/rent limit checks, plus the four
+//! write-intent operation machines and `AssessPlan`.
 
 use uniclaviger_data::oracle::{
     SCOPE_ORACLE_OWNER, SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_DISCRIMINATOR,
@@ -14,302 +12,31 @@ use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{AccountId, Network};
 use uniclaviger_data::write::{MAX_TRANSACTION_BYTES, PolicyVersion, WriteErrorCode};
 
-uniclaviger_kernel::machine! {
-    /// Request policy gate: mode -> explicit execution authorization -> limits.
-    pub position_policy_flow {
-        initial: Requested;
-        states {
-            Requested, SimulateRequested, ExecuteRequested, ExecuteAuthorized
-        }
-        terminal {
-            Permitted, Refused
-        }
-        events {
-            ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing, LimitsWithin, LimitsExceeded
-        }
-        open {}
-        transitions {
-            Requested {
-                ModeSimulate => SimulateRequested,
-                ModeExecute => ExecuteRequested,
-            }
-            SimulateRequested {
-                LimitsWithin => Permitted,
-                LimitsExceeded => Refused,
-            }
-            ExecuteRequested {
-                ExplicitlyAuthorized => ExecuteAuthorized,
-                AuthorizationMissing => Refused,
-            }
-            ExecuteAuthorized {
-                LimitsWithin => Permitted,
-                LimitsExceeded => Refused,
-            }
-        }
-        reject {
-            Requested {
-                ExplicitlyAuthorized, AuthorizationMissing, LimitsWithin, LimitsExceeded
-            }
-            SimulateRequested {
-                ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing
-            }
-            ExecuteRequested {
-                ModeSimulate, ModeExecute, LimitsWithin, LimitsExceeded
-            }
-            ExecuteAuthorized {
-                ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing
-            }
-        }
-    }
-}
-
-/// Explicit execution authorization. `Disabled` is the default issuance
-/// posture; only an explicit `ExplicitlyAuthorized` value permits execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PositionExecutionAuthority {
-    Disabled,
-    ExplicitlyAuthorized,
-}
-
-/// Events accepted by the policy session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PositionPolicyEvent {
-    ModeSimulate,
-    ModeExecute,
-    ExplicitlyAuthorized,
-    AuthorizationMissing,
-    LimitsWithin,
-    LimitsExceeded(PositionError),
-}
-
-/// Result of one policy event step.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositionPolicyOutcome {
-    pub state: position_policy_flow::State,
-    pub accepted: bool,
-    pub error: Option<PositionError>,
-}
-
-/// Policy decision returned after a permitted request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PositionPolicyDecision {
-    Simulate,
-    Execute,
-}
-
 pub(crate) fn contract_violation() -> PositionError {
     PositionError::Write {
         code: WriteErrorCode::ContractViolation,
     }
 }
 
-fn policy_terminal(state: position_policy_flow::State) -> bool {
-    matches!(
-        state,
-        position_policy_flow::State::Permitted | position_policy_flow::State::Refused
-    )
-}
-
-/// Policy session over the declared policy flow. Every event result must be
-/// checked; out-of-stage events and events after a terminal state record a
-/// contract violation and never move the state.
-#[derive(Debug, Clone)]
-pub struct PositionPolicySession {
-    state: position_policy_flow::State,
-    last_error: Option<PositionError>,
-    contract_errors: Vec<PositionError>,
-}
-
-impl Default for PositionPolicySession {
-    fn default() -> Self {
-        Self::new()
+/// Inclusive policy limit check. Equality is accepted; one unit above is
+/// refused with the fixed fee/bounds error.
+pub(crate) fn check_limits(
+    policy: PositionPolicy,
+    fee_lamports: u64,
+    rent_lamports: u64,
+) -> Result<(), PositionError> {
+    if policy.policy_version() != PolicyVersion(POSITION_POLICY_VERSION) {
+        return Err(PositionError::UnsupportedConfiguration);
     }
-}
-
-impl PositionPolicySession {
-    pub fn new() -> Self {
-        Self {
-            state: position_policy_flow::State::Requested,
-            last_error: None,
-            contract_errors: Vec::new(),
-        }
+    if fee_lamports > policy.fee_bound().max_lamports() {
+        return Err(PositionError::FeeExceeded);
     }
-
-    pub fn state(&self) -> position_policy_flow::State {
-        self.state
+    if rent_lamports > policy.rent_bound().max_lamports() {
+        return Err(PositionError::Write {
+            code: WriteErrorCode::BoundsExceeded,
+        });
     }
-
-    pub fn last_error(&self) -> Option<PositionError> {
-        self.last_error
-    }
-
-    pub fn contract_errors(&self) -> &[PositionError] {
-        &self.contract_errors
-    }
-
-    fn record_contract_error(&mut self) -> PositionPolicyOutcome {
-        let error = contract_violation();
-        self.contract_errors.push(error);
-        self.last_error = Some(error);
-        PositionPolicyOutcome {
-            state: self.state,
-            accepted: false,
-            error: Some(error),
-        }
-    }
-
-    /// Advance one declared policy event. Non-stage events keep the state and
-    /// report a contract violation instead of being ignored.
-    pub fn advance(&mut self, event: PositionPolicyEvent) -> PositionPolicyOutcome {
-        if policy_terminal(self.state) {
-            return self.record_contract_error();
-        }
-        let (machine_event, event_error) = match event {
-            PositionPolicyEvent::ModeSimulate => (position_policy_flow::Event::ModeSimulate, None),
-            PositionPolicyEvent::ModeExecute => (position_policy_flow::Event::ModeExecute, None),
-            PositionPolicyEvent::ExplicitlyAuthorized => {
-                (position_policy_flow::Event::ExplicitlyAuthorized, None)
-            }
-            PositionPolicyEvent::AuthorizationMissing => (
-                position_policy_flow::Event::AuthorizationMissing,
-                Some(PositionError::ExecutionDisabled),
-            ),
-            PositionPolicyEvent::LimitsWithin => (position_policy_flow::Event::LimitsWithin, None),
-            PositionPolicyEvent::LimitsExceeded(error) => {
-                (position_policy_flow::Event::LimitsExceeded, Some(error))
-            }
-        };
-        let Some(next) = self.state.step(machine_event) else {
-            return self.record_contract_error();
-        };
-        if next == self.state {
-            // Every policy transition either changes stage or terminates; a
-            // same-state result is an undeclared out-of-stage event.
-            self.contract_errors.push(contract_violation());
-            self.last_error = Some(contract_violation());
-            return PositionPolicyOutcome {
-                state: self.state,
-                accepted: false,
-                error: Some(contract_violation()),
-            };
-        }
-        self.state = next;
-        self.last_error = event_error;
-        PositionPolicyOutcome {
-            state: self.state,
-            accepted: true,
-            error: event_error,
-        }
-    }
-
-    /// Decide policy for one frozen request. Simulate is always permitted;
-    /// execute requires an explicit authorization answer and otherwise ends in
-    /// the terminal `Refused` state with `ExecutionDisabled`.
-    pub fn decide(
-        &mut self,
-        request: &PositionRequest,
-        authority: PositionExecutionAuthority,
-    ) -> Result<PositionPolicyDecision, PositionError> {
-        if self.state != position_policy_flow::State::Requested {
-            self.contract_errors.push(contract_violation());
-            self.last_error = Some(contract_violation());
-            return Err(contract_violation());
-        }
-        if request.scope().config_id.0.is_empty() || request.scope().network != Network::MainnetBeta
-        {
-            let error = PositionError::UnsupportedConfiguration;
-            let outcome = self.advance(PositionPolicyEvent::ModeSimulate);
-            if !outcome.accepted {
-                return Err(outcome.error.unwrap_or_else(contract_violation));
-            }
-            let outcome = self.advance(PositionPolicyEvent::LimitsExceeded(error));
-            if !outcome.accepted || outcome.state != position_policy_flow::State::Refused {
-                return Err(outcome.error.unwrap_or_else(contract_violation));
-            }
-            return Err(error);
-        }
-        match request.mode() {
-            PositionMode::Simulate => {
-                let outcome = self.advance(PositionPolicyEvent::ModeSimulate);
-                if !outcome.accepted
-                    || outcome.state != position_policy_flow::State::SimulateRequested
-                {
-                    return Err(outcome.error.unwrap_or_else(contract_violation));
-                }
-                let outcome = self.advance(PositionPolicyEvent::LimitsWithin);
-                if !outcome.accepted || outcome.state != position_policy_flow::State::Permitted {
-                    return Err(outcome.error.unwrap_or_else(contract_violation));
-                }
-                Ok(PositionPolicyDecision::Simulate)
-            }
-            PositionMode::Execute(_) => {
-                let outcome = self.advance(PositionPolicyEvent::ModeExecute);
-                if !outcome.accepted
-                    || outcome.state != position_policy_flow::State::ExecuteRequested
-                {
-                    return Err(outcome.error.unwrap_or_else(contract_violation));
-                }
-                match authority {
-                    PositionExecutionAuthority::Disabled => {
-                        let outcome = self.advance(PositionPolicyEvent::AuthorizationMissing);
-                        if !outcome.accepted
-                            || outcome.state != position_policy_flow::State::Refused
-                        {
-                            return Err(outcome.error.unwrap_or_else(contract_violation));
-                        }
-                        Err(PositionError::ExecutionDisabled)
-                    }
-                    PositionExecutionAuthority::ExplicitlyAuthorized => {
-                        let outcome = self.advance(PositionPolicyEvent::ExplicitlyAuthorized);
-                        if !outcome.accepted
-                            || outcome.state != position_policy_flow::State::ExecuteAuthorized
-                        {
-                            return Err(outcome.error.unwrap_or_else(contract_violation));
-                        }
-                        let outcome = self.advance(PositionPolicyEvent::LimitsWithin);
-                        if !outcome.accepted
-                            || outcome.state != position_policy_flow::State::Permitted
-                        {
-                            return Err(outcome.error.unwrap_or_else(contract_violation));
-                        }
-                        Ok(PositionPolicyDecision::Execute)
-                    }
-                }
-            }
-        }
-    }
-
-    /// Validate measured fee and rent answers against the plan policy and the
-    /// quoted network-fee ceiling. Equality is accepted; one unit above is
-    /// refused.
-    pub fn validate_measured_limits(
-        plan: &PositionPlan,
-        fee_lamports: u64,
-        rent_lamports: u64,
-    ) -> Result<(), PositionError> {
-        validate_measured_limits(plan, fee_lamports, rent_lamports)
-    }
-
-    /// Inclusive policy limit check. Equality is accepted; one unit above is
-    /// refused with the fixed fee/bounds error.
-    pub fn check_limits(
-        policy: PositionPolicy,
-        fee_lamports: u64,
-        rent_lamports: u64,
-    ) -> Result<(), PositionError> {
-        if policy.policy_version() != PolicyVersion(POSITION_POLICY_VERSION) {
-            return Err(PositionError::UnsupportedConfiguration);
-        }
-        if fee_lamports > policy.fee_bound().max_lamports() {
-            return Err(PositionError::FeeExceeded);
-        }
-        if rent_lamports > policy.rent_bound().max_lamports() {
-            return Err(PositionError::Write {
-                code: WriteErrorCode::BoundsExceeded,
-            });
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Validate one frozen plan against its frozen request and its own policy.
@@ -408,7 +135,7 @@ pub(crate) fn validate_plan(
         });
     }
     let fee_lamports = fees.network_fee_lamports().unwrap_or(0);
-    PositionPolicySession::check_limits(policy, fee_lamports, plan.total_rent_lamports())?;
+    check_limits(policy, fee_lamports, plan.total_rent_lamports())?;
     Ok(())
 }
 
@@ -419,7 +146,7 @@ pub(crate) fn validate_measured_limits(
     fee_lamports: u64,
     rent_lamports: u64,
 ) -> Result<(), PositionError> {
-    PositionPolicySession::check_limits(plan.policy(), fee_lamports, rent_lamports)?;
+    check_limits(plan.policy(), fee_lamports, rent_lamports)?;
     if let Some(quoted) = plan.quote().fees().network_fee_lamports() {
         if fee_lamports > quoted {
             return Err(PositionError::FeeExceeded);
