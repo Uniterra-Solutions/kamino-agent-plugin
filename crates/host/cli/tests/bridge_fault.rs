@@ -1030,3 +1030,55 @@ fn burn_write_step_operation_owns_intent_gate_and_solana_event_order() {
         );
     }
 }
+
+#[test]
+fn receive_write_step_operation_owns_intent_gate_and_no_auto_receive() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host");
+    let write = std::fs::read_to_string(root.join("bridge_write.rs")).unwrap();
+    for required in [
+        "ReceiveTask::new(",
+        "ReceiveInput::Intent {",
+        "ReceiveInput::Preview {",
+        "ReceiveInput::Gate {",
+        "ReceiveInput::ReissueReport {",
+        "ReceiveGateTask::Execute(",
+        "ReceiveGateTask::Reissue(",
+        "execute_receive_task(",
+        ".into_intent()?",
+        "intent.effective_message_id()",
+    ] {
+        assert!(
+            write.contains(required),
+            "bridge_write must route receive through the ReceiveTask operation boundary: {required}"
+        );
+    }
+    let receive_start = write.find("fn run_receive(").unwrap();
+    let run_receive_end = write.find("pub(crate) fn run_write(").unwrap();
+    let run_receive = &write[receive_start..run_receive_end];
+    for removed in [
+        "BridgeTransferTask::new(",
+        "BridgeErrorCode::WrongChain",
+        "BridgeErrorCode::DestinationProofMissing",
+        "BridgeErrorCode::MessageMismatch",
+        "resolved_effective_message_id(&record)",
+    ] {
+        assert!(
+            !run_receive.contains(removed),
+            "run_receive must not keep Host re-judgement: {removed}"
+        );
+    }
+    assert!(
+        !write.contains("fn execute_step_with_ops("),
+        "the shared cross-step execute gate wrapper must be removed"
+    );
+    assert!(!write.contains("BridgeTransferTask::reissued_preview_report("));
+    // The original PossiblySent broadcast classification stays owned by the
+    // evm SubmitRaw operation.
+    let evm = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/evm/src/task.rs"),
+    );
+    if let Ok(evm) = evm {
+        assert!(evm.contains("submit_raw_flow::State::PossiblySent"));
+    }
+}

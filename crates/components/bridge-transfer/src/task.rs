@@ -430,6 +430,43 @@ uniclaviger_kernel::machine! {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// Receive write-step command operation: receive write-intent validation,
+    /// preview permit, execute/reissue gate and stale-digest reissue report
+    /// projection for the single receive step. Every other cell is an explicit
+    /// reject returning `None` with no self-loop.
+    pub receive_flow {
+        initial: Requested;
+        states { Requested, Classifying }
+        terminal {
+            Intent, Preview, Execute, Reissue, Report, Refused,
+        }
+        events {
+            Begin, Intent, Preview, Execute, Reissue, Report, Refuse,
+        }
+        open {}
+        transitions {
+            Requested {
+                Begin => Classifying,
+            }
+            Classifying {
+                Intent => Intent,
+                Preview => Preview,
+                Execute => Execute,
+                Reissue => Reissue,
+                Report => Report,
+                Refuse => Refused,
+            }
+        }
+        reject {
+            Requested {
+                Intent, Preview, Execute, Reissue, Report, Refuse,
+            }
+            Classifying { Begin }
+        }
+    }
+}
+
 /// True only for the declared legitimate self-loop: polling a submitted step
 /// status keeps waiting in `Submitted` until a terminal status answer arrives.
 fn valid_execution_self_transition(
@@ -1264,6 +1301,283 @@ fn burn_intent_record(
         now,
     )
     .map_err(|_| precheck_error())
+}
+
+/// Validated receive write intent: the destination payer/route and message
+/// selection have been checked against the durable record, carrying the
+/// effective recorded message identity used by the preview and proof flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiveIntent {
+    effective_message_id: MessageId,
+}
+
+impl ReceiveIntent {
+    pub fn effective_message_id(&self) -> MessageId {
+        self.effective_message_id
+    }
+}
+
+/// Declared input for the single receive write-step operation. It owns receive
+/// write-intent validation, the simulate preview permit, the execute/reissue
+/// gate and the stale-digest reissue report projection.
+#[derive(Debug, Clone)]
+pub enum ReceiveInput<'a> {
+    Intent {
+        record: &'a BridgeTransferRecord,
+        destination: BridgeChain,
+        payer: &'a ChainAccountAddress,
+        message_id: Option<MessageId>,
+    },
+    Preview {
+        record: &'a BridgeTransferRecord,
+        step_account: &'a ChainAccountAddress,
+    },
+    Gate {
+        record: &'a BridgeTransferRecord,
+        step_account: &'a ChainAccountAddress,
+        digest: BridgeDigest,
+        replaceable: bool,
+    },
+    ReissueReport {
+        fresh: BridgeReport,
+        old_digest: BridgeDigest,
+    },
+}
+
+/// Typed answer of the single receive write-step operation.
+#[derive(Debug, Clone)]
+pub enum ReceiveOutcome {
+    Intent(ReceiveIntent),
+    Preview(BridgeTransferTask),
+    Execute(BridgeTransferTask),
+    Reissue(BridgeTransferTask),
+    Report(BridgeReport),
+    Refused(BridgeError),
+}
+
+impl ReceiveOutcome {
+    pub fn terminal_state(&self) -> receive_flow::State {
+        match self {
+            Self::Intent(_) => receive_flow::State::Intent,
+            Self::Preview(_) => receive_flow::State::Preview,
+            Self::Execute(_) => receive_flow::State::Execute,
+            Self::Reissue(_) => receive_flow::State::Reissue,
+            Self::Report(_) => receive_flow::State::Report,
+            Self::Refused(_) => receive_flow::State::Refused,
+        }
+    }
+
+    pub fn into_intent(self) -> Result<ReceiveIntent, BridgeError> {
+        match self {
+            Self::Intent(intent) => Ok(intent),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_receive(other.terminal_state())),
+        }
+    }
+
+    pub fn into_preview_task(self) -> Result<BridgeTransferTask, BridgeError> {
+        match self {
+            Self::Preview(task) => Ok(task),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_receive(other.terminal_state())),
+        }
+    }
+
+    pub fn into_gate_task(self) -> Result<ReceiveGateTask, BridgeError> {
+        match self {
+            Self::Execute(task) => Ok(ReceiveGateTask::Execute(task)),
+            Self::Reissue(task) => Ok(ReceiveGateTask::Reissue(task)),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_receive(other.terminal_state())),
+        }
+    }
+
+    pub fn into_report(self) -> Result<BridgeReport, BridgeError> {
+        match self {
+            Self::Report(report) => Ok(report),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_receive(other.terminal_state())),
+        }
+    }
+}
+
+/// Execute-gate answer of the receive write-step operation.
+#[derive(Debug, Clone)]
+pub enum ReceiveGateTask {
+    Execute(BridgeTransferTask),
+    Reissue(BridgeTransferTask),
+}
+
+fn contract_violation_for_receive(_state: receive_flow::State) -> BridgeError {
+    contract_violation()
+}
+
+/// The single public receive write-step operation handle. It answers receive
+/// write intent, the preview permit, the execute/reissue gate and stale-digest
+/// reissue report projection without performing any I/O or reading a clock.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiveTask;
+
+impl ReceiveTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ReceiveInput<'_>) -> ReceiveOutcome {
+        let state = receive_flow::State::Requested
+            .step(receive_flow::Event::Begin)
+            .expect("receive_flow accepts Begin from Requested");
+        let (outcome, event) = match judge_receive(input) {
+            Ok(JudgedReceive::Intent(intent)) => {
+                (ReceiveOutcome::Intent(intent), receive_flow::Event::Intent)
+            }
+            Ok(JudgedReceive::Preview(task)) => {
+                (ReceiveOutcome::Preview(task), receive_flow::Event::Preview)
+            }
+            Ok(JudgedReceive::Execute(task)) => {
+                (ReceiveOutcome::Execute(task), receive_flow::Event::Execute)
+            }
+            Ok(JudgedReceive::Reissue(task)) => {
+                (ReceiveOutcome::Reissue(task), receive_flow::Event::Reissue)
+            }
+            Ok(JudgedReceive::Report(report)) => {
+                (ReceiveOutcome::Report(report), receive_flow::Event::Report)
+            }
+            Err(error) => (ReceiveOutcome::Refused(error), receive_flow::Event::Refuse),
+        };
+        let terminal = state
+            .step(event)
+            .expect("receive_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+enum JudgedReceive {
+    Intent(ReceiveIntent),
+    Preview(BridgeTransferTask),
+    Execute(BridgeTransferTask),
+    Reissue(BridgeTransferTask),
+    Report(BridgeReport),
+}
+
+fn judge_receive(input: ReceiveInput<'_>) -> Result<JudgedReceive, BridgeError> {
+    match input {
+        ReceiveInput::Intent {
+            record,
+            destination,
+            payer,
+            message_id,
+        } => {
+            if record.route().destination() != destination {
+                return Err(bridge_error(
+                    BridgeErrorCode::WrongChain,
+                    BridgeStage::Receive,
+                    false,
+                    "receive destination must match the transfer route destination",
+                ));
+            }
+            if payer.chain() != destination {
+                return Err(bridge_error(
+                    BridgeErrorCode::WrongChain,
+                    BridgeStage::Receive,
+                    false,
+                    "receive payer must be on the destination chain",
+                ));
+            }
+            let recorded_message = record.message_id().ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::DestinationProofMissing,
+                    BridgeStage::Receive,
+                    false,
+                    "receive requires a confirmed source burn message identity",
+                )
+            })?;
+            let effective_message = effective_message_id(record).unwrap_or(recorded_message);
+            if let Some(selected) = message_id {
+                if selected != recorded_message && selected != effective_message {
+                    return Err(bridge_error(
+                        BridgeErrorCode::MessageMismatch,
+                        BridgeStage::Receive,
+                        false,
+                        "message-id must match the effective recorded transfer message",
+                    ));
+                }
+            }
+            Ok(JudgedReceive::Intent(ReceiveIntent {
+                effective_message_id: effective_message,
+            }))
+        }
+        ReceiveInput::Preview {
+            record,
+            step_account,
+        } => BridgeTransferTask::new(
+            record.clone(),
+            BridgeWriteStep::Receive,
+            step_account.clone(),
+            BridgeRequestMode::Simulate,
+            BridgeExecutionAuthority::Disabled,
+        )
+        .map_err(|error| {
+            bridge_error(
+                error.code(),
+                error.stage(),
+                error.retryable(),
+                "receive prerequisites are not complete",
+            )
+        })
+        .map(JudgedReceive::Preview),
+        ReceiveInput::Gate {
+            record,
+            step_account,
+            digest,
+            replaceable,
+        } => {
+            let stale_pointer = record.receive().state() == BridgeStepState::Simulated
+                && record
+                    .receive()
+                    .current_preview_digest()
+                    .is_some_and(|current| current != digest);
+            if stale_pointer && replaceable {
+                let task = BridgeTransferTask::new(
+                    record.clone(),
+                    BridgeWriteStep::Receive,
+                    step_account.clone(),
+                    BridgeRequestMode::Simulate,
+                    BridgeExecutionAuthority::Disabled,
+                )
+                .map_err(|error| {
+                    bridge_error(
+                        error.code(),
+                        error.stage(),
+                        error.retryable(),
+                        "the transfer step cannot be re-simulated from this record",
+                    )
+                })?;
+                return Ok(JudgedReceive::Reissue(task));
+            }
+            let task = BridgeTransferTask::new(
+                record.clone(),
+                BridgeWriteStep::Receive,
+                step_account.clone(),
+                BridgeRequestMode::Execute(digest),
+                BridgeExecutionAuthority::ExplicitlyAuthorized,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "execution requires an explicitly simulated preview",
+                )
+            })?;
+            Ok(JudgedReceive::Execute(task))
+        }
+        ReceiveInput::ReissueReport { fresh, old_digest } => {
+            BridgeTransferTask::reissued_preview_report(fresh, old_digest)
+                .map(JudgedReceive::Report)
+        }
+    }
 }
 
 /// Next task requirement emitted by a bridge write-step session.
