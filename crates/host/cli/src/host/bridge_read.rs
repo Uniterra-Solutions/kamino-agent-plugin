@@ -125,14 +125,30 @@ pub(crate) fn read_evm_transaction_nonce(
     retry_evm(deps, || task.read_nonce(owner))
 }
 
-pub(crate) fn retry_solana<T>(
+pub(crate) trait SolanaOutcomeClass {
+    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass;
+}
+
+impl<T> SolanaOutcomeClass for uniclaviger_tx_submit::TxSubmitOutcome<T> {
+    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+impl SolanaOutcomeClass for uniclaviger_tx_submit::ReadBlockhashOutcome {
+    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+pub(crate) fn retry_solana<O: SolanaOutcomeClass>(
     deps: &BridgeDependencies<'_>,
-    mut call: impl FnMut() -> uniclaviger_tx_submit::TxSubmitOutcome<T>,
-) -> uniclaviger_tx_submit::TxSubmitOutcome<T> {
+    mut call: impl FnMut() -> O,
+) -> O {
     let mut attempt = 0usize;
     loop {
         let outcome = call();
-        if !retry_solana_outcome(outcome.result_class).retries()
+        if !retry_solana_outcome(outcome.result_class()).retries()
             || attempt + 1 >= deps.config.retry_policy.max_attempts()
         {
             return outcome;

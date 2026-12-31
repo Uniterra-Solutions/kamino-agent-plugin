@@ -16,7 +16,10 @@ use uniclaviger_data::write::{
     WriteErrorCode,
 };
 
-use crate::task::{SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, tx_submit_flow};
+use crate::task::{
+    ReadBlockhashOutcome, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    read_blockhash_flow, tx_submit_flow,
+};
 use crate::{
     Blockhash, Commitment, FeeQuote, RentExemption, RpcHttpRequest, RpcHttpResponse,
     RpcTransportError, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport,
@@ -30,6 +33,15 @@ fn step(state: tx_submit_flow::State, event: tx_submit_flow::Event) -> tx_submit
     state
         .step(event)
         .unwrap_or_else(|| panic!("tx_submit_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn read_blockhash_step(
+    state: read_blockhash_flow::State,
+    event: read_blockhash_flow::Event,
+) -> read_blockhash_flow::State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("read_blockhash_flow has no cell from {state:?} on {event:?}"))
 }
 
 fn reach_event(class: TxSubmitResultClass) -> tx_submit_flow::Event {
@@ -109,6 +121,122 @@ pub(crate) fn local_failure<T>(error: TxSubmitError) -> TxSubmitOutcome<T> {
     let finalizing = step(dispatching, tx_submit_flow::Event::Refuse);
     let class = class_for_error(error);
     finish(finalizing, class, None, Some(error))
+}
+
+fn finish_read_blockhash_blockhash(
+    finalizing: read_blockhash_flow::State,
+    blockhash: Blockhash,
+) -> ReadBlockhashOutcome {
+    let terminal = read_blockhash_step(finalizing, read_blockhash_flow::Event::ReachBlockhash);
+    debug_assert_eq!(terminal, read_blockhash_flow::State::Blockhash);
+    ReadBlockhashOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Complete,
+        blockhash: Some(blockhash),
+        error: None,
+    }
+}
+
+fn finish_read_blockhash_context_too_old(
+    finalizing: read_blockhash_flow::State,
+) -> ReadBlockhashOutcome {
+    let terminal = read_blockhash_step(finalizing, read_blockhash_flow::Event::ReachContextTooOld);
+    debug_assert_eq!(terminal, read_blockhash_flow::State::ContextTooOld);
+    ReadBlockhashOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Malformed,
+        blockhash: None,
+        error: Some(TxSubmitError::MalformedResponse),
+    }
+}
+
+fn finish_read_blockhash_chain_failed(
+    finalizing: read_blockhash_flow::State,
+    error: TxSubmitError,
+) -> ReadBlockhashOutcome {
+    let terminal = read_blockhash_step(finalizing, read_blockhash_flow::Event::ReachChainFailed);
+    debug_assert_eq!(terminal, read_blockhash_flow::State::ChainFailed);
+    ReadBlockhashOutcome {
+        terminal,
+        result_class: class_for_error(error),
+        blockhash: None,
+        error: Some(error),
+    }
+}
+
+/// Execute the single ReadBlockhash operation through its declared state
+/// machine: one mainnet-only `getLatestBlockhash` exchange with an explicit
+/// optional minimum context floor. A response below the floor terminates as
+/// `ContextTooOld`; every other failure terminates as `ChainFailed` with the
+/// same typed result classification as the existing RPC exchange.
+pub(crate) fn read_blockhash(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    min_context_slot: Option<Slot>,
+) -> ReadBlockhashOutcome {
+    let mut state = read_blockhash_flow::State::Accepted;
+    if config.network() != Network::MainnetBeta {
+        state = read_blockhash_step(state, read_blockhash_flow::Event::RejectUnsupported);
+        return finish_read_blockhash_chain_failed(state, TxSubmitError::UnsupportedNetwork);
+    }
+    state = read_blockhash_step(state, read_blockhash_flow::Event::Accept);
+    if matches!(min_context_slot, Some(slot) if slot.get() == 0) {
+        state = read_blockhash_step(state, read_blockhash_flow::Event::Refuse);
+        return finish_read_blockhash_chain_failed(state, TxSubmitError::InvalidRequest);
+    }
+    let params = latest_blockhash_params(config.commitment(), min_context_slot);
+    let body = encode_request("getLatestBlockhash", params);
+    let request = RpcHttpRequest {
+        url: config.rpc_url().to_string(),
+        body,
+    };
+    match transport.post(&request) {
+        Err(RpcTransportError::Timeout) => {
+            state = read_blockhash_step(state, read_blockhash_flow::Event::TransportTimeout);
+            finish_read_blockhash_chain_failed(state, TxSubmitError::Timeout)
+        }
+        Err(RpcTransportError::ConnectionFailed) => {
+            state = read_blockhash_step(state, read_blockhash_flow::Event::TransportFailed);
+            finish_read_blockhash_chain_failed(state, TxSubmitError::ConnectionFailed)
+        }
+        Err(RpcTransportError::ConnectionReset) => {
+            state = read_blockhash_step(state, read_blockhash_flow::Event::TransportReset);
+            finish_read_blockhash_chain_failed(state, TxSubmitError::ConnectionReset)
+        }
+        Ok(response) => {
+            state = read_blockhash_step(state, read_blockhash_flow::Event::Dispatch);
+            if let Some((event, error)) = classify_read_blockhash_http_status(&response) {
+                state = read_blockhash_step(state, event);
+                return finish_read_blockhash_chain_failed(state, error);
+            }
+            state = read_blockhash_step(state, read_blockhash_flow::Event::Receive);
+            let root: Value = match serde_json::from_str(&response.body) {
+                Ok(root) => root,
+                Err(_) => {
+                    state = read_blockhash_step(state, read_blockhash_flow::Event::DecodeFailed);
+                    return finish_read_blockhash_chain_failed(
+                        state,
+                        TxSubmitError::MalformedResponse,
+                    );
+                }
+            };
+            let blockhash = match parse_latest_blockhash(&root) {
+                Ok(blockhash) => blockhash,
+                Err(error) => {
+                    state = read_blockhash_step(state, read_blockhash_flow::Event::DecodeFailed);
+                    return finish_read_blockhash_chain_failed(state, error);
+                }
+            };
+            if let Some(floor) = min_context_slot
+                && blockhash.context_slot.get() < floor.get()
+            {
+                state = read_blockhash_step(state, read_blockhash_flow::Event::DecodeContextTooOld);
+                return finish_read_blockhash_context_too_old(state);
+            }
+            state = read_blockhash_step(state, read_blockhash_flow::Event::DecodeOk);
+            finish_read_blockhash_blockhash(state, blockhash)
+        }
+    }
 }
 
 /// Execute one mainnet-only RPC call through the injected transport and state
@@ -263,27 +391,60 @@ fn call_with_diagnostic<T>(
     }
 }
 
+enum HttpFailure {
+    RateLimited,
+    ServerError,
+    Refused(u16),
+}
+
+fn classify_http_failure(status: u16) -> Option<HttpFailure> {
+    match status {
+        200..=299 => None,
+        429 => Some(HttpFailure::RateLimited),
+        500..=599 => Some(HttpFailure::ServerError),
+        status => Some(HttpFailure::Refused(status)),
+    }
+}
+
 fn classify_http_status(
     response: &RpcHttpResponse,
 ) -> Option<(tx_submit_flow::Event, TxSubmitResultClass, TxSubmitError)> {
-    match response.status {
-        200..=299 => None,
-        429 => Some((
+    Some(match classify_http_failure(response.status)? {
+        HttpFailure::RateLimited => (
             tx_submit_flow::Event::HttpRateLimited,
             TxSubmitResultClass::RateLimited,
             TxSubmitError::RateLimited,
-        )),
-        500..=599 => Some((
+        ),
+        HttpFailure::ServerError => (
             tx_submit_flow::Event::HttpServerFailed,
             TxSubmitResultClass::ServerError,
             TxSubmitError::ServerError,
-        )),
-        status => Some((
+        ),
+        HttpFailure::Refused(status) => (
             tx_submit_flow::Event::HttpRefused,
             TxSubmitResultClass::Refused,
             TxSubmitError::HttpRejected { status },
-        )),
-    }
+        ),
+    })
+}
+
+fn classify_read_blockhash_http_status(
+    response: &RpcHttpResponse,
+) -> Option<(read_blockhash_flow::Event, TxSubmitError)> {
+    Some(match classify_http_failure(response.status)? {
+        HttpFailure::RateLimited => (
+            read_blockhash_flow::Event::HttpRateLimited,
+            TxSubmitError::RateLimited,
+        ),
+        HttpFailure::ServerError => (
+            read_blockhash_flow::Event::HttpServerFailed,
+            TxSubmitError::ServerError,
+        ),
+        HttpFailure::Refused(status) => (
+            read_blockhash_flow::Event::HttpRefused,
+            TxSubmitError::HttpRejected { status },
+        ),
+    })
 }
 
 fn encode_request(method: &str, params: Value) -> String {
@@ -296,11 +457,7 @@ fn encode_request(method: &str, params: Value) -> String {
     .to_string()
 }
 
-pub(crate) fn latest_blockhash_params(commitment: Commitment) -> Value {
-    latest_blockhash_params_with_floor(commitment, None)
-}
-
-pub(crate) fn latest_blockhash_params_with_floor(
+pub(crate) fn latest_blockhash_params(
     commitment: Commitment,
     min_context_slot: Option<Slot>,
 ) -> Value {

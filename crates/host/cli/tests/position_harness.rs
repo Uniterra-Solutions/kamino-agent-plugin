@@ -36,8 +36,8 @@ use uniclaviger_solana_tx::{
 };
 use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use uniclaviger_tx_submit::{
-    Commitment, RpcHttpRequest as TxRequest, SendOutcome, SignatureStatus, SolanaRpcTransport,
-    TxSubmitConfig, TxSubmitTask,
+    Commitment, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest as TxRequest, SendOutcome,
+    SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitTask,
 };
 
 use position_support::clock::deterministic_nonce;
@@ -1169,7 +1169,12 @@ fn scripted_rpc_fixture_drives_read_and_tx_transports_on_single_endpoint() {
         .expect("tx config");
     let tx = rpc.tx_transport();
     let task = TxSubmitTask::new(&tx, &config);
-    let blockhash = task.get_latest_blockhash().into_result().unwrap();
+    let blockhash = ReadBlockhashTask::new(&tx, &config)
+        .run(&ReadBlockhashRequest {
+            min_context_slot: None,
+        })
+        .into_result()
+        .unwrap();
     assert_eq!(blockhash.blockhash, FIXED_BLOCKHASH);
     assert_eq!(
         blockhash.last_valid_block_height,
