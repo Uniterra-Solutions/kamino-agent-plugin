@@ -245,6 +245,8 @@ fn internal_helpers_stay_private_or_crate_visible_only() {
         "allowance.rs:pub(crate) fn new(",
         "allowance.rs:pub(crate) fn decode_allowance_result(",
         "calldata.rs:pub(crate) fn validate_call_parts(",
+        "calldata.rs:pub(crate) fn build_allowance_call(",
+        "calldata.rs:pub(crate) fn build_approve_call(",
         "encode.rs:pub(crate) fn encode_hex_prefixed(",
         "encode.rs:pub(crate) fn parse_hex_quantity_u64(",
         "encode.rs:pub(crate) fn parse_hex_quantity_u128(",
@@ -257,8 +259,8 @@ fn internal_helpers_stay_private_or_crate_visible_only() {
     }
     assert_eq!(
         crate_visible.len(),
-        7,
-        "only the seven declared crate-visible helpers may exist: {crate_visible:?}"
+        9,
+        "only the nine declared crate-visible helpers may exist: {crate_visible:?}"
     );
 }
 
@@ -277,9 +279,14 @@ fn public_surface_exports_every_declared_contract_type() {
         "EndpointPolicyMetadata",
         "resolve_endpoint",
         "verify_endpoint_policy",
-        "verify_native_usdc_address",
-        "verify_native_usdc_asset",
-        "verify_native_usdc_token",
+        "ValidateAssetInput",
+        "ValidateAssetOutcome",
+        "ValidateAssetTask",
+        "validate_asset_flow",
+        "ValidateSpenderInput",
+        "ValidateSpenderOutcome",
+        "ValidateSpenderTask",
+        "validate_spender_flow",
         "AllowanceObservation",
         "DecideApprovalInput",
         "DecideApprovalOutcome",
@@ -289,15 +296,22 @@ fn public_surface_exports_every_declared_contract_type() {
         "report_residual_allowance",
         "EvmCall",
         "EvmU256",
-        "SELECTOR_APPROVE",
-        "SELECTOR_ALLOWANCE",
-        "SELECTOR_DEPOSIT_FOR_BURN",
-        "SELECTOR_RECEIVE_MESSAGE",
-        "build_allowance_call",
-        "build_approve_call",
-        "build_deposit_for_burn_call",
-        "build_receive_message_call",
-        "validate_call_for_profile",
+        "BuildApprovalInput",
+        "BuildApprovalOutcome",
+        "BuildApprovalTask",
+        "build_approval_flow",
+        "BuildBurnInput",
+        "BuildBurnOutcome",
+        "BuildBurnTask",
+        "build_burn_flow",
+        "BuildReceiveInput",
+        "BuildReceiveOutcome",
+        "BuildReceiveTask",
+        "build_receive_flow",
+        "ValidateCallInput",
+        "ValidateCallOutcome",
+        "ValidateCallTask",
+        "validate_call_flow",
         "EvmFeeQuote",
         "EvmFeeBound",
         "AccessListEntry",
@@ -321,6 +335,9 @@ fn public_surface_exports_every_declared_contract_type() {
         "extract_deposit_for_burn",
         "extract_burn_message",
         "extract_receive_event",
+        "DecodeAbiBytesOutcome",
+        "DecodeAbiBytesTask",
+        "decode_abi_bytes_flow",
         "EvmTask",
         "EvmOutcome",
         "EvmProgress",
@@ -344,10 +361,26 @@ fn public_surface_exports_every_declared_contract_type() {
     ] {
         assert!(lib.contains(required), "lib.rs must export {required}");
     }
-    for removed in ["AllowanceDecision", "classify_allowance", "decode_allowance_result"] {
+    for removed in [
+        "AllowanceDecision",
+        "classify_allowance",
+        "decode_allowance_result",
+        "verify_native_usdc_address",
+        "verify_native_usdc_asset",
+        "verify_native_usdc_token",
+        "SELECTOR_APPROVE",
+        "SELECTOR_ALLOWANCE",
+        "SELECTOR_DEPOSIT_FOR_BURN",
+        "SELECTOR_RECEIVE_MESSAGE",
+        "build_allowance_call",
+        "build_approve_call",
+        "build_deposit_for_burn_call",
+        "build_receive_message_call",
+        "validate_call_for_profile",
+    ] {
         assert!(
             !lib.contains(removed),
-            "lib.rs must not keep bare allowance export {removed}"
+            "lib.rs must not keep bare export {removed}"
         );
     }
     let endpoint =

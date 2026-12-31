@@ -10,15 +10,20 @@ use uniclaviger_data::bridge::{
 };
 use uniclaviger_data::shapes::{MintId, WalletAddress};
 use uniclaviger_evm::{
-    DecodedEvmTransaction, EstimateGasTask, EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest,
-    EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTask,
-    EvmTransaction, EvmTransportError, EvmU256, ReadFeeQuoteTask, ReadNonceTask,
-    SELECTOR_ALLOWANCE, SELECTOR_APPROVE, SELECTOR_DEPOSIT_FOR_BURN, SELECTOR_RECEIVE_MESSAGE,
-    build_approve_call, build_deposit_for_burn_call, build_receive_message_call,
-    decode_transaction, encode_signed_transaction, encode_unsigned_transaction, keccak256,
-    keccak256_hex, resolve_endpoint, signing_digest, transaction_hash, validate_call_for_profile,
+    BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask,
+    BuildReceiveInput, BuildReceiveTask, DecodedEvmTransaction, EstimateGasTask, EvmCall,
+    EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
+    EvmResultClass, EvmRpcTransport, EvmTask, EvmTransaction, EvmTransportError, EvmU256,
+    ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ValidateCallInput, ValidateCallOutcome,
+    ValidateCallTask, decode_transaction, encode_signed_transaction, encode_unsigned_transaction,
+    keccak256, keccak256_hex, resolve_endpoint, signing_digest, transaction_hash,
     validate_signed_transaction_for_profile,
 };
+
+const SELECTOR_APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
+const SELECTOR_ALLOWANCE: [u8; 4] = [0xdd, 0x62, 0xed, 0x3e];
+const SELECTOR_DEPOSIT_FOR_BURN: [u8; 4] = [0x8e, 0x02, 0x50, 0xee];
+const SELECTOR_RECEIVE_MESSAGE: [u8; 4] = [0x57, 0xec, 0xfd, 0x28];
 
 const BURN_MESSAGES: &str = include_str!("../../../../fixtures/bridge/messages/burn-messages.json");
 
@@ -196,8 +201,24 @@ fn test_signature() -> [u8; 65] {
     signature
 }
 
+fn approval_call(profile: &'static EvmProfile, spender: EvmAddress, amount: UsdcAmount) -> EvmCall {
+    BuildApprovalTask::new()
+        .run(BuildApprovalInput {
+            profile,
+            spender,
+            amount,
+        })
+        .into_result()
+        .unwrap()
+}
+
+fn validate_call(profile: &'static EvmProfile, call: &EvmCall) -> ValidateCallOutcome {
+    ValidateCallTask::new().run(ValidateCallInput { profile, call })
+}
+
 #[test]
 fn fixed_selectors_match_keccak_signatures() {
+    let eth = EvmProfile::ethereum_mainnet();
     assert_eq!(
         &keccak256(b"approve(address,uint256)")[..4],
         &SELECTOR_APPROVE
@@ -214,6 +235,38 @@ fn fixed_selectors_match_keccak_signatures() {
         &keccak256(b"receiveMessage(bytes,bytes)")[..4],
         &SELECTOR_RECEIVE_MESSAGE
     );
+
+    let approve = approval_call(eth, spender(), UsdcAmount::new(1).unwrap());
+    assert_eq!(&approve.data()[..4], &SELECTOR_APPROVE);
+    let burn = BuildBurnTask::new()
+        .run(BuildBurnInput {
+            profile: eth,
+            amount: UsdcAmount::new(100_000_000).unwrap(),
+            recipient: solana_recipient(),
+            max_fee: UsdcFee::new(10_000).unwrap(),
+            mode: BridgeMode::Standard,
+        })
+        .into_result()
+        .unwrap();
+    assert_eq!(&burn.data()[..4], &SELECTOR_DEPOSIT_FOR_BURN);
+    let receive = BuildReceiveTask::new()
+        .run(BuildReceiveInput {
+            profile: eth,
+            message: b"message",
+            attestation: b"attestation",
+        })
+        .into_result()
+        .unwrap();
+    assert_eq!(&receive.data()[..4], &SELECTOR_RECEIVE_MESSAGE);
+    let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
+    let transport = FakeTransport::ok(Value::String(format!("0x{}", "00".repeat(32))));
+    let outcome = ReadAllowanceTask::new(&transport, eth, endpoint)
+        .unwrap()
+        .run(&owner(), &spender());
+    assert_eq!(outcome.error, None);
+    let body: Value = serde_json::from_str(&transport.requests()[0].body).unwrap();
+    let data = decode_hex(body["params"][0]["data"].as_str().unwrap());
+    assert_eq!(&data[..4], &SELECTOR_ALLOWANCE);
 }
 
 #[test]
@@ -242,7 +295,7 @@ fn keccak256_matches_empty_and_fixture_burn_message_vectors() {
 fn approve_calldata_is_exact_required_amount_for_designated_spender() {
     let eth = EvmProfile::ethereum_mainnet();
     let amount = UsdcAmount::new(123_456_789).unwrap();
-    let call = build_approve_call(eth, &spender(), amount).unwrap();
+    let call = approval_call(eth, spender(), amount);
     assert_eq!(call.to(), &eth.native_usdc());
     assert_eq!(call.value(), 0);
     assert_eq!(call.data().len(), 68);
@@ -253,7 +306,7 @@ fn approve_calldata_is_exact_required_amount_for_designated_spender() {
     expected_amount[24..32].copy_from_slice(&123_456_789u64.to_be_bytes());
     assert_eq!(&call.data()[36..68], &expected_amount);
     assert_ne!(&call.data()[36..68], &[0xff; 32]);
-    assert_eq!(validate_call_for_profile(eth, &call), Ok(()));
+    assert_eq!(validate_call(eth, &call).into_result(), Ok(()));
 }
 
 #[test]
@@ -263,7 +316,15 @@ fn deposit_for_burn_calldata_matches_fixed_layout_and_route() {
     let recipient = solana_recipient();
     let amount = UsdcAmount::new(100_000_000).unwrap();
     let max_fee = UsdcFee::new(10_000).unwrap();
-    let call = build_deposit_for_burn_call(eth, amount, &recipient, max_fee, BridgeMode::Standard)
+    let call = BuildBurnTask::new()
+        .run(BuildBurnInput {
+            profile: eth,
+            amount,
+            recipient: recipient.clone(),
+            max_fee,
+            mode: BridgeMode::Standard,
+        })
+        .into_result()
         .unwrap();
     assert_eq!(call.to(), &eth.token_messenger_v2());
     assert_eq!(call.data().len(), 4 + 7 * 32);
@@ -291,22 +352,37 @@ fn deposit_for_burn_calldata_matches_fixed_layout_and_route() {
         &call.data()[196..228],
         &EvmU256::from_u64(2000).to_be_bytes()
     );
-    assert_eq!(validate_call_for_profile(eth, &call), Ok(()));
+    assert_eq!(validate_call(eth, &call).into_result(), Ok(()));
     assert_eq!(
-        validate_call_for_profile(arb, &call),
+        validate_call(arb, &call).into_result(),
         Err(EvmError::WrongAsset)
     );
 
-    let fast =
-        build_deposit_for_burn_call(eth, amount, &recipient, max_fee, BridgeMode::Fast).unwrap();
+    let fast = BuildBurnTask::new()
+        .run(BuildBurnInput {
+            profile: eth,
+            amount,
+            recipient: recipient.clone(),
+            max_fee,
+            mode: BridgeMode::Fast,
+        })
+        .into_result()
+        .unwrap();
     assert_eq!(
         &fast.data()[196..228],
         &EvmU256::from_u64(1000).to_be_bytes()
     );
 
-    let arb_call =
-        build_deposit_for_burn_call(arb, amount, &recipient, max_fee, BridgeMode::Standard)
-            .unwrap();
+    let arb_call = BuildBurnTask::new()
+        .run(BuildBurnInput {
+            profile: arb,
+            amount,
+            recipient: recipient.clone(),
+            max_fee,
+            mode: BridgeMode::Standard,
+        })
+        .into_result()
+        .unwrap();
     assert!(arb_call.data()[112..132].ends_with(&arb.native_usdc().bytes()));
     assert_ne!(arb_call.data()[112..132], call.data()[112..132]);
 
@@ -316,17 +392,27 @@ fn deposit_for_burn_calldata_matches_fixed_layout_and_route() {
     )
     .unwrap();
     assert_eq!(
-        build_deposit_for_burn_call(eth, amount, &evm_recipient, max_fee, BridgeMode::Standard),
+        BuildBurnTask::new()
+            .run(BuildBurnInput {
+                profile: eth,
+                amount,
+                recipient: evm_recipient,
+                max_fee,
+                mode: BridgeMode::Standard,
+            })
+            .into_result(),
         Err(EvmError::UnsupportedNetwork)
     );
     assert_eq!(
-        build_deposit_for_burn_call(
-            eth,
-            amount,
-            &recipient,
-            UsdcFee::new(100_000_000).unwrap(),
-            BridgeMode::Standard
-        ),
+        BuildBurnTask::new()
+            .run(BuildBurnInput {
+                profile: eth,
+                amount,
+                recipient: recipient.clone(),
+                max_fee: UsdcFee::new(100_000_000).unwrap(),
+                mode: BridgeMode::Standard,
+            })
+            .into_result(),
         Err(EvmError::InvalidRequest)
     );
     let same_chain = BridgeRecipient::evm(
@@ -335,7 +421,15 @@ fn deposit_for_burn_calldata_matches_fixed_layout_and_route() {
     )
     .unwrap();
     assert_eq!(
-        build_deposit_for_burn_call(eth, amount, &same_chain, max_fee, BridgeMode::Standard),
+        BuildBurnTask::new()
+            .run(BuildBurnInput {
+                profile: eth,
+                amount,
+                recipient: same_chain,
+                max_fee,
+                mode: BridgeMode::Standard,
+            })
+            .into_result(),
         Err(EvmError::UnsupportedNetwork)
     );
 }
@@ -345,7 +439,14 @@ fn receive_message_calldata_encodes_two_dynamic_bytes_arguments() {
     let eth = EvmProfile::ethereum_mainnet();
     let message = fixture_message("ethereum-mainnet->solana-mainnet-beta", "standard");
     let attestation = vec![0xab; 96];
-    let call = build_receive_message_call(eth, &message, &attestation).unwrap();
+    let call = BuildReceiveTask::new()
+        .run(BuildReceiveInput {
+            profile: eth,
+            message: &message,
+            attestation: &attestation,
+        })
+        .into_result()
+        .unwrap();
     assert_eq!(call.to(), &eth.message_transmitter_v2());
     assert_eq!(&call.data()[..4], &SELECTOR_RECEIVE_MESSAGE);
     let args = &call.data()[4..];
@@ -386,14 +487,26 @@ fn receive_message_calldata_encodes_two_dynamic_bytes_arguments() {
         &args[second_offset + 32..second_offset + 32 + attestation_length],
         &attestation[..]
     );
-    assert_eq!(validate_call_for_profile(eth, &call), Ok(()));
+    assert_eq!(validate_call(eth, &call).into_result(), Ok(()));
 
     assert_eq!(
-        build_receive_message_call(eth, &[], &attestation),
+        BuildReceiveTask::new()
+            .run(BuildReceiveInput {
+                profile: eth,
+                message: &[],
+                attestation: &attestation,
+            })
+            .into_result(),
         Err(EvmError::InvalidCalldata)
     );
     assert_eq!(
-        build_receive_message_call(eth, &message, &[]),
+        BuildReceiveTask::new()
+            .run(BuildReceiveInput {
+                profile: eth,
+                message: &message,
+                attestation: &[],
+            })
+            .into_result(),
         Err(EvmError::InvalidCalldata)
     );
 }
@@ -473,7 +586,7 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
 #[test]
 fn transaction_encoding_and_decoding_are_independently_invertible() {
     let eth = EvmProfile::ethereum_mainnet();
-    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let fee = EvmFeeQuote::new(30_000_000_000, 1_000_000_000).unwrap();
     let tx = EvmTransaction::new(BridgeChain::EthereumMainnet, 7, &fee, 210_000, &call).unwrap();
     assert_eq!(tx.chain(), BridgeChain::EthereumMainnet);
@@ -633,7 +746,7 @@ fn fee_quote_and_fee_bound_enforce_limits() {
     );
 
     let eth = EvmProfile::ethereum_mainnet();
-    let call = build_approve_call(eth, &spender(), UsdcAmount::new(1).unwrap()).unwrap();
+    let call = approval_call(eth, spender(), UsdcAmount::new(1).unwrap());
     let tx =
         EvmTransaction::from_fee_bound(BridgeChain::EthereumMainnet, 3, &bound, &call).unwrap();
     assert_eq!(tx.gas_limit(), 21_000);
@@ -697,7 +810,7 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
     assert_eq!(quote.max_priority_fee_per_gas(), 0);
     assert_eq!(quote.max_fee_per_gas(), 40_000_000);
 
-    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let transport = FakeTransport::ok(Value::String("0x5208".to_string()));
     let task = EstimateGasTask::new(&transport, eth, endpoint).unwrap();
     let outcome = task.run(&owner(), &call);
@@ -714,7 +827,7 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
 #[test]
 fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
     let eth = EvmProfile::ethereum_mainnet();
-    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let fee = EvmFeeQuote::new(30, 10).unwrap();
     let tx = EvmTransaction::new(BridgeChain::EthereumMainnet, 0, &fee, 21_000, &call).unwrap();
     let signature = test_signature();
@@ -804,7 +917,7 @@ fn pending_nonce_read_is_single_request_and_encodes_unchanged() {
         serde_json::json!([owner().as_str(), "pending"])
     );
 
-    let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
+    let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let fee = EvmFeeQuote::new(30_000_000_000, 1_000_000_000).unwrap();
     let tx =
         EvmTransaction::new(BridgeChain::EthereumMainnet, nonce, &fee, 210_000, &call).unwrap();

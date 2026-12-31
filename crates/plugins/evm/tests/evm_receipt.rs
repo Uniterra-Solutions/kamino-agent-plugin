@@ -4,10 +4,11 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
 use uniclaviger_evm::{
-    DEPOSIT_FOR_BURN_TOPIC, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
-    EvmReceipt, EvmResultClass, EvmRpcTransport, EvmTask, EvmTransportError,
-    MESSAGE_RECEIVED_TOPIC, MESSAGE_SENT_TOPIC, ReceiptStatus, extract_burn_message,
-    extract_deposit_for_burn, extract_receive_event, parse_receipt, resolve_endpoint,
+    DEPOSIT_FOR_BURN_TOPIC, DecodeAbiBytesOutcome, DecodeAbiBytesTask, EvmError, EvmHttpRequest,
+    EvmHttpResponse, EvmProfile, EvmProgress, EvmReceipt, EvmResultClass, EvmRpcTransport,
+    EvmTask, EvmTransportError, MESSAGE_RECEIVED_TOPIC, MESSAGE_SENT_TOPIC, ReceiptStatus,
+    extract_burn_message, extract_deposit_for_burn, extract_receive_event, parse_receipt,
+    resolve_endpoint,
 };
 
 const BURN_MESSAGES: &str = include_str!("../../../../fixtures/bridge/messages/burn-messages.json");
@@ -566,4 +567,41 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
+}
+
+#[test]
+fn decode_abi_bytes_operation_decodes_dynamic_message_payload_and_rejects_malformed() {
+    let raw = fixture_message("ethereum-mainnet->solana-mainnet-beta", "standard").0;
+    let encoded = abi_bytes(&raw);
+    assert_eq!(
+        DecodeAbiBytesTask::new().run(&encoded),
+        DecodeAbiBytesOutcome::Decoded { bytes: raw.clone() }
+    );
+    assert_eq!(
+        DecodeAbiBytesTask::new().run(&abi_bytes(&[])),
+        DecodeAbiBytesOutcome::Decoded { bytes: Vec::new() }
+    );
+    let mut wrong_offset = encoded.clone();
+    wrong_offset[24..32].copy_from_slice(&word_u64(64));
+    assert_eq!(
+        DecodeAbiBytesTask::new().run(&wrong_offset),
+        DecodeAbiBytesOutcome::Rejected
+    );
+    let mut trailing = encoded.clone();
+    trailing.push(0);
+    assert_eq!(
+        DecodeAbiBytesTask::new().run(&trailing),
+        DecodeAbiBytesOutcome::Rejected
+    );
+    let mut non_zero_padding = encoded;
+    let last = non_zero_padding.len() - 1;
+    non_zero_padding[last] = 1;
+    assert_eq!(
+        DecodeAbiBytesTask::new().run(&non_zero_padding),
+        DecodeAbiBytesOutcome::Rejected
+    );
+    assert_eq!(
+        DecodeAbiBytesTask::new().run(&[]),
+        DecodeAbiBytesOutcome::Rejected
+    );
 }

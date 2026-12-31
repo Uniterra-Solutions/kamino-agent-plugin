@@ -4,11 +4,33 @@ use serde_json::Value;
 use std::cell::RefCell;
 use uniclaviger_data::bridge::{BridgeChain, EvmAddress, UsdcAmount};
 use uniclaviger_evm::{
-    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmError, EvmHttpRequest,
-    EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTransportError,
-    EvmU256, ReadAllowanceTask, SELECTOR_ALLOWANCE, SELECTOR_APPROVE, build_allowance_call,
-    build_approve_call, report_residual_allowance, resolve_endpoint, verify_native_usdc_token,
+    BuildApprovalInput, BuildApprovalTask, DecideApprovalInput, DecideApprovalOutcome,
+    DecideApprovalTask, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
+    EvmResultClass, EvmRpcTransport, EvmTransportError, EvmU256, ReadAllowanceTask,
+    ValidateAssetInput, ValidateAssetTask, report_residual_allowance, resolve_endpoint,
 };
+
+const SELECTOR_ALLOWANCE: [u8; 4] = [0xdd, 0x62, 0xed, 0x3e];
+const SELECTOR_APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
+
+fn decode_hex(text: &str) -> Vec<u8> {
+    let hex = text.strip_prefix("0x").unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+fn validate_token(profile: &'static EvmProfile, address: EvmAddress, symbol: &str, decimals: u8) -> Result<(), EvmError> {
+    ValidateAssetTask::new()
+        .run(ValidateAssetInput::Token {
+            profile,
+            address,
+            symbol,
+            decimals,
+        })
+        .into_result()
+}
 
 struct FakeTransport {
     requests: RefCell<Vec<EvmHttpRequest>>,
@@ -69,21 +91,36 @@ fn max_word() -> String {
 fn allowance_call_targets_native_usdc_and_designated_spender_only() {
     let eth = EvmProfile::ethereum_mainnet();
     let spender = spender(eth);
-    let call = build_allowance_call(eth, &owner(), &spender).unwrap();
-    assert_eq!(call.to(), &eth.native_usdc());
-    assert_eq!(call.value(), 0);
-    assert_eq!(call.data().len(), 68);
-    assert_eq!(&call.data()[..4], &SELECTOR_ALLOWANCE);
-    assert!(call.data()[4..16].iter().all(|byte| *byte == 0));
-    assert_eq!(&call.data()[16..36], &owner().bytes());
-    assert!(call.data()[36..48].iter().all(|byte| *byte == 0));
-    assert_eq!(&call.data()[48..68], &spender.bytes());
+    let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
+    let transport = FakeTransport::ok(Value::String(hex_word_u64(0)));
+    let outcome = ReadAllowanceTask::new(&transport, eth, endpoint.clone())
+        .unwrap()
+        .run(&owner(), &spender);
+    assert_eq!(outcome.error, None);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["method"], "eth_call");
+    assert_eq!(
+        body["params"][0]["to"],
+        Value::String(eth.native_usdc().as_str().to_string())
+    );
+    assert_eq!(body["params"][0].as_object().unwrap().len(), 2);
+    let data = decode_hex(body["params"][0]["data"].as_str().unwrap());
+    assert_eq!(data.len(), 68);
+    assert_eq!(&data[..4], &SELECTOR_ALLOWANCE);
+    assert!(data[4..16].iter().all(|byte| *byte == 0));
+    assert_eq!(&data[16..36], &owner().bytes());
+    assert!(data[36..48].iter().all(|byte| *byte == 0));
+    assert_eq!(&data[48..68], &spender.bytes());
 
     let random = EvmAddress::parse("0x2222222222222222222222222222222222222222").unwrap();
-    assert_eq!(
-        build_allowance_call(eth, &owner(), &random),
-        Err(EvmError::SpenderNotAllowed)
-    );
+    let transport = FakeTransport::ok(Value::String(hex_word_u64(0)));
+    let outcome = ReadAllowanceTask::new(&transport, eth, endpoint)
+        .unwrap()
+        .run(&owner(), &random);
+    assert_eq!(outcome.error, Some(EvmError::SpenderNotAllowed));
+    assert!(transport.requests().is_empty());
 }
 
 #[test]
@@ -212,13 +249,26 @@ fn sufficient_allowance_skips_approve_and_shortfall_approves_only_required_amoun
 fn approve_call_is_exact_amount_and_rejects_wrong_spender() {
     let eth = EvmProfile::ethereum_mainnet();
     let required = UsdcAmount::new(1).unwrap();
-    let call = build_approve_call(eth, &spender(eth), required).unwrap();
+    let call = BuildApprovalTask::new()
+        .run(BuildApprovalInput {
+            profile: eth,
+            spender: spender(eth),
+            amount: required,
+        })
+        .into_result()
+        .unwrap();
     assert_eq!(call.to(), &eth.native_usdc());
     assert_eq!(&call.data()[..4], &SELECTOR_APPROVE);
     assert_eq!(&call.data()[36..68], &EvmU256::from_u64(1).to_be_bytes());
     let arbitrary = EvmAddress::parse("0x4444444444444444444444444444444444444444").unwrap();
     assert_eq!(
-        build_approve_call(eth, &arbitrary, required),
+        BuildApprovalTask::new()
+            .run(BuildApprovalInput {
+                profile: eth,
+                spender: arbitrary,
+                amount: required,
+            })
+            .into_result(),
         Err(EvmError::SpenderNotAllowed)
     );
 }
@@ -263,36 +313,36 @@ fn native_usdc_identity_rejects_usdce_and_same_symbol_fake_tokens() {
     let eth = EvmProfile::ethereum_mainnet();
     let arb = EvmProfile::arbitrum_one();
     let eth_usdc = eth.native_usdc();
-    assert_eq!(verify_native_usdc_token(eth, &eth_usdc, "USDC", 6), Ok(()));
+    assert_eq!(validate_token(eth, eth_usdc.clone(), "USDC", 6), Ok(()));
 
     let arb_usdce = EvmAddress::parse("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8").unwrap();
     assert_eq!(
-        verify_native_usdc_token(arb, &arb_usdce, "USDC.e", 6),
+        validate_token(arb, arb_usdce.clone(), "USDC.e", 6),
         Err(EvmError::WrongAsset)
     );
     assert_eq!(
-        verify_native_usdc_token(arb, &arb_usdce, "USDC", 6),
+        validate_token(arb, arb_usdce, "USDC", 6),
         Err(EvmError::WrongAsset)
     );
     let fake_same_symbol = EvmAddress::parse("0x000000000000000000000000000000000000cafe").unwrap();
     assert_eq!(
-        verify_native_usdc_token(eth, &fake_same_symbol, "USDC", 6),
+        validate_token(eth, fake_same_symbol, "USDC", 6),
         Err(EvmError::WrongAsset)
     );
     assert_eq!(
-        verify_native_usdc_token(eth, &eth_usdc, "USDC.e", 6),
+        validate_token(eth, eth_usdc.clone(), "USDC.e", 6),
         Err(EvmError::WrongAsset)
     );
     assert_eq!(
-        verify_native_usdc_token(eth, &eth_usdc, "FAKE", 6),
+        validate_token(eth, eth_usdc.clone(), "FAKE", 6),
         Err(EvmError::WrongAsset)
     );
     assert_eq!(
-        verify_native_usdc_token(eth, &eth_usdc, "USDC", 18),
+        validate_token(eth, eth_usdc, "USDC", 18),
         Err(EvmError::WrongAsset)
     );
     assert_eq!(
-        verify_native_usdc_token(eth, &arb.native_usdc(), "USDC", 6),
+        validate_token(eth, arb.native_usdc(), "USDC", 6),
         Err(EvmError::WrongAsset)
     );
 }
@@ -323,18 +373,11 @@ fn task_read_allowance_uses_eth_call_and_preserves_failures() {
         body["params"][0]["to"],
         serde_json::Value::String(eth.native_usdc().as_str().to_string())
     );
-    assert_eq!(
-        body["params"][0]["data"],
-        serde_json::Value::String(format!(
-            "0x{}",
-            build_allowance_call(eth, &owner(), &spender)
-                .unwrap()
-                .data()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        ))
-    );
+    let data = decode_hex(body["params"][0]["data"].as_str().unwrap());
+    assert_eq!(data.len(), 68);
+    assert_eq!(&data[..4], &SELECTOR_ALLOWANCE);
+    assert_eq!(&data[16..36], &owner().bytes());
+    assert_eq!(&data[48..68], &spender.bytes());
     assert_eq!(body["params"][1], "latest");
 
     let transport = FakeTransport::ok(Value::String(hex_word_u64(1)));
