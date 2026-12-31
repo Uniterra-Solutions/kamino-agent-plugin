@@ -20,7 +20,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_position_reconcile::reconcile::attribute_query_dataset;
+//! use uniclaviger_component_position_reconcile::reconcile::build_attributed_dataset;
 //! ```
 //!
 //! ```compile_fail
@@ -40,7 +40,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_position_reconcile::reconcile::query_field_applicability;
+//! use uniclaviger_component_position_reconcile::reconcile::position_accounts;
 //! ```
 //!
 //! ```compile_fail
@@ -63,6 +63,7 @@
 //!         attributed: unreachable!(),
 //!         deduplicated: unreachable!(),
 //!         mapped: unreachable!(),
+//!         attributed_dataset: unreachable!(),
 //!         terminal: unreachable!(),
 //!         trace: unreachable!(),
 //!     };

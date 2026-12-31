@@ -308,16 +308,6 @@ data! {
 }
 
 data! {
-    /// Field catalog applicability answer for one attributed observation.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ObservationFieldApplicability {
-        pub key: PositionKey,
-        pub field: FieldId,
-        pub status: FieldApplicabilityStatus,
-    }
-}
-
-data! {
     /// Product/account applicability answer for one attributed position key:
     /// its display group plus the fields and accounts that apply to it.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,7 +316,6 @@ data! {
         pub group: PageGroup,
         pub fields: Vec<FieldId>,
         pub accounts: Vec<AccountId>,
-        pub unknown_product: bool,
     }
 }
 
@@ -343,11 +332,10 @@ data! {
 }
 
 data! {
-    /// Complete field/display-group applicability answer returned by the
-    /// reconcile query projection, separated from query gap issues.
+    /// Field/display-group applicability answer derived from the single full
+    /// reconciliation semantics for report sealing.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AttributedFieldApplicability {
-        pub observation_fields: Vec<ObservationFieldApplicability>,
         pub positions: Vec<PositionFieldApplicability>,
         pub groups: Vec<PageGroupApplicability>,
         pub group_breaking_issue_codes: Vec<IssueCode>,
@@ -356,17 +344,16 @@ data! {
 
 data! {
     /// Attribution and same-account identity answer for one frozen query
-    /// dataset: target-attributed canonical observations/conflicts, rekeyed
-    /// dataset issues, explicit foreign-observation attribution gaps, the
-    /// reconcile-owned field/group applicability answer and the unchanged
-    /// section/account coverage facts.
+    /// dataset under the single full reconciliation semantics: target-
+    /// attributed canonical observations/conflicts, the complete reconciled
+    /// issue set, the derived field/group applicability answer and the
+    /// unchanged section/account coverage facts.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AttributedDataset {
         pub target: QueryTarget,
         pub observations: Vec<Observation>,
         pub conflicts: Vec<ConflictingObservation>,
         pub issues: Vec<Issue>,
-        pub foreign_issues: Vec<Issue>,
         pub field_applicability: AttributedFieldApplicability,
         pub sections: Vec<SectionEvidence>,
         pub accounts: Vec<AccountEvidence>,

@@ -719,9 +719,7 @@ fn abstract_task_declarations_and_conditional_write_contract() {
             observations: vec![obs.clone()],
             conflicts: vec![],
             issues: vec![issue.clone()],
-            foreign_issues: vec![],
             field_applicability: AttributedFieldApplicability {
-                observation_fields: vec![],
                 positions: vec![],
                 groups: vec![],
                 group_breaking_issue_codes: vec![],

@@ -4575,9 +4575,7 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
             }],
             conflicts: Vec::new(),
             issues: Vec::new(),
-            foreign_issues: Vec::new(),
             field_applicability: AttributedFieldApplicability {
-                observation_fields: Vec::new(),
                 positions: Vec::new(),
                 groups: Vec::new(),
                 group_breaking_issue_codes: Vec::new(),
@@ -4609,9 +4607,7 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
                         observations: Vec::new(),
                         conflicts: Vec::new(),
                         issues: Vec::new(),
-                        foreign_issues: Vec::new(),
                         field_applicability: AttributedFieldApplicability {
-                            observation_fields: Vec::new(),
                             positions: Vec::new(),
                             groups: Vec::new(),
                             group_breaking_issue_codes: Vec::new(),
