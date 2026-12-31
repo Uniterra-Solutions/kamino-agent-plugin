@@ -9,16 +9,16 @@
 //! supplied by the Host as discrete typed events.
 //!
 //! Only the public task machines, sessions, ListRoutes/CheckProtocolAmount/
-//! QuoteTransfer/PrepareTransfer operations, digest/preview builder and
-//! status/resume planner are exported. The raw canonical encoder, internal
-//! verification helpers and bare policy validation helpers stay private:
+//! QuoteTransfer/PrepareTransfer/ResolveEvidence/StepDigest operations and
+//! status/resume planner are exported. The raw canonical encoder, private
+//! digest judgement helpers and bare policy validation helpers stay private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_bridge_transfer::digest::canonical_payload;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_bridge_transfer::digest::verify_record_payload;
+//! use uniclaviger_component_bridge_transfer::digest::judge_step_digest;
 //! ```
 //!
 //! ```compile_fail
@@ -41,7 +41,10 @@ mod status;
 /// Host-facing bridge write-step machines and sessions.
 pub mod task;
 
-pub use digest::{BridgeStepBinding, BridgeStepPreview};
+pub use digest::{
+    BridgeStepBinding, BridgeStepPreview, StepDigestInput, StepDigestOutcome, StepDigestTask,
+    step_digest_flow,
+};
 pub use policy::{
     BridgeExecutionAuthority, BridgeRequestMode, CheckProtocolAmountInput,
     CheckProtocolAmountOutcome, CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome,

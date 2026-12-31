@@ -14,9 +14,10 @@ use uniclaviger_component_bridge_transfer::{
     PrepareRecipientFact, PrepareTransferAllowanceFact, PrepareTransferApproval,
     PrepareTransferQuoteFact, PrepareTransferRecipientInput, PrepareTransferStep,
     PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
-    QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, bridge_attestation_flow,
-    bridge_step_execution_flow, bridge_step_simulation_flow, check_protocol_amount_flow,
-    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, resolve_evidence_flow,
+    QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, StepDigestInput, StepDigestTask,
+    bridge_attestation_flow, bridge_step_execution_flow, bridge_step_simulation_flow,
+    check_protocol_amount_flow, list_routes_flow, prepare_transfer_flow, quote_transfer_flow,
+    resolve_evidence_flow, step_digest_flow,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -405,9 +406,8 @@ fn execute_setup(
         TIME,
     );
     let record = burn_simulated_record(route, preview.digest());
-    let stored = preview
-        .record(Revision::INITIAL, BridgePreviewState::Available)
-        .unwrap();
+    let stored =
+        record_step_preview(&preview, Revision::INITIAL, BridgePreviewState::Available).unwrap();
     let task = execute_task(record, BridgeWriteStep::Burn, preview.digest());
     let receipt = receipt_for(&preview, Some(message_id(3)), 42);
     (task, stored, receipt)
@@ -493,6 +493,71 @@ where
     reached.len()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn bind_step_binding(
+    transfer_id: BridgeTransferId,
+    source_request_id: RequestId,
+    step: BridgeWriteStep,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    account: ChainAccountAddress,
+    recipient: BridgeRecipient,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+    message_id: Option<MessageId>,
+    signer_slot: SignerKeySlot,
+    signer_scheme: SignatureScheme,
+) -> Result<BridgeStepBinding, BridgeError> {
+    StepDigestTask::new()
+        .run(StepDigestInput::BindFields {
+            transfer_id,
+            source_request_id,
+            step,
+            route,
+            payer,
+            account,
+            recipient,
+            amount,
+            mode,
+            fee_bound,
+            message_id,
+            signer_slot,
+            signer_scheme,
+        })
+        .into_binding()
+}
+
+fn build_step_preview(
+    binding: BridgeStepBinding,
+    nonce: &str,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+) -> Result<BridgeStepPreview, BridgeError> {
+    StepDigestTask::new()
+        .run(StepDigestInput::BuildPreview {
+            binding,
+            nonce: nonce.to_string(),
+            issued_at,
+            expires_at: Some(expires_at),
+        })
+        .into_preview()
+}
+
+fn record_step_preview(
+    preview: &BridgeStepPreview,
+    revision: Revision,
+    state: BridgePreviewState,
+) -> Result<BridgePreviewRecord, BridgeError> {
+    StepDigestTask::new()
+        .run(StepDigestInput::RecordPreview {
+            preview,
+            revision,
+            state,
+        })
+        .into_record()
+}
+
 #[test]
 fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     for spec in [
@@ -501,6 +566,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &quote_transfer_flow::SPEC,
         &prepare_transfer_flow::SPEC,
         &resolve_evidence_flow::SPEC,
+        &step_digest_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
         &bridge_attestation_flow::SPEC,
@@ -669,6 +735,46 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     assert_eq!(
         prepare_transfer_flow::State::ResolvingAllowance
             .step(prepare_transfer_flow::Event::QuoteAccepted),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            step_digest_flow::Event::ALL,
+            step_digest_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        step_digest_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        step_digest_flow::State::Bound,
+        step_digest_flow::State::Preview,
+        step_digest_flow::State::Verified,
+        step_digest_flow::State::Recorded,
+        step_digest_flow::State::ClockRegressed,
+        step_digest_flow::State::Expired,
+        step_digest_flow::State::Refused,
+    ] {
+        for event in step_digest_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            step_digest_flow::State::Requested,
+            step_digest_flow::State::ALL,
+            step_digest_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        step_digest_flow::State::ALL.len()
+    );
+    assert_eq!(
+        step_digest_flow::State::Requested.step(step_digest_flow::Event::Bound),
+        None
+    );
+    assert_eq!(
+        step_digest_flow::State::Classifying.step(step_digest_flow::Event::Begin),
         None
     );
 
@@ -1350,7 +1456,7 @@ fn preview_ttl_boundaries_clock_regression_and_clock_window() {
 
     // 299999 ms and 300001 ms are refused; exactly 300000 ms is accepted.
     assert_eq!(
-        BridgeStepPreview::build(
+        build_step_preview(
             binding.clone(),
             "nonce-1",
             issued,
@@ -1361,7 +1467,7 @@ fn preview_ttl_boundaries_clock_regression_and_clock_window() {
         BridgeErrorCode::ConfirmationExpired
     );
     assert_eq!(
-        BridgeStepPreview::build(
+        build_step_preview(
             binding.clone(),
             "nonce-1",
             issued,
@@ -1371,7 +1477,7 @@ fn preview_ttl_boundaries_clock_regression_and_clock_window() {
         .code(),
         BridgeErrorCode::ConfirmationExpired
     );
-    let preview = BridgeStepPreview::build(
+    let preview = build_step_preview(
         binding,
         "nonce-1",
         issued,
@@ -1431,7 +1537,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
     let mut variants: Vec<BridgeStepBinding> = Vec::new();
 
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             BridgeTransferId::parse("transfer-other").unwrap(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1449,7 +1555,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         .unwrap(),
     );
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             RequestId("request-other".to_string()),
             base_binding.step(),
@@ -1469,7 +1575,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
     let arb_route =
         BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta);
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1488,7 +1594,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
     );
     let payer_other = ChainAccountAddress::evm(BridgeChain::EthereumMainnet, evm(0x13)).unwrap();
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1511,7 +1617,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
     )
     .unwrap();
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1529,7 +1635,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         .unwrap(),
     );
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1547,7 +1653,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         .unwrap(),
     );
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1565,7 +1671,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         .unwrap(),
     );
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1583,7 +1689,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         .unwrap(),
     );
     variants.push(
-        BridgeStepBinding::new(
+        bind_step_binding(
             base_binding.transfer_id().clone(),
             base_binding.source_request_id().clone(),
             base_binding.step(),
@@ -1612,7 +1718,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
     )
     .unwrap();
     let receive_binding_a = receive_task.preview_binding(Some(message_id(3))).unwrap();
-    let receive_binding_b = BridgeStepBinding::new(
+    let receive_binding_b = bind_step_binding(
         receive_binding_a.transfer_id().clone(),
         receive_binding_a.source_request_id().clone(),
         receive_binding_a.step(),
@@ -1629,13 +1735,13 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
     )
     .unwrap();
     let receive_preview_a =
-        BridgeStepPreview::build(receive_binding_a, "nonce-fixed", issued, expires).unwrap();
+        build_step_preview(receive_binding_a, "nonce-fixed", issued, expires).unwrap();
     let receive_preview_b =
-        BridgeStepPreview::build(receive_binding_b, "nonce-fixed", issued, expires).unwrap();
+        build_step_preview(receive_binding_b, "nonce-fixed", issued, expires).unwrap();
     assert_ne!(receive_preview_a.digest(), receive_preview_b.digest());
 
     for (index, variant) in variants.into_iter().enumerate() {
-        let preview = BridgeStepPreview::build(variant, "nonce-fixed", issued, expires).unwrap();
+        let preview = build_step_preview(variant, "nonce-fixed", issued, expires).unwrap();
         assert_ne!(
             preview.digest(),
             base_preview.digest(),
@@ -1643,7 +1749,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         );
     }
 
-    let wrong_slot = BridgeStepBinding::new(
+    let wrong_slot = bind_step_binding(
         base_binding.transfer_id().clone(),
         base_binding.source_request_id().clone(),
         base_binding.step(),
@@ -1662,7 +1768,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         wrong_slot.unwrap_err().code(),
         BridgeErrorCode::SignerIdentityMismatch
     );
-    let wrong_scheme = BridgeStepBinding::new(
+    let wrong_scheme = bind_step_binding(
         base_binding.transfer_id().clone(),
         base_binding.source_request_id().clone(),
         base_binding.step(),
@@ -1682,9 +1788,9 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         BridgeErrorCode::SignerIdentityMismatch
     );
 
-    let preview_record = base_preview
-        .record(Revision::INITIAL, BridgePreviewState::Available)
-        .unwrap();
+    let preview_record =
+        record_step_preview(&base_preview, Revision::INITIAL, BridgePreviewState::Available)
+            .unwrap();
     let changed_amount = UsdcAmount::new(amount().base_units() + 1).unwrap();
     let changed_record = make_record(
         route,
@@ -1754,9 +1860,9 @@ fn cross_step_digest_reuse_and_single_claim_are_rejected() {
     );
     assert_ne!(approve_preview.digest(), burn_preview.digest());
 
-    let approve_record = approve_preview
-        .record(Revision::INITIAL, BridgePreviewState::Available)
-        .unwrap();
+    let approve_record =
+        record_step_preview(&approve_preview, Revision::INITIAL, BridgePreviewState::Available)
+            .unwrap();
     let burn_exec_ready = burn_simulated_record(route, approve_preview.digest());
     let mut cross = execute_task(
         burn_exec_ready,
@@ -2412,9 +2518,8 @@ fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
         TIME,
     );
     let receive_record = receive_simulated_record(route, preview.digest());
-    let stored = preview
-        .record(Revision::INITIAL, BridgePreviewState::Available)
-        .unwrap();
+    let stored =
+        record_step_preview(&preview, Revision::INITIAL, BridgePreviewState::Available).unwrap();
     let receipt = receipt_for(&preview, Some(message_id(3)), 42);
     let mut completed = execute_task(receive_record, BridgeWriteStep::Receive, preview.digest());
     completed
@@ -2472,9 +2577,8 @@ fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
         TIME,
     );
     let receive_record = receive_simulated_record(route, preview.digest());
-    let stored = preview
-        .record(Revision::INITIAL, BridgePreviewState::Available)
-        .unwrap();
+    let stored =
+        record_step_preview(&preview, Revision::INITIAL, BridgePreviewState::Available).unwrap();
     let receipt = receipt_for(&preview, Some(message_id(3)), 42);
     let mut unknown = execute_task(receive_record, BridgeWriteStep::Receive, preview.digest());
     unknown
@@ -2826,9 +2930,8 @@ fn simulation_pointer_replacement_appends_history_and_claim_tracks_preview_revis
     execute
         .start_execution(Timestamp::from_millis(TIME + 23))
         .unwrap();
-    let stored_available = preview_two
-        .record(Revision::INITIAL, BridgePreviewState::Available)
-        .unwrap();
+    let stored_available =
+        record_step_preview(&preview_two, Revision::INITIAL, BridgePreviewState::Available).unwrap();
     execute
         .load_preview(stored_available, Timestamp::from_millis(TIME + 23))
         .unwrap();

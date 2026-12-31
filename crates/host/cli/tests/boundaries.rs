@@ -1705,6 +1705,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
             "pub(crate) fn validate_fee_bound",
             "pub(crate) fn check_measured_fee",
             "pub(crate) fn validate_preview_time",
+            "fn validate_preview_time(",
+            "pub(crate) fn canonical_payload",
+            "pub(crate) fn verify_record_payload",
+            "pub fn build(",
         ] {
             assert!(
                 !strip_comments(&text).contains(token),
@@ -1815,6 +1819,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("BindMessageTask::new("));
     assert!(host_bridge.contains("VerifyProofTask::new("));
     assert!(host_bridge.contains("ResolveEvidenceTask::new("));
+    assert!(host_bridge.contains("task.step_digest()"));
+    assert!(host_bridge.contains("task.preview_load_failed("));
     assert!(host_bridge.contains("AssessFeesTask::new("));
     assert!(host_bridge.contains("PlanBurnTask::new("));
     assert!(host_bridge.contains("PlanReceiveTask::new("));
@@ -1958,6 +1964,11 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         ".query_fees(",
         ".query_fast_allowance(",
         ".query_attestation(",
+        "find_digest",
+        "preview_digest_from_record",
+        "fail_preview_load",
+        "BridgePreviewRecord::new(",
+        "BRIDGE_PREVIEW_TTL_MILLIS",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

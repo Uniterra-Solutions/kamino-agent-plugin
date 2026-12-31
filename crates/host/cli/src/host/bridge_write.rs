@@ -2475,46 +2475,6 @@ fn poll_step_status(
     }
 }
 
-fn fail_preview_load(
-    task: &mut BridgeTransferTask,
-    record: &BridgeTransferRecord,
-    digest: BridgeDigest,
-    now: Timestamp,
-) -> Result<BridgeTaskStep, BridgeError> {
-    let step = task.step_kind();
-    let message_id = match step {
-        BridgeWriteStep::Approve => None,
-        BridgeWriteStep::Burn => Some(RuntimeNow::simulated_burn_message_id(
-            record.transfer_id(),
-            record.amount(),
-            record.mode(),
-            record.fee_bound(),
-        )),
-        BridgeWriteStep::Receive => resolved_effective_message_id(record),
-    };
-    let expires = Timestamp::from_millis(now.as_millis().saturating_add(BRIDGE_PREVIEW_TTL_MILLIS));
-    let placeholder = BridgePreviewRecord::new(
-        digest,
-        record.transfer_id().clone(),
-        record.source_request_id().clone(),
-        step,
-        record.route(),
-        record.amount(),
-        record.mode(),
-        record.fee_bound(),
-        record.recipient().clone(),
-        message_id,
-        vec![0u8],
-        "missing",
-        now,
-        expires,
-        Revision::INITIAL,
-        BridgePreviewState::Available,
-    )
-    .map_err(|_| unsupported_stage(BridgeStage::Confirm))?;
-    task.load_preview(placeholder, now)
-}
-
 fn execute_step(
     deps: &mut BridgeDependencies<'_>,
     existing: &BridgeTransferRecord,
@@ -2706,9 +2666,7 @@ fn execute_task(
                                 next = task.load_preview(preview, current_now)?;
                             }
                             Err(_) => {
-                                let current_record = task.record().clone();
-                                next =
-                                    fail_preview_load(&mut task, &current_record, pd, current_now)?;
+                                next = task.preview_load_failed(current_now)?;
                             }
                         }
                     }
@@ -3072,7 +3030,7 @@ fn execute_task(
                         match observation.kind {
                             StepOutcomeKind::Confirmed => {
                                 if let (Some(rev), Some(pd)) =
-                                    (preview_revision, find_digest(&tx, &task))
+                                    (preview_revision, task.step_digest())
                                 {
                                     let closed = record_preview_outcome(
                                         deps,
@@ -3092,7 +3050,7 @@ fn execute_task(
                             }
                             StepOutcomeKind::Failed => {
                                 if let (Some(rev), Some(pd)) =
-                                    (preview_revision, preview_digest_from_record(&task))
+                                    (preview_revision, task.step_digest())
                                 {
                                     let closed = record_preview_outcome(
                                         deps,
@@ -3117,7 +3075,7 @@ fn execute_task(
                             }
                             StepOutcomeKind::Unknown => {
                                 if let (Some(rev), Some(pd)) =
-                                    (preview_revision, preview_digest_from_record(&task))
+                                    (preview_revision, task.step_digest())
                                 {
                                     let closed = record_preview_outcome(
                                         deps,
@@ -3151,19 +3109,6 @@ fn execute_task(
             }
         }
     }
-}
-
-fn preview_digest_from_record(task: &BridgeTransferTask) -> Option<BridgeDigest> {
-    let field = match task.step_kind() {
-        BridgeWriteStep::Approve => task.record().approve().step_digest(),
-        BridgeWriteStep::Burn => task.record().burn().step_digest(),
-        BridgeWriteStep::Receive => task.record().receive().step_digest(),
-    };
-    field
-}
-
-fn find_digest(_tx: &BridgeTransactionIdentity, task: &BridgeTransferTask) -> Option<BridgeDigest> {
-    preview_digest_from_record(task)
 }
 
 fn run_approve(
