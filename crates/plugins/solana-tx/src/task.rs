@@ -87,16 +87,20 @@ machine! {
 }
 
 machine! {
-    /// Signed-transaction assembly and verification task.
-    pub assemble_flow {
+    /// VerifyFrozen operation: locally verify one Ed25519 signature against
+    /// the exact message bytes and either the caller-supplied confirmed fee
+    /// payer or the message's unique v0 position payer, then freeze the signed
+    /// transaction envelope. Every other cell is an explicit reject returning
+    /// `None`.
+    pub verify_frozen_flow {
         initial: Accepted;
         states { Accepted, Working, Finalizing }
-        terminal { Signed, Rejected, TooLarge }
+        terminal { Frozen, Rejected, TooLarge }
         events {
             Accept, Assembled, Reject, TooLarge,
-            ReachSigned, ReachRejected, ReachTooLarge
+            ReachFrozen, ReachRejected, ReachTooLarge
         }
-        open { Accepted, Working, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Working,
@@ -107,17 +111,30 @@ machine! {
                 TooLarge => Finalizing,
             }
             Finalizing {
-                ReachSigned => Signed,
+                ReachFrozen => Frozen,
                 ReachRejected => Rejected,
                 ReachTooLarge => TooLarge,
+            }
+        }
+        reject {
+            Accepted {
+                Assembled, Reject, TooLarge, ReachFrozen, ReachRejected, ReachTooLarge
+            }
+            Working {
+                Accept, ReachFrozen, ReachRejected, ReachTooLarge
+            }
+            Finalizing {
+                Accept, Assembled, Reject, TooLarge
             }
         }
     }
 }
 
 machine! {
-    /// Message / signed-transaction decoding task.
-    pub decode_flow {
+    /// DecodeMessage operation: decode one serialized legacy/v0 message with
+    /// address-table decompression and canonical validation. Every other cell
+    /// is an explicit reject returning `None`.
+    pub decode_message_flow {
         initial: Accepted;
         states { Accepted, Decoding, Finalizing }
         terminal { Decoded, Rejected, TooLarge }
@@ -125,7 +142,7 @@ machine! {
             Accept, DecodeOk, Reject, TooLarge,
             ReachDecoded, ReachRejected, ReachTooLarge
         }
-        open { Accepted, Decoding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Decoding,
@@ -139,6 +156,60 @@ machine! {
                 ReachDecoded => Decoded,
                 ReachRejected => Rejected,
                 ReachTooLarge => TooLarge,
+            }
+        }
+        reject {
+            Accepted {
+                DecodeOk, Reject, TooLarge, ReachDecoded, ReachRejected, ReachTooLarge
+            }
+            Decoding {
+                Accept, ReachDecoded, ReachRejected, ReachTooLarge
+            }
+            Finalizing {
+                Accept, DecodeOk, Reject, TooLarge
+            }
+        }
+    }
+}
+
+machine! {
+    /// DecodeTransaction operation: decode one serialized signed transaction
+    /// from raw bytes or base64 text with address-table decompression and
+    /// canonical validation. Every other cell is an explicit reject returning
+    /// `None`.
+    pub decode_transaction_flow {
+        initial: Accepted;
+        states { Accepted, Decoding, Finalizing }
+        terminal { Decoded, Rejected, TooLarge }
+        events {
+            Accept, DecodeOk, Reject, TooLarge,
+            ReachDecoded, ReachRejected, ReachTooLarge
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Decoding,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                Reject => Finalizing,
+                TooLarge => Finalizing,
+            }
+            Finalizing {
+                ReachDecoded => Decoded,
+                ReachRejected => Rejected,
+                ReachTooLarge => TooLarge,
+            }
+        }
+        reject {
+            Accepted {
+                DecodeOk, Reject, TooLarge, ReachDecoded, ReachRejected, ReachTooLarge
+            }
+            Decoding {
+                Accept, ReachDecoded, ReachRejected, ReachTooLarge
+            }
+            Finalizing {
+                Accept, DecodeOk, Reject, TooLarge
             }
         }
     }
@@ -488,7 +559,11 @@ fn message_digest(bytes: &[u8]) -> MessageDigest {
     MessageDigest::from_bytes(array)
 }
 
-/// Assemble and locally verify one signature into a frozen signed transaction.
+/// Input to one VerifyFrozen operation: either the full generic assembly
+/// request with an explicit confirmed fee payer and signer public key, or one
+/// v2 position unsigned message with its signature whose unique payer/signer
+/// is derived from the message itself. Both inputs have independent semantics
+/// and share the single local verification and freeze entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssembleRequest {
     pub unsigned_message: UnsignedMessage,
@@ -497,43 +572,50 @@ pub struct AssembleRequest {
     pub expected_fee_payer: AccountId,
 }
 
-/// Assembly task result classes.
+/// VerifyFrozen operation input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyFrozenInput {
+    Assemble(AssembleRequest),
+    Position(UnsignedMessage, SignatureBytes),
+}
+
+/// VerifyFrozen task result classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AssembleResultClass {
-    Signed,
+pub enum VerifyFrozenResultClass {
+    Frozen,
     Rejected,
     TooLarge,
 }
 
-impl AssembleResultClass {
-    pub fn terminal_state(self) -> assemble_flow::State {
+impl VerifyFrozenResultClass {
+    pub fn terminal_state(self) -> verify_frozen_flow::State {
         match self {
-            Self::Signed => assemble_flow::State::Signed,
-            Self::Rejected => assemble_flow::State::Rejected,
-            Self::TooLarge => assemble_flow::State::TooLarge,
+            Self::Frozen => verify_frozen_flow::State::Frozen,
+            Self::Rejected => verify_frozen_flow::State::Rejected,
+            Self::TooLarge => verify_frozen_flow::State::TooLarge,
         }
     }
 
-    pub fn from_terminal(state: assemble_flow::State) -> Option<Self> {
+    pub fn from_terminal(state: verify_frozen_flow::State) -> Option<Self> {
         match state {
-            assemble_flow::State::Signed => Some(Self::Signed),
-            assemble_flow::State::Rejected => Some(Self::Rejected),
-            assemble_flow::State::TooLarge => Some(Self::TooLarge),
+            verify_frozen_flow::State::Frozen => Some(Self::Frozen),
+            verify_frozen_flow::State::Rejected => Some(Self::Rejected),
+            verify_frozen_flow::State::TooLarge => Some(Self::TooLarge),
             _ => None,
         }
     }
 }
 
-/// Outcome of one signed-transaction assembly task invocation.
+/// Outcome of one VerifyFrozen operation invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssembleOutcome {
-    pub terminal: assemble_flow::State,
-    pub result_class: AssembleResultClass,
+pub struct VerifyFrozenOutcome {
+    pub terminal: verify_frozen_flow::State,
+    pub result_class: VerifyFrozenResultClass,
     pub signed_transaction: Option<SignedTransaction>,
     pub error: Option<TransactionError>,
 }
 
-impl AssembleOutcome {
+impl VerifyFrozenOutcome {
     pub fn into_result(self) -> Result<SignedTransaction, TransactionError> {
         match (self.signed_transaction, self.error) {
             (Some(transaction), _) => Ok(transaction),
@@ -543,75 +625,73 @@ impl AssembleOutcome {
     }
 }
 
-/// Pure signed-transaction assembler and local signature verifier.
+/// The single public VerifyFrozen operation handle: one closed machine
+/// performs local strict Ed25519 verification and freezes the exact signed
+/// transaction envelope for either independent input shape.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct TransactionAssembler;
+pub struct VerifyFrozenTask;
 
-impl TransactionAssembler {
+impl VerifyFrozenTask {
     pub fn new() -> Self {
         Self
     }
 
-    pub fn assemble(&self, request: &AssembleRequest) -> AssembleOutcome {
-        let state = step_assemble(assemble_flow::State::Accepted, assemble_flow::Event::Accept);
-        finish_assemble(state, assemble_signed(request))
-    }
-
-    /// Assemble and locally verify one v2 position signature against the exact
-    /// v0 message bytes and the message's unique payer/signer. The caller only
-    /// supplies the unsigned message and signature; the expected signer key is
-    /// derived from the message itself.
-    pub fn assemble_position(
-        &self,
-        unsigned_message: &UnsignedMessage,
-        signature: SignatureBytes,
-    ) -> AssembleOutcome {
-        let state = step_assemble(assemble_flow::State::Accepted, assemble_flow::Event::Accept);
-        finish_assemble(state, assemble_position_signed(unsigned_message, signature))
+    pub fn verify(&self, input: &VerifyFrozenInput) -> VerifyFrozenOutcome {
+        let state = step_verify_frozen(
+            verify_frozen_flow::State::Accepted,
+            verify_frozen_flow::Event::Accept,
+        );
+        let result = match input {
+            VerifyFrozenInput::Assemble(request) => assemble_signed(request),
+            VerifyFrozenInput::Position(unsigned_message, signature) => {
+                assemble_position_signed(unsigned_message, *signature)
+            }
+        };
+        finish_verify_frozen(state, result)
     }
 }
 
-fn finish_assemble(
-    mut state: assemble_flow::State,
+fn finish_verify_frozen(
+    mut state: verify_frozen_flow::State,
     result: Result<SignedTransaction, TransactionError>,
-) -> AssembleOutcome {
+) -> VerifyFrozenOutcome {
     match result {
         Ok(transaction) => {
-            state = step_assemble(state, assemble_flow::Event::Assembled);
-            state = step_assemble(state, assemble_flow::Event::ReachSigned);
-            debug_assert_eq!(state, AssembleResultClass::Signed.terminal_state());
-            AssembleOutcome {
+            state = step_verify_frozen(state, verify_frozen_flow::Event::Assembled);
+            state = step_verify_frozen(state, verify_frozen_flow::Event::ReachFrozen);
+            debug_assert_eq!(state, VerifyFrozenResultClass::Frozen.terminal_state());
+            VerifyFrozenOutcome {
                 terminal: state,
-                result_class: AssembleResultClass::Signed,
+                result_class: VerifyFrozenResultClass::Frozen,
                 signed_transaction: Some(transaction),
                 error: None,
             }
         }
         Err(error) => {
             let too_large = error.is_too_large();
-            state = step_assemble(
+            state = step_verify_frozen(
                 state,
                 if too_large {
-                    assemble_flow::Event::TooLarge
+                    verify_frozen_flow::Event::TooLarge
                 } else {
-                    assemble_flow::Event::Reject
+                    verify_frozen_flow::Event::Reject
                 },
             );
-            state = step_assemble(
+            state = step_verify_frozen(
                 state,
                 if too_large {
-                    assemble_flow::Event::ReachTooLarge
+                    verify_frozen_flow::Event::ReachTooLarge
                 } else {
-                    assemble_flow::Event::ReachRejected
+                    verify_frozen_flow::Event::ReachRejected
                 },
             );
             let result_class = if too_large {
-                AssembleResultClass::TooLarge
+                VerifyFrozenResultClass::TooLarge
             } else {
-                AssembleResultClass::Rejected
+                VerifyFrozenResultClass::Rejected
             };
             debug_assert_eq!(state, result_class.terminal_state());
-            AssembleOutcome {
+            VerifyFrozenOutcome {
                 terminal: state,
                 result_class,
                 signed_transaction: None,
@@ -621,10 +701,13 @@ fn finish_assemble(
     }
 }
 
-fn step_assemble(state: assemble_flow::State, event: assemble_flow::Event) -> assemble_flow::State {
+fn step_verify_frozen(
+    state: verify_frozen_flow::State,
+    event: verify_frozen_flow::Event,
+) -> verify_frozen_flow::State {
     state
         .step(event)
-        .unwrap_or_else(|| panic!("assemble_flow has no cell from {state:?} on {event:?}"))
+        .unwrap_or_else(|| panic!("verify_frozen_flow has no cell from {state:?} on {event:?}"))
 }
 
 /// Request for decoding one serialized message or signed transaction.
@@ -675,44 +758,84 @@ pub struct DecodedTransaction {
     pub message: DecodedMessage,
 }
 
-/// Decode task result classes.
+/// Input to one DecodeTransaction operation: either raw serialized signed
+/// transaction bytes with lookup tables, or base64 encoded transaction bytes
+/// for read-only inspection/debugging. Neither input signs or authorizes the
+/// payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeTransactionInput {
+    Bytes(DecodeRequest),
+    Encoded {
+        encoded: String,
+        lookup_tables: Vec<LookupTable>,
+    },
+}
+
+/// DecodeMessage task result classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DecodeResultClass {
+pub enum DecodeMessageResultClass {
     Decoded,
     Rejected,
     TooLarge,
 }
 
-impl DecodeResultClass {
-    pub fn terminal_state(self) -> decode_flow::State {
+impl DecodeMessageResultClass {
+    pub fn terminal_state(self) -> decode_message_flow::State {
         match self {
-            Self::Decoded => decode_flow::State::Decoded,
-            Self::Rejected => decode_flow::State::Rejected,
-            Self::TooLarge => decode_flow::State::TooLarge,
+            Self::Decoded => decode_message_flow::State::Decoded,
+            Self::Rejected => decode_message_flow::State::Rejected,
+            Self::TooLarge => decode_message_flow::State::TooLarge,
         }
     }
 
-    pub fn from_terminal(state: decode_flow::State) -> Option<Self> {
+    pub fn from_terminal(state: decode_message_flow::State) -> Option<Self> {
         match state {
-            decode_flow::State::Decoded => Some(Self::Decoded),
-            decode_flow::State::Rejected => Some(Self::Rejected),
-            decode_flow::State::TooLarge => Some(Self::TooLarge),
+            decode_message_flow::State::Decoded => Some(Self::Decoded),
+            decode_message_flow::State::Rejected => Some(Self::Rejected),
+            decode_message_flow::State::TooLarge => Some(Self::TooLarge),
             _ => None,
         }
     }
 }
 
-/// Outcome of one decode task invocation.
+/// DecodeTransaction task result classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecodeTransactionResultClass {
+    Decoded,
+    Rejected,
+    TooLarge,
+}
+
+impl DecodeTransactionResultClass {
+    pub fn terminal_state(self) -> decode_transaction_flow::State {
+        match self {
+            Self::Decoded => decode_transaction_flow::State::Decoded,
+            Self::Rejected => decode_transaction_flow::State::Rejected,
+            Self::TooLarge => decode_transaction_flow::State::TooLarge,
+        }
+    }
+
+    pub fn from_terminal(state: decode_transaction_flow::State) -> Option<Self> {
+        match state {
+            decode_transaction_flow::State::Decoded => Some(Self::Decoded),
+            decode_transaction_flow::State::Rejected => Some(Self::Rejected),
+            decode_transaction_flow::State::TooLarge => Some(Self::TooLarge),
+            _ => None,
+        }
+    }
+}
+
+/// Outcome of one DecodeMessage operation invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodeOutcome<T> {
-    pub terminal: decode_flow::State,
-    pub result_class: DecodeResultClass,
-    pub decoded: Option<T>,
+pub struct DecodeMessageOutcome {
+    pub terminal: decode_message_flow::State,
+    pub result_class: DecodeMessageResultClass,
+    pub decoded: Option<DecodedMessage>,
     pub error: Option<TransactionError>,
 }
 
-impl<T> DecodeOutcome<T> {
-    pub fn into_result(self) -> Result<T, TransactionError> {
+impl DecodeMessageOutcome {
+    pub fn into_result(self) -> Result<DecodedMessage, TransactionError> {
         match (self.decoded, self.error) {
             (Some(decoded), _) => Ok(decoded),
             (None, Some(error)) => Err(error),
@@ -721,88 +844,184 @@ impl<T> DecodeOutcome<T> {
     }
 }
 
-/// Pure message and signed-transaction decoder task handle.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct TransactionDecoder;
+/// Outcome of one DecodeTransaction operation invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeTransactionOutcome {
+    pub terminal: decode_transaction_flow::State,
+    pub result_class: DecodeTransactionResultClass,
+    pub decoded: Option<DecodedTransaction>,
+    pub error: Option<TransactionError>,
+}
 
-impl TransactionDecoder {
+impl DecodeTransactionOutcome {
+    pub fn into_result(self) -> Result<DecodedTransaction, TransactionError> {
+        match (self.decoded, self.error) {
+            (Some(decoded), _) => Ok(decoded),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TransactionError::MalformedMessage),
+        }
+    }
+}
+
+/// The single public DecodeMessage operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeMessageTask;
+
+impl DecodeMessageTask {
     pub fn new() -> Self {
         Self
     }
 
-    pub fn decode_message(&self, request: &DecodeRequest) -> DecodeOutcome<DecodedMessage> {
-        run_decode(|| decode_message_bytes(&request.bytes, &request.lookup_tables))
+    pub fn decode_message(&self, request: &DecodeRequest) -> DecodeMessageOutcome {
+        run_decode_message(|| decode_message_bytes(&request.bytes, &request.lookup_tables))
+    }
+}
+
+/// The single public DecodeTransaction operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeTransactionTask;
+
+impl DecodeTransactionTask {
+    pub fn new() -> Self {
+        Self
     }
 
-    pub fn decode_signed_transaction(
-        &self,
-        request: &DecodeRequest,
-    ) -> DecodeOutcome<DecodedTransaction> {
-        run_decode(|| decode_transaction_bytes(&request.bytes, &request.lookup_tables))
-    }
-
-    /// Decode base64 transaction bytes for read-only inspection/debugging
-    /// (for example when comparing an external KTX payload with a local plan).
-    /// Decoding never signs or authorizes the payload.
-    pub fn decode_base64_transaction(
-        &self,
-        encoded: &str,
-        lookup_tables: &[LookupTable],
-    ) -> DecodeOutcome<DecodedTransaction> {
-        run_decode(|| {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(encoded.trim())
-                .map_err(|_| TransactionError::MalformedTransaction)?;
-            decode_transaction_bytes(&bytes, lookup_tables)
+    pub fn decode_transaction(&self, input: &DecodeTransactionInput) -> DecodeTransactionOutcome {
+        run_decode_transaction(|| match input {
+            DecodeTransactionInput::Bytes(request) => {
+                decode_transaction_bytes(&request.bytes, &request.lookup_tables)
+            }
+            DecodeTransactionInput::Encoded {
+                encoded,
+                lookup_tables,
+            } => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded.trim())
+                    .map_err(|_| TransactionError::MalformedTransaction)?;
+                decode_transaction_bytes(&bytes, lookup_tables)
+            }
         })
     }
 }
 
-fn step_decode(state: decode_flow::State, event: decode_flow::Event) -> decode_flow::State {
+fn step_decode_message(
+    state: decode_message_flow::State,
+    event: decode_message_flow::Event,
+) -> decode_message_flow::State {
     state
         .step(event)
-        .unwrap_or_else(|| panic!("decode_flow has no cell from {state:?} on {event:?}"))
+        .unwrap_or_else(|| panic!("decode_message_flow has no cell from {state:?} on {event:?}"))
 }
 
-fn run_decode<T>(decode: impl FnOnce() -> Result<T, TransactionError>) -> DecodeOutcome<T> {
-    let mut state = step_decode(decode_flow::State::Accepted, decode_flow::Event::Accept);
+fn run_decode_message(
+    decode: impl FnOnce() -> Result<DecodedMessage, TransactionError>,
+) -> DecodeMessageOutcome {
+    let mut state = step_decode_message(
+        decode_message_flow::State::Accepted,
+        decode_message_flow::Event::Accept,
+    );
     match decode() {
         Ok(decoded) => {
-            state = step_decode(state, decode_flow::Event::DecodeOk);
-            state = step_decode(state, decode_flow::Event::ReachDecoded);
-            debug_assert_eq!(state, DecodeResultClass::Decoded.terminal_state());
-            DecodeOutcome {
+            state = step_decode_message(state, decode_message_flow::Event::DecodeOk);
+            state = step_decode_message(state, decode_message_flow::Event::ReachDecoded);
+            debug_assert_eq!(state, DecodeMessageResultClass::Decoded.terminal_state());
+            DecodeMessageOutcome {
                 terminal: state,
-                result_class: DecodeResultClass::Decoded,
+                result_class: DecodeMessageResultClass::Decoded,
                 decoded: Some(decoded),
                 error: None,
             }
         }
         Err(error) => {
             let too_large = error.is_too_large();
-            state = step_decode(
+            state = step_decode_message(
                 state,
                 if too_large {
-                    decode_flow::Event::TooLarge
+                    decode_message_flow::Event::TooLarge
                 } else {
-                    decode_flow::Event::Reject
+                    decode_message_flow::Event::Reject
                 },
             );
-            state = step_decode(
+            state = step_decode_message(
                 state,
                 if too_large {
-                    decode_flow::Event::ReachTooLarge
+                    decode_message_flow::Event::ReachTooLarge
                 } else {
-                    decode_flow::Event::ReachRejected
+                    decode_message_flow::Event::ReachRejected
                 },
             );
             let result_class = if too_large {
-                DecodeResultClass::TooLarge
+                DecodeMessageResultClass::TooLarge
             } else {
-                DecodeResultClass::Rejected
+                DecodeMessageResultClass::Rejected
             };
             debug_assert_eq!(state, result_class.terminal_state());
-            DecodeOutcome {
+            DecodeMessageOutcome {
+                terminal: state,
+                result_class,
+                decoded: None,
+                error: Some(error),
+            }
+        }
+    }
+}
+
+fn step_decode_transaction(
+    state: decode_transaction_flow::State,
+    event: decode_transaction_flow::Event,
+) -> decode_transaction_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!("decode_transaction_flow has no cell from {state:?} on {event:?}")
+    })
+}
+
+fn run_decode_transaction(
+    decode: impl FnOnce() -> Result<DecodedTransaction, TransactionError>,
+) -> DecodeTransactionOutcome {
+    let mut state = step_decode_transaction(
+        decode_transaction_flow::State::Accepted,
+        decode_transaction_flow::Event::Accept,
+    );
+    match decode() {
+        Ok(decoded) => {
+            state = step_decode_transaction(state, decode_transaction_flow::Event::DecodeOk);
+            state = step_decode_transaction(state, decode_transaction_flow::Event::ReachDecoded);
+            debug_assert_eq!(
+                state,
+                DecodeTransactionResultClass::Decoded.terminal_state()
+            );
+            DecodeTransactionOutcome {
+                terminal: state,
+                result_class: DecodeTransactionResultClass::Decoded,
+                decoded: Some(decoded),
+                error: None,
+            }
+        }
+        Err(error) => {
+            let too_large = error.is_too_large();
+            state = step_decode_transaction(
+                state,
+                if too_large {
+                    decode_transaction_flow::Event::TooLarge
+                } else {
+                    decode_transaction_flow::Event::Reject
+                },
+            );
+            state = step_decode_transaction(
+                state,
+                if too_large {
+                    decode_transaction_flow::Event::ReachTooLarge
+                } else {
+                    decode_transaction_flow::Event::ReachRejected
+                },
+            );
+            let result_class = if too_large {
+                DecodeTransactionResultClass::TooLarge
+            } else {
+                DecodeTransactionResultClass::Rejected
+            };
+            debug_assert_eq!(state, result_class.terminal_state());
+            DecodeTransactionOutcome {
                 terminal: state,
                 result_class,
                 decoded: None,

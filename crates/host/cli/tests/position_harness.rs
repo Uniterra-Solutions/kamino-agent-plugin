@@ -32,7 +32,7 @@ use uniclaviger_rpc::{
 };
 use uniclaviger_solana_tx::{
     AssembleRequest, CompilePositionInput, CompilePositionTask, CompileRequest, LookupTable,
-    TransactionAssembler,
+    VerifyFrozenInput, VerifyFrozenTask,
 };
 use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use uniclaviger_tx_submit::{
@@ -1074,12 +1074,12 @@ fn runtime_signed_v0_transaction_cross_checks_compiler_and_inspector() {
         }));
     let message = compile.into_message_result().expect("compiled v0 message");
     let signature = runtime.sign(message.bytes());
-    let assemble = TransactionAssembler::new().assemble(&AssembleRequest {
+    let assemble = VerifyFrozenTask::new().verify(&VerifyFrozenInput::Assemble(AssembleRequest {
         unsigned_message: message.clone(),
         signature: SignatureBytes::from_bytes(signature),
         signer_public_key: runtime.signer_public_key(),
         expected_fee_payer: payer,
-    });
+    }));
     let signed = assemble
         .into_result()
         .expect("assembled signed transaction");

@@ -27,7 +27,7 @@ use uniclaviger_data::write::{
 use uniclaviger_signer_client::{
     PrepareSignRequestTask as SignerPrepareSignRequestTask, SignerClient,
 };
-use uniclaviger_solana_tx::{TransactionAssembler, TransactionError};
+use uniclaviger_solana_tx::{TransactionError, VerifyFrozenInput, VerifyFrozenTask};
 use uniclaviger_store::{LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
 use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
@@ -371,7 +371,10 @@ pub(super) fn assemble_signed(
     if task != SignMessageTask::descriptor() {
         return Err(contract());
     }
-    let assembled = TransactionAssembler::new().assemble_position(message, signed.signature());
+    let assembled = VerifyFrozenTask::new().verify(&VerifyFrozenInput::Position(
+        message.clone(),
+        signed.signature(),
+    ));
     match assembled.into_result() {
         Ok(transaction) => {
             if state.frozen.is_some() {
