@@ -102,7 +102,7 @@ pub struct RealTaskRunner {
     write_rpc_url: Option<String>,
     signer_socket: Option<SignerSocketPath>,
     execution_wiring: authorization::FormalExecutionWiring,
-    execution: execution::PositionExecutionState,
+    execution: Option<execution::PositionExecutionState>,
 }
 
 impl RealTaskRunner {
@@ -129,7 +129,7 @@ impl RealTaskRunner {
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
             signer_socket: None,
             execution_wiring: authorization::default_formal_execution_wiring(),
-            execution: execution::PositionExecutionState::new(),
+            execution: None,
         }
     }
 
@@ -219,12 +219,7 @@ impl RealTaskRunner {
             write_rpc_url: config.rpc_url.clone().into_option_string(),
             signer_socket: config.signer_socket.clone(),
             execution_wiring: authorization::default_formal_execution_wiring(),
-            execution: execution::PositionExecutionState::new().with_attempts(
-                config.write_status_attempts,
-                u8::try_from(config.write_resend_attempts)
-                    .unwrap_or(execution::MAX_SAME_BYTES_RESENDS)
-                    .min(execution::MAX_SAME_BYTES_RESENDS),
-            ),
+            execution: None,
         }
     }
 
@@ -263,7 +258,7 @@ impl RealTaskRunner {
             write_rpc_url: Some(endpoint.as_str().to_string()),
             signer_socket,
             execution_wiring: authorization::FormalExecutionWiring::production_d1_b(),
-            execution: execution::PositionExecutionState::new(),
+            execution: Some(execution::PositionExecutionState::new()),
         }
     }
 
@@ -295,7 +290,7 @@ impl RealTaskRunner {
             write_rpc_url: Some(super::DEFAULT_MAINNET_RPC_URL.to_string()),
             signer_socket: None,
             execution_wiring: authorization::default_formal_execution_wiring(),
-            execution: execution::PositionExecutionState::new(),
+            execution: None,
         }
     }
 
@@ -449,7 +444,7 @@ impl HostTasks for RealTaskRunner {
     ) -> Result<SignatureStatus, WriteErrorCode> {
         Err(WriteErrorCode::UnsupportedOperation)
     }
-    fn position_execution_authority(&mut self) -> PositionExecutionAuthority {
+    fn position_execution_authority(&self) -> PositionExecutionAuthority {
         self.execution_wiring.authority()
     }
 
@@ -459,8 +454,11 @@ impl HostTasks for RealTaskRunner {
         digest: ConfirmationDigest,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        self.execution_wiring.require_authorized()?;
-        execution::load_preview(&self.store, task, digest, now, &mut self.execution)
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
+        execution::load_preview(&self.store, task, digest, now, execution)
     }
 
     fn position_claim_preview(
@@ -470,14 +468,17 @@ impl HostTasks for RealTaskRunner {
         expected_revision: Revision,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
         execution::claim_preview(
             &self.store,
             task,
             digest,
             expected_revision,
             now,
-            &mut self.execution,
+            execution,
         )
     }
 
@@ -485,7 +486,9 @@ impl HostTasks for RealTaskRunner {
         &mut self,
         task: TaskDescriptor,
     ) -> Result<SignerPublicKey, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        if self.execution.is_none() {
+            return Err(PositionError::ExecutionDisabled);
+        }
         execution::signer_identity(task, self.signer_socket.as_ref())
     }
 
@@ -494,7 +497,9 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<uniclaviger_data::signer::SignMessageRequest, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        if self.execution.is_none() {
+            return Err(PositionError::ExecutionDisabled);
+        }
         execution::prepare_signer_request(task, input)
     }
 
@@ -504,7 +509,9 @@ impl HostTasks for RealTaskRunner {
         request: uniclaviger_data::signer::SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        if self.execution.is_none() {
+            return Err(PositionError::ExecutionDisabled);
+        }
         execution::sign_message(task, self.signer_socket.as_ref(), request, expected_signer)
     }
 
@@ -514,8 +521,11 @@ impl HostTasks for RealTaskRunner {
         message: &UnsignedMessage,
         signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
-        self.execution_wiring.require_authorized()?;
-        execution::assemble_signed(task, message, signed, &mut self.execution)
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
+        execution::assemble_signed(task, message, signed, execution)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -528,7 +538,10 @@ impl HostTasks for RealTaskRunner {
         stage: uniclaviger_store::PreviewSignatureStage,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
         execution::record_signature(
             &self.store,
             task,
@@ -537,7 +550,7 @@ impl HostTasks for RealTaskRunner {
             signature,
             stage,
             now,
-            &mut self.execution,
+            execution,
         )
     }
 
@@ -546,9 +559,12 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
         execution::broadcast(
-            &mut self.execution,
+            execution,
             &self.store,
             task,
             signed,
@@ -562,9 +578,12 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
         execution::resend(
-            &mut self.execution,
+            execution,
             task,
             signed,
             self.write_transport.as_ref(),
@@ -577,9 +596,12 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        let execution = self
+            .execution
+            .as_mut()
+            .ok_or(PositionError::ExecutionDisabled)?;
         execution::signature_status(
-            &mut self.execution,
+            execution,
             &self.store,
             task,
             signature,
@@ -589,7 +611,9 @@ impl HostTasks for RealTaskRunner {
     }
 
     fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
-        self.execution_wiring.require_authorized()?;
+        if self.execution.is_none() {
+            return Err(PositionError::ExecutionDisabled);
+        }
         execution::block_height(
             task,
             self.write_transport.as_ref(),

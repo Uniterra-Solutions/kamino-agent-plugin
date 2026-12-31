@@ -57,9 +57,8 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "lib.rs: pub mod write_task;",
         "lib.rs: pub use write_task::{",
         "position_task.rs: pub use crate::position_policy::{",
-        "position_task.rs: pub use crate::position_execution::position_execution_flow;",
+        "position_task.rs: pub use crate::position_execution::{PositionExecutionAuthority, position_execution_flow};",
         "position_task.rs: pub position_confirmation_flow {",
-        "position_policy.rs: pub position_policy_flow {",
         "position_policy.rs: pub assess_plan_flow {",
         "position_policy.rs: pub struct AssessPlanSession {",
         "position_policy.rs: pub struct AssessPlanFacts {",
@@ -70,9 +69,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "position_task.rs: pub struct PositionTask {",
         "position_task.rs: pub fn plan_planned(",
         "position_task.rs: pub fn plan_usage(&self) -> Option<PositionPlanUsage> {",
-        "position_policy.rs: pub enum PositionExecutionAuthority {",
-        "position_policy.rs: pub enum PositionPolicyDecision {",
-        "position_policy.rs: pub struct PositionPolicySession {",
+        "position_execution.rs: pub enum PositionExecutionAuthority {",
+        "position_task.rs: pub fn claim_result(",
+        "position_task.rs: pub fn check_limits(",
+        "position_task.rs: pub fn validate_measured_limits(", 
         "write_task.rs: pub use crate::intent::write_intent_flow;",
         "write_task.rs: pub use crate::execute::write_execution_flow;",
         "write_task.rs: pub enum ConfirmationEvent {",
@@ -107,6 +107,14 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub fn plan_ready(",
         "pub fn plan_result(",
         "pub fn plan_planned_result(",
+        "pub position_policy_flow {",
+        "pub enum PositionPolicyDecision",
+        "pub enum PositionPolicyEvent",
+        "pub enum PositionPolicyOutcome",
+        "pub struct PositionPolicySession",
+        "pub fn claim(",
+        "locally_verified",
+        "identity_checked",
     ];
     for file in &files {
         let text = fs::read_to_string(file).expect("read source");
@@ -153,6 +161,20 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
     assert!(task_source.contains("PositionConfirmationWindow::validate("));
     assert!(task_source.contains("PositionConfirmationWindow::expiry_for("));
+
+    // Execution admission, one-time claim, post-sign irreversibility and
+    // replan refusal are answered by the position execution task machine; no
+    // separate request-policy machine or external claim/verification answer
+    // remains.
+    let execution_source = fs::read_to_string(root.join("src/position_execution.rs"))
+        .expect("read position_execution.rs");
+    assert!(execution_source.contains("AdmissionDenied => Refused"));
+    assert!(execution_source.contains("IdentityVerified => IdentityVerified"));
+    assert!(execution_source.contains("ClaimAcquired => Claimed"));
+    assert!(task_source.contains("Event::AdmissionDenied"));
+    assert!(task_source.contains("Event::IdentityVerified"));
+    assert!(task_source.contains("claim_result("));
+    assert!(task_source.contains("signature_verified(\n        &mut self,\n        signature: SignatureBytes,\n        signer_public_key: SignerPublicKey,\n    )"));
 
     // Component depends only on kernel, data, task-contract and non-layer
     // support crates (sha2); no plugin, host or sibling component impl crate.

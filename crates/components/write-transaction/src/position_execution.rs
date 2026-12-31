@@ -2,31 +2,36 @@
 //!
 //! The machine encodes the execute-only effect chain:
 //! `Execute -> LoadOriginal -> ValidateOriginal -> Replan -> Resimulate ->
-//! ReadyToSign -> Claimed -> SignedVerified -> Frozen -> Submitted -> terminal`.
+//! ReadyToSign -> IdentityVerified -> Claimed -> SignedVerified -> Frozen ->
+//! Submitted -> terminal`.
 //!
+//! Execution admission is answered here: an unauthorized request uses the
+//! `AdmissionDenied` edge to `Refused` and never enters `LoadOriginal`.
 //! Before a signature is accepted, a changed blockhash/height can only return
 //! to `Replan`, which forces a fresh compile, fee/rent check and resimulation.
-//! After `SignedVerified` there is no edge back to simulation, claiming or
-//! signing; only the same frozen transaction may be broadcast or its status
-//! checked. A simulate-only request never enters this machine.
+//! Claiming is one-time: the only edge into `Claimed` starts at
+//! `IdentityVerified`, and post-signature states have no edge back to
+//! simulation, replanning, claiming or signing. A simulate-only request never
+//! enters this machine.
 
 uniclaviger_kernel::machine! {
-    /// Execute-only confirmation, signing and submission decision flow.
+    /// Execute-only admission, confirmation, signing and submission decision flow.
     pub position_execution_flow {
         initial: Execute;
         states {
-            Execute, LoadOriginal, ValidateOriginal, Replan, Resimulate, ReadyToSign, Claimed, SignedVerified, Frozen, Submitted
+            Execute, LoadOriginal, ValidateOriginal, Replan, Resimulate, ReadyToSign, IdentityVerified, Claimed, SignedVerified, Frozen, Submitted
         }
         terminal {
             Confirmed, Failed, Rejected, Unknown, NeedsPreview, SimulationFailed, Refused
         }
         events {
-            StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+            StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
         }
         open {}
         transitions {
             Execute {
                 StartOriginalLoad => LoadOriginal,
+                AdmissionDenied => Refused,
             }
             LoadOriginal {
                 OriginalLoaded => ValidateOriginal,
@@ -51,9 +56,14 @@ uniclaviger_kernel::machine! {
             ReadyToSign {
                 LimitsRejected => NeedsPreview,
                 BlockhashChangedBeforeSign => Replan,
-                ClaimAcquired => Claimed,
+                IdentityVerified => IdentityVerified,
                 ClaimRejected => NeedsPreview,
                 SignerRejected => Rejected,
+            }
+            IdentityVerified {
+                BlockhashChangedBeforeSign => Replan,
+                ClaimAcquired => Claimed,
+                ClaimRejected => NeedsPreview,
             }
             Claimed {
                 ClaimRejected => NeedsPreview,
@@ -84,37 +94,90 @@ uniclaviger_kernel::machine! {
         }
         reject {
             Execute {
-                OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected,
+                LimitsRejected, BlockhashChangedBeforeSign, IdentityVerified, ClaimAcquired, ClaimRejected, SignerRejected,
+                SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected,
+                BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent,
+                StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
             }
             LoadOriginal {
-                StartOriginalLoad, OriginalValid, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalValid, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected,
+                BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired, ClaimRejected, SignerRejected,
+                SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected,
+                BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent,
+                StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
             }
             ValidateOriginal {
-                StartOriginalLoad, OriginalLoaded, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected,
+                BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired, ClaimRejected, SignerRejected,
+                SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected,
+                BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent,
+                StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
             }
             Replan {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Resimulated, SimulationRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Resimulated, SimulationRejected,
+                BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired, ClaimRejected, SignerRejected,
+                SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected,
+                BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent,
+                StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
             }
             Resimulate {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, AdmissionDenied, IdentityVerified,
+                ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected,
+                ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch,
+                ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
             }
             ReadyToSign {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated,
+                SimulationRejected, AdmissionDenied, ClaimAcquired, SignedVerified, SignRejected, Frozen, FreezeRejected,
+                ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch,
+                ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+            }
+            IdentityVerified {
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated,
+                SimulationRejected, LimitsRejected, AdmissionDenied, IdentityVerified, SignerRejected, SignedVerified, SignRejected,
+                Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous,
+                BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed,
+                StatusUnresolved, ExpiredAfterBroadcast
             }
             Claimed {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated,
+                SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired,
+                SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous,
+                BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed,
+                StatusUnresolved, ExpiredAfterBroadcast
             }
             SignedVerified {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated,
+                SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired,
+                ClaimRejected, SignerRejected, SignedVerified, SignRejected, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous,
+                BroadcastSignatureMismatch, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed,
+                StatusUnresolved, ExpiredAfterBroadcast
             }
             Frozen {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ResendSameBytes, StatusConfirmed, StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated,
+                SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired,
+                ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ResendSameBytes, StatusConfirmed,
+                StatusFailed, StatusAbsent, StatusProcessed, StatusUnresolved, ExpiredAfterBroadcast
             }
             Submitted {
-                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated, SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, ClaimAcquired, ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast, BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch
+                StartOriginalLoad, OriginalLoaded, OriginalValid, OriginalRejected, Replanned, PlanRejected, Resimulated,
+                SimulationRejected, LimitsRejected, BlockhashChangedBeforeSign, AdmissionDenied, IdentityVerified, ClaimAcquired,
+                ClaimRejected, SignerRejected, SignedVerified, SignRejected, Frozen, FreezeRejected, ExpiredBeforeBroadcast,
+                BroadcastAccepted, BroadcastRejected, BroadcastAmbiguous, BroadcastSignatureMismatch
             }
         }
     }
+}
+
+/// Input fact supplied by the Host formal authorization source: whether the
+/// reviewed execution wiring is closed (`Disabled`) or explicitly approved
+/// (`ExplicitlyAuthorized`). The execution task machine answers the admission
+/// transition; effects never re-decide authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionExecutionAuthority {
+    Disabled,
+    ExplicitlyAuthorized,
 }
 
 /// True only for declared self-loops that represent legitimate post-signature

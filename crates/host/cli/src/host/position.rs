@@ -15,7 +15,7 @@ use uniclaviger_component_task_contract::contracts::{
 };
 use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
-    PositionPolicySession, PositionTask, PositionTaskRequirement, PositionTaskStep,
+    PositionTask, PositionTaskRequirement, PositionTaskStep,
 };
 use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, PriceDemand};
@@ -470,10 +470,16 @@ impl<'a> HostPositionSession<'a> {
                 run.leave();
                 match claimed {
                     Ok(record) => {
-                        state.preview_record = Some(record);
-                        task.claim(run.now, true)
+                        state.preview_record = Some(record.clone());
+                        task.claim_result(
+                            run.now,
+                            PositionTaskResult::Completed(record),
+                        )
                     }
-                    Err(error) => task.claim_failed(run.now, PositionFailure::new(error)),
+                    Err(error) => task.claim_result(
+                        run.now,
+                        PositionTaskResult::Failed(PositionFailure::new(error)),
+                    ),
                 }
             }
             PositionTaskRequirement::PrepareSignRequest => {
@@ -743,7 +749,7 @@ impl<'a> HostPositionSession<'a> {
             };
         }
         if let Err(error) =
-            PositionPolicySession::validate_measured_limits(&plan, fee_lamports, measured_rent)
+            PositionTask::validate_measured_limits(&plan, fee_lamports, measured_rent)
         {
             return task.pre_simulation_failed(PositionFailure::new(error));
         }
@@ -847,7 +853,6 @@ impl<'a> HostPositionSession<'a> {
                 task.signature_verified(
                     signed.signature(),
                     signed.signer_public_key().clone(),
-                    true,
                 )
             }
             Err(error) => task.signing_failed(PositionFailure::new(error)),

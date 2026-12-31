@@ -347,10 +347,6 @@ impl AuthorizedTasks {
             engine: execution::PositionExecutionState::new(),
         }
     }
-    fn enabled(&self) -> bool {
-        self.wiring.authority()
-            == uniclaviger_component_write_transaction::PositionExecutionAuthority::ExplicitlyAuthorized
-    }
 }
 
 impl HostTasks for AuthorizedTasks {
@@ -399,7 +395,7 @@ impl HostTasks for AuthorizedTasks {
         unimplemented!("position harness uses report projection task")
     }
     fn position_execution_authority(
-        &mut self,
+        &self,
     ) -> uniclaviger_component_write_transaction::PositionExecutionAuthority {
         self.wiring.authority()
     }
@@ -409,9 +405,6 @@ impl HostTasks for AuthorizedTasks {
         digest: ConfirmationDigest,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::load_preview(&self.store, task, digest, now, &mut self.engine)
     }
     fn position_claim_preview(
@@ -421,9 +414,6 @@ impl HostTasks for AuthorizedTasks {
         expected_revision: Revision,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::claim_preview(
             &self.store,
             task,
@@ -437,9 +427,6 @@ impl HostTasks for AuthorizedTasks {
         &mut self,
         task: TaskDescriptor,
     ) -> Result<SignerPublicKey, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::signer_identity(task, Some(&self.socket))
     }
     fn position_signer_request(
@@ -447,9 +434,6 @@ impl HostTasks for AuthorizedTasks {
         task: TaskDescriptor,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<SignMessageRequest, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::prepare_signer_request(task, input)
     }
     fn position_sign_message(
@@ -458,9 +442,6 @@ impl HostTasks for AuthorizedTasks {
         request: SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::sign_message(task, Some(&self.socket), request, expected_signer)
     }
     fn position_assemble_signed(
@@ -469,9 +450,6 @@ impl HostTasks for AuthorizedTasks {
         message: &UnsignedMessage,
         signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::assemble_signed(task, message, signed, &mut self.engine)
     }
     fn position_record_signature(
@@ -483,9 +461,6 @@ impl HostTasks for AuthorizedTasks {
         stage: uniclaviger_store::PreviewSignatureStage,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::record_signature(
             &self.store,
             task,
@@ -502,9 +477,6 @@ impl HostTasks for AuthorizedTasks {
         task: TaskDescriptor,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::broadcast(
             &mut self.engine,
             &self.store,
@@ -519,9 +491,6 @@ impl HostTasks for AuthorizedTasks {
         task: TaskDescriptor,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::resend(
             &mut self.engine,
             task,
@@ -535,9 +504,6 @@ impl HostTasks for AuthorizedTasks {
         task: TaskDescriptor,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::signature_status(
             &mut self.engine,
             &self.store,
@@ -548,9 +514,6 @@ impl HostTasks for AuthorizedTasks {
         )
     }
     fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
-        if !self.enabled() {
-            return Err(PositionError::ExecutionDisabled);
-        }
         execution::block_height(task, &self.transport, Some(&self.endpoint))
     }
 }
