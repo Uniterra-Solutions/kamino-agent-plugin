@@ -69,7 +69,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub struct DiscoverKlendObligationsTask;",
         "pub struct ReadObligationTargetTask;",
         "pub struct PlanKlendObligationInitTask;",
-        "pub struct PlanKlendWithdrawCollateralTask;",
         "pub struct CompileTransactionTask;",
         "pub struct SimulateTransactionTask;",
         "pub struct SignMessageTask;",

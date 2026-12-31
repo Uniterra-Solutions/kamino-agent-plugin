@@ -244,15 +244,6 @@ impl TaskContract for PlanKlendObligationInitTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Plans the canonical KLend withdraw-collateral transaction.
-pub struct PlanKlendWithdrawCollateralTask;
-impl TaskContract for PlanKlendWithdrawCollateralTask {
-    type Input = WriteIntent;
-    type Output = ProcessResult<TransactionPlan>;
-    const KIND: TaskKind = TaskKind::PlanKlendWithdrawCollateral;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Compiles a canonical plan into unsigned message bytes.
 pub struct CompileTransactionTask;
 impl TaskContract for CompileTransactionTask {

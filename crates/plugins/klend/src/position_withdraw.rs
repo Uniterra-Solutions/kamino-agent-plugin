@@ -6,9 +6,10 @@
 //! token account observation become a canonical v2 [`PositionPlan`]. The plan
 //! always withdraws an explicit cToken quantity; `--all` resolves to the
 //! position's full cToken balance at planning time and never uses the vendor
-//! `u64::MAX` auto-shrink branch. With debt present the max-LTV and
-//! post-withdraw health checks reject an unsafe full withdrawal instead of
-//! silently reducing the amount.
+//! `u64::MAX` auto-shrink branch. Protocol quantities and the evidenced plan
+//! are computed here; withdrawal intent, liquidity floor, max-LTV limit and
+//! post-withdraw risk admission are answered by the write-transaction
+//! WithdrawCollateral operation from the attached `WithdrawCollateralFacts`.
 //!
 //! Reused T11 primitives: [`VerifiedPosition`], [`refresh_position`],
 //! [`build_single_v2_instructions`] and vendor fixed-point conversion/health
@@ -19,8 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use solana_pubkey::Pubkey;
 use uniclaviger_data::position::{
-    PositionAction, PositionFeeBreakdown, PositionPlan, PositionPolicy, PositionQuote,
+    CollateralN, PositionAction, PositionFeeBreakdown, PositionPlan, PositionPolicy, PositionQuote,
     PositionRisk, PositionTargetView, PositionWithdrawQuote, WithdrawAmount,
+    WithdrawCollateralFacts,
 };
 use uniclaviger_data::shapes::{AccountId, ChainAccount, MintId, Scope, WalletAddress};
 use uniclaviger_data::write::{
@@ -29,9 +31,9 @@ use uniclaviger_data::write::{
 };
 
 use super::collateral::position_risk::{
-    OracleObservation, PositionRefresh, RiskError, check_post_withdraw_invariants,
-    collateral_to_liquidity_atoms, collateral_to_liquidity_fraction_sf, health_metrics,
-    liquidity_fraction_to_market_value_sf, reserve_limits,
+    OracleObservation, PositionRefresh, RiskError, collateral_to_liquidity_atoms,
+    collateral_to_liquidity_fraction_sf, health_metrics, liquidity_fraction_to_market_value_sf,
+    reserve_limits,
 };
 use super::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use super::collateral::snapshot::VerifiedPosition;
@@ -42,7 +44,7 @@ use super::collateral::{
     placeholder, risk_values, shortvec_len, target_debt_decimal, token_program_pubkey,
     validated_token_program_text,
 };
-use super::fixed::{SCALE_SF, mul_div_ceil_u128, mul_div_u128, percent_to_sf, sf_mul};
+use super::fixed::{SCALE_SF, percent_to_sf, sf_mul};
 
 #[path = "position_farm/metas.rs"]
 mod farm_metas;
@@ -306,6 +308,14 @@ fn ensure_plan_bounds(
     Ok(())
 }
 
+/// Canonical withdraw plan plus the in-memory protocol facts passed to the
+/// write-transaction WithdrawCollateral admission.
+#[derive(Debug, Clone)]
+pub(crate) struct WithdrawPlan {
+    pub(crate) plan: PositionPlan,
+    pub(crate) admission: WithdrawCollateralFacts,
+}
+
 /// Plan one canonical withdraw-collateral transaction from a verified
 /// position. The returned plan carries the quote, full-position before/after
 /// risk, rent and policy, and the exact refresh prefix plus one withdraw V2
@@ -313,7 +323,7 @@ fn ensure_plan_bounds(
 pub(crate) fn plan_withdraw(
     verified: &VerifiedPosition,
     request: &WithdrawPlanRequest,
-) -> Result<PositionPlan, WriteErrorCode> {
+) -> Result<WithdrawPlan, WriteErrorCode> {
     let refresh = refresh_position(verified, &request.observations).map_err(risk_code)?;
     plan_withdraw_with_refresh(verified, &refresh, request)
 }
@@ -322,7 +332,7 @@ pub(crate) fn plan_withdraw_with_refresh(
     verified: &VerifiedPosition,
     refresh: &PositionRefresh,
     request: &WithdrawPlanRequest,
-) -> Result<PositionPlan, WriteErrorCode> {
+) -> Result<WithdrawPlan, WriteErrorCode> {
     if verified.obligation.owner != request.wallet.as_str() {
         return Err(WriteErrorCode::ObligationOwnerMismatch);
     }
@@ -377,16 +387,14 @@ pub(crate) fn plan_withdraw_with_refresh(
     if deposited == 0 {
         return Err(WriteErrorCode::ObligationCollateralEmpty);
     }
-    let actual_collateral = match request.action {
-        WithdrawAmount::Collateral(value) => {
-            let value = value.get();
-            if value > deposited {
-                return Err(WriteErrorCode::InsufficientAmount);
-            }
-            value
-        }
+    let requested_collateral = match request.action {
+        WithdrawAmount::Collateral(value) => value.get(),
         WithdrawAmount::All => deposited,
     };
+    // Explicit amounts beyond the deposited balance are answered by the
+    // write-transaction WithdrawCollateral admission; the protocol plan uses
+    // the bounded full position only as a carrier for those refusal facts.
+    let actual_collateral = requested_collateral.min(deposited);
     if actual_collateral == 0 {
         return Err(WriteErrorCode::ObligationCollateralEmpty);
     }
@@ -403,46 +411,9 @@ pub(crate) fn plan_withdraw_with_refresh(
         None => (reserve.loan_to_value_pct, reserve.liquidation_threshold_pct),
     };
     let has_borrows = !refresh.obligation.borrows.is_empty();
-    if has_borrows {
-        if refresh.obligation.deposited_value_sf == 0 {
-            // Vendor `ObligationDepositsZero`; surface as a plan-time failure.
-            return Err(WriteErrorCode::SimulationFailed);
-        }
-        let allowed = refresh.obligation.allowed_borrow_value_sf;
-        let debt = refresh.obligation.borrow_factor_adjusted_debt_value_sf;
-        let max_withdraw_value = if allowed <= debt {
-            0
-        } else if max_ltv_pct == 0 {
-            deposit_market_value
-        } else {
-            mul_div_u128(allowed - debt, 100, u128::from(max_ltv_pct))
-                .map_err(|_| WriteErrorCode::AmountOutOfBounds)?
-        };
-        if max_withdraw_value == 0 {
-            return Err(WriteErrorCode::WithdrawWouldViolateHealth);
-        }
-        // Vendor uses `Fraction::from(amount).div_ceil(deposited)` for explicit
-        // amounts. `--all` is fixed to the exact full cToken balance here, so
-        // its ratio is exactly one and never shrinks to a safe maximum.
-        let withdraw_ratio_sf = if actual_collateral == deposited {
-            SCALE_SF
-        } else {
-            mul_div_ceil_u128(
-                u128::from(actual_collateral),
-                SCALE_SF,
-                u128::from(deposited),
-            )
-            .map_err(|_| WriteErrorCode::AmountOutOfBounds)?
-        };
-        let withdraw_value_sf = sf_mul(deposit_market_value, withdraw_ratio_sf)
-            .map_err(|_| WriteErrorCode::AmountOutOfBounds)?;
-        // MaxLtv branch: strict greater-than; equality passes.
-        if withdraw_value_sf > max_withdraw_value {
-            return Err(WriteErrorCode::WithdrawWouldViolateHealth);
-        }
-    }
 
-    // Post-withdraw invariants (vendor `post_withdraw_obligation_invariants`).
+    // Post-withdraw numeric facts (product admission and risk checks move to
+    // the write-transaction WithdrawCollateral operation).
     let liquidity_fraction_sf =
         collateral_to_liquidity_fraction_sf(reserve, actual_collateral).map_err(risk_code)?;
     let asset_market_value = liquidity_fraction_to_market_value_sf(
@@ -460,12 +431,6 @@ pub(crate) fn plan_withdraw_with_refresh(
         .checked_sub(asset_market_value)
         .ok_or(WriteErrorCode::AmountOutOfBounds)?;
     let min_net_value = verified.market.min_net_value_in_obligation_sf;
-    if deposit_market_value != 0
-        && new_collateral_market_value > 0
-        && new_collateral_market_value < min_net_value
-    {
-        return Err(WriteErrorCode::NetValueRemainingTooSmall);
-    }
     let liquidation_threshold_sf = percent_to_sf(u32::from(liquidation_threshold_pct))
         .map_err(|_| WriteErrorCode::AmountOutOfBounds)?;
     let threshold_reduction = sf_mul(asset_market_value, liquidation_threshold_sf)
@@ -474,13 +439,6 @@ pub(crate) fn plan_withdraw_with_refresh(
         .obligation
         .unhealthy_borrow_value_sf
         .saturating_sub(threshold_reduction);
-    check_post_withdraw_invariants(
-        new_total_deposited,
-        new_unhealthy,
-        refresh.obligation.borrowed_assets_market_value_sf,
-        refresh.obligation.borrow_factor_adjusted_debt_value_sf,
-    )
-    .map_err(risk_code)?;
 
     // Liquidity, queue and deposit withdrawal cap checks after health checks,
     // matching the vendor handler's withdraw-then-redeem order.
@@ -625,8 +583,14 @@ pub(crate) fn plan_withdraw_with_refresh(
         PositionFeeBreakdown::new(None, total_rent_lamports, 0, 0, 0, 0).map_err(|_| contract())?;
     let bounds =
         QuoteBounds::new(expected_liquidity, expected_liquidity).map_err(|_| contract())?;
+    let quote_requested = match request.action {
+        WithdrawAmount::Collateral(value) if value.get() != actual_collateral => {
+            WithdrawAmount::Collateral(CollateralN::new(actual_collateral).map_err(|_| contract())?)
+        }
+        other => other,
+    };
     let quote = PositionWithdrawQuote::new(
-        request.action,
+        quote_requested,
         actual_collateral,
         expected_liquidity,
         reserve.mint_decimals,
@@ -665,5 +629,23 @@ pub(crate) fn plan_withdraw_with_refresh(
         &account_of(&wallet_key),
         request.policy.max_transaction_bytes(),
     )?;
-    Ok(plan)
+    let admission = WithdrawCollateralFacts::new(
+        deposited,
+        actual_collateral,
+        expected_liquidity,
+        has_borrows,
+        refresh.obligation.deposited_value_sf,
+        deposit_market_value,
+        refresh.obligation.allowed_borrow_value_sf,
+        refresh.obligation.borrow_factor_adjusted_debt_value_sf,
+        max_ltv_pct,
+        asset_market_value,
+        new_collateral_market_value,
+        new_total_deposited,
+        new_unhealthy,
+        refresh.obligation.borrowed_assets_market_value_sf,
+        min_net_value,
+    )
+    .map_err(|_| contract())?;
+    Ok(WithdrawPlan { plan, admission })
 }

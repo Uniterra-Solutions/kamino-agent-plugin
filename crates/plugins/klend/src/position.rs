@@ -18,7 +18,7 @@ use uniclaviger_data::position::{
     DepositCollateralFacts, MAX_POSITION_AMOUNT, PlannedPosition, PositionAction,
     PositionDepositQuote, PositionError, PositionFeeBreakdown, PositionPlan, PositionPlanUsage,
     PositionPolicy, PositionQuote, PositionRepayQuote, PositionRequest, PositionRisk,
-    PositionSnapshot, PositionTargetView,
+    PositionSnapshot, PositionTargetView, WithdrawCollateralFacts,
 };
 use uniclaviger_data::shapes::{
     AccountId, ChainAccount, ExactDecimal, MintId, Slot, WalletAddress,
@@ -140,28 +140,32 @@ fn plan_with_evidence(
         crate::position_oracle::extension_usage_requirement(snapshot, &selection),
     );
     replace_selection_observations(&mut selection, observations);
-    let (plan, deposit_facts) = match operation {
+    let (plan, deposit_facts, withdraw_facts) = match operation {
         RegisteredOperation::Deposit => {
             let (plan, facts) = plan_deposit_with_selection(request, snapshot, selection, policy)?;
-            (plan, Some(facts))
+            (plan, Some(facts), None)
         }
-        RegisteredOperation::Withdraw => (
-            plan_withdraw_with_selection(request, snapshot, selection, policy)?,
-            None,
-        ),
+        RegisteredOperation::Withdraw => {
+            let (plan, facts) = plan_withdraw_with_selection(request, snapshot, selection, policy)?;
+            (plan, None, Some(facts))
+        }
         RegisteredOperation::Repay => (
             plan_repay_with_selection(request, snapshot, selection, policy)?,
+            None,
             None,
         ),
         RegisteredOperation::Borrow => (
             plan_borrow_with_selection(request, snapshot, selection, policy)?,
             None,
+            None,
         ),
     };
     let plan = normalize_instruction_signers(plan)?;
-    Ok(match deposit_facts {
-        Some(facts) => PlannedPosition::with_deposit_facts(plan, usage, facts),
-        None => PlannedPosition::new(plan, usage),
+    Ok(match (deposit_facts, withdraw_facts) {
+        (Some(facts), None) => PlannedPosition::with_deposit_facts(plan, usage, facts),
+        (None, Some(facts)) => PlannedPosition::with_withdraw_facts(plan, usage, facts),
+        (None, None) => PlannedPosition::new(plan, usage),
+        (Some(_), Some(_)) => return Err(contract()),
     })
 }
 
@@ -728,30 +732,12 @@ fn verified_reserve_address(verified: &position_deposit::VerifiedDepositPosition
         }
     }
 }
-fn plan_withdraw_observed(
-    request: &PositionRequest,
-    snapshot: &PositionSnapshot,
-    policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
-    let wallet = wallet_of(request)?;
-    let selection = verify_observed_selection(&ObservedSelectionRequest {
-        snapshot,
-        wallet: &wallet,
-        market: request.market(),
-        requested_obligation: request.obligation(),
-        target_reserve: request.reserve(),
-        target_requires_referrer_state: false,
-        allow_create_new: false,
-    })?;
-    plan_withdraw_with_selection(request, snapshot, selection, policy)
-}
-
 fn plan_withdraw_with_selection(
     request: &PositionRequest,
     snapshot: &PositionSnapshot,
     selection: ObservedSelection,
     policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<(PositionPlan, WithdrawCollateralFacts), PositionError> {
     let wallet = wallet_of(request)?;
     let action = match request.action() {
         PositionAction::Withdraw(action) => action,
@@ -807,8 +793,10 @@ fn plan_withdraw_with_selection(
         destination_account,
         rent,
     };
-    position_withdraw::plan_withdraw_with_refresh(&position, &refresh, &withdraw_request)
-        .map_err(write_error)
+    let planned =
+        position_withdraw::plan_withdraw_with_refresh(&position, &refresh, &withdraw_request)
+            .map_err(write_error)?;
+    Ok((planned.plan, planned.admission))
 }
 
 fn plan_repay_observed(
