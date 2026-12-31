@@ -12,7 +12,8 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, CctpPlan, CctpSignerSignature, ObservedSolanaAccount, SolanaCctpTask,
+    BurnPlanRequest, CctpPlan, CctpSignerSignature, CheckEventAccountInput,
+    CheckEventAccountOutcome, CheckEventAccountTask, ObservedSolanaAccount, SolanaCctpTask,
     SolanaFeeQuote,
 };
 
@@ -229,7 +230,6 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
 
 #[test]
 fn event_account_status_is_read_only_and_reports_original_rent_payer() {
-    let task = SolanaCctpTask::new();
     let rent_payer = key(31).1;
     let account = key(32).1;
     let owner = wallet(MT_PROGRAM);
@@ -262,7 +262,23 @@ fn event_account_status_is_read_only_and_reports_original_rent_payer() {
     data.extend_from_slice(&(fixture_message.len() as u32).to_le_bytes());
     data.extend_from_slice(&fixture_message);
 
-    let status = task.check_event_account_status(&account, Some(&owner), true, Some(&data));
+    let check = |address: &WalletAddress,
+                 owner_program: Option<&WalletAddress>,
+                 exists: bool,
+                 data: Option<&[u8]>| {
+        let observed = ObservedSolanaAccount {
+            address: address.clone(),
+            owner_program: owner_program.cloned(),
+            exists,
+            data: data.map(|bytes| bytes.to_vec()),
+        };
+        match CheckEventAccountTask::new().run(CheckEventAccountInput {
+            account: &observed,
+        }) {
+            CheckEventAccountOutcome::Status(status) => status,
+        }
+    };
+    let status = check(&account, Some(&owner), true, Some(&data));
     assert_eq!(status.account, account);
     assert!(status.exists);
     assert!(status.owner_matches_message_transmitter);
@@ -272,14 +288,14 @@ fn event_account_status_is_read_only_and_reports_original_rent_payer() {
     assert!(status.reclaim_eligible);
     assert!(!status.reclaim_action_supported);
 
-    let missing = task.check_event_account_status(&account, Some(&owner), false, None);
+    let missing = check(&account, Some(&owner), false, None);
     assert!(!missing.exists);
     assert!(!missing.reclaim_eligible);
     assert_eq!(missing.rent_payer, None);
-    let wrong_owner = task.check_event_account_status(&account, Some(&account), true, Some(&data));
+    let wrong_owner = check(&account, Some(&account), true, Some(&data));
     assert!(!wrong_owner.owner_matches_message_transmitter);
     assert!(!wrong_owner.reclaim_eligible);
-    let malformed = task.check_event_account_status(&account, Some(&owner), true, Some(&[0u8; 16]));
+    let malformed = check(&account, Some(&owner), true, Some(&[0u8; 16]));
     assert!(malformed.owner_matches_message_transmitter);
     assert!(!malformed.message_present);
     assert!(!malformed.reclaim_eligible);

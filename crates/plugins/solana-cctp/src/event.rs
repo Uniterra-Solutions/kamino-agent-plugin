@@ -141,3 +141,26 @@ pub(crate) fn parse_message_received_event(
         message_body,
     })
 }
+
+/// Compare a canonical Circle-attested CCTP message with a Solana
+/// `MessageSent` event account template. The on-chain event account can carry
+/// placeholder zero nonce and zero finalityThresholdExecuted bytes while the
+/// attestation supplies the canonical values; every other byte must match
+/// exactly and only those zero placeholder fields are relaxed.
+pub(crate) fn message_matches_template(canonical: &[u8], event: &[u8]) -> bool {
+    if canonical.len() != event.len() || canonical.len() < 148 {
+        return false;
+    }
+    if canonical[..12] != event[..12] || canonical[44..144] != event[44..144] {
+        return false;
+    }
+    let nonce_zero = event[12..44].iter().all(|byte| *byte == 0);
+    if !nonce_zero && canonical[12..44] != event[12..44] {
+        return false;
+    }
+    let finality_zero = event[144..148].iter().all(|byte| *byte == 0);
+    if !finality_zero && canonical[144..148] != event[144..148] {
+        return false;
+    }
+    canonical[148..] == event[148..]
+}

@@ -34,6 +34,10 @@ const ARBITRUM_USDC: &str = "af88d065e77c8cc2239327c5edb3a432268e5831";
 /// Shared EVM TokenMessengerV2 deployment address, left-padded to bytes32.
 const EVM_TOKEN_MESSENGER_V2: &str = "28b5a0e9c621a5badaa536219b3a228c8168cf5d";
 
+/// Position of the source `MessageSent` event account inside the
+/// `deposit_for_burn` instruction account list.
+pub(crate) const MESSAGE_SENT_EVENT_ACCOUNT_INDEX: usize = 11;
+
 pub(crate) const MESSAGE_VERSION: u32 = 1;
 pub(crate) const MESSAGE_BODY_VERSION: u32 = 1;
 pub(crate) const FAST_FINALITY_THRESHOLD: u32 = 1_000;

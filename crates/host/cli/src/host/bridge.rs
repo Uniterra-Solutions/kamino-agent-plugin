@@ -1111,29 +1111,6 @@ pub(crate) fn seal_report(parts: ReportParts) -> Result<BridgeReport, BridgeErro
     })
 }
 
-/// Solana's on-chain MessageSent event account can store the CCTP message
-/// template with placeholder zero nonce and zero finalityThresholdExecuted;
-/// the Circle attestation service supplies the canonical attested values for
-/// those two header fields. Compare every other byte exactly and only relax
-/// those two fields when the event account carries the zero placeholder.
-pub(crate) fn solana_event_message_matches_template(canonical: &[u8], event: &[u8]) -> bool {
-    if canonical.len() != event.len() || canonical.len() < 148 {
-        return false;
-    }
-    if canonical[..12] != event[..12] || canonical[44..144] != event[44..144] {
-        return false;
-    }
-    let nonce_zero = event[12..44].iter().all(|byte| *byte == 0);
-    if !nonce_zero && canonical[12..44] != event[12..44] {
-        return false;
-    }
-    let finality_zero = event[144..148].iter().all(|byte| *byte == 0);
-    if !finality_zero && canonical[144..148] != event[144..148] {
-        return false;
-    }
-    canonical[148..] == event[148..]
-}
-
 pub(crate) fn record_with_attested_message_fact(
     record: &BridgeTransferRecord,
     message_id: MessageId,

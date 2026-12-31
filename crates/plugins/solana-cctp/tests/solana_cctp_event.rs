@@ -4,9 +4,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use uniclaviger_data::bridge::{BridgeChain, CctpDomain};
+use uniclaviger_data::bridge::{BridgeChain, BridgeError, CctpDomain};
 use uniclaviger_data::shapes::WalletAddress;
-use uniclaviger_solana_cctp::SolanaCctpTask;
+use uniclaviger_solana_cctp::{
+    ExtractReceivedInput, ExtractReceivedOutcome, ExtractReceivedTask, ExtractSentInput,
+    ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome,
+    MatchEventTemplateTask, MessageReceivedEvent, MessageSentEvent, ObservedSolanaAccount,
+    ObservedSolanaInstruction, ObservedSolanaTransaction, SolanaCctpTask,
+};
 
 const MT_PROGRAM: &str = "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC";
 const TM_PROGRAM: &str = "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe";
@@ -44,6 +49,34 @@ fn hex_bytes(text: &str) -> Vec<u8> {
 fn raw_message(id: &str) -> Vec<u8> {
     let value = fixture_vector(id);
     hex_bytes(value["rawHex"].as_str().expect("rawHex"))
+}
+
+fn observed_account(owner: Option<&WalletAddress>, exists: bool, data: Option<&[u8]>) -> ObservedSolanaAccount {
+    ObservedSolanaAccount {
+        address: wallet(OWNER),
+        owner_program: owner.cloned(),
+        exists,
+        data: data.map(|bytes| bytes.to_vec()),
+    }
+}
+
+fn extract_sent_account(
+    owner: Option<&WalletAddress>,
+    data: &[u8],
+) -> Result<MessageSentEvent, BridgeError> {
+    let account = observed_account(owner, true, Some(data));
+    match ExtractSentTask::new().run(ExtractSentInput::Account { account: &account }) {
+        ExtractSentOutcome::Event(event) => Ok(event),
+        ExtractSentOutcome::Rejected(error) => Err(error),
+        ExtractSentOutcome::EventAccounts(_) => panic!("account input must not locate accounts"),
+    }
+}
+
+fn extract_received_event(event_data: &[u8]) -> Result<MessageReceivedEvent, BridgeError> {
+    match ExtractReceivedTask::new().run(ExtractReceivedInput { event_data }) {
+        ExtractReceivedOutcome::Event(event) => Ok(event),
+        ExtractReceivedOutcome::Rejected(error) => Err(error),
+    }
 }
 
 #[test]
@@ -159,7 +192,6 @@ fn fixture_messages_parse_into_exact_header_and_burn_body_fields() {
 
 #[test]
 fn message_sent_event_account_extracts_frozen_message() {
-    let task = SolanaCctpTask::new();
     let message = raw_message("message.valid.solana-mainnet-beta->ethereum-mainnet.standard");
     let rent_payer = wallet(OWNER);
     let created_at = 1_700_000_000i64;
@@ -171,8 +203,7 @@ fn message_sent_event_account_extracts_frozen_message() {
     data.extend_from_slice(&message);
     assert_eq!(data.len(), 52 + message.len());
 
-    let event = task
-        .extract_message_sent_event(&wallet(MT_PROGRAM), &data)
+    let event = extract_sent_account(Some(&wallet(MT_PROGRAM)), &data)
         .expect("valid MessageSent event account");
     assert_eq!(event.rent_payer, rent_payer);
     assert_eq!(event.created_at, created_at);
@@ -195,35 +226,30 @@ fn message_sent_event_account_extracts_frozen_message() {
         hex_bytes("0000000000000000000000002222222222222222222222222222222222222222").as_slice()
     );
 
-    let wrong_owner = task
-        .extract_message_sent_event(&wallet(TM_PROGRAM), &data)
+    let wrong_owner = extract_sent_account(Some(&wallet(TM_PROGRAM)), &data)
         .expect_err("wrong account owner");
     assert_eq!(wrong_owner.code().as_str(), "InvalidInput");
 
     let mut bad_discriminator = data.clone();
     bad_discriminator[0] ^= 0xFF;
     assert!(
-        task.extract_message_sent_event(&wallet(MT_PROGRAM), &bad_discriminator)
-            .is_err()
+        extract_sent_account(Some(&wallet(MT_PROGRAM)), &bad_discriminator).is_err()
     );
 
     let mut trailing = data.clone();
     trailing.push(0);
     assert!(
-        task.extract_message_sent_event(&wallet(MT_PROGRAM), &trailing)
-            .is_err()
+        extract_sent_account(Some(&wallet(MT_PROGRAM)), &trailing).is_err()
     );
 
     let truncated = &data[..data.len() - 1];
     assert!(
-        task.extract_message_sent_event(&wallet(MT_PROGRAM), truncated)
-            .is_err()
+        extract_sent_account(Some(&wallet(MT_PROGRAM)), truncated).is_err()
     );
 }
 
 #[test]
 fn message_received_event_extracts_exact_body_and_rejects_malformed() {
-    let task = SolanaCctpTask::new();
     let message = raw_message("message.valid.ethereum-mainnet->solana-mainnet-beta.standard");
     let body = message[148..].to_vec();
     let caller = wallet(OWNER);
@@ -239,8 +265,7 @@ fn message_received_event_extracts_exact_body_and_rejects_malformed() {
     event_data.extend_from_slice(&(body.len() as u32).to_le_bytes());
     event_data.extend_from_slice(&body);
 
-    let event = task
-        .extract_message_received_event(&event_data)
+    let event = extract_received_event(&event_data)
         .expect("valid MessageReceived event payload");
     assert_eq!(event.caller, caller);
     assert_eq!(event.source_domain, CctpDomain::new(0).unwrap());
@@ -251,13 +276,12 @@ fn message_received_event_extracts_exact_body_and_rejects_malformed() {
 
     let mut wrong_disc = event_data.clone();
     wrong_disc[7] ^= 0x01;
-    assert!(task.extract_message_received_event(&wrong_disc).is_err());
+    assert!(extract_received_event(&wrong_disc).is_err());
     let mut trailing = event_data.clone();
     trailing.push(0);
-    assert!(task.extract_message_received_event(&trailing).is_err());
+    assert!(extract_received_event(&trailing).is_err());
     assert!(
-        task.extract_message_received_event(&event_data[..event_data.len() - 1])
-            .is_err()
+        extract_received_event(&event_data[..event_data.len() - 1]).is_err()
     );
 }
 
@@ -278,4 +302,81 @@ fn fixture_negative_message_mutations_reject_or_carry_hook_for_receive_rejection
         .parse_message(&hook)
         .expect("hook message parses with hook data");
     assert_eq!(extracted.hook_data, vec![0xde, 0xad, 0xbe, 0xef]);
+}
+
+#[test]
+fn sent_event_account_location_uses_fixed_program_and_account_index() {
+    let event_account = wallet(OWNER);
+    let transaction = ObservedSolanaTransaction {
+        account_keys: vec![
+            TM_PROGRAM.to_string(),
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA".to_string(),
+            event_account.as_str().to_string(),
+        ],
+        instructions: vec![
+            ObservedSolanaInstruction {
+                program_id_index: 1,
+                accounts: vec![Some(2); 12],
+            },
+            ObservedSolanaInstruction {
+                program_id_index: 0,
+                accounts: vec![Some(0); 11],
+            },
+            ObservedSolanaInstruction {
+                program_id_index: 0,
+                accounts: {
+                    let mut accounts = vec![None; 12];
+                    accounts[11] = Some(2);
+                    accounts
+                },
+            },
+        ],
+    };
+    match ExtractSentTask::new().run(ExtractSentInput::Transaction {
+        transaction: &transaction,
+    }) {
+        ExtractSentOutcome::EventAccounts(accounts) => assert_eq!(accounts, vec![event_account]),
+        other => panic!("unexpected locate outcome: {other:?}"),
+    }
+}
+
+#[test]
+fn event_template_matching_relaxes_only_zero_placeholder_nonce_and_finality() {
+    let message = raw_message("message.valid.ethereum-mainnet->solana-mainnet-beta.standard");
+    let mut placeholder = message.clone();
+    placeholder[12..44].fill(0);
+    placeholder[144..148].fill(0);
+    let task = MatchEventTemplateTask::new();
+    assert_eq!(
+        task.run(MatchEventTemplateInput {
+            canonical: &message,
+            event: &placeholder,
+        }),
+        MatchEventTemplateOutcome::Matched
+    );
+    assert_eq!(
+        task.run(MatchEventTemplateInput {
+            canonical: &message,
+            event: &message,
+        }),
+        MatchEventTemplateOutcome::Matched
+    );
+    let mut mismatched = placeholder.clone();
+    mismatched[148] ^= 0x01;
+    assert_eq!(
+        task.run(MatchEventTemplateInput {
+            canonical: &message,
+            event: &mismatched,
+        }),
+        MatchEventTemplateOutcome::Mismatch
+    );
+    let mut non_placeholder_nonce = placeholder.clone();
+    non_placeholder_nonce[12] = 1;
+    assert_eq!(
+        task.run(MatchEventTemplateInput {
+            canonical: &message,
+            event: &non_placeholder_nonce,
+        }),
+        MatchEventTemplateOutcome::Mismatch
+    );
 }
