@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 
 use solana_pubkey::Pubkey;
 use uniclaviger_data::position::{
-    NetLiquidityN, PositionAction, PositionBorrowQuote, PositionFeeBreakdown, PositionPlan,
-    PositionPolicy, PositionQuote, PositionRisk, PositionRiskValues, PositionTargetView,
-    RiskRatioReason,
+    BorrowFacts, NetLiquidityN, PositionAction, PositionBorrowQuote, PositionFeeBreakdown,
+    PositionPlan, PositionPolicy, PositionQuote, PositionRisk, PositionRiskValues,
+    PositionTargetView, RiskRatioReason,
 };
 use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Scope, WalletAddress};
 use uniclaviger_data::write::{
@@ -26,10 +26,9 @@ use uniclaviger_data::write::{
 
 use crate::collateral::position_risk::{
     HealthMetrics, OracleObservation, PositionRefresh, RatioUndefined, RiskError, borrow_factor_sf,
-    check_below_obligation_allowed_borrow_value, check_below_reserve_utilization_limit,
-    check_borrow_possible, check_post_borrow_invariants, freely_available_liquidity_amount,
-    health_metrics, liquidity_fraction_to_market_value_sf, remaining_borrow_capacity_sf,
-    remaining_borrow_value_sf, remaining_withdrawal_caps_amount,
+    check_below_reserve_utilization_limit, check_borrow_possible,
+    freely_available_liquidity_amount, health_metrics, liquidity_fraction_to_market_value_sf,
+    remaining_borrow_capacity_sf, remaining_withdrawal_caps_amount,
 };
 use crate::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use crate::collateral::snapshot::VerifiedPosition;
@@ -180,7 +179,7 @@ fn compute_borrow_fees(
     referral_fee_bps: u16,
     has_referrer: bool,
 ) -> Result<(u64, u64, u64, u64), PositionError> {
-    let amount_sf = u128::from(net)
+    let _ = u128::from(net)
         .checked_shl(u32::from(SCALE_EXPONENT))
         .ok_or_else(|| PositionError::from_write(WriteErrorCode::AmountOutOfBounds))?;
     let rate_sf = u128::from(origination_fee_sf);
@@ -195,9 +194,6 @@ fn compute_borrow_fees(
         .checked_mul(rate_sf)
         .ok_or_else(|| PositionError::from_write(WriteErrorCode::AmountOutOfBounds))?;
     let fee_bits = fee_product.max(SCALE_SF);
-    if fee_bits >= amount_sf {
-        return Err(PositionError::BorrowTooSmall);
-    }
     let total_fee = sf_to_round_u64(fee_bits)?;
     let referral_fee = if has_referrer && referral_fee_bps > 0 {
         if referral_fee_bps == 10_000 {
@@ -513,13 +509,21 @@ fn ensure_plan_size(
     Ok(())
 }
 
+/// Canonical borrow plan plus the in-memory protocol facts passed to the
+/// write-transaction Borrow admission.
+#[derive(Debug, Clone)]
+pub(crate) struct BorrowPlan {
+    pub(crate) plan: PositionPlan,
+    pub(crate) admission: BorrowFacts,
+}
+
 /// Plan one exact-net borrow over a verified, collateralized position.
 pub(crate) fn plan_borrow(
     source: &mut dyn KlendAccountSource,
     verified: &VerifiedPosition,
     net_liquidity: NetLiquidityN,
     request: &BorrowPlanRequest,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<BorrowPlan, PositionError> {
     let refreshed = refresh_position(verified, &request.observations).map_err(map_risk)?;
     plan_borrow_refreshed(source, verified, &refreshed, net_liquidity, request)
 }
@@ -530,7 +534,7 @@ pub(crate) fn plan_borrow_refreshed(
     refreshed: &PositionRefresh,
     net_liquidity: NetLiquidityN,
     request: &BorrowPlanRequest,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<BorrowPlan, PositionError> {
     use WriteErrorCode as WE;
     if request.reserve != verified.target_reserve {
         return Err(PositionError::from_write(WE::ReserveNotFound));
@@ -562,13 +566,19 @@ pub(crate) fn plan_borrow_refreshed(
     )?;
 
     // Vendor `check_borrow_possible` over the refreshed obligation/reserve.
-    check_borrow_possible(
+    // Missing collateral is answered by the write-transaction Borrow
+    // operation from the attached facts; the carrier plan still needs the
+    // remaining protocol feasibility checks.
+    match check_borrow_possible(
         &verified.market,
         reserve,
         &refreshed.obligation,
         &verified.clock,
-    )
-    .map_err(map_risk)?;
+    ) {
+        Ok(()) => {}
+        Err(RiskError::ObligationDepositsEmpty | RiskError::ObligationDepositsZero) => {}
+        Err(error) => return Err(map_risk(error)),
+    }
 
     // Permissioned borrows need extra permission accounts not part of this
     // supported subset; reject instead of silently omitting them.
@@ -586,9 +596,9 @@ pub(crate) fn plan_borrow_refreshed(
         .iter()
         .find(|borrow| borrow.reserve == verified.target_reserve.as_str());
     let creating_slot = existing_borrow.is_none();
-    if creating_slot && refreshed.obligation.borrows.len() >= BORROW_SLOTS {
-        return Err(PositionError::BorrowLimitExceeded);
-    }
+    let borrow_slot_available = !creating_slot || refreshed.obligation.borrows.len() < BORROW_SLOTS;
+    let has_existing_collateral =
+        !refreshed.obligation.deposits.is_empty() && refreshed.obligation.deposited_value_sf != 0;
     let active_borrows_after = refreshed.obligation.borrows.len() + usize::from(creating_slot);
     check_orders_supported_after_borrow(&refreshed.obligation, active_borrows_after)?;
 
@@ -624,12 +634,8 @@ pub(crate) fn plan_borrow_refreshed(
         .checked_shl(u32::from(SCALE_EXPONENT))
         .ok_or_else(|| PositionError::from_write(WE::AmountOutOfBounds))?;
 
-    // Vendor remaining borrow value and reserve limits.
-    if remaining_borrow_value_sf(&refreshed.obligation) == 0 {
-        return Err(PositionError::BorrowLimitExceeded);
-    }
-    check_below_obligation_allowed_borrow_value(&refreshed.obligation, reserve, borrow_amount_sf)
-        .map_err(map_risk)?;
+    // Protocol reserve limits; allowed borrow value and post-borrow risk
+    // admission are answered by the write-transaction Borrow operation.
     let remaining_capacity = remaining_borrow_capacity_sf(reserve).map_err(map_risk)?;
     if remaining_capacity == 0 || borrow_amount_sf > remaining_capacity {
         return Err(PositionError::BorrowLimitExceeded);
@@ -723,15 +729,6 @@ pub(crate) fn plan_borrow_refreshed(
         reserve.mint_decimals,
     )
     .map_err(map_risk)?;
-    check_post_borrow_invariants(
-        new_total_bf_debt,
-        new_total_no_bf_debt,
-        refreshed.obligation.deposited_value_sf,
-        refreshed.obligation.unhealthy_borrow_value_sf,
-        new_liquidity_asset_mv,
-        verified.market.min_net_value_in_obligation_sf,
-    )
-    .map_err(map_risk)?;
     let after_health = health_metrics(
         refreshed.obligation.deposited_value_sf,
         new_total_no_bf_debt,
@@ -795,11 +792,6 @@ pub(crate) fn plan_borrow_refreshed(
             ));
         }
     };
-
-    if gross < request.quote_bounds.min_liquidity() || gross > request.quote_bounds.max_liquidity()
-    {
-        return Err(PositionError::from_write(WE::BoundsExceeded));
-    }
 
     let market_authority = derive_lending_market_authority(&verified.program_id, &market_key)
         .map_err(PositionError::from_write)?;
@@ -881,7 +873,7 @@ pub(crate) fn plan_borrow_refreshed(
     let policy = request.policy;
     let reservation = ObligationResolution::use_existing(verified.obligation_address.clone())
         .map_err(map_safe)?;
-    PositionPlan::new(
+    let plan = PositionPlan::new(
         scope,
         wallet.clone(),
         wallet.clone(),
@@ -900,5 +892,28 @@ pub(crate) fn plan_borrow_refreshed(
         risk,
         policy,
     )
-    .map_err(map_safe)
+    .map_err(map_safe)?;
+    let admission = BorrowFacts::new(
+        net,
+        reserve.origination_fee_sf,
+        verified.market.referral_fee_bps,
+        has_referrer,
+        request.quote_bounds.min_liquidity(),
+        request.quote_bounds.max_liquidity(),
+        has_existing_collateral,
+        creating_slot,
+        borrow_slot_available,
+        asset_mv,
+        borrow_factor,
+        refreshed.obligation.allowed_borrow_value_sf,
+        refreshed.obligation.borrow_factor_adjusted_debt_value_sf,
+        refreshed.obligation.deposited_value_sf,
+        refreshed.obligation.unhealthy_borrow_value_sf,
+        new_total_bf_debt,
+        new_total_no_bf_debt,
+        new_liquidity_asset_mv,
+        verified.market.min_net_value_in_obligation_sf,
+    )
+    .map_err(map_safe)?;
+    Ok(BorrowPlan { plan, admission })
 }

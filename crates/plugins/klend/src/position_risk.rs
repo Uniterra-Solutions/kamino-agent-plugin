@@ -2400,31 +2400,3 @@ fn fixed_ratio(numerator_sf: u128, denominator_sf: u128) -> Result<FixedRatio, R
         bits,
     })
 }
-
-/// Vendor `post_borrow_obligation_invariants` health comparisons using raw
-/// fixed-point values: `new_ltv > unhealthy` rejects (equality passes),
-/// `no_bf_debt >= deposited` rejects (equality fails).
-pub(crate) fn check_post_borrow_invariants(
-    new_total_bf_debt_sf: u128,
-    new_total_no_bf_debt_sf: u128,
-    deposited_value_sf: u128,
-    unhealthy_borrow_value_sf: u128,
-    new_liquidity_asset_mv_sf: u128,
-    min_net_value_sf: u128,
-) -> Result<(), RiskError> {
-    if new_liquidity_asset_mv_sf == 0 || new_liquidity_asset_mv_sf < min_net_value_sf {
-        return Err(RiskError::NetValueRemainingTooSmall);
-    }
-    if deposited_value_sf == 0 {
-        return Err(RiskError::ObligationDepositsZero);
-    }
-    let new_ltv = fixed_ratio(new_total_bf_debt_sf, deposited_value_sf)?;
-    let unhealthy_ltv = fixed_ratio(unhealthy_borrow_value_sf, deposited_value_sf)?;
-    if new_ltv.bits > unhealthy_ltv.bits {
-        return Err(RiskError::WorseLtvThanUnhealthyLtv);
-    }
-    if new_total_no_bf_debt_sf >= deposited_value_sf {
-        return Err(RiskError::LiabilitiesBiggerThanAssets);
-    }
-    Ok(())
-}

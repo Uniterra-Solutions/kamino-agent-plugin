@@ -1698,14 +1698,30 @@ fn run_check(base: &Json, vector: &Json) -> Result<(), RiskError> {
             };
             check_elevation_group_limits(&obligation, &market, &reserves)
         }
-        "post_borrow" => check_post_borrow_invariants(
+        "post_borrow" => position_policy::check_post_borrow_invariants(
             vector.get("new_total_bf_debt_sf").as_u128(),
             vector.get("new_total_no_bf_debt_sf").as_u128(),
             vector.get("deposited_value_sf").as_u128(),
             vector.get("unhealthy_borrow_value_sf").as_u128(),
             vector.get("new_liquidity_asset_mv_sf").as_u128(),
             vector.get("min_net_value_sf").as_u128(),
-        ),
+        )
+        .map_err(|error| match error {
+            position_policy::BorrowRiskRejection::NetValueRemainingTooSmall => {
+                RiskError::NetValueRemainingTooSmall
+            }
+            position_policy::BorrowRiskRejection::ObligationDepositsZero => {
+                RiskError::ObligationDepositsZero
+            }
+            position_policy::BorrowRiskRejection::WorseLtvThanUnhealthyLtv => {
+                RiskError::WorseLtvThanUnhealthyLtv
+            }
+            position_policy::BorrowRiskRejection::LiabilitiesBiggerThanAssets => {
+                RiskError::LiabilitiesBiggerThanAssets
+            }
+            position_policy::BorrowRiskRejection::DivisionByZero => RiskError::DivisionByZero,
+            position_policy::BorrowRiskRejection::Overflow => RiskError::Overflow,
+        }),
         "post_withdraw" => position_policy::check_post_withdraw_invariants(
             vector.get("new_total_deposited_sf").as_u128(),
             vector.get("new_unhealthy_borrow_value_sf").as_u128(),
