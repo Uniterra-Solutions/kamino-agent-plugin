@@ -161,6 +161,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
     assert!(task_source.contains("PositionConfirmationWindow::validate("));
     assert!(task_source.contains("PositionConfirmationWindow::expiry_for("));
+    assert!(!task_source.contains("resend_attempts"));
+    assert!(!task_source.contains("MAX_SAME_BYTES_RESENDS"));
+    assert!(!task_source.contains("ResendFrozenTransaction"));
+    assert!(!task_source.contains("pub fn resend_same_bytes("));
 
     // Execution admission, one-time claim, post-sign irreversibility and
     // replan refusal are answered by the position execution task machine; no

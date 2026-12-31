@@ -900,17 +900,9 @@ pub trait HostTasks {
         Err(PositionError::ExecutionDisabled)
     }
 
-    /// Resend the exact same frozen bytes. Default: execution disabled.
-    fn position_resend(
-        &mut self,
-        _task: TaskDescriptor,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, PositionError> {
-        Err(PositionError::ExecutionDisabled)
-    }
-
-    /// Classify one v2 position signature status. Default: execution disabled.
-    fn position_signature_status(
+    /// Drive the Host PositionDelivery table over the frozen local signature.
+    /// Default: execution disabled.
+    fn position_delivery(
         &mut self,
         _task: TaskDescriptor,
         _signature: &SignatureBytes,

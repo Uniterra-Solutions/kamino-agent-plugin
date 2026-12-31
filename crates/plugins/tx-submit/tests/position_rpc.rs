@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use uniclaviger_data::position::{PositionAccountSnapshot, PositionStatus};
+use uniclaviger_data::position::PositionAccountSnapshot;
 use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
 use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
@@ -22,9 +22,9 @@ use uniclaviger_data::write::{
 use uniclaviger_tx_submit::{
     Commitment, PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
     ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError,
-    SendOutcome, SimulateRequest, SimulateTask, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
-    TxSubmitOutcome, TxSubmitResultClass, TxSubmitTask, WalletBalance, quote_fee_flow,
-    quote_rent_flow, read_blockhash_flow, simulate_flow,
+    SendOutcome, SignatureStatus, SimulateRequest, SimulateTask, SolanaRpcTransport,
+    TxSubmitConfig, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass, TxSubmitTask,
+    WalletBalance, quote_fee_flow, quote_rent_flow, read_blockhash_flow, simulate_flow,
 };
 
 const ENDPOINT: &str = "https://rpc.position-rpc.test/rpc";
@@ -118,18 +118,6 @@ fn signed_fixture() -> SignedTransaction {
         wire_signed_bytes(),
         fixture_signature(),
         MessageDigest::from_bytes([0x22; 32]),
-    )
-    .unwrap()
-}
-
-fn changed_signed() -> SignedTransaction {
-    let mut bytes = wire_signed_bytes();
-    let last = bytes.len() - 1;
-    bytes[last] ^= 0x01;
-    SignedTransaction::new(
-        bytes,
-        fixture_signature(),
-        MessageDigest::from_bytes([0x33; 32]),
     )
     .unwrap()
 }
@@ -1009,7 +997,7 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
     // Positive: accepted submission sends exact frozen bytes and all required
     // flags through the single endpoint.
     let transport = ScriptedTransport::new(vec![ok_response(json!(signature.to_base58()))]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
+    let task = PositionRpcTask::new(&transport, &cfg);
     let accepted = task.send_frozen_transaction(&signed).into_result().unwrap();
     assert_eq!(accepted, SendOutcome::Accepted { signature });
     let requests = transport.requests();
@@ -1039,7 +1027,7 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
         }
     });
     let transport = ScriptedTransport::new(vec![ok_body(duplicate_body)]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
+    let task = PositionRpcTask::new(&transport, &cfg);
     assert_eq!(
         task.send_frozen_transaction(&signed).into_result().unwrap(),
         SendOutcome::DuplicateAccepted { signature }
@@ -1047,14 +1035,14 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
     assert_eq!(transport.requests().len(), 1);
 
     let transport = ScriptedTransport::new(vec![ok_response(json!(wrong_signature().to_base58()))]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
+    let task = PositionRpcTask::new(&transport, &cfg);
     let mismatch = task.send_frozen_transaction(&signed);
     assert_eq!(mismatch.result_class, TxSubmitResultClass::Failed);
     assert_eq!(mismatch.error, Some(TxSubmitError::SignatureMismatch));
     assert!(mismatch.result.is_none());
 
     let transport = ScriptedTransport::new(vec![Err(RpcTransportError::Timeout)]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
+    let task = PositionRpcTask::new(&transport, &cfg);
     let timeout = task.send_frozen_transaction(&signed);
     assert_eq!(timeout.result_class, TxSubmitResultClass::TimedOut);
     assert_eq!(timeout.error, Some(TxSubmitError::Timeout));
@@ -1072,14 +1060,6 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
         "transport must not retry implicitly"
     );
 
-    // Negative: changed bytes are rejected locally with zero extra requests.
-    let transport = ScriptedTransport::new(vec![ok_response(json!(signature.to_base58()))]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
-    assert!(task.send_frozen_transaction(&signed).result.is_some());
-    let changed = task.send_frozen_transaction(&changed_signed());
-    assert_eq!(changed.error, Some(TxSubmitError::ResendMismatch));
-    assert_eq!(transport.requests().len(), 1);
-
     // Negative: preflight program error is explicitly rejected, not accepted.
     let preflight_body = json!({
         "jsonrpc": "2.0",
@@ -1094,7 +1074,7 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
         }
     });
     let transport = ScriptedTransport::new(vec![ok_body(preflight_body)]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
+    let task = PositionRpcTask::new(&transport, &cfg);
     assert_eq!(
         task.send_frozen_transaction(&signed).into_result().unwrap(),
         SendOutcome::Rejected {
@@ -1102,74 +1082,6 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
         }
     );
     assert_eq!(transport.requests().len(), 1);
-}
-
-#[test]
-fn position_submission_allows_two_explicit_same_bytes_resends_and_never_more() {
-    let cfg = config();
-    let signed = signed_fixture();
-    let signature = fixture_signature();
-    let accepted = || ok_response(json!(signature.to_base58()));
-
-    let transport = ScriptedTransport::new(vec![
-        accepted(),
-        Err(RpcTransportError::Timeout),
-        accepted(),
-    ]);
-    let mut task = PositionRpcTask::new(&transport, &cfg);
-
-    // Initial submission.
-    assert_eq!(
-        task.send_frozen_transaction(&signed).into_result().unwrap(),
-        SendOutcome::Accepted { signature }
-    );
-    // Different bytes cannot consume a retry.
-    let changed = task.resend_frozen_transaction(&changed_signed());
-    assert_eq!(changed.error, Some(TxSubmitError::ResendMismatch));
-    assert_eq!(transport.requests().len(), 1);
-
-    // Explicit resend 1: timeout still counts as an attempt and stays unknown.
-    let timeout = task.resend_frozen_transaction(&signed);
-    assert_eq!(timeout.result_class, TxSubmitResultClass::TimedOut);
-    assert_eq!(timeout.error, Some(TxSubmitError::Timeout));
-    assert!(timeout.result.is_none());
-    assert_eq!(transport.requests().len(), 2);
-
-    // Explicit resend 2: accepted.
-    assert_eq!(
-        task.resend_frozen_transaction(&signed)
-            .into_result()
-            .unwrap(),
-        SendOutcome::Accepted { signature }
-    );
-    assert_eq!(transport.requests().len(), 3);
-
-    // Third resend (initial + 2 explicit resends already used) is refused
-    // locally with zero transport requests, and all sent bytes stayed equal.
-    let exhausted = task.resend_frozen_transaction(&signed);
-    assert_eq!(exhausted.result_class, TxSubmitResultClass::Failed);
-    assert_eq!(exhausted.error, Some(TxSubmitError::RetryLimitExceeded));
-    assert!(exhausted.result.is_none());
-    assert_eq!(transport.requests().len(), 3);
-    for index in 0..3 {
-        let request = &transport.requests()[index];
-        assert_eq!(
-            decode_base64(transport.request_json(index)["params"][0].as_str().unwrap()),
-            signed.bytes(),
-            "resend {index} must carry the identical frozen bytes"
-        );
-        assert_eq!(request.url, ENDPOINT);
-    }
-    let again = task.send_frozen_transaction(&signed);
-    assert_eq!(again.error, Some(TxSubmitError::RetryLimitExceeded));
-    assert_eq!(transport.requests().len(), 3);
-
-    // Resend before any initial submission is refused with zero requests.
-    let empty = ScriptedTransport::new(Vec::new());
-    let mut fresh = PositionRpcTask::new(&empty, &cfg);
-    let early = fresh.resend_frozen_transaction(&signed);
-    assert_eq!(early.error, Some(TxSubmitError::ResendMismatch));
-    assert!(empty.requests().is_empty());
 }
 
 #[test]
@@ -1219,7 +1131,7 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
     ] {
         let transport = ScriptedTransport::new(vec![response]);
         let task = PositionRpcTask::new(&transport, &cfg);
-        let outcome = task.check_position_signature_status(&signature);
+        let outcome = task.get_signature_statuses(&[signature]);
         assert_eq!(outcome.result_class, class);
         assert_eq!(outcome.error, Some(error));
         assert!(outcome.result.is_none());
@@ -1231,10 +1143,12 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
         assert_eq!(transport.requests()[0].url, ENDPOINT);
     }
 
-    // Absent/not found, processed and unrecognized statuses are unknown, never
-    // failed; only an explicit on-chain err maps to failed.
+    // The single status query returns raw observations only; terminal
+    // Confirmed/Failed/Unknown delivery classification belongs to the Host
+    // PositionDelivery table. Absent/processed/unrecognized are never failed
+    // and only an explicit on-chain err maps to Failed.
     let cases = [
-        (json!([null]), PositionStatus::Unknown),
+        (json!([null]), SignatureStatus::NotFound),
         (
             json!([{
                 "slot": 10u64,
@@ -1242,7 +1156,10 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
                 "err": null,
                 "confirmationStatus": "processed"
             }]),
-            PositionStatus::Unknown,
+            SignatureStatus::Processed {
+                slot: Slot(10),
+                confirmations: Some(0),
+            },
         ),
         (
             json!([{
@@ -1251,7 +1168,9 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
                 "err": null,
                 "confirmationStatus": "mystery"
             }]),
-            PositionStatus::Unknown,
+            SignatureStatus::Unknown {
+                slot: Some(Slot(10)),
+            },
         ),
         (
             json!([{
@@ -1260,7 +1179,10 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
                 "err": null,
                 "confirmationStatus": "confirmed"
             }]),
-            PositionStatus::Confirmed,
+            SignatureStatus::Confirmed {
+                slot: Slot(11),
+                confirmations: Some(1),
+            },
         ),
         (
             json!([{
@@ -1269,7 +1191,10 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
                 "err": null,
                 "confirmationStatus": "finalized"
             }]),
-            PositionStatus::Confirmed,
+            SignatureStatus::Finalized {
+                slot: Slot(12),
+                confirmations: None,
+            },
         ),
         (
             json!([{
@@ -1278,17 +1203,20 @@ fn signature_status_requires_exact_count_and_keeps_unknown_out_of_failure() {
                 "err": {"InstructionError": [1, {"Custom": 6007}]},
                 "confirmationStatus": "confirmed"
             }]),
-            PositionStatus::Failed,
+            SignatureStatus::Failed {
+                slot: Slot(13),
+                error: WriteErrorCode::SimulationFailed,
+            },
         ),
     ];
     for (entry, expected) in cases {
         let transport = ScriptedTransport::new(vec![ok_response(status_result(entry, 1000))]);
         let task = PositionRpcTask::new(&transport, &cfg);
         let outcome = task
-            .check_position_signature_status(&signature)
+            .get_signature_statuses(&[signature])
             .into_result()
             .unwrap();
-        assert_eq!(outcome, expected);
+        assert_eq!(outcome.statuses, vec![expected]);
         assert_eq!(transport.requests().len(), 1);
     }
 }
@@ -1302,7 +1230,7 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
     for network in [Network::Devnet, Network::Testnet] {
         let cfg = TxSubmitConfig::new(network, ENDPOINT, Commitment::Confirmed).unwrap();
         let transport = ScriptedTransport::new(Vec::new());
-        let mut task = PositionRpcTask::new(&transport, &cfg);
+        let task = PositionRpcTask::new(&transport, &cfg);
         let outcomes = [
             ReadBlockhashTask::new(&transport, &cfg)
                 .run(&ReadBlockhashRequest {
@@ -1327,9 +1255,7 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
             )
             .error,
             task.send_frozen_transaction(&signed).error,
-            task.resend_frozen_transaction(&signed).error,
             task.get_signature_statuses(&[signature]).error,
-            task.check_position_signature_status(&signature).error,
         ];
         for error in outcomes {
             assert_eq!(error, Some(TxSubmitError::UnsupportedNetwork));

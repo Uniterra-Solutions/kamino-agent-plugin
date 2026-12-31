@@ -2,16 +2,16 @@
 //!
 //! Every method runs through the single configured endpoint and issues at most
 //! one transport POST per call. The task never sleeps, polls, backs off or lets
-//! the transport retry implicitly. Submission freezes one exact signed
-//! transaction and allows at most two explicit same-bytes resends after the
-//! initial attempt. All wire encoding and response parsing stays in the private
-//! `rpc` module.
+//! the transport retry implicitly. Each send adapter call accepts only one
+//! already-authorized frozen signed transaction; retry/resend budgets and
+//! signature delivery classification belong to the Host PositionDelivery table.
+//! All wire encoding and response parsing stays in the private `rpc` module.
 
 use uniclaviger_data::position::{
     MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, PositionAccountSnapshot, PositionError,
-    PositionFailure, PositionStatus, PositionTaskResult, SimulationReceipt,
+    PositionFailure, PositionTaskResult, SimulationReceipt,
 };
-use uniclaviger_data::shapes::{Network, Slot, WalletAddress};
+use uniclaviger_data::shapes::{Slot, WalletAddress};
 use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
 };
@@ -22,11 +22,9 @@ use crate::task::{
     SimulateOutcome, SimulateRequest, TxSubmitOutcome, simulate_flow,
 };
 use crate::{
-    Blockhash, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport, TxSubmitConfig,
-    TxSubmitError, TxSubmitTask, WalletBalance,
+    Blockhash, SendOutcome, SignatureStatuses, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
+    TxSubmitTask, WalletBalance,
 };
-
-const MAX_RESENDS: u8 = 2;
 
 fn position_error(error: TxSubmitError) -> PositionError {
     match error {
@@ -209,25 +207,15 @@ impl SimulateOutcome {
     }
 }
 
-struct FrozenSubmission {
-    signed: SignedTransaction,
-    resends: u8,
-}
-
 /// Named v2 position RPC task bound to one immutable endpoint configuration.
 pub struct PositionRpcTask<'a> {
     transport: &'a dyn SolanaRpcTransport,
     config: &'a TxSubmitConfig,
-    frozen: Option<FrozenSubmission>,
 }
 
 impl<'a> PositionRpcTask<'a> {
     pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
-        Self {
-            transport,
-            config,
-            frozen: None,
-        }
+        Self { transport, config }
     }
 
     pub fn config(&self) -> &TxSubmitConfig {
@@ -242,49 +230,13 @@ impl<'a> PositionRpcTask<'a> {
         TxSubmitTask::new(self.transport, self.config).get_block_height()
     }
 
+    /// Single-shot send adapter: transmits the one authorized frozen signed
+    /// transaction exactly once. No resend state, budget or changed-bytes
+    /// policy lives in the plugin; Host PositionDelivery authorizes each call.
     pub fn send_frozen_transaction(
-        &mut self,
+        &self,
         signed: &SignedTransaction,
     ) -> TxSubmitOutcome<SendOutcome> {
-        if self.config.network() != Network::MainnetBeta {
-            return rpc::unsupported_outcome();
-        }
-        match &mut self.frozen {
-            None => {
-                self.frozen = Some(FrozenSubmission {
-                    signed: signed.clone(),
-                    resends: 0,
-                });
-            }
-            Some(frozen) if frozen.signed != *signed => {
-                return rpc::local_failure(TxSubmitError::ResendMismatch);
-            }
-            Some(frozen) => {
-                if frozen.resends >= MAX_RESENDS {
-                    return rpc::local_failure(TxSubmitError::RetryLimitExceeded);
-                }
-                frozen.resends += 1;
-            }
-        }
-        self.post_send(signed)
-    }
-
-    pub fn resend_frozen_transaction(
-        &mut self,
-        signed: &SignedTransaction,
-    ) -> TxSubmitOutcome<SendOutcome> {
-        if self.config.network() != Network::MainnetBeta {
-            return rpc::unsupported_outcome();
-        }
-        match &mut self.frozen {
-            Some(frozen) if frozen.signed == *signed => {
-                if frozen.resends >= MAX_RESENDS {
-                    return rpc::local_failure(TxSubmitError::RetryLimitExceeded);
-                }
-                frozen.resends += 1;
-            }
-            _ => return rpc::local_failure(TxSubmitError::ResendMismatch),
-        }
         self.post_send(signed)
     }
 
@@ -312,48 +264,5 @@ impl<'a> PositionRpcTask<'a> {
         signatures: &[SignatureBytes],
     ) -> TxSubmitOutcome<SignatureStatuses> {
         TxSubmitTask::new(self.transport, self.config).get_signature_statuses(signatures)
-    }
-
-    /// Classify one signature status without treating an absent or merely
-    /// processed signature as failure; only an explicit on-chain error maps to
-    /// `Failed`.
-    pub fn check_position_signature_status(
-        &self,
-        signature: &SignatureBytes,
-    ) -> TxSubmitOutcome<PositionStatus> {
-        let transport = self.transport;
-        let config = self.config;
-        let signature = *signature;
-        rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "getSignatureStatuses",
-                    rpc::signature_statuses_params(&[signature]),
-                ))
-            },
-            move |root| {
-                let statuses = rpc::parse_signature_statuses(root, 1)?;
-                let status = statuses
-                    .statuses
-                    .into_iter()
-                    .next()
-                    .ok_or(TxSubmitError::MalformedResponse)?;
-                Ok(classify_position_status(status))
-            },
-        )
-    }
-}
-
-fn classify_position_status(status: SignatureStatus) -> PositionStatus {
-    match status {
-        SignatureStatus::Confirmed { .. } | SignatureStatus::Finalized { .. } => {
-            PositionStatus::Confirmed
-        }
-        SignatureStatus::Failed { .. } => PositionStatus::Failed,
-        SignatureStatus::Processed { .. }
-        | SignatureStatus::NotFound
-        | SignatureStatus::Unknown { .. } => PositionStatus::Unknown,
     }
 }

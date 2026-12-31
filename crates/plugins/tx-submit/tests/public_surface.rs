@@ -144,10 +144,24 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         "MAX_NETWORK_FEE_LAMPORTS",
         "MAX_RENT_LAMPORTS",
         "fn position(",
+        "fn send_frozen_transaction(",
     ] {
         assert!(
             position.contains(required),
-            "position.rs must keep the original fee/rent limit usage: {required}"
+            "position.rs must keep the original fee/rent limit usage and single-shot frozen send adapter: {required}"
+        );
+    }
+    for removed in [
+        "MAX_RESENDS",
+        "FrozenSubmission",
+        "resends",
+        "fn resend_frozen_transaction(",
+        "fn check_position_signature_status(",
+        "fn classify_position_status(",
+    ] {
+        assert!(
+            !position.contains(removed),
+            "position.rs must delegate resend budget and delivery classification to Host PositionDelivery: {removed}"
         );
     }
     let task = fs::read_to_string(root.join("task.rs")).expect("read task.rs");

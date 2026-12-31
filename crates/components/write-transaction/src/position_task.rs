@@ -46,9 +46,6 @@ pub use crate::position_policy::{
 /// resimulation; exceeding the bound returns `NeedsPreview`.
 pub const MAX_PRE_SIGN_REBUILDS: u32 = 2;
 
-/// Maximum extra same-bytes resends after the initial broadcast.
-pub const MAX_SAME_BYTES_RESENDS: u32 = 2;
-
 uniclaviger_kernel::machine! {
     /// Preview, confirmation and original-record validation flow.
     /// This machine has no signer, submit or status event: a simulated
@@ -230,7 +227,6 @@ pub enum PositionTaskRequirement {
     CheckSignatureStatus {
         signature: SignatureBytes,
     },
-    ResendFrozenTransaction,
 }
 
 /// One decision step: either the next task requirement or the unique terminal
@@ -272,7 +268,6 @@ pub struct PositionTask {
     confirmation_window: Option<PositionConfirmationWindow>,
     signature: Option<SignatureBytes>,
     pre_sign_rebuilds: u32,
-    resend_attempts: u32,
     clock: Option<Timestamp>,
     last_error: Option<PositionError>,
     last_failure: Option<PositionFailure>,
@@ -305,7 +300,6 @@ impl PositionTask {
             confirmation_window: None,
             signature: None,
             pre_sign_rebuilds: 0,
-            resend_attempts: 0,
             clock: None,
             last_error: None,
             last_failure: None,
@@ -2107,48 +2101,6 @@ impl PositionTask {
         self.advance_execution(position_execution_flow::Event::BroadcastAmbiguous, None)?;
         Ok(PositionTaskStep::NextTask(
             PositionTaskRequirement::CheckSignatureStatus { signature },
-        ))
-    }
-
-    /// Resend the same frozen bytes (at most two extra times while still
-    /// inside the original window). No new signature or transaction is built.
-    pub fn resend_same_bytes(&mut self, now: Timestamp) -> Result<PositionTaskStep, PositionError> {
-        self.ensure_active()?;
-        if self.execution != position_execution_flow::State::Submitted {
-            return Err(self.record_contract_error());
-        }
-        self.clock = Some(now);
-        if self.clock_window_error(now).is_some() || self.resend_attempts >= MAX_SAME_BYTES_RESENDS
-        {
-            let error = PositionError::Write {
-                code: WriteErrorCode::SubmitUnknown,
-            };
-            self.last_error = Some(error);
-            self.advance_execution(
-                position_execution_flow::Event::ExpiredAfterBroadcast,
-                Some(error),
-            )?;
-            let Some(record) = self.original_record.as_ref() else {
-                return Err(self.record_contract_error());
-            };
-            let digest = record.digest();
-            let expires_at = record.expires_at();
-            return self.finish(ReportParts {
-                status: PositionStatus::Unknown,
-                submitted: None,
-                signature: self.signature,
-                error: Some(error),
-                next_action: Some(error.next_action().to_string()),
-                warnings: Vec::new(),
-                digest: Some(digest),
-                expires_at: Some(expires_at),
-                mint_override: None,
-            });
-        }
-        self.resend_attempts += 1;
-        self.advance_execution(position_execution_flow::Event::ResendSameBytes, None)?;
-        Ok(PositionTaskStep::NextTask(
-            PositionTaskRequirement::ResendFrozenTransaction,
         ))
     }
 

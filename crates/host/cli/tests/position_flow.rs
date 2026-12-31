@@ -498,17 +498,8 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_resend(&mut tasks, SignMessageTaskDescriptor::get(), &signed)
+        HostTasks::position_delivery(&mut tasks, SignMessageTaskDescriptor::get(), &signature)
             .unwrap_err(),
-        PositionError::ExecutionDisabled
-    );
-    assert_eq!(
-        HostTasks::position_signature_status(
-            &mut tasks,
-            SignMessageTaskDescriptor::get(),
-            &signature
-        )
-        .unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(

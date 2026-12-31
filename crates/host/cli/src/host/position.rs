@@ -514,22 +514,10 @@ impl<'a> HostPositionSession<'a> {
                     Err(_) => task.broadcast_ambiguous(run.now),
                 }
             }
-            PositionTaskRequirement::ResendFrozenTransaction => {
-                let signed = state
-                    .signed_transaction
-                    .clone()
-                    .ok_or_else(|| contract_error())?;
-                let descriptor = SubmitTransactionTask::descriptor();
-                run.record(descriptor.kind);
-                match self.tasks.position_resend(descriptor, &signed) {
-                    Ok(_) => task.status_absent(run.now),
-                    Err(error) => task.status_unresolved(error, run.now),
-                }
-            }
             PositionTaskRequirement::CheckSignatureStatus { signature } => {
                 let descriptor = CheckPositionSignatureStatusTask::descriptor();
                 run.record(descriptor.kind);
-                match self.tasks.position_signature_status(descriptor, &signature) {
+                match self.tasks.position_delivery(descriptor, &signature) {
                     Ok(PositionStatus::Confirmed) => {
                         task.status_confirmed(uniclaviger_data::shapes::Slot(0), run.now)
                     }
