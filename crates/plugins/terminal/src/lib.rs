@@ -69,6 +69,14 @@
 //! ```
 //!
 //! ```compile_fail
+//! use uniclaviger_terminal::WritePreviewProjectionTask;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_terminal::WriteReportProjectionTask;
+//! ```
+//!
+//! ```compile_fail
 //! use uniclaviger_terminal::task::advance_write;
 //! ```
 //!
@@ -122,7 +130,7 @@ pub use position_input::{
     position_help_text,
 };
 pub use position_output::{PositionReportProjectionTask, position_report_exit_code};
-pub use render::{OutputProjectionTask, WritePreviewProjectionTask, WriteReportProjectionTask};
+pub use render::OutputProjectionTask;
 pub use task::{
     AddressInputOutcome, ConfirmRebindOutcome, OutputProjectionOutcome, OutputWriteOutcome,
     address_input_flow, confirm_rebind_flow, historical_write_confirmation_flow,

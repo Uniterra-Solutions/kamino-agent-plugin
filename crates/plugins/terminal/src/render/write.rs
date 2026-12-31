@@ -1,58 +1,15 @@
-//! Text and JSON projections for write previews and sealed write reports.
+//! Historical v1 write preview/report pure render rules.
 //!
-//! Both projections read only shared write data shapes. Missing values stay
+//! The public v1 preview/report projection entries were deleted; only these
+//! crate-private test-only historical pure rules remain so the original text
+//! and JSON vector assertions stay executable without any production render
+//! path. Both rules read only shared write data shapes. Missing values stay
 //! explicit (null/unknown) and never turn into numeric zero.
 
 use serde_json::{Value, json};
-use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
 use uniclaviger_data::write::*;
 
 use super::{enum_label, format_timestamp, json_string};
-use crate::task::{advance_projection, output_projection_flow};
-
-fn select_preview(preview: &Preview, mode: OutputMode) -> (output_projection_flow::State, String) {
-    let mut flow = advance_projection(
-        output_projection_flow::State::Accepted,
-        output_projection_flow::Event::Begin,
-    );
-    let content = match mode {
-        OutputMode::Text => {
-            flow = advance_projection(flow, output_projection_flow::Event::RenderText);
-            render_preview_text(preview)
-        }
-        OutputMode::Json => {
-            flow = advance_projection(flow, output_projection_flow::Event::RenderJson);
-            render_preview_json(preview).to_string()
-        }
-    };
-    (flow, content)
-}
-
-/// Preview projection task declared over the shared output flow.
-pub struct WritePreviewProjectionTask;
-
-impl WritePreviewProjectionTask {
-    pub fn run(preview: &Preview, mode: OutputMode) -> ProcessResult<RenderedOutput> {
-        let (_, content) = select_preview(preview, mode);
-        ProcessResult::Completed(RenderedOutput { mode, content })
-    }
-}
-
-/// Write report projection task declared over the shared output flow.
-pub struct WriteReportProjectionTask;
-
-impl WriteReportProjectionTask {
-    pub fn run(report: &WriteReport, mode: OutputMode) -> ProcessResult<RenderedOutput> {
-        let mode_content = match mode {
-            OutputMode::Text => render_report_text(report),
-            OutputMode::Json => render_report_json(report).to_string(),
-        };
-        ProcessResult::Completed(RenderedOutput {
-            mode,
-            content: mode_content,
-        })
-    }
-}
 
 fn format_units(value: u64, decimals: u8) -> String {
     if decimals == 0 {
@@ -807,4 +764,289 @@ fn render_report_text(report: &WriteReport) -> String {
 #[allow(dead_code)]
 fn _json_string(value: &str) -> String {
     json_string(value)
+}
+
+
+#[cfg(test)]
+mod historical_tests {
+    use super::*;
+    use uniclaviger_data::shapes::*;
+
+    const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
+    const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
+    const OBLIGATION: &str = "FWNcAvZnAqR8LAjv7YSjKtRq9MYieuNvxXMseLZRqFNh";
+    const RESERVE: &str = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59";
+    const MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const PDA: &str = "CTWj6wfgYeqsKCEUMqzK2fu2icoPQ1iTqFTnnFXygkq8";
+
+    fn wallet() -> WalletAddress {
+        WalletAddress::parse(WALLET).unwrap()
+    }
+
+    fn intent(create: bool) -> WriteIntent {
+        let resolution = if create {
+            ObligationResolution::create_new_vanilla(
+                AccountId::new(PDA),
+                true,
+            )
+            .unwrap()
+        } else {
+            ObligationResolution::use_existing(AccountId::new(OBLIGATION)).unwrap()
+        };
+        WriteIntent::new(
+            WriteOperation::DepositCollateral,
+            Network::MainnetBeta,
+            wallet(),
+            AccountId::new(MARKET),
+            AccountId::new(if create { PDA } else { OBLIGATION }),
+            resolution,
+            AccountId::new(RESERVE),
+            MintId(MINT.to_string()),
+            AmountSpec::LiquidityBaseUnits(1_000_001),
+            FeeBound::new(5_000).unwrap(),
+            RentBound::new(10_000_000).unwrap(),
+            QuoteBounds::new(1_000_000, 1_000_000).unwrap(),
+            PolicyVersion(1),
+            "nonce".to_string(),
+        )
+        .unwrap()
+    }
+
+    fn preview(create: bool) -> Preview {
+        let quote = CollateralQuote::deposit(
+            1_000_001,
+            1_000_000,
+            333_333,
+            6,
+            6,
+            1_000_000,
+            1_000_000,
+        )
+        .unwrap();
+        let rent = if create {
+            vec![
+                RentEstimate::new(1_000_000, 1_032, Slot(42)).unwrap(),
+                RentEstimate::new(2_500_000, 3_344, Slot(42)).unwrap(),
+            ]
+        } else {
+            Vec::new()
+        };
+        let instructions = if create {
+            vec![
+                InstructionKind::ComputeBudget,
+                InstructionKind::InitUserMetadata,
+                InstructionKind::InitObligation,
+                InstructionKind::RefreshReserve,
+                InstructionKind::RefreshObligation,
+                InstructionKind::DepositCollateralV2,
+            ]
+        } else {
+            vec![
+                InstructionKind::ComputeBudget,
+                InstructionKind::RefreshReserve,
+                InstructionKind::RefreshObligation,
+                InstructionKind::DepositCollateralV2,
+            ]
+        };
+        Preview::new(
+            intent(create),
+            quote,
+            rent,
+            Some(10_000_000_000),
+            instructions,
+            vec![
+                "IrreversibleTransaction".to_string(),
+                "ObligationWillBeCreated".to_string(),
+            ],
+            ConfirmationDigest::from_bytes([0xab; 32]),
+            SignerPublicKey::from_bytes(wallet().bytes()),
+            Some(Slot(42)),
+        )
+        .unwrap()
+    }
+
+    fn report(created: bool) -> WriteReport {
+        let quote = CollateralQuote::deposit(
+            1_000_001,
+            1_000_000,
+            333_333,
+            6,
+            6,
+            1_000_000,
+            1_000_000,
+        )
+        .unwrap();
+        let rent = if created {
+            vec![
+                RentEstimate::new(1_000_000, 1_032, Slot(42)).unwrap(),
+                RentEstimate::new(2_500_000, 3_344, Slot(42)).unwrap(),
+            ]
+        } else {
+            Vec::new()
+        };
+        WriteReport::new(
+            WriteCommand::DepositCollateral,
+            WriteOperation::DepositCollateral,
+            Network::MainnetBeta,
+            wallet(),
+            Some(SignerPublicKey::from_bytes(wallet().bytes())),
+            AccountId::new(MARKET),
+            Some(AccountId::new(if created { PDA } else { OBLIGATION })),
+            AccountId::new(RESERVE),
+            MintId(MINT.to_string()),
+            6,
+            6,
+            AmountSpec::LiquidityBaseUnits(1_000_001),
+            Some(quote),
+            if created {
+                WriteObligationAction::created(
+                    AccountId::new(PDA),
+                    0,
+                    0,
+                    true,
+                    3_500_000,
+                )
+                .unwrap()
+            } else {
+                WriteObligationAction::existing(AccountId::new(OBLIGATION)).unwrap()
+            },
+            if created {
+                Some(AccountId::new(PDA))
+            } else {
+                None
+            },
+            created,
+            rent,
+            if created { 3_500_000 } else { 0 },
+            Some(5_000),
+            Some(ConfirmationDigest::from_bytes([0xab; 32])),
+            1,
+            WriteStatus::Confirmed,
+            Some(SignatureBytes::from_bytes([7u8; 64])),
+            Some(Slot(43)),
+            Some(Timestamp::from_millis(1_700_000_000_000)),
+            None,
+            vec!["IrreversibleTransaction".to_string()],
+            Vec::new(),
+            Some("none".to_string()),
+            None,
+        )
+    }
+
+    #[test]
+    fn write_preview_text_and_json_expose_existing_and_create_fields_without_zero_placeholders() {
+        let existing = preview(false);
+        let text = render_preview_text(&existing);
+        let json = render_preview_json(&existing).to_string();
+        assert!(text.contains("Obligation: existing "));
+        assert!(!text.contains("will-create"));
+        assert!(text.contains("Confirmation digest: abab"));
+        assert!(text.contains(
+            "Instructions: ComputeBudget, RefreshReserve, RefreshObligation, DepositCollateralV2"
+        ));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["schemaVersion"], "tx-preview/v1");
+        assert_eq!(value["obligationAction"]["kind"], "existing");
+        assert_eq!(value["confirmationDigest"], "ab".repeat(32));
+        assert_eq!(value["amount"]["baseUnits"], "1000001");
+        assert_eq!(value["amount"]["decimal"], "1.000001");
+        assert_eq!(value["walletSolBalanceLamports"], "10000000000");
+
+        let create = preview(true);
+        let text = render_preview_text(&create);
+        let json = render_preview_json(&create).to_string();
+        assert!(text.contains("Obligation: will-create "));
+        assert!(text.contains("tag=0, id=0, create_user_metadata=true"));
+        assert!(text.contains("ObligationWillBeCreated"));
+        assert!(text.contains("Total rent (lamports): 3500000"));
+        assert!(text.contains("InitUserMetadata"));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["obligationAction"]["kind"], "will_create");
+        assert_eq!(value["obligationAction"]["pda"], PDA);
+        assert_eq!(value["obligationAction"]["tag"], 0);
+        assert_eq!(value["obligationAction"]["id"], 0);
+        assert_eq!(value["obligationAction"]["createUserMetadata"], true);
+        assert_eq!(value["totalRentLamports"], "3500000");
+        assert_eq!(value["rent"].as_array().unwrap().len(), 2);
+        assert_eq!(value["rent"][0]["bytes"], 1032);
+        assert_eq!(value["rent"][1]["bytes"], 3344);
+    }
+
+    #[test]
+    fn write_report_text_and_json_share_semantics_for_success_and_failure() {
+        let success = report(true);
+        let text = render_report_text(&success);
+        let json = render_report_json(&success).to_string();
+        assert!(text.contains("Schema version: tx-output/v1"));
+        assert!(text.contains("Status: confirmed"));
+        assert!(text.contains("Obligation action: created "));
+        assert!(text.contains("Created user metadata: true"));
+        assert!(text.contains("Total rent (lamports): 3500000"));
+        assert!(!text.contains("PRIVATE KEY"));
+        assert!(!text.contains("passphrase"));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["schemaVersion"], "tx-output/v1");
+        assert_eq!(value["command"], "deposit-collateral");
+        assert_eq!(value["status"], "confirmed");
+        assert_eq!(value["obligationAction"]["kind"], "created");
+        assert_eq!(value["createdObligation"], PDA);
+        assert_eq!(value["createdUserMetadata"], true);
+        assert_eq!(value["totalRentLamports"], "3500000");
+        assert_eq!(value["feeLamports"], "5000");
+        assert_eq!(value["amount"]["decimal"], "1.000001");
+        assert_eq!(value["quote"]["actualLiquidityBaseUnits"], "1000000");
+        assert!(value["signature"].as_str().is_some());
+        assert!(value["slot"] == "43");
+
+        // Failure report keeps fixed error code and never claims created.
+        let failure = report(false);
+        let failure = WriteReport::new(
+            failure.command(),
+            failure.operation(),
+            failure.network(),
+            failure.wallet().clone(),
+            failure.signer_public_key().cloned(),
+            failure.market().clone(),
+            failure.obligation().cloned(),
+            failure.reserve().clone(),
+            failure.liquidity_mint().clone(),
+            6,
+            6,
+            failure.amount(),
+            None,
+            WriteObligationAction::existing(AccountId::new(OBLIGATION)).unwrap(),
+            None,
+            false,
+            Vec::new(),
+            0,
+            None,
+            None,
+            1,
+            WriteStatus::SimulationFailed,
+            None,
+            None,
+            None,
+            None,
+            vec!["IrreversibleTransaction".to_string()],
+            vec![WriteIssue::new(
+                WriteErrorCode::InsufficientLiquidity,
+                "InsufficientLiquidity",
+                "Resolve the reported condition and start a new preview.",
+            )],
+            Some("Resolve the reported condition and start a new preview.".to_string()),
+            Some(WriteErrorCode::InsufficientLiquidity),
+        );
+        let text = render_report_text(&failure);
+        let json = render_report_json(&failure).to_string();
+        assert!(text.contains("Status: simulation_failed"));
+        assert!(text.contains("Error code: InsufficientLiquidity"));
+        assert!(text.contains("Created obligation: none"));
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "simulation_failed");
+        assert_eq!(value["errorCode"], "InsufficientLiquidity");
+        assert_eq!(value["createdObligation"], serde_json::Value::Null);
+        assert_eq!(value["quote"], serde_json::Value::Null);
+        assert_eq!(value["issues"][0]["code"], "InsufficientLiquidity");
+        assert!(value["signature"].is_null());
+    }
 }

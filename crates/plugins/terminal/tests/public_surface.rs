@@ -17,9 +17,8 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub use input::{",
     "pub use position_input::{",
     "pub use position_output::{PositionReportProjectionTask, position_report_exit_code};",
-    "pub use render::{OutputProjectionTask, WritePreviewProjectionTask, WriteReportProjectionTask};",
+    "pub use render::OutputProjectionTask;",
     "pub use task::{",
-    "pub use write::{WritePreviewProjectionTask, WriteReportProjectionTask};",
     "pub struct OutputWriteTask<'a> {",
     "pub fn run(&mut self, rendered: &RenderedOutput) -> OutputWriteOutcome {",
     // Bridge CLI input, endpoint and bridge-output/v1 projection contract.
@@ -101,10 +100,7 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     // Declared task handles and terminal I/O port.
     "pub trait TerminalIo {",
     "pub struct StdioTerminal;",
-    "pub struct WritePreviewProjectionTask;",
-    "pub struct WriteReportProjectionTask;",
     "pub struct AddressInputTask<'a> {",
-    "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
     "pub fn new(io: &'a mut dyn TerminalIo) -> Self {",
@@ -112,8 +108,6 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub struct ConfirmRebindTask<'a> {",
     "pub fn run(&mut self, confirmation: &RebindConfirmation) -> ConfirmRebindOutcome {",
     "pub struct OutputProjectionTask;",
-    "pub fn run(preview: &Preview, mode: OutputMode) -> ProcessResult<RenderedOutput> {",
-    "pub fn run(report: &WriteReport, mode: OutputMode) -> ProcessResult<RenderedOutput> {",
     "pub fn run(request: OutputRequest) -> OutputProjectionOutcome {",
 ];
 
