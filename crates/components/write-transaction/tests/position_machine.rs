@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uniclaviger_component_write_transaction::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
-    MAX_PRE_SIGN_REBUILDS, PositionExecutionAuthority, PositionPreview,
+    PositionExecutionAuthority, PositionPreview,
     PositionTask, PositionTaskRequirement, PositionTaskStep, assess_plan_flow,
     position_confirmation_flow, position_execution_flow,
 };
@@ -2077,10 +2077,10 @@ fn pre_sign_blockhash_change_forces_resimulation_and_is_bounded() {
 
     let fx = fixture();
     let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
-    for rebuild in 1..=MAX_PRE_SIGN_REBUILDS {
+    for rebuild in 1..=2 {
         assert_eq!(task.execution_state(), State::ReadyToSign);
         assert_eq!(
-            task.blockhash_changed_before_sign().unwrap(),
+            task.blockhash_changed_before_sign(true).unwrap(),
             PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition),
             "rebuild {rebuild}"
         );
@@ -2101,7 +2101,7 @@ fn pre_sign_blockhash_change_forces_resimulation_and_is_bounded() {
         );
         assert!(task.signature().is_none());
     }
-    match task.blockhash_changed_before_sign().unwrap() {
+    match task.blockhash_changed_before_sign(false).unwrap() {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::NeedsPreview);
             assert_eq!(
@@ -2201,7 +2201,7 @@ fn post_signature_states_have_no_resign_or_pre_sign_edges() {
     claim_task(&mut task, &fx, fx.valid_now).unwrap();
     task.signature_verified(signature, signer.clone())
         .unwrap();
-    assert!(task.blockhash_changed_before_sign().is_err());
+    assert!(task.blockhash_changed_before_sign(true).is_err());
     assert!(
         task.resimulation_ready(receipt_for(&fx.plan), fx.valid_now)
             .is_err()

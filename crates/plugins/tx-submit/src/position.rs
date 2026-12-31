@@ -3,8 +3,9 @@
 //! Every method runs through the single configured endpoint and issues at most
 //! one transport POST per call. The task never sleeps, polls, backs off or lets
 //! the transport retry implicitly. Each send adapter call accepts only one
-//! already-authorized frozen signed transaction; retry/resend budgets and
-//! signature delivery classification belong to the Host PositionDelivery table.
+//! already-authorized frozen signed transaction; retry/resend budgets,
+//! pre-sign rebuild budgets and signature delivery classification belong to the
+//! Host PositionDelivery table.
 //! All wire encoding and response parsing stays in the private `rpc` module.
 
 use uniclaviger_data::position::{

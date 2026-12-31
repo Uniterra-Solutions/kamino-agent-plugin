@@ -82,7 +82,7 @@ pub use position_task::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
     BorrowInput, BorrowIntent, BorrowOutcome, BorrowSession, BorrowStart, DepositCollateralInput,
     DepositCollateralOutcome, DepositCollateralSession, DepositCollateralStart, DepositIntent,
-    MAX_PRE_SIGN_REBUILDS, PositionExecutionAuthority, PositionPreview,
+    PositionExecutionAuthority, PositionPreview,
     PositionTask, PositionTaskRequirement, PositionTaskStep, RepayInput, RepayOutcome,
     RepaySession, RepayStart, RepaymentIntent, WithdrawCollateralInput, WithdrawCollateralOutcome,
     WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent, assess_plan_flow,

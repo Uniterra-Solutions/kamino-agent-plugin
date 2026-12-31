@@ -1,4 +1,4 @@
-//! T18/I19a v2 PositionDelivery table, same-bytes resend budget and classification tests.
+//! T18/I19a/I19b v2 PositionDelivery table, same-bytes resend and pre-sign rebuild budgets and classification tests.
 //!
 //! These tests mount the production execution module by path and assemble it
 //! with a runtime signer key, temp root preview store and a scripted single
@@ -334,6 +334,23 @@ fn tracking_source_uses_no_runtime_environment_or_test_switch() {
             "execution module must not consult {forbidden}"
         );
     }
+}
+
+#[test]
+fn pre_sign_rebuild_counter_lives_only_in_host_runtime() {
+    let host_source =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/host/tasks/execution.rs"))
+            .unwrap();
+    assert!(host_source.contains("pub(super) const MAX_PRE_SIGN_REBUILDS: u8 = 2;"));
+    assert!(host_source.contains("fn has_pre_sign_rebuild_budget(&self) -> bool"));
+    assert!(host_source.contains("fn take_pre_sign_rebuild_sequence(&mut self)"));
+    assert_eq!(host_source.matches("self.pre_sign_rebuilds += 1").count(), 1);
+    let component_source = fs::read_to_string(
+        workspace_root().join("crates/components/write-transaction/src/position_task.rs"),
+    )
+    .unwrap();
+    assert!(!component_source.contains("pre_sign_rebuilds"));
+    assert!(!component_source.contains("MAX_PRE_SIGN_REBUILDS"));
 }
 
 #[test]
@@ -746,6 +763,40 @@ fn position_delivery_resend_timeout_consumes_one_sequence_attempt() {
         stored.state(),
         PreviewState::Unknown { signature: Some(sig), .. } if *sig == fixture.signed.signature()
     ));
+}
+
+#[test]
+fn position_delivery_pre_sign_rebuild_budget_is_bounded_and_shrinkable() {
+    let mut state = execution::PositionExecutionState::new();
+    for sequence in 0..execution::MAX_PRE_SIGN_REBUILDS {
+        assert!(
+            state.pre_sign_rebuild_authorized().is_ok(),
+            "rebuild {sequence}"
+        );
+    }
+    assert_eq!(
+        state.pre_sign_rebuild_authorized().unwrap_err(),
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::BoundsExceeded
+        }
+    );
+
+    // The runtime limit may shrink below the original two-rebuild cap.
+    let mut shrunk = execution::PositionExecutionState::new().with_pre_sign_rebuild_limit(1);
+    assert!(shrunk.pre_sign_rebuild_authorized().is_ok());
+    assert_eq!(
+        shrunk.pre_sign_rebuild_authorized().unwrap_err(),
+        uniclaviger_data::position::PositionError::Write {
+            code: uniclaviger_data::write::WriteErrorCode::BoundsExceeded
+        }
+    );
+
+    // A configured limit above the original cap is clamped to the runtime cap.
+    let mut clamped = execution::PositionExecutionState::new().with_pre_sign_rebuild_limit(9);
+    for _ in 0..execution::MAX_PRE_SIGN_REBUILDS {
+        assert!(clamped.pre_sign_rebuild_authorized().is_ok());
+    }
+    assert!(clamped.pre_sign_rebuild_authorized().is_err());
 }
 
 #[test]
