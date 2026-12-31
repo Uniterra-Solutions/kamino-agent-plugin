@@ -19,6 +19,17 @@
 //! ```compile_fail
 //! use uniclaviger_signer_client::protocol::decode_sign_request;
 //! ```
+//!
+//! The old bare request helper and task wrapper are withdrawn; the four v1
+//! codec/binding operations are the only entries:
+//!
+//! ```compile_fail
+//! use uniclaviger_signer_client::prepare_sign_request;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_signer_client::PrepareSignRequestTask;
+//! ```
 use base64 as _;
 use sha2 as _;
 use uniclaviger_component_task_contract as _;
@@ -27,7 +38,10 @@ use uniclaviger_kernel as _;
 mod client;
 mod protocol;
 
-pub use client::{
-    DEFAULT_IO_TIMEOUT, PrepareSignRequestTask, SignerClient, SignerClientError,
-    prepare_sign_request,
+pub use client::{DEFAULT_IO_TIMEOUT, SignerClient, SignerClientError};
+pub use protocol::{
+    BoundRequest, DecodeRequestOutcome, DecodeRequestTask, EncodeReplyOutcome, EncodeReplyTask,
+    Frame, PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignReply,
+    ValidateReplyExpectation, ValidateReplyOutcome, ValidateReplyTask, decode_request_flow,
+    encode_reply_flow, prepare_request_flow, validate_reply_flow,
 };

@@ -775,7 +775,7 @@ pub trait HostTasks {
     /// disabled.
     fn position_signer_request(
         &mut self,
-        _task: TaskDescriptor,
+        _task: TaskKind,
         _input: (UnsignedMessage, RequestId, String),
     ) -> Result<SignMessageRequest, PositionError> {
         Err(PositionError::ExecutionDisabled)

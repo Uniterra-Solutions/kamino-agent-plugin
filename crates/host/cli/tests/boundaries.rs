@@ -1186,12 +1186,11 @@ fn position_management_machines_keep_no_new_scheduling_words() {
 }
 
 #[test]
-fn legacy_prepare_sign_request_call_sites_do_not_grow_before_t18() {
-    // Baseline before T18 migration: one production invocation (Host tasks)
-    // and three test invocations. T18 moves the Host call behind a J task and
-    // migrates the old signer e2e call; it must never add direct call sites.
+fn legacy_prepare_sign_request_call_sites_are_withdrawn() {
+    // I21a withdrew the bare prepare_sign_request helper and descriptor
+    // wrapper; v1 request preparation/binding is answered only by the
+    // signer-client PrepareRequest operation.
     let mut call_sites = Vec::new();
-    let mut host_calls = 0usize;
     let mut all_files = Vec::new();
     for layer in [
         "crates/kernel",
@@ -1216,37 +1215,29 @@ fn legacy_prepare_sign_request_call_sites_do_not_grow_before_t18() {
         let text = fs::read_to_string(&path).unwrap();
         let code = strip_comments(&text);
         for line in code.lines() {
-            if !line.contains("prepare_sign_request(") {
-                continue;
-            }
-            // The single definition of the free function is not a call site.
-            if line
-                .trim_start()
-                .starts_with("pub fn prepare_sign_request(")
-                || line.trim_start().starts_with("fn prepare_sign_request(")
-            {
-                continue;
-            }
-            call_sites.push(format!("{relative}: {}", line.trim()));
-            if relative.starts_with("crates/host/cli/src/") {
-                host_calls += 1;
+            if line.contains("prepare_sign_request(") {
+                call_sites.push(format!("{relative}: {}", line.trim()));
             }
         }
     }
-    assert_eq!(
-        call_sites.len(),
-        4,
-        "prepare_sign_request call sites must not grow before T18; got {call_sites:#?}"
+    assert!(
+        call_sites.is_empty(),
+        "legacy bare prepare_sign_request calls must stay withdrawn; got {call_sites:#?}"
+    );
+    let signer_client_lib =
+        fs::read_to_string(workspace_root().join("crates/plugins/signer-client/src/lib.rs"))
+            .unwrap();
+    let signer_client_code = strip_comments(&signer_client_lib);
+    assert!(
+        !signer_client_code.contains("prepare_sign_request"),
+        "signer-client must not re-export the bare prepare helper"
     );
     assert!(
-        host_calls <= 1,
-        "Host must keep at most its existing single direct prepare_sign_request call before T18"
-    );
-    assert!(
-        !call_sites
-            .iter()
-            .any(|site| site.starts_with("crates/host/signer/src/")),
-        "Signer Host must not call prepare_sign_request directly"
+        signer_client_code.contains("PrepareRequestTask")
+            && signer_client_code.contains("DecodeRequestTask")
+            && signer_client_code.contains("EncodeReplyTask")
+            && signer_client_code.contains("ValidateReplyTask"),
+        "the four v1 codec/binding operations must be the only signer-client entries"
     );
 }
 

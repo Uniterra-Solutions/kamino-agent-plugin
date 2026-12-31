@@ -449,7 +449,7 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
     assert_eq!(
         HostTasks::position_signer_request(
             &mut tasks,
-            SignMessageTaskDescriptor::get(),
+            TaskKind::PrepareSignRequest,
             (
                 message.clone(),
                 RequestId(FIXED_REQUEST_ID.to_string()),

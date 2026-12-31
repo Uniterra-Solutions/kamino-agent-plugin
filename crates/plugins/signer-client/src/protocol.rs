@@ -1,4 +1,4 @@
-//! Sign-socket wire framing.
+//! Sign-socket wire framing and the single v1 sign codec operations.
 //!
 //! Every frame is a 4-byte big-endian payload length followed by a payload
 //! containing a 2-byte big-endian protocol version, a 1-byte message kind and
@@ -8,18 +8,28 @@
 //! JSON envelopes under frame version 2. The sign socket carries only
 //! `GetIdentity` and `SignMessage`; no unlock, lock, passphrase or key-path
 //! message exists here.
+//!
+//! The four v1 codec/binding operations own request preparation, request
+//! decoding, reply encoding and reply validation. Every other transition cell
+//! is an explicit reject and there are no open states.
 
 use std::io::{Read, Write};
 
 use base64::Engine as _;
-use serde::Serialize;
-use uniclaviger_data::shapes::{Network, RequestId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use uniclaviger_data::signer::{
-    SignMessageRequest, SignMessageRequestV2, SignerAllocateEventAccountRequest,
-    SignerGetIdentityRequestV2, SignerRequestV2, SignerResponseV2, SignerRetireEventAccountRequest,
+    SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignMessageRequestV2, SignatureScheme,
+    SignedMessage, SignerAllocateEventAccountRequest, SignerGetIdentityRequestV2, SignerIdentity,
+    SignerRequestV2, SignerResponseV2, SignerRetireEventAccountRequest,
     SignerSignEventAccountRequest,
 };
-use uniclaviger_data::write::MessageDigest;
+use uniclaviger_data::write::{
+    MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode,
+};
+use uniclaviger_kernel::machine;
 
 pub(crate) const FRAME_VERSION: u16 = 1;
 pub(crate) const FRAME_VERSION_V2: u16 = 2;
@@ -35,11 +45,50 @@ pub(crate) const KIND_EVENT_ACCOUNT_ALLOCATED: u8 = 4;
 pub(crate) const KIND_EVENT_ACCOUNT_SIGNED: u8 = 5;
 pub(crate) const KIND_EVENT_ACCOUNT_RETIRED: u8 = 6;
 
-#[derive(Debug)]
-pub(crate) struct Frame {
+/// One decoded sign-socket frame header and body. `EncodeReply` answers the
+/// encoded v1 reply frame and `PrepareRequest` binds the outgoing v1 request
+/// frame; the length-prefixed wire form is produced only by this module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
     pub(crate) version: u16,
     pub(crate) kind: u8,
     pub(crate) body: Vec<u8>,
+}
+
+impl Frame {
+    fn new(version: u16, kind: u8, body: Vec<u8>) -> Self {
+        Self {
+            version,
+            kind,
+            body,
+        }
+    }
+
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// Complete length-prefixed wire bytes for this already-bounded frame.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let payload_len = 3usize
+            .checked_add(self.body.len())
+            .and_then(|length| u32::try_from(length).ok())
+            .expect("bounded sign frame fits u32");
+        let mut out = Vec::with_capacity(4 + payload_len as usize);
+        out.extend_from_slice(&payload_len.to_be_bytes());
+        out.extend_from_slice(&self.version.to_be_bytes());
+        out.push(self.kind);
+        out.extend_from_slice(&self.body);
+        out
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +97,7 @@ pub(crate) enum ClientFailure {
     Protocol,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct WireSignMessageRequest {
     request_id: RequestId,
     message_bytes: String,
@@ -57,7 +106,7 @@ struct WireSignMessageRequest {
     context: String,
 }
 
-pub(crate) fn encode_sign_request(request: &SignMessageRequest) -> Result<Vec<u8>, ClientFailure> {
+fn encode_sign_request_wire(request: &SignMessageRequest) -> Result<Vec<u8>, WriteErrorCode> {
     let wire = WireSignMessageRequest {
         request_id: request.request_id().clone(),
         message_bytes: base64::engine::general_purpose::STANDARD.encode(request.message_bytes()),
@@ -65,7 +114,609 @@ pub(crate) fn encode_sign_request(request: &SignMessageRequest) -> Result<Vec<u8
         network: request.network(),
         context: request.context().to_string(),
     };
-    serde_json::to_vec(&wire).map_err(|_| ClientFailure::Protocol)
+    serde_json::to_vec(&wire).map_err(|_| WriteErrorCode::ContractViolation)
+}
+
+fn prepare_sign_request_error(error: WriteErrorCode) -> SafeError {
+    match error {
+        WriteErrorCode::UnsupportedNetwork => SafeError::new(
+            SafeErrorCode::UnsupportedSource,
+            "only mainnet-beta is supported",
+        ),
+        WriteErrorCode::InvalidAmount
+        | WriteErrorCode::AmountOutOfBounds
+        | WriteErrorCode::UnsupportedOperation => SafeError::new(
+            SafeErrorCode::InvalidInput,
+            "signer request input is invalid",
+        ),
+        _ => SafeError::new(
+            SafeErrorCode::ContractViolation,
+            "signer request could not be prepared",
+        ),
+    }
+}
+
+/// Validate the complete v1 request binding: mainnet-only network, non-empty
+/// request id/message/context within the frozen limits and the exact SHA-256
+/// message digest.
+fn validate_v1_request(request: &SignMessageRequest) -> Result<(), WriteErrorCode> {
+    if request.network() != Network::MainnetBeta {
+        return Err(WriteErrorCode::UnsupportedNetwork);
+    }
+    if request.request_id().0.is_empty()
+        || request.message_bytes().is_empty()
+        || request.message_bytes().len() > MAX_TRANSACTION_BYTES
+        || request.context().is_empty()
+        || request.context().len() > 256
+    {
+        return Err(WriteErrorCode::ContractViolation);
+    }
+    let digest = Sha256::digest(request.message_bytes());
+    let mut expected = [0u8; 32];
+    expected.copy_from_slice(&digest);
+    if request.message_digest().bytes() != expected {
+        return Err(WriteErrorCode::ContractViolation);
+    }
+    Ok(())
+}
+
+fn build_v1_request(
+    request_id: RequestId,
+    message_bytes: &[u8],
+    context: &str,
+) -> Result<SignMessageRequest, WriteErrorCode> {
+    let digest = Sha256::digest(message_bytes);
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&digest);
+    SignMessageRequest::new(
+        request_id,
+        message_bytes.to_vec(),
+        MessageDigest::from_bytes(bytes),
+        Network::MainnetBeta,
+        context,
+    )
+    .map_err(|error: SafeError| match error.code {
+        SafeErrorCode::UnsupportedSource => WriteErrorCode::UnsupportedNetwork,
+        _ => WriteErrorCode::ContractViolation,
+    })
+}
+
+machine! {
+    /// PrepareRequest operation: bind exactly one v1 request from the final
+    /// unsigned message bytes, request id and public context, or validate and
+    /// re-encode an already constructed request. It answers BoundRequest or a
+    /// fixed rejection code. Every other cell is an explicit reject returning
+    /// `None`.
+    pub prepare_request_flow {
+        initial: Requested;
+        states { Requested, Binding }
+        terminal { BoundRequest, Rejected }
+        events { Start, Bound, Rejected }
+        open {}
+        transitions {
+            Requested { Start => Binding }
+            Binding {
+                Bound => BoundRequest,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Bound, Rejected }
+            Binding { Start }
+        }
+    }
+}
+
+/// Input to the single PrepareRequest operation. `Message` computes the digest
+/// and binds a fresh mainnet-beta request; `Validate` rechecks the complete
+/// binding of a request built elsewhere without contacting the signer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareRequestInput {
+    Message {
+        request_id: RequestId,
+        message_bytes: Vec<u8>,
+        context: String,
+    },
+    Validate(SignMessageRequest),
+}
+
+/// The bound v1 request together with its exact encoded request frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundRequest {
+    request: SignMessageRequest,
+    frame: Frame,
+}
+
+impl BoundRequest {
+    pub fn request(&self) -> &SignMessageRequest {
+        &self.request
+    }
+
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    pub fn into_request(self) -> SignMessageRequest {
+        self.request
+    }
+}
+
+/// Typed answer of the single PrepareRequest operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareRequestOutcome {
+    BoundRequest(BoundRequest),
+    Rejected(WriteErrorCode),
+}
+
+impl PrepareRequestOutcome {
+    pub fn terminal_state(&self) -> prepare_request_flow::State {
+        match self {
+            Self::BoundRequest(_) => prepare_request_flow::State::BoundRequest,
+            Self::Rejected(_) => prepare_request_flow::State::Rejected,
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<SignMessageRequest> {
+        match self {
+            Self::BoundRequest(bound) => ProcessResult::Completed(bound.into_request()),
+            Self::Rejected(code) => ProcessResult::Refused(prepare_sign_request_error(code)),
+        }
+    }
+}
+
+/// The single v1 request preparation/binding operation entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrepareRequestTask;
+
+impl PrepareRequestTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn prepare(&self, input: PrepareRequestInput) -> PrepareRequestOutcome {
+        use prepare_request_flow::{Event, State};
+        let outcome = match input {
+            PrepareRequestInput::Message {
+                request_id,
+                message_bytes,
+                context,
+            } => match build_v1_request(request_id, &message_bytes, &context)
+                .and_then(|request| {
+                    let body = encode_sign_request_wire(&request)?;
+                    Ok(BoundRequest {
+                        request,
+                        frame: Frame::new(FRAME_VERSION, KIND_SIGN_MESSAGE, body),
+                    })
+                }) {
+                Ok(bound) => PrepareRequestOutcome::BoundRequest(bound),
+                Err(code) => PrepareRequestOutcome::Rejected(code),
+            },
+            PrepareRequestInput::Validate(request) => match validate_v1_request(&request)
+                .and_then(|()| encode_sign_request_wire(&request))
+            {
+                Ok(body) => PrepareRequestOutcome::BoundRequest(BoundRequest {
+                    request,
+                    frame: Frame::new(FRAME_VERSION, KIND_SIGN_MESSAGE, body),
+                }),
+                Err(code) => PrepareRequestOutcome::Rejected(code),
+            },
+        };
+        let terminal = outcome.terminal_state();
+        let binding = State::Requested
+            .step(Event::Start)
+            .expect("declared prepare request start cell");
+        let reached = match terminal {
+            State::BoundRequest => binding.step(Event::Bound),
+            State::Rejected => binding.step(Event::Rejected),
+            _ => unreachable!("prepare request must reach a terminal state"),
+        }
+        .expect("declared prepare request terminal cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+}
+
+machine! {
+    /// DecodeRequest operation: validate the v1 frame version/kind, decode the
+    /// exact sign request wire body and recheck its request binding. It answers
+    /// Request or BadVersion/BadFrame/BindingMismatch. Every other cell is an
+    /// explicit reject returning `None`.
+    pub decode_request_flow {
+        initial: Requested;
+        states { Requested, Decoding, Binding }
+        terminal { Request, BadVersion, BadFrame, BindingMismatch }
+        events {
+            Start, Decoded, BadVersion, BadFrame, Bound, BindingMismatch
+        }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Binding,
+                BadVersion => BadVersion,
+                BadFrame => BadFrame,
+            }
+            Binding {
+                Bound => Request,
+                BindingMismatch => BindingMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, BadVersion, BadFrame, Bound, BindingMismatch }
+            Decoding { Start, Bound, BindingMismatch }
+            Binding { Start, Decoded, BadVersion, BadFrame }
+        }
+    }
+}
+
+/// Typed answer of the single DecodeRequest operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeRequestOutcome {
+    Request(SignMessageRequest),
+    BadVersion,
+    BadFrame(WriteErrorCode),
+    BindingMismatch(WriteErrorCode),
+}
+
+impl DecodeRequestOutcome {
+    pub fn terminal_state(&self) -> decode_request_flow::State {
+        match self {
+            Self::Request(_) => decode_request_flow::State::Request,
+            Self::BadVersion => decode_request_flow::State::BadVersion,
+            Self::BadFrame(_) => decode_request_flow::State::BadFrame,
+            Self::BindingMismatch(_) => decode_request_flow::State::BindingMismatch,
+        }
+    }
+
+    pub fn error_code(&self) -> Option<WriteErrorCode> {
+        match self {
+            Self::BadVersion => Some(WriteErrorCode::ContractViolation),
+            Self::BadFrame(code) | Self::BindingMismatch(code) => Some(*code),
+            Self::Request(_) => None,
+        }
+    }
+}
+
+/// The single v1 request frame decoding/binding operation entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecodeRequestTask;
+
+impl DecodeRequestTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn decode_request(&self, version: u16, kind: u8, body: &[u8]) -> DecodeRequestOutcome {
+        use decode_request_flow::{Event, State};
+        let outcome = if version != FRAME_VERSION {
+            DecodeRequestOutcome::BadVersion
+        } else if kind != KIND_SIGN_MESSAGE {
+            DecodeRequestOutcome::BadFrame(WriteErrorCode::ContractViolation)
+        } else {
+            match serde_json::from_slice::<WireSignMessageRequest>(body) {
+                Err(_) => DecodeRequestOutcome::BadFrame(WriteErrorCode::ContractViolation),
+                Ok(wire) => match base64::engine::general_purpose::STANDARD
+                    .decode(wire.message_bytes.as_bytes())
+                {
+                    Err(_) => DecodeRequestOutcome::BadFrame(WriteErrorCode::ContractViolation),
+                    Ok(bytes) => {
+                        match SignMessageRequest::new(
+                            wire.request_id,
+                            bytes,
+                            wire.message_digest,
+                            wire.network,
+                            wire.context,
+                        ) {
+                            Err(error) if error.code == SafeErrorCode::UnsupportedSource => {
+                                DecodeRequestOutcome::BindingMismatch(
+                                    WriteErrorCode::UnsupportedNetwork,
+                                )
+                            }
+                            Err(_) => {
+                                DecodeRequestOutcome::BadFrame(WriteErrorCode::ContractViolation)
+                            }
+                            Ok(request) => match validate_v1_request(&request) {
+                                Ok(()) => DecodeRequestOutcome::Request(request),
+                                Err(code) => DecodeRequestOutcome::BindingMismatch(code),
+                            },
+                        }
+                    }
+                },
+            }
+        };
+        let terminal = outcome.terminal_state();
+        let decoding = State::Requested
+            .step(Event::Start)
+            .expect("declared decode request start cell");
+        let reached = match terminal {
+            State::BadVersion => decoding.step(Event::BadVersion),
+            State::BadFrame => decoding.step(Event::BadFrame),
+            State::BindingMismatch => decoding
+                .step(Event::Decoded)
+                .and_then(|state| state.step(Event::BindingMismatch)),
+            State::Request => decoding
+                .step(Event::Decoded)
+                .and_then(|state| state.step(Event::Bound)),
+            _ => unreachable!("decode request must reach a terminal state"),
+        }
+        .expect("declared decode request terminal cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+}
+
+machine! {
+    /// EncodeReply operation: encode one v1 identity, signed or error reply
+    /// into its exact frame under the caller's frame bound. It answers Frame or
+    /// BadFrame. Every other cell is an explicit reject returning `None`.
+    pub encode_reply_flow {
+        initial: Requested;
+        states { Requested, Encoding }
+        terminal { Frame, BadFrame }
+        events { Start, Encoded, BadFrame }
+        open {}
+        transitions {
+            Requested { Start => Encoding }
+            Encoding {
+                Encoded => Frame,
+                BadFrame => BadFrame,
+            }
+        }
+        reject {
+            Requested { Encoded, BadFrame }
+            Encoding { Start }
+        }
+    }
+}
+
+/// One v1 sign-socket reply payload before frame encoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignReply {
+    Identity(SignerIdentity),
+    Signed(SignedMessage),
+    Error(WriteErrorCode),
+}
+
+/// Typed answer of the single EncodeReply operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodeReplyOutcome {
+    Frame(Frame),
+    BadFrame(WriteErrorCode),
+}
+
+impl EncodeReplyOutcome {
+    pub fn terminal_state(&self) -> encode_reply_flow::State {
+        match self {
+            Self::Frame(_) => encode_reply_flow::State::Frame,
+            Self::BadFrame(_) => encode_reply_flow::State::BadFrame,
+        }
+    }
+
+    pub fn error_code(&self) -> Option<WriteErrorCode> {
+        match self {
+            Self::Frame(_) => None,
+            Self::BadFrame(code) => Some(*code),
+        }
+    }
+}
+
+/// The single v1 reply frame encoding operation entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EncodeReplyTask;
+
+impl EncodeReplyTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn encode_reply(&self, reply: &SignReply, max_frame_bytes: u32) -> EncodeReplyOutcome {
+        use encode_reply_flow::{Event, State};
+        let (kind, body) = match reply {
+            SignReply::Identity(identity) => (KIND_IDENTITY, serde_json::to_vec(identity)),
+            SignReply::Signed(signed) => (KIND_SIGNED, serde_json::to_vec(signed)),
+            SignReply::Error(error) => (KIND_ERROR, serde_json::to_vec(error)),
+        };
+        let outcome = match body {
+            Err(_) => EncodeReplyOutcome::BadFrame(WriteErrorCode::ContractViolation),
+            Ok(body) => {
+                let payload_len = 3usize.checked_add(body.len());
+                let exceeds = payload_len.is_none_or(|length| {
+                    length > max_frame_bytes as usize || length > u32::MAX as usize
+                });
+                if exceeds {
+                    EncodeReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+                } else {
+                    EncodeReplyOutcome::Frame(Frame::new(FRAME_VERSION, kind, body))
+                }
+            }
+        };
+        let terminal = outcome.terminal_state();
+        let encoding = State::Requested
+            .step(Event::Start)
+            .expect("declared encode reply start cell");
+        let reached = match terminal {
+            State::Frame => encoding.step(Event::Encoded),
+            State::BadFrame => encoding.step(Event::BadFrame),
+            _ => unreachable!("encode reply must reach a terminal state"),
+        }
+        .expect("declared encode reply terminal cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+}
+
+machine! {
+    /// ValidateReply operation: validate the v1 reply frame version/kind,
+    /// decode the identity, signed or error reply and bind it to the caller's
+    /// expected identity/request/public key. It answers Matched or
+    /// BadVersion/BadFrame/BindingMismatch. Every other cell is an explicit
+    /// reject returning `None`.
+    pub validate_reply_flow {
+        initial: Requested;
+        states { Requested, Decoding, Validating }
+        terminal { Matched, BadVersion, BadFrame, BindingMismatch }
+        events {
+            Start, Decoded, BadVersion, BadFrame, Matched, BindingMismatch
+        }
+        open {}
+        transitions {
+            Requested { Start => Decoding }
+            Decoding {
+                Decoded => Validating,
+                BadVersion => BadVersion,
+                BadFrame => BadFrame,
+            }
+            Validating {
+                Matched => Matched,
+                BindingMismatch => BindingMismatch,
+            }
+        }
+        reject {
+            Requested { Decoded, BadVersion, BadFrame, Matched, BindingMismatch }
+            Decoding { Start, Matched, BindingMismatch }
+            Validating { Start, Decoded, BadVersion, BadFrame }
+        }
+    }
+}
+
+/// What the caller expects to receive on the v1 sign socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidateReplyExpectation {
+    Identity,
+    Signed {
+        request: SignMessageRequest,
+        expected_public_key: Option<SignerPublicKey>,
+    },
+}
+
+/// Typed answer of the single ValidateReply operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidateReplyOutcome {
+    Matched(SignReply),
+    BadVersion,
+    BadFrame(WriteErrorCode),
+    BindingMismatch(WriteErrorCode),
+}
+
+impl ValidateReplyOutcome {
+    pub fn terminal_state(&self) -> validate_reply_flow::State {
+        match self {
+            Self::Matched(_) => validate_reply_flow::State::Matched,
+            Self::BadVersion => validate_reply_flow::State::BadVersion,
+            Self::BadFrame(_) => validate_reply_flow::State::BadFrame,
+            Self::BindingMismatch(_) => validate_reply_flow::State::BindingMismatch,
+        }
+    }
+
+    pub fn error_code(&self) -> Option<WriteErrorCode> {
+        match self {
+            Self::BadVersion => Some(WriteErrorCode::ContractViolation),
+            Self::BadFrame(code) | Self::BindingMismatch(code) => Some(*code),
+            Self::Matched(_) => None,
+        }
+    }
+}
+
+/// The single v1 reply decoding/binding operation entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ValidateReplyTask;
+
+impl ValidateReplyTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn validate_reply(
+        &self,
+        version: u16,
+        kind: u8,
+        body: &[u8],
+        expectation: &ValidateReplyExpectation,
+    ) -> ValidateReplyOutcome {
+        use validate_reply_flow::{Event, State};
+        let outcome = if version != FRAME_VERSION {
+            ValidateReplyOutcome::BadVersion
+        } else if kind == KIND_ERROR {
+            match serde_json::from_slice::<WriteErrorCode>(body) {
+                Ok(code) => ValidateReplyOutcome::Matched(SignReply::Error(code)),
+                Err(_) => ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation),
+            }
+        } else {
+            match expectation {
+                ValidateReplyExpectation::Identity => {
+                    if kind != KIND_IDENTITY {
+                        ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+                    } else {
+                        match serde_json::from_slice::<SignerIdentity>(body) {
+                            Err(_) => {
+                                ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+                            }
+                            Ok(identity) => {
+                                if identity.protocol_version() != SIGNER_PROTOCOL_VERSION
+                                    || identity.scheme() != SignatureScheme::Ed25519
+                                    || !identity.network_supported().contains(&Network::MainnetBeta)
+                                {
+                                    ValidateReplyOutcome::BindingMismatch(
+                                        WriteErrorCode::ContractViolation,
+                                    )
+                                } else {
+                                    ValidateReplyOutcome::Matched(SignReply::Identity(identity))
+                                }
+                            }
+                        }
+                    }
+                }
+                ValidateReplyExpectation::Signed {
+                    request,
+                    expected_public_key,
+                } => {
+                    if kind != KIND_SIGNED {
+                        ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+                    } else {
+                        match serde_json::from_slice::<SignedMessage>(body) {
+                            Err(_) => {
+                                ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+                            }
+                            Ok(signed) => {
+                                if signed.request_id() != request.request_id() {
+                                    return ValidateReplyOutcome::BindingMismatch(
+                                        WriteErrorCode::ContractViolation,
+                                    );
+                                }
+                                let _: SignatureBytes = signed.signature();
+                                if let Some(expected) = expected_public_key
+                                    && signed.signer_public_key() != expected
+                                {
+                                    return ValidateReplyOutcome::BindingMismatch(
+                                        WriteErrorCode::SignerIdentityMismatch,
+                                    );
+                                }
+                                ValidateReplyOutcome::Matched(SignReply::Signed(signed))
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let terminal = outcome.terminal_state();
+        let decoding = State::Requested
+            .step(Event::Start)
+            .expect("declared validate reply start cell");
+        let reached = match terminal {
+            State::BadVersion => decoding.step(Event::BadVersion),
+            State::BadFrame => decoding.step(Event::BadFrame),
+            State::BindingMismatch => decoding
+                .step(Event::Decoded)
+                .and_then(|validating| validating.step(Event::BindingMismatch)),
+            State::Matched => decoding
+                .step(Event::Decoded)
+                .and_then(|validating| validating.step(Event::Matched)),
+            _ => unreachable!("validate reply must reach a terminal state"),
+        }
+        .expect("declared validate reply terminal cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
 }
 
 pub(crate) fn encode_get_identity_request_v2(
@@ -161,9 +812,5 @@ pub(crate) fn read_frame<R: Read>(
     let version = u16::from_be_bytes([payload[0], payload[1]]);
     let kind = payload[2];
     let body = payload[3..].to_vec();
-    Ok(Frame {
-        version,
-        kind,
-        body,
-    })
+    Ok(Frame::new(version, kind, body))
 }

@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
+    CheckPositionSignatureStatusTask, PreviewStoreTask, SignMessageTask,
     SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -434,7 +434,7 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_signer_request(
         &mut self,
-        task: TaskDescriptor,
+        task: TaskKind,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<SignMessageRequest, PositionError> {
         execution::prepare_signer_request(task, input)
@@ -857,7 +857,7 @@ fn cross_process_execute_child() {
             assert_eq!(identity, public_key);
             let message = wire_message_for_wallet(wallet);
             let request = execution::prepare_signer_request(
-                PrepareSignRequestTask::descriptor(),
+                TaskKind::PrepareSignRequest,
                 (
                     message.clone(),
                     RequestId(FIXED_REQUEST_ID.to_string()),

@@ -11,31 +11,24 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use uniclaviger_component_task_contract::contracts::{
-    PrepareSignRequestTask as PrepareSignRequestContract, TaskContract, TaskDescriptor,
-};
-use uniclaviger_data::contracts::ProcessResult;
-use uniclaviger_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use uniclaviger_data::signer::{
-    MAX_SIGNER_V2_MESSAGE_BYTES, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
-    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage, SignedMessageV2,
+    MAX_SIGNER_V2_MESSAGE_BYTES, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest,
+    SignMessageRequestV2, SignedMessage, SignedMessageV2,
     SignerAllocateEventAccountRequest, SignerConnectionConfig, SignerEventAccountAllocation,
     SignerEventAccountRetirement, SignerEventAccountSignature, SignerGetIdentityRequestV2,
     SignerIdentity, SignerKeySlot, SignerProtocolError, SignerResponseV2,
     SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSlotIdentity,
 };
-use uniclaviger_data::write::{
-    MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage,
-    WriteErrorCode,
-};
+use uniclaviger_data::write::{SignerPublicKey, WriteErrorCode};
 
 use crate::protocol::{
-    ClientFailure, FRAME_VERSION, FRAME_VERSION_V2, Frame, KIND_ALLOCATE_EVENT_ACCOUNT, KIND_ERROR,
-    KIND_GET_IDENTITY, KIND_IDENTITY, KIND_RETIRE_EVENT_ACCOUNT, KIND_SIGN_EVENT_ACCOUNT,
-    KIND_SIGN_MESSAGE, KIND_SIGNED, decode_response_v2, encode_allocate_event_account_request,
-    encode_get_identity_request_v2, encode_retire_event_account_request,
-    encode_sign_event_account_request, encode_sign_request, encode_sign_request_v2, read_frame,
-    response_v2_kind, write_frame,
+    ClientFailure, FRAME_VERSION, FRAME_VERSION_V2, Frame, KIND_ALLOCATE_EVENT_ACCOUNT,
+    KIND_GET_IDENTITY, KIND_RETIRE_EVENT_ACCOUNT, KIND_SIGN_EVENT_ACCOUNT, KIND_SIGN_MESSAGE,
+    PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, ValidateReplyExpectation,
+    ValidateReplyOutcome, ValidateReplyTask, SignReply, decode_response_v2,
+    encode_allocate_event_account_request, encode_get_identity_request_v2,
+    encode_retire_event_account_request, encode_sign_event_account_request, encode_sign_request_v2,
+    read_frame, response_v2_kind, write_frame,
 };
 
 /// Default socket read/write timeout when none is supplied.
@@ -101,87 +94,6 @@ impl fmt::Display for SignerClientError {
 
 impl std::error::Error for SignerClientError {}
 
-fn build_sign_request(
-    request_id: RequestId,
-    message_bytes: &[u8],
-    context: &str,
-) -> Result<SignMessageRequest, WriteErrorCode> {
-    let digest = Sha256::digest(message_bytes);
-    let mut bytes = [0u8; 32];
-    bytes.copy_from_slice(&digest);
-    SignMessageRequest::new(
-        request_id,
-        message_bytes.to_vec(),
-        MessageDigest::from_bytes(bytes),
-        Network::MainnetBeta,
-        context,
-    )
-    .map_err(|error: SafeError| match error.code {
-        SafeErrorCode::UnsupportedSource => WriteErrorCode::UnsupportedNetwork,
-        _ => WriteErrorCode::ContractViolation,
-    })
-}
-
-/// Compute the SHA-256 message digest and construct a mainnet-beta sign
-/// request with only public fields.
-pub fn prepare_sign_request(
-    request_id: RequestId,
-    message_bytes: &[u8],
-    context: &str,
-) -> Result<SignMessageRequest, WriteErrorCode> {
-    build_sign_request(request_id, message_bytes, context)
-}
-
-fn prepare_sign_request_error(error: WriteErrorCode) -> SafeError {
-    match error {
-        WriteErrorCode::UnsupportedNetwork => SafeError::new(
-            SafeErrorCode::UnsupportedSource,
-            "only mainnet-beta is supported",
-        ),
-        WriteErrorCode::InvalidAmount
-        | WriteErrorCode::AmountOutOfBounds
-        | WriteErrorCode::UnsupportedOperation => SafeError::new(
-            SafeErrorCode::InvalidInput,
-            "signer request input is invalid",
-        ),
-        _ => SafeError::new(
-            SafeErrorCode::ContractViolation,
-            "signer request could not be prepared",
-        ),
-    }
-}
-
-/// Task-encapsulated sign-request preparation matching the declared
-/// `PrepareSignRequestTask` contract. It never contacts the signer or signs;
-/// the Host passes the declared task descriptor and the final simulated
-/// unsigned message by value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PrepareSignRequestTask;
-
-impl PrepareSignRequestTask {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn prepare_sign_request(
-        &self,
-        task: TaskDescriptor,
-        input: (UnsignedMessage, RequestId, String),
-    ) -> ProcessResult<SignMessageRequest> {
-        if task != PrepareSignRequestContract::descriptor() {
-            return ProcessResult::Refused(SafeError::new(
-                SafeErrorCode::ContractViolation,
-                "unexpected prepare sign request task descriptor",
-            ));
-        }
-        let (message, request_id, context) = input;
-        match build_sign_request(request_id, message.bytes(), &context) {
-            Ok(request) => ProcessResult::Completed(request),
-            Err(error) => ProcessResult::Refused(prepare_sign_request_error(error)),
-        }
-    }
-}
-
 /// Sign-socket client bound to one `SignerConnectionConfig`.
 #[derive(Debug, Clone)]
 pub struct SignerClient {
@@ -234,57 +146,24 @@ impl SignerClient {
         )
         .map_err(map_failure)?;
         let _ = stream.flush();
-        let frame = read_frame(&mut stream, self.config.max_frame_bytes()).map_err(map_failure)?;
-        if frame.version != FRAME_VERSION {
-            return Err(WriteErrorCode::ContractViolation);
-        }
-        Ok(frame)
-    }
-
-    fn decode_error(body: &[u8]) -> Result<WriteErrorCode, WriteErrorCode> {
-        serde_json::from_slice::<WriteErrorCode>(body)
-            .map_err(|_| WriteErrorCode::ContractViolation)
+        read_frame(&mut stream, self.config.max_frame_bytes()).map_err(map_failure)
     }
 
     /// Request the signer identity; works while the signer is locked.
     pub fn get_identity(&self) -> Result<SignerIdentity, WriteErrorCode> {
         let frame = self.exchange(KIND_GET_IDENTITY, &[])?;
-        match frame.kind {
-            KIND_IDENTITY => {
-                let identity: SignerIdentity = serde_json::from_slice(&frame.body)
-                    .map_err(|_| WriteErrorCode::ContractViolation)?;
-                if identity.protocol_version() != SIGNER_PROTOCOL_VERSION
-                    || identity.scheme() != SignatureScheme::Ed25519
-                    || !identity.network_supported().contains(&Network::MainnetBeta)
-                {
-                    return Err(WriteErrorCode::ContractViolation);
-                }
-                Ok(identity)
-            }
-            KIND_ERROR => Err(Self::decode_error(&frame.body)?),
-            _ => Err(WriteErrorCode::ContractViolation),
+        let outcome = ValidateReplyTask::new().validate_reply(
+            frame.version,
+            frame.kind,
+            &frame.body,
+            &ValidateReplyExpectation::Identity,
+        );
+        match outcome {
+            ValidateReplyOutcome::Matched(SignReply::Identity(identity)) => Ok(identity),
+            ValidateReplyOutcome::Matched(SignReply::Error(code)) => Err(code),
+            ValidateReplyOutcome::Matched(_) => Err(WriteErrorCode::ContractViolation),
+            other => Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation)),
         }
-    }
-
-    fn validate_request(request: &SignMessageRequest) -> Result<(), WriteErrorCode> {
-        if request.network() != Network::MainnetBeta {
-            return Err(WriteErrorCode::UnsupportedNetwork);
-        }
-        if request.request_id().0.is_empty()
-            || request.message_bytes().is_empty()
-            || request.message_bytes().len() > MAX_TRANSACTION_BYTES
-            || request.context().is_empty()
-            || request.context().len() > 256
-        {
-            return Err(WriteErrorCode::ContractViolation);
-        }
-        let digest = Sha256::digest(request.message_bytes());
-        let mut expected = [0u8; 32];
-        expected.copy_from_slice(&digest);
-        if request.message_digest().bytes() != expected {
-            return Err(WriteErrorCode::ContractViolation);
-        }
-        Ok(())
     }
 
     /// Send one exact-message sign request and return the signer response.
@@ -310,27 +189,28 @@ impl SignerClient {
         request: &SignMessageRequest,
         expected_public_key: Option<&SignerPublicKey>,
     ) -> Result<SignedMessage, WriteErrorCode> {
-        Self::validate_request(request)?;
-        let body = encode_sign_request(request).map_err(map_failure)?;
-        let frame = self.exchange(KIND_SIGN_MESSAGE, &body)?;
-        match frame.kind {
-            KIND_SIGNED => {
-                let signed: SignedMessage = serde_json::from_slice(&frame.body)
-                    .map_err(|_| WriteErrorCode::ContractViolation)?;
-                if signed.request_id() != request.request_id() {
-                    return Err(WriteErrorCode::ContractViolation);
-                }
-                // SignatureBytes already guarantees exactly 64 bytes on decode.
-                let _: SignatureBytes = signed.signature();
-                if let Some(expected) = expected_public_key
-                    && signed.signer_public_key() != expected
-                {
-                    return Err(WriteErrorCode::SignerIdentityMismatch);
-                }
-                Ok(signed)
-            }
-            KIND_ERROR => Err(Self::decode_error(&frame.body)?),
-            _ => Err(WriteErrorCode::ContractViolation),
+        let bound = match PrepareRequestTask::new()
+            .prepare(PrepareRequestInput::Validate(request.clone()))
+        {
+            PrepareRequestOutcome::BoundRequest(bound) => bound,
+            PrepareRequestOutcome::Rejected(code) => return Err(code),
+        };
+        let frame = self.exchange(bound.frame().kind(), bound.frame().body())?;
+        let expectation = ValidateReplyExpectation::Signed {
+            request: bound.into_request(),
+            expected_public_key: expected_public_key.cloned(),
+        };
+        let outcome = ValidateReplyTask::new().validate_reply(
+            frame.version,
+            frame.kind,
+            &frame.body,
+            &expectation,
+        );
+        match outcome {
+            ValidateReplyOutcome::Matched(SignReply::Signed(signed)) => Ok(signed),
+            ValidateReplyOutcome::Matched(SignReply::Error(code)) => Err(code),
+            ValidateReplyOutcome::Matched(_) => Err(WriteErrorCode::ContractViolation),
+            other => Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation)),
         }
     }
 

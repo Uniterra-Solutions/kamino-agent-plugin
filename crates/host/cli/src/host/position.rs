@@ -811,11 +811,10 @@ impl<'a> HostPositionSession<'a> {
     ) -> Result<PositionTaskStep, PositionError> {
         let plan = state.plan.clone().ok_or_else(|| contract_error())?;
         let message = state.message.clone().ok_or_else(|| contract_error())?;
-        let descriptor =
-            uniclaviger_component_task_contract::contracts::PrepareSignRequestTask::descriptor();
-        run.record(descriptor.kind);
+        let task_kind = TaskKind::PrepareSignRequest;
+        run.record(task_kind);
         let prepared = match self.tasks.position_signer_request(
-            descriptor,
+            task_kind,
             (
                 message.clone(),
                 request_id.clone(),
